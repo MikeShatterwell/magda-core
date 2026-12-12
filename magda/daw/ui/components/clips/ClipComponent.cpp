@@ -17,6 +17,7 @@
 #include "../../state/TimelineController.hpp"
 #include "../../state/TimelineEvents.hpp"
 #include "../../themes/ActiveTheme.hpp"
+#include "../../themes/Skeuo.hpp"
 #include "../../themes/CursorManager.hpp"
 #include "../../themes/FontManager.hpp"
 #include "../../utils/SelectionPolicy.hpp"
@@ -780,6 +781,7 @@ void ClipComponent::paintClipBody(juce::Graphics& g, juce::Rectangle<int> bounds
     if (showThrough.empty()) {
         g.setColour(bgColour);
         g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        daw::ui::skeuo::shadeRaised(g, bounds.toFloat(), CORNER_RADIUS, 0.55f);
         return;
     }
 
@@ -1012,6 +1014,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
         else
             g.setColour(deriveTrackSwatch(colour));
         g.fillRect(fill);
+        daw::ui::skeuo::shadeRaised(g, fill.toFloat(), 0.0f, 0.8f);
     }
     const auto headerForeground =
         compact ? ActiveTheme::getTextColour()

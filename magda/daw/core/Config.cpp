@@ -243,7 +243,13 @@ juce::var Config::toVar() const {
     root->setProperty("mixerShowMonitor", mixerShowMonitor_);
     root->setProperty("mixerShowOscilloscope", mixerShowOscilloscope_);
     root->setProperty("mixerShowSpectrum", mixerShowSpectrum_);
+    root->setProperty("mixerShowAnalyzer", mixerShowAnalyzer_);
+    root->setProperty("mixerShowWaveform", mixerShowWaveform_);
+    root->setProperty("pianoAssistProvider", toJuceString(pianoAssistProvider_));
+    root->setProperty("pianoAssistModel", toJuceString(pianoAssistModel_));
     root->setProperty("mixerShowFxChain", mixerShowFxChain_);
+    root->setProperty("flStyleNoteEditing", flStyleNoteEditing_);
+    root->setProperty("simpleTrackHeaders", simpleTrackHeaders_);
     root->setProperty("sessionShowSends", sessionShowSends_);
     root->setProperty("sessionShowRouting", sessionShowRouting_);
     root->setProperty("sessionShowMonitor", sessionShowMonitor_);
@@ -265,6 +271,18 @@ juce::var Config::toVar() const {
     root->setProperty("dataDir", toJuceString(dataDir));
     root->setProperty("presetsDir", toJuceString(presetsDir));
     root->setProperty("agentsDir", toJuceString(agentsDir));
+    {
+        auto ascend = std::make_unique<juce::DynamicObject>();
+        ascend->setProperty("enabled", ascendCode_.enabled);
+        ascend->setProperty("cli", toJuceString(ascendCode_.cli));
+        ascend->setProperty("project", toJuceString(ascendCode_.project));
+        ascend->setProperty("provider", toJuceString(ascendCode_.provider));
+        ascend->setProperty("model", toJuceString(ascendCode_.model));
+        ascend->setProperty("threadId", toJuceString(ascendCode_.threadId));
+        ascend->setProperty("assistModel", toJuceString(ascendCode_.assistModel));
+        ascend->setProperty("assistThreadId", toJuceString(ascendCode_.assistThreadId));
+        root->setProperty("ascendCode", juce::var(ascend.release()));
+    }
 
     // Render
     root->setProperty("renderFolder", toJuceString(renderFolder));
@@ -720,7 +738,11 @@ void Config::fromVar(const juce::var& parsed) {
     mixerShowMonitor_ = getBool("mixerShowMonitor", mixerShowMonitor_);
     mixerShowOscilloscope_ = getBool("mixerShowOscilloscope", mixerShowOscilloscope_);
     mixerShowSpectrum_ = getBool("mixerShowSpectrum", mixerShowSpectrum_);
+    mixerShowAnalyzer_ = getBool("mixerShowAnalyzer", mixerShowAnalyzer_);
+    mixerShowWaveform_ = getBool("mixerShowWaveform", mixerShowWaveform_);
     mixerShowFxChain_ = getBool("mixerShowFxChain", mixerShowFxChain_);
+    flStyleNoteEditing_ = getBool("flStyleNoteEditing", flStyleNoteEditing_);
+    simpleTrackHeaders_ = getBool("simpleTrackHeaders", simpleTrackHeaders_);
     sessionShowSends_ = getBool("sessionShowSends", sessionShowSends_);
     sessionShowRouting_ = getBool("sessionShowRouting", sessionShowRouting_);
     sessionShowMonitor_ = getBool("sessionShowMonitor", sessionShowMonitor_);
@@ -735,9 +757,25 @@ void Config::fromVar(const juce::var& parsed) {
     exportBitrateKbps = getInt("exportBitrateKbps", exportBitrateKbps);
     exportMp3QualityId = getInt("exportMp3QualityId", exportMp3QualityId);
 
+    pianoAssistProvider_ = getString("pianoAssistProvider", pianoAssistProvider_);
+    pianoAssistModel_ = getString("pianoAssistModel", pianoAssistModel_);
     dataDir = getString("dataDir", dataDir);
     presetsDir = getString("presetsDir", presetsDir);
     agentsDir = getString("agentsDir", agentsDir);
+    if (const auto* ascend = obj->getProperty("ascendCode").getDynamicObject()) {
+        const auto text = [ascend](const char* key, const std::string& fallback) {
+            return ascend->hasProperty(key) ? ascend->getProperty(key).toString().toStdString()
+                                            : fallback;
+        };
+        ascendCode_.enabled = static_cast<bool>(ascend->getProperty("enabled"));
+        ascendCode_.cli = text("cli", ascendCode_.cli);
+        ascendCode_.project = text("project", ascendCode_.project);
+        ascendCode_.provider = text("provider", ascendCode_.provider);
+        ascendCode_.model = text("model", ascendCode_.model);
+        ascendCode_.threadId = text("threadId", ascendCode_.threadId);
+        ascendCode_.assistModel = text("assistModel", ascendCode_.assistModel);
+        ascendCode_.assistThreadId = text("assistThreadId", ascendCode_.assistThreadId);
+    }
     renderFolder = getString("renderFolder", renderFolder);
     renderSampleRate = getDouble("renderSampleRate", renderSampleRate);
     renderBitDepth = getInt("renderBitDepth", renderBitDepth);

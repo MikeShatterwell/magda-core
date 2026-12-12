@@ -1027,6 +1027,7 @@ TrackChainContent::TrackChainContent()
             node->setChainDisabled(!active);
         }
     };
+    chainBypassButton_->setTooltip("Bypass every device on this track");
     addChildComponent(*chainBypassButton_);
 
     // Link mode indicator label (centered, big text)

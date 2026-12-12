@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "AutomationInfo.hpp"
@@ -193,6 +194,18 @@ class AutomationManager : public TrackManagerListener {
         return globalLaneVisibilityEnabled_;
     }
     void setGlobalLaneVisibility(bool enabled);
+
+    /** @brief Whether a track's lanes are folded away: simple headers fold them until opened. */
+    bool areTrackLanesFolded(TrackId trackId) const;
+    void setTrackLanesFolded(TrackId trackId, bool folded);
+    /** @brief Whether a track's lanes show at all: not hidden globally and not folded. */
+    bool areLanesShownFor(TrackId trackId) const {
+        return globalLaneVisibilityEnabled_ && !areTrackLanesFolded(trackId);
+    }
+    /** @brief Tell the views the folding rule changed (simple headers switched). */
+    void refreshLaneFolding() {
+        notifyLanesChanged();
+    }
 
     /** Enter transient Touching/Writing authority for the target's lane. */
     void beginTargetGesture(const AutomationTarget& target);
@@ -604,6 +617,7 @@ class AutomationManager : public TrackManagerListener {
     std::vector<AutomationLaneId> pendingPointsChangedLanes_;
 
     bool globalLaneVisibilityEnabled_ = true;
+    std::unordered_set<TrackId> unfoldedTracks_;  // session only
 
     // Notification helpers
     void notifyLanesChanged();

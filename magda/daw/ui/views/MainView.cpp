@@ -12,6 +12,7 @@
 #include <set>
 #include <utility>
 
+#include "../components/automation/AutomationLaneComponent.hpp"
 #include "../components/automation/AutomationMenu.hpp"
 #include "../components/automation/MasterAutomationLanes.hpp"
 #include "../components/common/EditToolPalette.hpp"
@@ -49,6 +50,21 @@
 #include "ui/components/timeline/PlayheadStyle.hpp"
 
 namespace magda {
+
+namespace {
+
+/// A viewport that reports its vertical scroll, for a fixed column that has to follow it.
+class ScrollReportingViewport : public juce::Viewport {
+  public:
+    std::function<void(int)> onScrollY;
+
+    void visibleAreaChanged(const juce::Rectangle<int>& area) override {
+        if (onScrollY)
+            onScrollY(area.getY());
+    }
+};
+
+}  // namespace
 
 // dB conversion helpers for meters
 namespace {
@@ -265,6 +281,7 @@ void MainView::setupComponents() {
 
     // Create fixed aux track section (above master)
     auxHeadersPanel = std::make_unique<AuxHeadersPanel>();
+    auxHeadersPanel->onFoldChanged = [this] { tracksChanged(); };
     addAndMakeVisible(*auxHeadersPanel);
     auxHeadersPanel->setVisible(false);
     auxContentPanel = std::make_unique<AuxContentPanel>();
@@ -284,10 +301,16 @@ void MainView::setupComponents() {
     // a content viewport scroll-synced to the arrangement.
     masterAutomationHeaderPanel = std::make_unique<MasterAutomationHeaderPanel>();
     addAndMakeVisible(*masterAutomationHeaderPanel);
-    masterAutomationViewport = std::make_unique<juce::Viewport>();
+    auto bandViewport = std::make_unique<ScrollReportingViewport>();
+    bandViewport->onScrollY = [this](int scrollY) {
+        masterAutomationHeaderPanel->setScrollY(scrollY);
+    };
+    masterAutomationViewport = std::move(bandViewport);
     masterAutomationContentPanel = std::make_unique<MasterAutomationContentPanel>();
     masterAutomationViewport->setViewedComponent(masterAutomationContentPanel.get(), false);
-    masterAutomationViewport->setScrollBarsShown(false, false);
+    // The band is capped (cappedMasterAutomationHeight), so it scrolls its lanes vertically.
+    masterAutomationViewport->setScrollBarsShown(true, false, true, false);
+    masterAutomationViewport->setScrollBarThickness(8);
     addAndMakeVisible(*masterAutomationViewport);
     // The time grid and the playhead line both extend down through this band, so
     // re-raise them above the band components (created after them). Both are
@@ -541,6 +564,13 @@ void MainView::setupComponents() {
         ioToggleButton->setActive(trackHeadersPanel->isIORoutingVisible());
         resized();
         updateContentSizes();
+        if (masterAutomationHeaderPanel)
+            masterAutomationHeaderPanel->resized();  // its buttons follow the header mode
+        if (auxHeadersPanel) {
+            tracksChanged();  // the returns' fold bar comes and goes with simple headers
+            auxHeadersPanel->resized();
+            auxHeadersPanel->repaint();
+        }
     };
     ioToggleButton->setTooltip("Toggle I/O routing");
     ioToggleButton->setActive(trackHeadersPanel->isIORoutingVisible());
@@ -779,7 +809,8 @@ void MainView::timelineStateChanged(const TimelineState& state, ChangeFlags chan
         markerLaneViewport->setViewPosition(state.zoom.scrollX, 0);
         timelineViewport->setViewPosition(state.zoom.scrollX, 0);
         if (masterAutomationViewport)
-            masterAutomationViewport->setViewPosition(state.zoom.scrollX, 0);
+            masterAutomationViewport->setViewPosition(
+                state.zoom.scrollX, masterAutomationViewport->getViewPositionY());
         // Preserve current vertical scroll — state.zoom.scrollY may be stale
         // since vertical scrolling doesn't always dispatch to the controller
         int currentScrollY = trackContentViewport->getViewPositionY();
@@ -1183,13 +1214,20 @@ MainView::ArrangementLayout MainView::computeArrangementLayout() const {
     return result;
 }
 
+int MainView::cappedMasterAutomationHeight() const {
+    // Pinned above the master, the band takes its height from the tracks: past a third of the
+    // view it scrolls its lanes instead.
+    const int cap = juce::jmax(AutomationLaneComponent::HEADER_HEIGHT * 3, getHeight() / 3);
+    return juce::jmin(masterAutomationBandHeight(verticalZoom), cap);
+}
+
 void MainView::resized() {
     scrollContainer_->setBounds(getLocalBounds());
     scrollContainer_->setAutoHideEnabled(Config::getInstance().getMainViewScrollbarsAutoHide());
 
     // Band height must be known before computeArrangementLayout carves the
     // band area above the master strip.
-    masterAutomationHeight = masterVisible_ ? masterAutomationBandHeight(verticalZoom) : 0;
+    masterAutomationHeight = masterVisible_ ? cappedMasterAutomationHeight() : 0;
 
     auto arrangementLayout = computeArrangementLayout();
     auto& layout = LayoutConfig::getInstance();
@@ -1263,7 +1301,8 @@ void MainView::resized() {
         masterAutomationContentPanel->setPixelsPerBeat(horizontalZoom);
         masterAutomationContentPanel->setTempoBPM(trackContentPanel->getTempo());
         masterAutomationContentPanel->setTimelineWidth(trackContentPanel->getWidth());
-        masterAutomationViewport->setViewPosition(trackContentViewport->getViewPositionX(), 0);
+        masterAutomationViewport->setViewPosition(trackContentViewport->getViewPositionX(),
+                                                  masterAutomationViewport->getViewPositionY());
     }
 
     if (auxVisible_) {
@@ -1451,7 +1490,8 @@ void MainView::scrollToPosition(double timePosition) {
     markerLaneViewport->setViewPosition(pixelPosition, 0);
     timelineViewport->setViewPosition(pixelPosition, 0);
     if (masterAutomationViewport)
-        masterAutomationViewport->setViewPosition(pixelPosition, 0);
+        masterAutomationViewport->setViewPosition(pixelPosition,
+                                                  masterAutomationViewport->getViewPositionY());
     trackContentViewport->setViewPosition(pixelPosition, trackContentViewport->getViewPositionY());
 }
 
@@ -1690,7 +1730,8 @@ void MainView::scrollBarMoved(juce::ScrollBar* scrollBarThatHasMoved, double new
         markerLaneViewport->setViewPosition(scrollX, 0);
         timelineViewport->setViewPosition(scrollX, 0);
         if (masterAutomationViewport)
-            masterAutomationViewport->setViewPosition(scrollX, 0);
+            masterAutomationViewport->setViewPosition(
+                scrollX, masterAutomationViewport->getViewPositionY());
 
         // Update zoom scroll bar
         updateHorizontalZoomScrollBar();
@@ -2726,6 +2767,14 @@ void MainView::MasterHeaderPanel::setupControls() {
             am.setGlobalLaneVisibility(!am.isGlobalLaneVisibilityEnabled());
             return;
         }
+        // Simple headers fold the master's lanes: the button opens and folds them.
+        auto& am = AutomationManager::getInstance();
+        const bool hasLanes = !am.getLanesForTrack(MASTER_TRACK_ID).empty() ||
+                              !am.getEditScopedLanes().empty();
+        if (Config::getInstance().getSimpleTrackHeaders() && hasLanes) {
+            am.setTrackLanesFolded(MASTER_TRACK_ID, !am.areTrackLanesFolded(MASTER_TRACK_ID));
+            return;
+        }
         showMasterAutomationMenu(automationButton.get());
     };
     addAndMakeVisible(*automationButton);
@@ -2948,7 +2997,7 @@ void MainView::MasterOutputPanel::resized() {
     row = row.withSizeKeepingCentre(row.getWidth(), juce::jmin(row.getHeight(), 24));
     icon_->setBounds(row.removeFromRight(18).withSizeKeepingCentre(15, 15));
     row.removeFromRight(4);
-    selector_->setBounds(row.removeFromLeft((row.getWidth() - 6) / 2));
+    selector_->setBounds(row);
 }
 
 void MainView::MasterOutputPanel::tracksChanged() {
@@ -3002,13 +3051,15 @@ void MainView::tracksChanged() {
             ++auxCount;
     }
 
-    auxSectionHeight = auxCount * AUX_ROW_HEIGHT;
+    const bool folded = auxHeadersPanel->folded();
+    const int foldBar = AuxHeadersPanel::foldBarHeight();
+    auxSectionHeight = foldBar + (folded ? 0 : auxCount * AUX_ROW_HEIGHT);
     bool newAuxVisible = auxCount > 0;
 
     auxVisible_ = newAuxVisible;
     auxHeadersPanel->setVisible(auxVisible_ && !trackAreaReplaced());
     auxContentPanel->setVisible(auxVisible_ && !trackAreaReplaced());
-    auxContentPanel->setAuxTrackCount(auxCount);
+    auxContentPanel->setAuxTrackCount(folded ? 0 : auxCount, foldBar);
     resized();
 }
 
@@ -3095,9 +3146,16 @@ MainView::AuxHeadersPanel::~AuxHeadersPanel() {
     TrackManager::getInstance().removeListener(this);
 }
 
+int MainView::AuxHeadersPanel::foldBarHeight() {
+    return Config::getInstance().getSimpleTrackHeaders() ? FOLD_BAR_HEIGHT : 0;
+}
+
 juce::Rectangle<int> MainView::AuxHeadersPanel::rowBounds(size_t index) const {
-    const int rowHeight = getHeight() / juce::jmax(1, static_cast<int>(auxRows_.size()));
-    return {0, static_cast<int>(index) * rowHeight, getWidth(), rowHeight};
+    if (folded())
+        return {};
+    const auto rows = rowsArea();
+    const int rowHeight = rows.getHeight() / juce::jmax(1, static_cast<int>(auxRows_.size()));
+    return {0, rows.getY() + static_cast<int>(index) * rowHeight, getWidth(), rowHeight};
 }
 
 void MainView::AuxHeadersPanel::tracksChanged() {
@@ -3225,14 +3283,23 @@ void MainView::AuxHeadersPanel::paint(juce::Graphics& g) {
         if (selection.isTrackSelected(auxRows_[i]->trackId))
             g.fillRect(rowBounds(i));
 
-    // Draw borders between rows
-    int rowHeight = getHeight() / juce::jmax(1, static_cast<int>(auxRows_.size()));
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRect(getLocalBounds(), 1);
+    for (size_t i = (foldBarHeight() > 0 ? 0 : 1); i < auxRows_.size() && !folded(); ++i)
+        g.drawHorizontalLine(rowBounds(i).getY(), 0.0f, static_cast<float>(getWidth()));
 
-    for (size_t i = 1; i < auxRows_.size(); ++i) {
-        int y = static_cast<int>(i) * rowHeight;
-        g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
+    // Fold bar: the returns' names stand in for their rows while folded.
+    if (const int bar = foldBarHeight(); bar > 0) {
+        juce::StringArray names;
+        for (const auto& row : auxRows_)
+            names.add(row->nameLabel->getText());
+        const auto text = juce::String::fromUTF8(folded() ? "\xe2\x96\xb8" : "\xe2\x96\xbe") +
+                          "  Returns (" + juce::String(names.size()) + ")" +
+                          (folded() ? "   " + names.joinIntoString(", ") : juce::String());
+        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+        g.setFont(FontManager::getInstance().getUIFont(11.0f));
+        g.drawText(text, getLocalBounds().removeFromTop(bar).reduced(8, 0),
+                   juce::Justification::centredLeft, true);
     }
 }
 
@@ -3252,9 +3319,20 @@ void MainView::AuxHeadersPanel::mouseDown(const juce::MouseEvent& event) {
         return;
     lastMouseDownEventTime_ = event.eventTime;
 
-    int rowHeight = getHeight() / static_cast<int>(auxRows_.size());
     const auto localEvent = event.getEventRelativeTo(this);
-    int rowIndex = localEvent.getPosition().getY() / rowHeight;
+    const auto rows = rowsArea();
+    if (localEvent.getPosition().getY() < rows.getY()) {
+        folded_ = !folded_;
+        if (onFoldChanged)
+            onFoldChanged();
+        resized();
+        repaint();
+        return;
+    }
+    if (folded())
+        return;
+    int rowHeight = rows.getHeight() / static_cast<int>(auxRows_.size());
+    int rowIndex = (localEvent.getPosition().getY() - rows.getY()) / rowHeight;
 
     if (rowIndex >= 0 && rowIndex < static_cast<int>(auxRows_.size())) {
         const auto trackId = auxRows_[rowIndex]->trackId;
@@ -3276,8 +3354,16 @@ void MainView::AuxHeadersPanel::resized() {
     if (auxRows_.empty())
         return;
 
-    int rowHeight = getHeight() / static_cast<int>(auxRows_.size());
-    auto bounds = getLocalBounds();
+    auto bounds = rowsArea();
+    int rowHeight = bounds.getHeight() / static_cast<int>(auxRows_.size());
+    const bool shown = !folded();
+    for (const auto& auxRow : auxRows_)
+        for (juce::Component* c :
+             {static_cast<juce::Component*>(auxRow->nameLabel.get()),
+              static_cast<juce::Component*>(auxRow->muteButton.get()),
+              static_cast<juce::Component*>(auxRow->soloButton.get()),
+              static_cast<juce::Component*>(auxRow->peakMeter.get())})
+            c->setVisible(shown);
 
     for (const auto& auxRow : auxRows_) {
         auto& row = *auxRow;
@@ -3287,7 +3373,11 @@ void MainView::AuxHeadersPanel::resized() {
 
         // Layout: [Name] [M] [S] [Vol] [Pan] [stereo meter].  Reserve the
         // controls from the right so a wider header benefits the track name.
-        constexpr int controlsWidth = 4 + 18 + 2 + 18 + 4 + 40 + 4 + 32 + 4 + 24;
+        // Simple headers leave volume and pan to the mixer.
+        const bool simple = Config::getInstance().getSimpleTrackHeaders();
+        row.volumeLabel->setVisible(!simple && shown);
+        row.panLabel->setVisible(!simple && shown);
+        const int controlsWidth = 4 + 18 + 2 + 18 + 4 + (simple ? 0 : 40 + 4 + 32 + 4) + 24;
         row.nameLabel->setBounds(
             controlArea.removeFromLeft(juce::jmax(24, controlArea.getWidth() - controlsWidth)));
         controlArea.removeFromLeft(4);
@@ -3295,10 +3385,12 @@ void MainView::AuxHeadersPanel::resized() {
         controlArea.removeFromLeft(2);
         row.soloButton->setBounds(controlArea.removeFromLeft(18).withSizeKeepingCentre(16, 16));
         controlArea.removeFromLeft(4);
-        row.volumeLabel->setBounds(controlArea.removeFromLeft(40));
-        controlArea.removeFromLeft(4);
-        row.panLabel->setBounds(controlArea.removeFromLeft(32));
-        controlArea.removeFromLeft(4);
+        if (!simple) {
+            row.volumeLabel->setBounds(controlArea.removeFromLeft(40));
+            controlArea.removeFromLeft(4);
+            row.panLabel->setBounds(controlArea.removeFromLeft(32));
+            controlArea.removeFromLeft(4);
+        }
         row.peakMeter->setBounds(controlArea.removeFromLeft(24));
     }
 }
@@ -3327,9 +3419,9 @@ void MainView::AuxContentPanel::paint(juce::Graphics& g) {
 
     if (auxTrackCount_ > 0) {
         // Draw row separators
-        int rowHeight = getHeight() / auxTrackCount_;
-        for (int i = 1; i < auxTrackCount_; ++i) {
-            int y = i * rowHeight;
+        int rowHeight = (getHeight() - topInset_) / auxTrackCount_;
+        for (int i = topInset_ > 0 ? 0 : 1; i < auxTrackCount_; ++i) {
+            int y = topInset_ + i * rowHeight;
             g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
         }
     }

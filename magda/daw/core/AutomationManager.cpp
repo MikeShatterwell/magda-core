@@ -10,6 +10,7 @@
 #include <ranges>
 
 #include "ClipLaneFlattener.hpp"
+#include "Config.hpp"
 #include "GridDivision.hpp"
 #include "ParameterInfo.hpp"
 #include "ParameterUtils.hpp"
@@ -462,6 +463,11 @@ void AutomationManager::setLaneName(AutomationLaneId laneId, const juce::String&
 void AutomationManager::setLaneVisible(AutomationLaneId laneId, bool visible) {
     if (auto* lane = getLane(laneId)) {
         lane->visible = visible;
+        // Showing a lane opens its track's fold; tempo and the like live with the master.
+        if (visible) {
+            unfoldedTracks_.insert(lane->target.isEditScoped() ? MASTER_TRACK_ID
+                                                               : lane->target.devicePath.trackId);
+        }
         notifyLanePropertyChanged(laneId);
     }
 }
@@ -471,6 +477,17 @@ void AutomationManager::setGlobalLaneVisibility(bool enabled) {
         return;
     globalLaneVisibilityEnabled_ = enabled;
     notifyLanesChanged();
+}
+
+bool AutomationManager::areTrackLanesFolded(TrackId trackId) const {
+    return Config::getInstance().getSimpleTrackHeaders() && !unfoldedTracks_.contains(trackId);
+}
+
+void AutomationManager::setTrackLanesFolded(TrackId trackId, bool folded) {
+    const bool changed = folded ? unfoldedTracks_.erase(trackId) > 0
+                                : unfoldedTracks_.insert(trackId).second;
+    if (changed)
+        notifyLanesChanged();
 }
 
 void AutomationManager::setLaneExpanded(AutomationLaneId laneId, bool expanded) {
@@ -1159,6 +1176,7 @@ void AutomationManager::notifyPointDragPreview(AutomationLaneId laneId, Automati
 void AutomationManager::clearAll() {
     lanes_.clear();
     clips_.clear();
+    unfoldedTracks_.clear();
     userTouchedTargets_.clear();
     touchBaselines_.clear();
     nextLaneId_ = 1;

@@ -36,6 +36,7 @@ SvgIconData getSvgForContentType(PanelContentType type) {
         case PanelContentType::WaveformEditor:
             return {BinaryData::sinewave_svg, BinaryData::sinewave_svgSize};
         case PanelContentType::DrumGridClipView:
+        case PanelContentType::ChannelRack:
             return {BinaryData::script_svg, BinaryData::script_svgSize};
         case PanelContentType::ChordClipView:
             return {BinaryData::iconchordtrackboldm_svg, BinaryData::iconchordtrackboldm_svgSize};

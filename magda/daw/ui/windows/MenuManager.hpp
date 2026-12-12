@@ -77,6 +77,7 @@ class MenuManager : public juce::MenuBarModel, public UndoManagerListener {
         std::function<void()> onToggleArrangeSession;
         std::function<void()> onToggleFullscreen;
         std::function<void()> onToggleScrollbarPosition;
+        std::function<void(juce::CommandID)> onInvokeCommand;  // Items that are plain commands
 
         // Transport menu
         std::function<void()> onPlay;
@@ -231,6 +232,16 @@ class MenuManager : public juce::MenuBarModel, public UndoManagerListener {
         ZoomSelectionToFit,
         ToggleFullscreen = 320,
         ToggleScrollbarPosition = 325,
+        ShowPlaylist = 330,
+        ShowChannelRack,
+        ShowPianoRoll,
+        ShowPluginBrowser,
+        ShowMixer,
+        ShowEffectsChain,
+        OpenInstrument,
+        ToggleAutomationLanes,
+        FoldAutomationLanes,
+        ApplyFlStudioWorkflow,
 
         // Transport menu (400-499)
         Play = 400,

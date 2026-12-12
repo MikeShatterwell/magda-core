@@ -11,6 +11,7 @@
 #include "engine/AudioEngine.hpp"
 #include "ui/components/mixer/LevelMeterScale.hpp"
 #include "ui/themes/ActiveTheme.hpp"
+#include "ui/themes/Skeuo.hpp"
 #include "ui/themes/FontManager.hpp"
 
 namespace magda::daw::ui::device_shell {
@@ -28,6 +29,12 @@ void paintHeader(juce::Graphics& g, juce::Rectangle<float> frame, int headerHeig
     header.addRoundedRectangle(frame.getX(), frame.getY(), width, static_cast<float>(headerHeight),
                                kRadius, kRadius, true, full, false, false);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_HEAD));
+    g.fillPath(header);
+    // Faceplate lip: lit along the top, falling away toward the rule.
+    g.setGradientFill(juce::ColourGradient(
+        juce::Colours::white.withAlpha(0.10f), frame.getX(), frame.getY(),
+        juce::Colours::black.withAlpha(0.14f), frame.getX(),
+        frame.getY() + static_cast<float>(headerHeight), false));
     g.fillPath(header);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE));
     g.fillRect(frame.getX(), frame.getY() + static_cast<float>(headerHeight) - 1.0f, width, 1.0f);
@@ -117,6 +124,8 @@ void paintFrame(juce::Graphics& g, juce::Rectangle<int> bounds, int headerHeight
     if (!rows.midiLed.isEmpty())
         paintMidiLed(g, rows.midiLed, midiLedLit);
 
+    g.setColour(juce::Colours::white.withAlpha(0.06f));
+    g.drawRoundedRectangle(frame.reduced(1.5f), kRadius - 1.0f, 1.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FRAME_BORDER));
     g.drawRoundedRectangle(frame.reduced(0.5f), kRadius, 1.0f);
 }

@@ -1043,6 +1043,24 @@ class Config {
         agentsDir = d;
     }
 
+    /// The AI console's Ascend Code backend: its turns go to a thread of that app's agent.
+    struct AscendCodeSettings {
+        bool enabled = false;
+        std::string cli;       ///< Empty = the desktop app's own launcher.
+        std::string project;   ///< A folder inside the Ascend Code project.
+        std::string provider = "claudeAgent";
+        std::string model = "claude-fable-5-2";
+        std::string threadId;  ///< The conversation to continue; empty starts one.
+        std::string assistModel = "claude-haiku-5-5";  ///< Fast model for piano-roll note writing.
+        std::string assistThreadId;                    ///< Its own thread, apart from the console's.
+    };
+    const AscendCodeSettings& getAscendCode() const {
+        return ascendCode_;
+    }
+    void setAscendCode(AscendCodeSettings settings) {
+        ascendCode_ = std::move(settings);
+    }
+
     double getRenderSampleRate() const {
         return renderSampleRate;
     }
@@ -1445,11 +1463,52 @@ class Config {
     void setMixerShowSpectrum(bool v) {
         mixerShowSpectrum_ = v;
     }
+    bool getMixerShowAnalyzer() const {
+        return mixerShowAnalyzer_;
+    }
+    void setMixerShowAnalyzer(bool v) {
+        mixerShowAnalyzer_ = v;
+    }
+    /** @brief Piano-roll note assist backend: "auto", "ascend", or an LLM provider id. */
+    const std::string& getPianoAssistProvider() const {
+        return pianoAssistProvider_;
+    }
+    const std::string& getPianoAssistModel() const {
+        return pianoAssistModel_;
+    }
+    void setPianoAssist(std::string provider, std::string model) {
+        pianoAssistProvider_ = std::move(provider);
+        pianoAssistModel_ = std::move(model);
+    }
+
+    bool getMixerShowWaveform() const {
+        return mixerShowWaveform_;
+    }
+    void setMixerShowWaveform(bool v) {
+        mixerShowWaveform_ = v;
+    }
     bool getMixerShowFxChain() const {
         return mixerShowFxChain_;
     }
     void setMixerShowFxChain(bool v) {
         mixerShowFxChain_ = v;
+    }
+
+    /// FL Studio piano roll habits: right-click deletes, a touched note sets the next one's
+    /// length and velocity, the pencil is the resting tool.
+    bool getFlStyleNoteEditing() const {
+        return flStyleNoteEditing_;
+    }
+    void setFlStyleNoteEditing(bool v) {
+        flStyleNoteEditing_ = v;
+    }
+
+    /// Arrangement headers reduced to name, mute, solo and the instrument.
+    bool getSimpleTrackHeaders() const {
+        return simpleTrackHeaders_;
+    }
+    void setSimpleTrackHeaders(bool v) {
+        simpleTrackHeaders_ = v;
     }
 
     // Session view-toggle rail: independent from the mixer rail even where the
@@ -1740,7 +1799,13 @@ class Config {
     bool mixerShowMonitor_ = false;
     bool mixerShowOscilloscope_ = false;
     bool mixerShowSpectrum_ = false;
+    bool mixerShowAnalyzer_ = true;  // master spectrum + stereo panel
+    bool mixerShowWaveform_ = true;  // per-strip level history
+    std::string pianoAssistProvider_ = "auto";
+    std::string pianoAssistModel_;
     bool mixerShowFxChain_ = false;
+    bool flStyleNoteEditing_ = false;
+    bool simpleTrackHeaders_ = true;
     bool sessionShowSends_ = false;
     bool sessionShowRouting_ = false;
     bool sessionShowMonitor_ = false;
@@ -1919,6 +1984,7 @@ class Config {
     std::string dataDir;     // userApplicationDataDirectory/MAGDA/
     std::string presetsDir;  // userDocumentsDirectory/MAGDA/Presets/
     std::string agentsDir;   // userDocumentsDirectory/MAGDA/Agents/
+    AscendCodeSettings ascendCode_;
 
     // Render settings
     std::string renderFolder;  // Custom render output folder (empty = renders/ beside source)

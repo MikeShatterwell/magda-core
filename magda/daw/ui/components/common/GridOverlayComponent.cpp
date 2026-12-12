@@ -217,6 +217,25 @@ void GridOverlayComponent::drawBarsBeatsGrid(juce::Graphics& g, juce::Rectangle<
         juce::jmax(0.0, std::floor(firstVisibleBeat / markerIntervalBeats) * markerIntervalBeats);
     double endBeat = juce::jmin(lastVisibleBeat + markerIntervalBeats, totalTimelineBeats);
 
+    // Every other block of four bars sits a shade darker, so phrases count at a glance.
+    const double blockBeats = barLengthBeats * 4.0;
+    if (blockBeats * currentZoom >= 8.0) {
+        g.setColour(juce::Colours::black.withAlpha(0.10f));
+        for (auto block = static_cast<int>(std::floor(firstVisibleBeat / blockBeats));
+             block * blockBeats < endBeat; ++block) {
+            if (block < 0 || block % 2 == 0)
+                continue;
+            const auto toX = [&](double beat) {
+                return static_cast<int>(std::round(beat * currentZoom)) + leftPadding -
+                       scrollOffset;
+            };
+            const int x0 = juce::jmax(area.getX(), toX(block * blockBeats));
+            const int x1 = juce::jmin(area.getRight(), toX((block + 1) * blockBeats));
+            if (x1 > x0)
+                g.fillRect(x0, area.getY(), x1 - x0, area.getHeight());
+        }
+    }
+
     // Draw grid lines
     for (double beat = startBeat; beat <= endBeat; beat += markerIntervalBeats) {
         int x = static_cast<int>(std::round(beat * currentZoom)) + leftPadding - scrollOffset;

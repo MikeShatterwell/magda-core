@@ -49,6 +49,17 @@ MixerToggleRail::MixerToggleRail() {
                 BinaryData::iconinsertsboldm_svgSize, "Show mini FX chain",
                 cfg.getMixerShowFxChain(),
                 [](bool v) { Config::getInstance().setMixerShowFxChain(v); });
+
+    setupButton(waveformButton_, "MixerShowWaveform", BinaryData::sinewave_svg,
+                BinaryData::sinewave_svgSize, "Show a scrolling level waveform on every strip",
+                cfg.getMixerShowWaveform(),
+                [](bool v) { Config::getInstance().setMixerShowWaveform(v); });
+
+    setupButton(analyzerButton_, "MixerShowAnalyzer", BinaryData::analysis2_svg,
+                BinaryData::analysis2_svgSize,
+                "Show the master analyzer: spectrum, stereo field and phase correlation",
+                cfg.getMixerShowAnalyzer(),
+                [](bool v) { Config::getInstance().setMixerShowAnalyzer(v); });
 }
 
 void MixerToggleRail::paint(juce::Graphics& g) {
@@ -69,8 +80,9 @@ void MixerToggleRail::resized() {
     // the strip (sends / analyzers / FX chain) anchor to the top of the rail;
     // things that live near the bottom of the strip (routing / monitor)
     // anchor to the bottom. The whole-mix Analyze action sits on its own, centred.
-    SvgButton* topGroup[] = {sendsButton_.get(), oscilloscopeButton_.get(), spectrumButton_.get(),
-                             fxChainButton_.get()};
+    SvgButton* topGroup[] = {sendsButton_.get(),    oscilloscopeButton_.get(),
+                             spectrumButton_.get(), fxChainButton_.get(),
+                             waveformButton_.get(), analyzerButton_.get()};
     SvgButton* bottomGroup[] = {routingButton_.get(), monitorButton_.get()};
 
     int yTop = EDGE_PADDING;

@@ -1,5 +1,6 @@
 target_sources(magda_daw_app PRIVATE
     HardwareInputLevels.cpp
+    MasterAnalyzerPanel.cpp
     MasterChannelStrip.cpp
     InputTypeSelector.cpp
     MiniChainList.cpp
@@ -10,7 +11,9 @@ target_sources(magda_daw_app PRIVATE
     RoutingSelector.cpp
     SendRowControls.cpp
     HardwareInputLevels.hpp
+    MasterAnalyzerPanel.hpp
     MasterChannelStrip.hpp
+    PeakHistoryView.hpp
     InputTypeSelector.hpp
     LevelMeterClock.hpp
     LevelMeterScale.hpp

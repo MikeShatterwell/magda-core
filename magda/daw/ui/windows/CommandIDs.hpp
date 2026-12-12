@@ -98,6 +98,16 @@ enum {
     showArrangeView = 0x400A,            // F2
     showMixView = 0x400B,                // F3
     showToolPalette = 0x400C,            // T: the arrangement's edit tools at the mouse
+    showChannelRack = 0x400D,            // F6: step sequencer and patterns in the bottom panel
+    showPianoRoll = 0x400E,              // F7: the MIDI clip at the cursor in the piano roll
+    showTrackChain = 0x400F,             // F10: the selected track's device chain
+    openInstrumentEditor = 0x4010,       // F11: the selected track's instrument window
+    togglePluginBrowser = 0x4011,        // F8
+    toggleAutomationLanes = 0x4012,      // A: show/hide every automation lane
+    toggleAutomationLanesExpanded = 0x4013,  // Shift+A: fold every lane to its title row
+    showPluginBrowser = 0x4014,          // Reveal only; the mixer's empty effect slot uses it
+    showAIChat = 0x4016,                 // Reveal only; the piano roll's AI menu uses it
+    applyFlStudioWorkflow = 0x4015,      // One-shot: FL-style theme, mixer slots, note editing
 
     // Help menu
     showHelp = 0x5000,

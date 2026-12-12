@@ -1138,6 +1138,10 @@ void MainWindow::setupMenuCallbacks() {
 
     callbacks.onToggleFullscreen = [this]() { setFullScreen(!isFullScreen()); };
 
+    callbacks.onInvokeCommand = [this](juce::CommandID command) {
+        mainComponent->getCommandManager().invokeDirectly(command, false);
+    };
+
     callbacks.onToggleScrollbarPosition = [this]() {
         auto& config = Config::getInstance();
         config.setScrollbarOnLeft(!config.getScrollbarOnLeft());

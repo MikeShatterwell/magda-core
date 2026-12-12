@@ -267,10 +267,13 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
         glyphs.addLineOfText(FontManager::getInstance().getUIFont(12.0f), plugin_.name, 0.0f, 0.0f);
         auto nameWidth =
             static_cast<int>(std::ceil(glyphs.getBoundingBox(0, -1, false).getWidth()));
-        g.drawText(plugin_.name, nameBounds, juce::Justification::centredLeft);
+        // Squeeze a long name before truncating it; the alias only takes room the name leaves.
+        g.drawFittedText(plugin_.name, nameBounds, juce::Justification::centredLeft, 1, 0.8f);
 
         // Alias after the name (dimmed)
-        if (plugin_.alias.isNotEmpty()) {
+        constexpr int kMinAliasWidth = 28;
+        if (plugin_.alias.isNotEmpty() &&
+            nameBounds.getWidth() - nameWidth - 6 >= kMinAliasWidth) {
             auto aliasBounds = nameBounds.withLeft(nameBounds.getX() + nameWidth + 6);
             g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.5f));
             g.setFont(FontManager::getInstance().getUIFont(10.0f));

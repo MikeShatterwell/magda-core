@@ -109,7 +109,23 @@ class AIChatConsoleContent : public PanelContent,
     void multiClipSelectionChanged(const std::unordered_set<magda::ClipId>& clipIds) override;
     void chainNodeSelectionChanged(const magda::ChainNodePath& path) override;
 
+    /**
+     * @brief Run a request raised elsewhere in the app, such as the piano roll's AI menu.
+     *
+     * @p agentPrompt goes to the Ascend Code agent with @p shown as its line in the chat;
+     * @p builtinPrompt goes to the built-in agents when that backend is off.
+     */
+    static void submitExternal(const juce::String& shown, const juce::String& agentPrompt,
+                               const juce::String& builtinPrompt);
+
   private:
+    struct ExternalRequest {
+        juce::String shown, agentPrompt, builtinPrompt;
+    };
+    void runExternal(const ExternalRequest& request);
+    static AIChatConsoleContent* liveInstance_;
+    static std::unique_ptr<ExternalRequest> pendingExternal_;  // raised before the console existed
+
     // Background thread for AI requests
     class RequestThread : public juce::Thread {
       public:
@@ -280,6 +296,21 @@ class AIChatConsoleContent : public PanelContent,
         juce::String description_;
     };
     std::unique_ptr<ThemeRequestThread> themeThread_;
+
+    // Ascend Code backend: the message is a turn of that app's agent thread (/ascend).
+    class AscendRequestThread : public juce::Thread {
+      public:
+        AscendRequestThread(AIChatConsoleContent& owner, juce::String message);
+        void run() override;
+
+      private:
+        AIChatConsoleContent& owner_;
+        juce::String message_;
+    };
+    std::unique_ptr<AscendRequestThread> ascendThread_;
+    void startAscendRequest(const juce::String& text, const juce::String& shown = {});
+    void finishAscendRequest(bool ok, const juce::String& reply, const juce::String& threadId);
+    void handleAscendCommand(const juce::String& arguments);
     void startThemeGeneration(const juce::String& description);
     // streamAnchor is the text position where the streamed JSON began (or -1 if
     // nothing streamed); the streamed region is collapsed to the summary here.

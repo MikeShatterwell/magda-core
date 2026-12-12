@@ -11,6 +11,7 @@
 
 #include "../../../core/AutomationCommands.hpp"
 #include "../../../core/AutomationManager.hpp"
+#include "../../../core/Config.hpp"
 #include "../../../core/ParameterUtils.hpp"
 #include "../../../core/RangesHelpers.hpp"
 #include "../../../core/TrackManager.hpp"
@@ -293,36 +294,41 @@ constexpr int kModeSlotMargin = 5;
 constexpr int kModeSlotWidth = kModeBtnSize + kModeSlotMargin * 2;
 
 void layoutAutoLaneHeaderButtons(AutoLaneHeaderButtons& buttons, const AutomationLaneInfo& lane,
-                                 int laneTopY, int headerWidth, int topInset) {
+                                 int laneTopY, int headerWidth, int topInset,
+                                 AutoLaneHeaderInsets sideInsets) {
     constexpr int kBtnSize = 20;
     constexpr int kBtnGap = 3;
     constexpr int kLeftMargin = 6;
     constexpr int kTopMargin = 4;
 
     const bool inView = lane.expanded;
-    buttons.snapEditGridBtn->setVisible(inView);
-    buttons.snapValueBtn->setVisible(inView);
+    // Simple track headers keep only on/off and delete; the rest return with detailed headers.
+    const bool detailed = inView && !Config::getInstance().getSimpleTrackHeaders();
+    buttons.snapEditGridBtn->setVisible(detailed);
+    buttons.snapValueBtn->setVisible(detailed);
     buttons.bypassBtn->setVisible(inView);
-    buttons.modeBtn->setVisible(inView);
+    buttons.modeBtn->setVisible(detailed);
     buttons.deleteBtn->setVisible(inView);
 
     if (!inView)
         return;
 
     int btnY = laneTopY + topInset + AutomationLaneComponent::HEADER_HEIGHT + kTopMargin;
-    int x = kLeftMargin;
+    int x = kLeftMargin + sideInsets.left;
     auto place = [&](juce::Button& b) {
         b.setBounds(x, btnY, kBtnSize, kBtnSize);
         x += (kBtnSize + kBtnGap);
     };
-    place(*buttons.snapEditGridBtn);
-    place(*buttons.snapValueBtn);
+    if (detailed) {
+        place(*buttons.snapEditGridBtn);
+        place(*buttons.snapValueBtn);
+    }
     place(*buttons.bypassBtn);
     place(*buttons.deleteBtn);
 
     // Mode toggle: title-row right slot (see kModeSlotWidth above).
     const int titleY = laneTopY + topInset;
-    buttons.modeBtn->setBounds(headerWidth - kModeSlotMargin - kModeBtnSize,
+    buttons.modeBtn->setBounds(headerWidth - sideInsets.right - kModeSlotMargin - kModeBtnSize,
                                titleY + (AutomationLaneComponent::HEADER_HEIGHT - kModeBtnSize) / 2,
                                kModeBtnSize, kModeBtnSize);
 }
@@ -466,8 +472,10 @@ std::vector<AutomationGridTick> thinAutomationGridTicks(std::vector<AutomationGr
 }
 
 void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane, int laneTopY,
-                               int width, int laneHeight, int topInset) {
+                               int width, int laneHeight, int topInset,
+                               AutoLaneHeaderInsets sideInsets) {
     const int y = laneTopY + topInset;
+    const int contentRight = width - sideInsets.right;
 
     // Header area for this automation lane
     auto headerArea = juce::Rectangle<int>(0, y, width, AutomationLaneComponent::HEADER_HEIGHT);
@@ -483,10 +491,11 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
 
     // Right slot: the lane mode toggle sits here (layout above); wall it off
     // from the name/watermark with a vertical divider.
-    auto nameArea = headerArea.reduced(4, 2);
+    auto nameArea =
+        headerArea.withLeft(sideInsets.left).withRight(contentRight).reduced(4, 2);
     nameArea.removeFromRight(kModeSlotWidth);
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_GUIDE));
-    g.drawVerticalLine(width - kModeSlotWidth, static_cast<float>(headerArea.getY() + 3),
+    g.drawVerticalLine(contentRight - kModeSlotWidth, static_cast<float>(headerArea.getY() + 3),
                        static_cast<float>(headerArea.getBottom() - 3));
 
     // Parameter name
@@ -513,7 +522,7 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
         int contentBottom =
             y + laneHeight - AutomationLaneComponent::RESIZE_HANDLE_HEIGHT - curvePadding;
         int contentHeight = contentBottom - contentTop;
-        auto rightEdge = static_cast<float>(width);
+        auto rightEdge = static_cast<float>(contentRight);
         constexpr float tickLen = 5.0f;
 
         if (contentHeight > 20) {
@@ -541,7 +550,9 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
                 // handle.
                 g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_SCALE_LABEL));
                 int labelTop = juce::jlimit(contentTop, contentBottom - labelH, tickY - 5);
-                auto labelBounds = juce::Rectangle<int>(2, labelTop, width - 10, labelH);
+                auto labelBounds = juce::Rectangle<int>(sideInsets.left + 2, labelTop,
+                                                        contentRight - sideInsets.left - 10,
+                                                        labelH);
                 g.drawText(label, labelBounds, juce::Justification::centredRight);
             }
         }

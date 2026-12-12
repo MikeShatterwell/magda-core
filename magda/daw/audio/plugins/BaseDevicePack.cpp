@@ -24,6 +24,7 @@
 #include "plugins/SpectralFxPlugin.hpp"
 #include "plugins/SpectrumAnalyzerPlugin.hpp"
 #include "plugins/StepSequencerPlugin.hpp"
+#include "plugins/StereoScopePlugin.hpp"
 #include "plugins/ToneGeneratorPlugin.hpp"
 #include "plugins/compiled/CompiledPluginRegistry.hpp"
 #include "plugins/mutable/MutableCloudsPlugin.hpp"
@@ -102,6 +103,7 @@ constexpr const char* kFaustInstrumentTags[] = {"faust-instrument"};
 constexpr const char* kOscilloscopeTags[] = {"analysis", "analyzer-popout", "post-fx-analysis-0"};
 constexpr const char* kSpectrumTags[] = {"analysis", "analyzer-popout", "post-fx-analysis-1"};
 constexpr const char* kLevelsTags[] = {"analysis", "post-fx-analysis-2"};
+constexpr const char* kStereoScopeTags[] = {"analysis"};
 constexpr const char* kMutableElementsTags[] = {"mutable-instrument", "mutable-elements"};
 constexpr const char* kMutableRingsTags[] = {"mutable-instrument", "mutable-rings"};
 constexpr const char* kMutableCloudsTags[] = {"mutable-clouds"};
@@ -340,6 +342,16 @@ void registerNativeDevices(InternalPluginRegistry& registry) {
          .tags = kLevelsTags,
          .tagCount = static_cast<int>(std::size(kLevelsTags)),
          .createDevice = createDevice<LevelsPlugin>});
+    add(registry,
+        {.pluginId = StereoScopePlugin::xmlTypeName,
+         .displayName = "Stereo Scope",
+         .browserCategory = "Analysis",
+         .description = "Transparent stereo tap behind the mixer's goniometer and correlation meter.",
+         .createMode = InternalPluginCreateMode::SavedStateOrFresh,
+         .showInBrowser = false,
+         .tags = kStereoScopeTags,
+         .tagCount = static_cast<int>(std::size(kStereoScopeTags)),
+         .createDevice = createDevice<StereoScopePlugin>});
     add(registry,
         {.pluginId = MutableElementsPlugin::xmlTypeName,
          .displayName = "Materia",

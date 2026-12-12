@@ -60,6 +60,8 @@
 #include "core/StringTable.hpp"
 #include "core/TechnicalText.hpp"
 #include "core/TrackCommands.hpp"
+#include "../components/common/EditTool.hpp"
+#include "../panels/state/PanelController.hpp"
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
 #include "core/UserAlert.hpp"
@@ -304,6 +306,8 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
     // Listen for project changes to update window title
     ProjectManager::getInstance().addListener(this);
     Config::getInstance().addListener(this);
+    if (Config::getInstance().getFlStyleNoteEditing())
+        EditToolState::midiEditor().setTool(EditTool::Pencil);
     applyThemeFromConfig();
     applyDensityFromConfig();
     updateWindowTitle();
@@ -598,8 +602,36 @@ void MainWindow::updateWindowTitle() {
     setName(title);
 }
 
+namespace {
+/** @brief Whether a track and everything nested under it hold no clips. */
+bool holdsNoClips(const TrackManager& tracks, TrackId trackId) {
+    if (!ClipManager::getInstance().getClipsOnTrack(trackId).empty())
+        return false;
+    const auto* track = tracks.getTrack(trackId);
+    return track == nullptr || std::ranges::all_of(track->childIds, [&tracks](TrackId child) {
+        return holdsNoClips(tracks, child);
+    });
+}
+
+/** @brief Simple headers open a project with clip-less child rows (drum pads, outputs) folded. */
+void collapseEmptyChildRows() {
+    auto& tracks = TrackManager::getInstance();
+    std::vector<TrackId> toCollapse;
+    for (const auto& track : tracks.getTracks()) {
+        const auto empty = [&tracks](TrackId child) { return holdsNoClips(tracks, child); };
+        if (track.hasChildren() && !track.isCollapsedIn(ViewMode::Arrange) &&
+            std::ranges::all_of(track.childIds, empty))
+            toCollapse.push_back(track.id);
+    }
+    for (auto id : toCollapse)
+        tracks.setTrackCollapsed(id, true);
+}
+}  // namespace
+
 void MainWindow::projectOpened(const ProjectInfo&) {
     updateWindowTitle();
+    if (Config::getInstance().getSimpleTrackHeaders())
+        collapseEmptyChildRows();
     const auto generation = ++projectOpenGeneration_;
     if (!ProjectManager::getInstance().interactiveRecoveryAllowedForCurrentOpen())
         return;
@@ -946,10 +978,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
 
     // A track header's double-click has already selected it, so the expanded panel shows its chain.
     mainView->onTrackChainRequested = [this]() {
-        if (bottomPanelCollapsed) {
-            setBottomPanelCollapsed(false);
-            resized();
-        }
+        showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
     };
     // Wire render time selection callback
     mainView->onRenderTimeSelectionRequested = [this]() {
@@ -1743,6 +1772,33 @@ int MainWindow::MainComponent::minimumBottomPanelHeight() const {
     const int layoutMinimum = LayoutConfig::getInstance().minBottomPanelHeight;
     return bottomPanel ? juce::jmax(layoutMinimum, bottomPanel->getPanelHeightRange().minimum)
                        : layoutMinimum;
+}
+
+void MainWindow::MainComponent::showBottomPanelContent(daw::ui::PanelContentType content) {
+    bottomPanelVisible = true;
+    setBottomPanelCollapsed(false);
+    if (content != daw::ui::PanelContentType::Empty)
+        daw::ui::PanelController::getInstance().setActiveTabByType(
+            daw::ui::PanelLocation::Bottom, content);
+    resized();
+}
+
+void MainWindow::MainComponent::applyFlStudioWorkflowSettings() {
+    auto& config = Config::getInstance();
+    config.setTheme("slate-studio");
+    config.setMixerShowFxChain(true);
+    config.setFlStyleNoteEditing(true);
+    config.save();  // Broadcasts, which applies the theme and relays the mixer out.
+    EditToolState::midiEditor().setTool(EditTool::Pencil);
+}
+
+TrackId MainWindow::MainComponent::navigationTrack() const {
+    if (const auto trackId = TrackManager::getInstance().getSelectedTrack();
+        trackId != INVALID_TRACK_ID)
+        return trackId;
+    const auto* clip =
+        ClipManager::getInstance().getClip(ClipManager::getInstance().getSelectedClip());
+    return clip != nullptr ? clip->trackId : INVALID_TRACK_ID;
 }
 
 void MainWindow::MainComponent::setBottomPanelCollapsed(bool collapsed) {

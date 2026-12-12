@@ -23,6 +23,7 @@
 #include "VelocityReadout.hpp"
 #include "core/ChordAnnotationCommands.hpp"
 #include "core/ClipManager.hpp"
+#include "core/Config.hpp"
 #include "core/ClipTimeBend.hpp"
 #include "core/GestureRouter.hpp"
 #include "core/MidiChordMarkers.hpp"
@@ -522,6 +523,15 @@ void PianoRollGridComponent::paintBeatLines(juce::Graphics& g, juce::Rectangle<i
     const double barBeats = beatsPerBar(timeSignatureNumerator_, timeSignatureDenominator_);
     const double sigBeat = signatureBeatLength(timeSignatureDenominator_);
 
+    // Every other bar sits a shade darker, so bars count at a glance.
+    g.setColour(juce::Colours::black.withAlpha(0.10f));
+    for (int bar = 1; bar * barBeats < lengthBeats; bar += 2) {
+        const int x0 = juce::jmax(left, beatToPixel(bar * barBeats));
+        const int x1 = juce::jmin(right, beatToPixel(juce::jmin(lengthBeats, (bar + 1) * barBeats)));
+        if (x1 > x0)
+            g.fillRect(x0, area.getY(), x1 - x0, area.getHeight());
+    }
+
     // Pass 1: Subdivision lines at grid resolution (finest, drawn first)
     // Use integer counter to avoid floating-point drift (important for triplets etc.)
     {
@@ -611,6 +621,114 @@ void PianoRollGridComponent::resized() {
     updateNoteComponentBounds();
 }
 
+void PianoRollGridComponent::showGridContextMenu() {
+    // Collect selected note indices
+    std::vector<size_t> selectedIndices;
+    for (const auto& nc : noteComponents_) {
+        if (nc->isSelected()) {
+            selectedIndices.push_back(nc->getNoteIndex());
+        }
+    }
+
+    if (clipId_ != INVALID_CLIP_ID) {
+        juce::PopupMenu menu;
+        bool hasSelection = !selectedIndices.empty();
+
+        // Edit operations
+        menu.addItem(10, "Copy", hasSelection);
+        menu.addItem(11, "Paste", ClipManager::getInstance().hasNotesInClipboard());
+        menu.addItem(12, "Duplicate", hasSelection);
+        menu.addItem(13, "Delete", hasSelection);
+        menu.addSeparator();
+        addDefaultNoteMenuItems(menu);
+        menu.addSeparator();
+
+        // Quantize submenu
+        {
+            juce::PopupMenu quantizeMenu;
+
+            // Current Grid (IDs 1-3)
+            {
+                juce::PopupMenu modeMenu;
+                modeMenu.addItem(1, "Start");
+                modeMenu.addItem(2, "Length");
+                modeMenu.addItem(3, "Start & Length");
+                quantizeMenu.addSubMenu("Current Grid", modeMenu,
+                                        hasSelection && gridResolutionBeats_ > 0.0);
+            }
+            quantizeMenu.addSeparator();
+
+            // Fixed grid values
+            struct GridOption {
+                const char* name;
+                double beats;
+            };
+            // clang-format off
+            const GridOption grids[] = {
+                {"1/1",   4.0},    {"1/2",   2.0},    {"1/4",   1.0},
+                {"1/8",   0.5},    {"1/16",  0.25},   {"1/32",  0.125},
+                {"1/2.",  3.0},    {"1/4.",  1.5},
+                {"1/8.",  0.75},   {"1/16.", 0.375},
+                {"1/2T",  4.0/3},  {"1/4T",  2.0/3},
+                {"1/8T",  1.0/3},  {"1/16T", 1.0/6},
+            };
+            // clang-format on
+
+            int itemId = 20;  // IDs 20-61 (14 grids x 3 modes)
+            for (const auto& grid : grids) {
+                juce::PopupMenu modeMenu;
+                modeMenu.addItem(itemId++, "Start");
+                modeMenu.addItem(itemId++, "Length");
+                modeMenu.addItem(itemId++, "Start & Length");
+                quantizeMenu.addSubMenu(grid.name, modeMenu, hasSelection);
+            }
+            menu.addSubMenu("Quantize", quantizeMenu, hasSelection);
+        }
+        menu.addItem(14, "Legato", selectedIndices.size() >= 2);
+        menu.addItem(15, "Slice...", !selectedIndices.empty());
+
+        menu.showMenuAsync(juce::PopupMenu::Options(), [this,
+                                                        indices = std::move(selectedIndices),
+                                                        gridRes =
+                                                            gridResolutionBeats_](int result) {
+            if (result == 0)
+                return;
+            if (result == 10 && onCopyNotes)
+                onCopyNotes(clipId_, indices);
+            else if (result == 11 && onPasteNotes)
+                onPasteNotes(clipId_);
+            else if (result == 12 && onDuplicateNotes)
+                onDuplicateNotes(clipId_, indices);
+            else if (result == 13 && onDeleteNotes)
+                onDeleteNotes(clipId_, indices);
+            else if (result == 14 && onLegatoNotes)
+                onLegatoNotes(clipId_, indices);
+            else if (result == 15)
+                showSliceNotesPopup(clipId_, indices);
+            else if (handleDefaultNoteMenuResult(result))
+                return;
+            else if (result >= 1 && result <= 3 && onQuantizeNotes) {
+                // Current Grid
+                const QuantizeMode modes[] = {QuantizeMode::StartOnly, QuantizeMode::LengthOnly,
+                                              QuantizeMode::StartAndLength};
+                onQuantizeNotes(clipId_, indices, modes[result - 1], gridRes);
+            } else if (result >= 20 && result <= 61 && onQuantizeNotes) {
+                // clang-format off
+                    const double gridBeats[] = {
+                        4.0, 2.0, 1.0, 0.5, 0.25, 0.125,
+                        3.0, 1.5, 0.75, 0.375,
+                        4.0/3, 2.0/3, 1.0/3, 1.0/6,
+                    };
+                // clang-format on
+                const QuantizeMode modes[] = {QuantizeMode::StartOnly, QuantizeMode::LengthOnly,
+                                              QuantizeMode::StartAndLength};
+                int offset = result - 20;
+                onQuantizeNotes(clipId_, indices, modes[offset % 3], gridBeats[offset / 3]);
+            }
+        });
+    }
+}
+
 void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
     // Pitch glide overlay editing takes priority when active
     if (pitchExpressionMode_ && handleExpressionMouseDown(e))
@@ -636,113 +754,15 @@ void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
     isEditCursorClick_ = false;
     isPendingPlayheadClick_ = false;
 
-    // Right-click context menu
     if (e.mods.isPopupMenu()) {
-        // Collect selected note indices
-        std::vector<size_t> selectedIndices;
-        for (const auto& nc : noteComponents_) {
-            if (nc->isSelected()) {
-                selectedIndices.push_back(nc->getNoteIndex());
-            }
+        // FL habit: a right press sweeps notes away; the menu waits for a release that hit none.
+        if (Config::getInstance().getFlStyleNoteEditing()) {
+            rightErasePending_ = true;
+            isErasing_ = true;
+            eraseNotesAt(e.getPosition());
+            return;
         }
-
-        if (clipId_ != INVALID_CLIP_ID) {
-            juce::PopupMenu menu;
-            bool hasSelection = !selectedIndices.empty();
-
-            // Edit operations
-            menu.addItem(10, "Copy", hasSelection);
-            menu.addItem(11, "Paste", ClipManager::getInstance().hasNotesInClipboard());
-            menu.addItem(12, "Duplicate", hasSelection);
-            menu.addItem(13, "Delete", hasSelection);
-            menu.addSeparator();
-            addDefaultNoteMenuItems(menu);
-            menu.addSeparator();
-
-            // Quantize submenu
-            {
-                juce::PopupMenu quantizeMenu;
-
-                // Current Grid (IDs 1-3)
-                {
-                    juce::PopupMenu modeMenu;
-                    modeMenu.addItem(1, "Start");
-                    modeMenu.addItem(2, "Length");
-                    modeMenu.addItem(3, "Start & Length");
-                    quantizeMenu.addSubMenu("Current Grid", modeMenu,
-                                            hasSelection && gridResolutionBeats_ > 0.0);
-                }
-                quantizeMenu.addSeparator();
-
-                // Fixed grid values
-                struct GridOption {
-                    const char* name;
-                    double beats;
-                };
-                // clang-format off
-                const GridOption grids[] = {
-                    {"1/1",   4.0},    {"1/2",   2.0},    {"1/4",   1.0},
-                    {"1/8",   0.5},    {"1/16",  0.25},   {"1/32",  0.125},
-                    {"1/2.",  3.0},    {"1/4.",  1.5},
-                    {"1/8.",  0.75},   {"1/16.", 0.375},
-                    {"1/2T",  4.0/3},  {"1/4T",  2.0/3},
-                    {"1/8T",  1.0/3},  {"1/16T", 1.0/6},
-                };
-                // clang-format on
-
-                int itemId = 20;  // IDs 20-61 (14 grids x 3 modes)
-                for (const auto& grid : grids) {
-                    juce::PopupMenu modeMenu;
-                    modeMenu.addItem(itemId++, "Start");
-                    modeMenu.addItem(itemId++, "Length");
-                    modeMenu.addItem(itemId++, "Start & Length");
-                    quantizeMenu.addSubMenu(grid.name, modeMenu, hasSelection);
-                }
-                menu.addSubMenu("Quantize", quantizeMenu, hasSelection);
-            }
-            menu.addItem(14, "Legato", selectedIndices.size() >= 2);
-            menu.addItem(15, "Slice...", !selectedIndices.empty());
-
-            menu.showMenuAsync(juce::PopupMenu::Options(), [this,
-                                                            indices = std::move(selectedIndices),
-                                                            gridRes =
-                                                                gridResolutionBeats_](int result) {
-                if (result == 0)
-                    return;
-                if (result == 10 && onCopyNotes)
-                    onCopyNotes(clipId_, indices);
-                else if (result == 11 && onPasteNotes)
-                    onPasteNotes(clipId_);
-                else if (result == 12 && onDuplicateNotes)
-                    onDuplicateNotes(clipId_, indices);
-                else if (result == 13 && onDeleteNotes)
-                    onDeleteNotes(clipId_, indices);
-                else if (result == 14 && onLegatoNotes)
-                    onLegatoNotes(clipId_, indices);
-                else if (result == 15)
-                    showSliceNotesPopup(clipId_, indices);
-                else if (handleDefaultNoteMenuResult(result))
-                    return;
-                else if (result >= 1 && result <= 3 && onQuantizeNotes) {
-                    // Current Grid
-                    const QuantizeMode modes[] = {QuantizeMode::StartOnly, QuantizeMode::LengthOnly,
-                                                  QuantizeMode::StartAndLength};
-                    onQuantizeNotes(clipId_, indices, modes[result - 1], gridRes);
-                } else if (result >= 20 && result <= 61 && onQuantizeNotes) {
-                    // clang-format off
-                        const double gridBeats[] = {
-                            4.0, 2.0, 1.0, 0.5, 0.25, 0.125,
-                            3.0, 1.5, 0.75, 0.375,
-                            4.0/3, 2.0/3, 1.0/3, 1.0/6,
-                        };
-                    // clang-format on
-                    const QuantizeMode modes[] = {QuantizeMode::StartOnly, QuantizeMode::LengthOnly,
-                                                  QuantizeMode::StartAndLength};
-                    int offset = result - 20;
-                    onQuantizeNotes(clipId_, indices, modes[offset % 3], gridBeats[offset / 3]);
-                }
-            });
-        }
+        showGridContextMenu();
         return;
     }
 
@@ -750,6 +770,15 @@ void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
     if (tool == EditTool::Erase) {
         isErasing_ = true;
         eraseNotesAt(e.getPosition());
+        return;
+    }
+
+    // FL's paint brush: Shift with the pencil stamps a run of notes along the drag.
+    if (tool == EditTool::Pencil && e.mods.isShiftDown() && onNoteAdded &&
+        Config::getInstance().getFlStyleNoteEditing()) {
+        isPainting_ = true;
+        paintedSlots_.clear();
+        paintNoteAt(e.getPosition());
         return;
     }
 
@@ -805,6 +834,11 @@ void PianoRollGridComponent::mouseDrag(const juce::MouseEvent& e) {
         return;
     }
 
+    if (isPainting_) {
+        paintNoteAt(e.getPosition());
+        return;
+    }
+
     if (isDrawingNote_) {
         drawingNoteEndBeat_ = clipBeatForDisplayX(drawingNoteClipId_, e.x);
         repaint();
@@ -830,7 +864,17 @@ void PianoRollGridComponent::mouseUp(const juce::MouseEvent& e) {
     }
 
     if (isErasing_) {
+        const bool wantsMenu = std::exchange(rightErasePending_, false) &&
+                               erasedNotes_.empty() && !e.mouseWasDraggedSinceMouseDown();
         commitErase();
+        if (wantsMenu)
+            showGridContextMenu();
+        return;
+    }
+
+    if (isPainting_) {
+        isPainting_ = false;
+        paintedSlots_.clear();
         return;
     }
 
@@ -1363,8 +1407,50 @@ void PianoRollGridComponent::setGridResolutionBeats(double beats) {
     }
 }
 
+void PianoRollGridComponent::paintNoteAt(juce::Point<int> position) {
+    const auto insertPos = getNoteInsertPosition(position);
+    if (!insertPos.has_value())
+        return;
+    const auto* clip = ClipManager::getInstance().getClip(insertPos->clipId);
+    if (clip == nullptr)
+        return;
+    if (const auto* track = TrackManager::getInstance().getTrack(clip->trackId);
+        track != nullptr && track->frozen)
+        return;
+
+    MidiNote note;
+    note.lengthBeats = getDefaultNoteLengthBeats();
+    // One note per length-sized slot, so the run is evenly spaced whatever the mouse speed.
+    const auto slot = static_cast<juce::int64>(std::floor(insertPos->beat / note.lengthBeats));
+    if (!paintedSlots_.insert({slot, insertPos->noteNumber}).second)
+        return;
+    note.startBeat = static_cast<double>(slot) * note.lengthBeats;
+    note.noteNumber = insertPos->noteNumber;
+    if (!ClipOperations::clipMidiNoteToVisibleRange(*clip, note))
+        return;
+
+    onNoteAdded(insertPos->clipId, note.startBeat, note.noteNumber, note.lengthBeats,
+                defaultNoteVelocity_);
+    if (onNoteAuditionOnce)
+        onNoteAuditionOnce(insertPos->clipId, note.noteNumber, defaultNoteVelocity_,
+                           note.lengthBeats);
+}
+
+void PianoRollGridComponent::rememberTouchedNote(ClipId clipId, size_t index) {
+    if (!Config::getInstance().getFlStyleNoteEditing())
+        return;
+    const auto* clip = ClipManager::getInstance().getClip(clipId);
+    if (clip == nullptr || index >= clip->midiNotes.size())
+        return;
+    const auto& note = clip->midiNotes[index];
+    rememberAddedNoteLength(note.lengthBeats);
+    defaultNoteVelocity_ = juce::jlimit(1, 127, static_cast<int>(note.velocity));
+}
+
 double PianoRollGridComponent::getDefaultNoteLengthBeats() const {
-    if (rememberLastNoteLength_ && lastAddedNoteLengthBeats_ > 0.0)
+    const bool remember =
+        rememberLastNoteLength_ || Config::getInstance().getFlStyleNoteEditing();
+    if (remember && lastAddedNoteLengthBeats_ > 0.0)
         return lastAddedNoteLengthBeats_;
     if (defaultNoteLengthBeats_ > 0.0)
         return defaultNoteLengthBeats_;
@@ -2213,6 +2299,7 @@ void PianoRollGridComponent::createNoteComponents() {
             auto noteComp = std::make_unique<NoteComponent>(i, this, clipId);
 
             noteComp->onNoteSelected = [this, clipId](size_t index, bool isAdditive) {
+                rememberTouchedNote(clipId, index);
                 if (!isAdditive) {
                     // Deselect other notes (exclusive selection)
                     for (auto& nc : noteComponents_) {
@@ -2351,6 +2438,8 @@ void PianoRollGridComponent::createNoteComponents() {
 
             noteComp->onNoteResized = [this, clipId](size_t index, double newLength,
                                                      bool fromStart) {
+                if (Config::getInstance().getFlStyleNoteEditing())
+                    rememberAddedNoteLength(newLength);
                 const auto* srcClip = ClipManager::getInstance().getClip(clipId);
                 if (!srcClip || index >= srcClip->midiNotes.size()) {
                     if (onNoteResized)
@@ -2451,8 +2540,17 @@ void PianoRollGridComponent::createNoteComponents() {
 
             noteComp->snapBeatToGrid = [this](double beat) { return snapBeatToGrid(beat); };
 
-            noteComp->onRightClick = [this, clipId](size_t /*index*/,
-                                                    const juce::MouseEvent& /*event*/) {
+            noteComp->onRightClick = [this, clipId](size_t index, const juce::MouseEvent& event) {
+                // FL habit: right-click deletes the note; Ctrl keeps the menu reachable. Deferred,
+                // as the delete destroys the note component this callback runs in.
+                if (Config::getInstance().getFlStyleNoteEditing() && !event.mods.isCommandDown()) {
+                    juce::Component::SafePointer<PianoRollGridComponent> safeThis(this);
+                    juce::MessageManager::callAsync([safeThis, clipId, index]() {
+                        if (safeThis != nullptr && safeThis->onDeleteNotes)
+                            safeThis->onDeleteNotes(clipId, {index});
+                    });
+                    return;
+                }
                 // Collect all selected note indices
                 std::vector<size_t> selectedIndices;
                 for (const auto& nc : noteComponents_) {

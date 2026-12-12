@@ -147,6 +147,17 @@ class VelocityLaneComponent : public juce::Component {
     // Find note at given x coordinate
     size_t findNoteAtX(int x) const;
 
+    // Left-drag paints velocities under the cursor; right-drag draws a straight ramp.
+    static constexpr int kPaintReach = 5;
+    bool isPainting_ = false;
+    bool isLineDrawing_ = false;
+    juce::Point<int> paintLast_, lineStart_, lineEnd_;
+    /** @brief With two or more notes selected, only those are edited. */
+    bool paintsNote(size_t index) const;
+    /** @brief Previews velocities for notes starting between two points, along the line joining them. */
+    void paintVelocities(juce::Point<int> from, juce::Point<int> to, int reach);
+    void commitPreviewVelocities();
+
     // Get clip color
     juce::Colour getClipColour() const;
 

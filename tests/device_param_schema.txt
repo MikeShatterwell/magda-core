@@ -57,6 +57,7 @@ reverb 6 room size,damping,wet level,dry level,width,mode
 sidechain 4 gain,attack,release,channelMode
 spectralfx 6 gate,contrast,shift,scramble,mix,output
 spectrumanalyzer 0
+stereoscope 0
 stepsequencer 8 rate,direction,swing,gatelength,accentvel,normalvel,bendAmount,bendCycles
 toneGenerator 6 oscType,bandLimit,frequency,level,noiseColor,transportOnly
 volume 2 volume,pan

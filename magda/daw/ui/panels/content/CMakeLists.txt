@@ -16,8 +16,11 @@ target_sources(magda_daw_app PRIVATE
     TrackChainContent.cpp
     TrackChainHeaderParts.cpp
     MidiEditorContent.cpp
+    PianoRollAssist.cpp
     PianoRollContent.cpp
     DrumGridClipContent.cpp
+    ChannelRackContent.cpp
+    PatternOps.cpp
     ChordClipContent.cpp
     AutomationClipEditorContent.cpp
     WaveformEditorContent.cpp
@@ -36,6 +39,7 @@ target_sources(magda_daw_app PRIVATE
     ScriptingConsoleContent.hpp
     TrackChainContent.hpp
     TrackChainHeaderParts.hpp
+    PianoRollAssist.hpp
     PianoRollContent.hpp
     WaveformEditorContent.hpp
 )

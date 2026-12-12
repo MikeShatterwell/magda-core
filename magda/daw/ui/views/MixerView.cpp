@@ -522,6 +522,7 @@ void MixerView::ChannelStrip::setupControls() {
     panSlider->setRange(-1.0, 1.0, 0.01);
     panSlider->setValue(0.0, juce::dontSendNotification);
     panSlider->setFont(FontManager::getInstance().getUIFont(10.0f));
+    panSlider->setKnobStyle(true);
     panSlider->onValueChanged = [this](double val) {
         auto& sel = SelectionManager::getInstance();
         const bool multi =
@@ -718,6 +719,9 @@ void MixerView::ChannelStrip::setupControls() {
             if (auto* parent = findParentComponentOfClass<MixerView>())
                 parent->relayoutAllStrips();
         };
+        peakHistory_ = std::make_unique<PeakHistoryView>();
+        addChildComponent(*peakHistory_);
+
         miniOscilloscopeUI_ = std::make_unique<daw::ui::OscilloscopeUI>();
         miniOscilloscopeUI_->setCompact(true);
         miniOscilloscopeUI_->setPersistGlobalDefaults(false);
@@ -1218,6 +1222,12 @@ void MixerView::ChannelStrip::paint(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
                                                 : ActiveTheme::PANEL_BACKGROUND));
     g.fillRect(ownBounds);
+    // Brushed panel: lit along the left edge, with a recessed bay behind the meter and fader.
+    g.setColour(juce::Colours::white.withAlpha(0.05f));
+    g.fillRect(ownBounds.getX(), 0, 1, ownBounds.getHeight());
+    if (!faderArea_.isEmpty())
+        daw::ui::skeuo::fillInset(g, meterArea_.getUnion(faderArea_).expanded(3, 4).toFloat(),
+                                  juce::Colours::black.withAlpha(0.28f), 3.0f);
 
     // Separator on right side of own column
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
@@ -1232,6 +1242,7 @@ void MixerView::ChannelStrip::paint(juce::Graphics& g) {
             g.setGradientFill(deriveTrackHeadGradient(trackColour_, shade_, area.getBottomLeft(),
                                                       area.getTopLeft(), kMixerHeadTintSpan));
             g.fillRect(head);
+            daw::ui::skeuo::shadeRaised(g, area, 0.0f, 0.8f);
             if (selected) {
                 g.setColour(swatch.brighter(0.6f));
                 g.fillRect(head.withTop(head.getBottom() - 2));
@@ -1446,6 +1457,18 @@ void MixerView::ChannelStrip::resized() {
     const bool isChord = trackType_ == TrackType::Chord;
     const bool oscEnabled = cfg.getMixerShowOscilloscope();
     const bool specEnabled = cfg.getMixerShowSpectrum();
+    if (peakHistory_) {
+        const bool showWave = cfg.getMixerShowWaveform();
+        if (showWave) {
+            // Chord strips keep the gap so every fader stays level.
+            peakHistory_->setBounds(bounds.removeFromTop(PeakHistoryView::kHeight));
+            peakHistory_->setTraceColour(trackColour_ == juce::Colour(0xFF444444)
+                                             ? juce::Colour(0xFF8FD0A0)
+                                             : trackColour_.brighter(0.25f));
+            bounds.removeFromTop(2);
+        }
+        peakHistory_->setVisible(showWave && !isChord);
+    }
     if (oscEnabled && miniOscilloscopeUI_) {
         if (isChord) {
             bounds.removeFromTop(miniAnalyzerHeight + 2);  // empty spacer
@@ -1594,7 +1617,7 @@ void MixerView::ChannelStrip::resized() {
     } else {
         panSlider->setVisible(true);
         bounds.removeFromBottom(2);
-        panSlider->setBounds(bounds.removeFromBottom(20));
+        panSlider->setBounds(bounds.removeFromBottom(28));
         bounds.removeFromBottom(2);
     }
 
@@ -1678,7 +1701,10 @@ void MixerView::ChannelStrip::resized() {
     auto scaleColumn = layoutArea.removeFromRight(scaleWidth);
     layoutArea.removeFromRight(scaleGap);
 
-    meterArea_ = layoutArea;
+    // Meter on the left, fader in its own slot on the right.
+    const int meterWidth = juce::jlimit(8, 22, layoutArea.getWidth() * 2 / 5);
+    meterArea_ = layoutArea.removeFromLeft(meterWidth);
+    layoutArea.removeFromLeft(3);
     faderArea_ = layoutArea;
     levelMeter->setBounds(meterArea_);
     // Chord track emits no audio yet: just the fader, no meter underlaid.
@@ -1702,6 +1728,8 @@ void MixerView::ChannelStrip::setMeterLevels(float leftLevel, float rightLevel) 
     if (levelMeter) {
         levelMeter->setLevels(leftLevel, rightLevel);
     }
+    if (peakHistory_ && peakHistory_->isVisible())
+        peakHistory_->push(leftLevel, rightLevel);
 
     // Update peak value
     float maxLevel = std::max(leftLevel, rightLevel);
@@ -1738,6 +1766,7 @@ void MixerView::configChanged() {
     for (auto* strips : {&channelStrips, &pinnedStrips})
         for (auto& strip : *strips)
             strip->applyLabelColour();
+    relayoutAllStrips();  // The effect-slot rows can be switched on from outside the rail.
     repaint();
 }
 
@@ -1935,6 +1964,9 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     };
     addAndMakeVisible(*masterStrip);
 
+    analyzerPanel_ = std::make_unique<MasterAnalyzerPanel>();
+    addChildComponent(*analyzerPanel_);
+
     // Channel resize handles are created lazily, one per top-level strip, in
     // layoutChannelResizeHandles().
 
@@ -1942,6 +1974,8 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     toggleRail_ = std::make_unique<MixerToggleRail>();
     toggleRail_->onToggleChanged = [this]() {
         reconcileAnalysisDevices();
+        if (analyzerPanel_)
+            analyzerPanel_->refreshSources();
         resized();
         relayoutAllStrips();
     };
@@ -2240,6 +2274,8 @@ void MixerView::rebuildChannelStrips() {
     juce::Component::SafePointer<MixerView> safeThis(this);
     juce::MessageManager::callAsync([safeThis]() {
         if (auto* self = safeThis.getComponent()) {
+            if (self->analyzerPanel_)
+                self->analyzerPanel_->refreshSources();
             for (auto& strip : self->channelStrips)
                 strip->refreshMiniAnalyzers();
             for (auto& strip : self->pinnedStrips)
@@ -2606,6 +2642,16 @@ void MixerView::resized() {
                                    .withTrimmedBottom(MainViewScrollContainer::SLIM_BAR_HEIGHT));
     }
 
+    // Master analyzer sits against the master strip while there is room for the channels.
+    const bool showAnalyzer = masterStrip->isVisible() &&
+                              Config::getInstance().getMixerShowAnalyzer() &&
+                              bounds.getWidth() > MasterAnalyzerPanel::kWidth * 3;
+    analyzerPanel_->setVisible(showAnalyzer);
+    if (showAnalyzer)
+        analyzerPanel_->setBounds(
+            bounds.removeFromRight(MasterAnalyzerPanel::kWidth)
+                .withTrimmedBottom(MainViewScrollContainer::SLIM_BAR_HEIGHT));
+
     // Aux strips between regular channels and master
     int numPinned = static_cast<int>(pinnedStrips.size());
     int pinnedWidth = 0;
@@ -2929,6 +2975,9 @@ void MixerView::reconcileAnalysisDevices() {
     }
     reconcileOne(MASTER_TRACK_ID, "oscilloscope", "Oscilloscope", wantOsc);
     reconcileOne(MASTER_TRACK_ID, "spectrumanalyzer", "Spectrum Analyzer", wantSpec);
+
+    if (cfg.getMixerShowAnalyzer())
+        MasterAnalyzerPanel::ensureDevices();
 }
 
 void MixerView::relayoutAllStrips() {

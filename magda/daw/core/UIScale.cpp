@@ -23,7 +23,7 @@ double clampScale(double s) {
     return s;
 }
 
-#if !JUCE_MAC
+#if !JUCE_MAC && !JUCE_WINDOWS
 double autoScaleForDpi(double dpi) {
     if (dpi < 140.0)
         return 1.0;
@@ -36,9 +36,10 @@ double autoScaleForDpi(double dpi) {
 }  // namespace
 
 double dpiOnlyAutoScale() {
-#if JUCE_MAC
-    // macOS handles HiDPI via the backing store; setGlobalScaleFactor
-    // stacks on top of that, doubling UI size on Retina displays.
+#if JUCE_MAC || JUCE_WINDOWS
+    // macOS handles HiDPI via the backing store, and JUCE's per-monitor DPI awareness already
+    // applies the Windows display scale; setGlobalScaleFactor stacks on top of either, so a
+    // 150% display would otherwise draw at 2.25x.
     return 1.0;
 #else
     if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())

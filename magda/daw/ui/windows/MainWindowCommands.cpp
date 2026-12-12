@@ -7,6 +7,7 @@
 
 #include "../../audio/AraTracks.hpp"
 #include "../../core/AutomationCommands.hpp"
+#include "../../core/AutomationManager.hpp"
 #include "../../core/ClipCommands.hpp"
 #include "../../core/ClipManager.hpp"
 #include "../../core/ClipPropertyCommands.hpp"
@@ -24,6 +25,8 @@
 #include "../panels/PanelFocusTracker.hpp"
 #include "../panels/TransportPanel.hpp"
 #include "../panels/content/MidiEditorContent.hpp"
+#include "../panels/content/PatternOps.hpp"
+#include "../panels/state/PanelController.hpp"
 #include "../state/MarkerRippleCommand.hpp"
 #include "../state/TimelineController.hpp"
 #include "../state/TimelineEvents.hpp"
@@ -182,7 +185,9 @@ void MainWindow::MainComponent::getAllCommands(juce::Array<juce::CommandID>& com
         // View
         toggleArrangeSession, cycleViewForward, cycleViewBackward, uiScaleUp, uiScaleDown,
         togglePianoRollFullscreen, zoomIn, zoomOut, showLiveView, showArrangeView, showMixView,
-        showToolPalette,
+        showToolPalette, showChannelRack, showPianoRoll, showTrackChain, openInstrumentEditor,
+        togglePluginBrowser, toggleAutomationLanes, toggleAutomationLanesExpanded,
+        showPluginBrowser, showAIChat, applyFlStudioWorkflow,
         // Help
         about,
         // Settings
@@ -613,10 +618,57 @@ void MainWindow::MainComponent::getCommandInfo(juce::CommandID commandID,
         case showArrangeView:
             result.setInfo("Arrange View", "Switch to the arrange view", "View", 0);
             result.addDefaultKeypress(juce::KeyPress::F2Key, 0);
+            result.addDefaultKeypress(juce::KeyPress::F5Key, 0);
             break;
         case showMixView:
             result.setInfo("Mix View", "Switch to the mix view", "View", 0);
             result.addDefaultKeypress(juce::KeyPress::F3Key, 0);
+            result.addDefaultKeypress(juce::KeyPress::F9Key, 0);
+            break;
+        // F5-F9 follow FL Studio: playlist, channel rack, piano roll, browser, mixer.
+        case showChannelRack:
+            result.setInfo("Channel Rack", "Show the step sequencer and patterns", "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F6Key, 0);
+            break;
+        case showPianoRoll:
+            result.setInfo("Piano Roll", "Open the MIDI clip at the cursor in the piano roll",
+                           "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F7Key, 0);
+            break;
+        case showTrackChain:
+            result.setInfo("Effects Chain", "Show the selected track's instrument and effects",
+                           "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F10Key, 0);
+            break;
+        case openInstrumentEditor:
+            result.setInfo("Open Instrument", "Open the selected track's instrument window",
+                           "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F11Key, 0);
+            break;
+        case togglePluginBrowser:
+            result.setInfo("Plugin Browser", "Show or hide the plugin browser", "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F8Key, 0);
+            break;
+        case showPluginBrowser:
+            result.setInfo("Show Plugin Browser", "Reveal the plugin browser", "View", 0);
+            break;
+        case showAIChat:
+            result.setInfo("Show AI Chat", "Reveal the AI chat console", "View", 0);
+            break;
+        case applyFlStudioWorkflow:
+            result.setInfo("Apply FL Studio Workflow",
+                           "FL-style theme, mixer effect slots and piano roll editing", "View", 0);
+            break;
+        case toggleAutomationLanes:
+            result.setInfo("Show/Hide Automation Lanes", "Show or hide every automation lane",
+                           "View", 0);
+            result.addDefaultKeypress('a', 0);
+            break;
+        case toggleAutomationLanesExpanded:
+            result.setInfo("Fold/Unfold Automation Lanes",
+                           "Fold every automation lane to its title row, or unfold them", "View",
+                           0);
+            result.addDefaultKeypress('a', juce::ModifierKeys::shiftModifier);
             break;
         // H / G, as in Cubase (#2265).
         case zoomIn:
@@ -2103,6 +2155,116 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         case togglePianoRollFullscreen:
             toggleEditorFullscreen();
             return true;
+
+        case showChannelRack:
+            ViewModeController::getInstance().setViewMode(ViewMode::Arrange);
+            showBottomPanelContent(daw::ui::PanelContentType::ChannelRack);
+            return true;
+
+        case showPianoRoll: {
+            ViewModeController::getInstance().setViewMode(ViewMode::Arrange);
+            // Selecting the clip is what puts it in the editor.
+            if (selectionManager.getSelectedClip() == INVALID_CLIP_ID)
+                if (const auto clipId = pattern_ops::midiClipAtBeat(navigationTrack(),
+                                                                    pattern_ops::editBeat());
+                    clipId != INVALID_CLIP_ID)
+                    selectionManager.selectClip(clipId);
+            const auto* clip = ClipManager::getInstance().getClip(selectionManager.getSelectedClip());
+            if (clip != nullptr && clip->isMidi())
+                showBottomPanelContent(daw::ui::PanelContentType::PianoRoll);
+            else
+                showBottomPanelContent(daw::ui::PanelContentType::Empty);
+            return true;
+        }
+
+        case showTrackChain:
+            if (const auto trackId = navigationTrack(); trackId != INVALID_TRACK_ID) {
+                selectionManager.selectTrack(trackId);
+                showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
+            }
+            return true;
+
+        case openInstrumentEditor: {
+            const auto trackId = navigationTrack();
+            auto& tracks = TrackManager::getInstance();
+            const auto* instrument = tracks.getPrimaryInstrument(trackId);
+            auto* engine = tracks.getAudioEngine();
+            // A built-in instrument has no window: its controls are in the chain.
+            if (instrument != nullptr && instrument->hasEditorWindow() && engine != nullptr)
+                engine->toggleDeviceEditor(tracks.findDevicePath(instrument->id));
+            else
+                getCommandManager().invokeDirectly(showTrackChain, false);
+            return true;
+        }
+
+        case showPluginBrowser: {
+            auto& panels = daw::ui::PanelController::getInstance();
+            rightPanelVisible = true;
+            panels.setCollapsed(daw::ui::PanelLocation::Left, false);
+            panels.setActiveTabByType(daw::ui::PanelLocation::Left,
+                                      daw::ui::PanelContentType::PluginBrowser);
+            resized();
+            return true;
+        }
+
+        case showAIChat: {
+            // The chat shares the inspector's panel, the one PanelLocation calls Right.
+            auto& panels = daw::ui::PanelController::getInstance();
+            leftPanelVisible = true;
+            panels.setCollapsed(daw::ui::PanelLocation::Right, false);
+            panels.setActiveTabByType(daw::ui::PanelLocation::Right,
+                                      daw::ui::PanelContentType::AIChatConsole);
+            resized();
+            return true;
+        }
+
+        case applyFlStudioWorkflow:
+            applyFlStudioWorkflowSettings();
+            return true;
+
+        case togglePluginBrowser: {
+            // The browser's panel is the one PanelLocation calls Left.
+            auto& panels = daw::ui::PanelController::getInstance();
+            const auto& state = panels.getPanelState(daw::ui::PanelLocation::Left);
+            const bool showing =
+                rightPanelVisible && !state.collapsed &&
+                state.activeTabIndex >= 0 &&
+                state.activeTabIndex < static_cast<int>(state.tabs.size()) &&
+                state.tabs[static_cast<size_t>(state.activeTabIndex)] ==
+                    daw::ui::PanelContentType::PluginBrowser;
+            if (showing) {
+                panels.setCollapsed(daw::ui::PanelLocation::Left, true);
+            } else {
+                rightPanelVisible = true;
+                panels.setCollapsed(daw::ui::PanelLocation::Left, false);
+                panels.setActiveTabByType(daw::ui::PanelLocation::Left,
+                                          daw::ui::PanelContentType::PluginBrowser);
+            }
+            resized();
+            return true;
+        }
+
+        case toggleAutomationLanes: {
+            auto& automation = AutomationManager::getInstance();
+            automation.setGlobalLaneVisibility(!automation.isGlobalLaneVisibilityEnabled());
+            return true;
+        }
+
+        case toggleAutomationLanesExpanded: {
+            auto& automation = AutomationManager::getInstance();
+            const auto isShownExpanded = [](const AutomationLaneInfo& lane) {
+                return lane.visible && lane.expanded;
+            };
+            // Copied: each change notifies, and a listener may touch the lane list.
+            const bool fold = std::ranges::any_of(automation.getLanes(), isShownExpanded);
+            std::vector<AutomationLaneId> lanes;
+            for (const auto& lane : automation.getLanes())
+                if (lane.visible && lane.expanded == fold)
+                    lanes.push_back(lane.id);
+            for (const auto laneId : lanes)
+                automation.setLaneExpanded(laneId, !fold);
+            return true;
+        }
 
         case showLiveView:
         case showArrangeView:

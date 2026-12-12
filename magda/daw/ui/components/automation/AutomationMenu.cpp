@@ -50,6 +50,8 @@ void showAutomationMenu(
         // Per-track convenience: hide every lane on THIS track at once. The
         // global show/hide toggle lives on the arrangement toolbar instead.
         menu.addItem(9998, "Hide All Lanes on This Track", anyVisibleOnTrack, false);
+        if (automationManager.areTrackLanesFolded(trackId))
+            menu.addItem(9997, "Open This Track's Lanes", anyVisibleOnTrack, false);
         menu.addSeparator();
     }
 
@@ -374,6 +376,11 @@ void showAutomationMenu(
             return;
 
         auto& automationManager = AutomationManager::getInstance();
+
+        if (result == 9997) {
+            automationManager.setTrackLanesFolded(trackId, false);
+            return;
+        }
 
         if (result == 9998) {
             // Hide every lane on THIS track (and the master's edit-scoped lanes).

@@ -20,6 +20,7 @@ set(TEST_SOURCES
     audio/test_audio_export.cpp
     audio/test_audio_to_midi.cpp
     project/test_command.cpp
+    agents/test_ascend_code_bridge.cpp
     agents/test_command_model.cpp
     agents/test_command_model_downloader.cpp
     agents/test_ranged_download.cpp
@@ -270,6 +271,9 @@ set(TEST_SOURCES
     ui/test_panel_tab_persistence.cpp
     ../magda/daw/ui/panels/state/PanelController.cpp
     ../magda/daw/ui/panels/content/PanelContent.cpp
+    # The channel rack's pattern and step arithmetic
+    ui/test_pattern_ops.cpp
+    ../magda/daw/ui/panels/content/PatternOps.cpp
     # The Settings window's change count and Restore defaults (#3162)
     ui/test_settings_section.cpp
     ../magda/daw/ui/dialogs/settings/SettingsSection.cpp

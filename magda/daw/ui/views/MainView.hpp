@@ -213,6 +213,7 @@ class MainView : public juce::Component,
     std::unique_ptr<juce::Viewport> masterAutomationViewport;
     std::unique_ptr<MasterAutomationContentPanel> masterAutomationContentPanel;
     int masterAutomationHeight = 0;  // computed band height; 0 collapses the band
+    int cappedMasterAutomationHeight() const;
     ViewMode currentViewMode_ = ViewMode::Arrange;
     bool masterVisible_ = true;
 
@@ -618,6 +619,15 @@ class MainView::AuxHeadersPanel : public juce::Component,
         return static_cast<int>(auxRows_.size());
     }
 
+    static constexpr int FOLD_BAR_HEIGHT = 20;
+    /** @brief Height of the "Returns" bar simple headers put above the rows, else 0. */
+    static int foldBarHeight();
+    /** @brief Whether the rows are folded into the bar (simple headers only). */
+    bool folded() const {
+        return folded_ && foldBarHeight() > 0;
+    }
+    std::function<void()> onFoldChanged;
+
   private:
     struct AuxRow {
         TrackId trackId = INVALID_TRACK_ID;
@@ -630,6 +640,10 @@ class MainView::AuxHeadersPanel : public juce::Component,
     };
 
     std::vector<std::unique_ptr<AuxRow>> auxRows_;
+    bool folded_ = true;  // session only
+    juce::Rectangle<int> rowsArea() const {
+        return getLocalBounds().withTrimmedTop(foldBarHeight());
+    }
     void rebuildAuxRows();
     juce::Rectangle<int> rowBounds(size_t index) const;
     // The self-listener delivers a click on the panel itself twice.
@@ -646,13 +660,16 @@ class MainView::AuxContentPanel : public juce::Component {
 
     void paint(juce::Graphics& g) override;
 
-    void setAuxTrackCount(int count) {
+    /** @brief @p topInset is the headers' fold bar, which has no rows beside it. */
+    void setAuxTrackCount(int count, int topInset) {
         auxTrackCount_ = count;
+        topInset_ = topInset;
         repaint();
     }
 
   private:
     int auxTrackCount_ = 0;
+    int topInset_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AuxContentPanel)
 };

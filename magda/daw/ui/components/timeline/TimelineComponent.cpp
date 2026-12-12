@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "../../themes/ActiveTheme.hpp"
+#include "../../themes/Skeuo.hpp"
 #include "../../themes/CursorManager.hpp"
 #include "../../themes/FontManager.hpp"
 #include "Config.hpp"
@@ -178,6 +179,7 @@ void TimelineComponent::timelineStateChanged(const TimelineState& state, ChangeF
 
 void TimelineComponent::paint(juce::Graphics& g) {
     g.fillAll(ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
+    daw::ui::skeuo::shadeRaised(g, getLocalBounds().toFloat(), 0.0f, 0.6f);
 
     // Get layout configuration
     auto& layout = LayoutConfig::getInstance();

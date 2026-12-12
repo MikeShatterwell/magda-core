@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "TrackContentPanel.hpp"
+#include "TrackContentPanel.hpp"
+#include "TrackRowHeight.hpp"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -11,6 +12,7 @@
 #include <tuple>
 
 #include "../../interaction/ArrangementHitTester.hpp"
+#include "../../panels/content/PatternOps.hpp"
 #include "../../panels/state/PanelController.hpp"
 #include "../../state/TimelineEvents.hpp"
 #include "../../themes/ActiveTheme.hpp"
@@ -275,6 +277,8 @@ void TrackContentPanel::tracksChanged() {
         auto lane = std::make_unique<TrackLane>();
         // Use height from view settings
         lane->height = track->viewSettings.getHeight(currentViewMode_);
+        if (!track->isSeparator())
+            lane->height = track_row::shownHeight(lane->height);
         trackLanes.push_back(std::move(lane));
 
         // Add children if group is not collapsed
@@ -3190,10 +3194,9 @@ void TrackContentPanel::syncAutomationLaneVisibility() {
     visibleAutomationLanes_.clear();
 
     auto& manager = AutomationManager::getInstance();
-    if (!manager.isGlobalLaneVisibilityEnabled())
-        return;  // Global override: treat all lanes as hidden
-
     for (auto trackId : visibleTrackIds_) {
+        if (!manager.areLanesShownFor(trackId))
+            continue;
         auto laneIds = manager.getLanesForTrack(trackId);
         for (auto laneId : laneIds) {
             const auto* lane = manager.getLane(laneId);
@@ -3850,7 +3853,7 @@ juce::String dragType(const juce::DragAndDropTarget::SourceDetails& details) {
 
 bool TrackContentPanel::isInterestedInDragSource(const SourceDetails& details) {
     const auto type = dragType(details);
-    if (type == "plugin")
+    if (type == "plugin" || type == "pattern")
         return true;
     if (type == "files")
         return isInterestedInFileDrag(extractFilePathsFromDescription(details.description));
@@ -3863,6 +3866,8 @@ void TrackContentPanel::itemDragEnter(const SourceDetails& details) {
                                details.localPosition.x, details.localPosition.y);
         return;
     }
+    if (dragType(details) == "pattern")
+        return;
 
     showPluginDropOverlay_ = true;
     pluginDropTrackIndex_ = getTrackIndexAtY(details.localPosition.y);
@@ -3874,6 +3879,8 @@ void TrackContentPanel::itemDragMove(const SourceDetails& details) {
         updateFilesDropFeedback(details.localPosition.x, details.localPosition.y);
         return;
     }
+    if (dragType(details) == "pattern")
+        return;
 
     int prev = pluginDropTrackIndex_;
     pluginDropTrackIndex_ = getTrackIndexAtY(details.localPosition.y);
@@ -3897,6 +3904,22 @@ void TrackContentPanel::itemDropped(const SourceDetails& details) {
         endFilesDropFeedback();
         importFilesAtPosition(extractFilePathsFromDescription(details.description),
                               details.localPosition.x, details.localPosition.y);
+        return;
+    }
+
+    // A pattern from the channel rack lands as a linked copy on the track under the pointer.
+    if (dragType(details) == "pattern") {
+        const auto clipId = static_cast<ClipId>(
+            static_cast<int>(details.description.getProperty("clipId", INVALID_CLIP_ID)));
+        const int trackIndex = getTrackIndexAtY(details.localPosition.y);
+        const auto trackId =
+            trackIndex >= 0 && trackIndex < static_cast<int>(visibleTrackIds_.size())
+                ? visibleTrackIds_[static_cast<size_t>(trackIndex)]
+                : INVALID_TRACK_ID;
+        double beat = juce::jmax(0.0, pixelToBeats(details.localPosition.x));
+        if (snapBeatsToGrid)
+            beat = snapBeatsToGrid(beat);
+        pattern_ops::stampPattern(clipId, beat, trackId);
         return;
     }
 

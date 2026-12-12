@@ -20,9 +20,11 @@
 #include "../components/common/SvgButton.hpp"
 #include "../components/common/TextSlider.hpp"
 #include "../components/mixer/ClickableLabel.hpp"
+#include "../components/mixer/MasterAnalyzerPanel.hpp"
 #include "../components/mixer/MasterChannelStrip.hpp"
 #include "../components/mixer/MiniChainList.hpp"
 #include "../components/mixer/MixerToggleRail.hpp"
+#include "../components/mixer/PeakHistoryView.hpp"
 #include "../components/mixer/RoutingSelector.hpp"
 #include "../components/mixer/SendRowControls.hpp"
 #include "../components/navigation/MainViewScrollContainer.hpp"
@@ -224,6 +226,7 @@ class MixerView : public juce::Component,
         // Meter component
         class LevelMeter;
         std::unique_ptr<LevelMeter> levelMeter;
+        std::unique_ptr<PeakHistoryView> peakHistory_;
         std::unique_ptr<ClickableLabel> peakLabel;
         float peakValue_ = 0.0f;
 
@@ -328,6 +331,7 @@ class MixerView : public juce::Component,
     std::unique_ptr<FoldedChordStrip> foldedChordStrip_;
     std::vector<juce::Component*> orderedStrips_;  // flat layout order for channel container
     std::unique_ptr<MasterChannelStrip> masterStrip;
+    std::unique_ptr<MasterAnalyzerPanel> analyzerPanel_;
     std::unique_ptr<TrackWidthPresetButtons> widthPresets_;
 
     // Scrollable area for channels

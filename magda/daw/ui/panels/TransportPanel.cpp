@@ -134,6 +134,7 @@ TransportPanel::TransportPanel() {
     overflowButton->setActiveBackgroundColor(
         ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).darker(0.6f));
     overflowButton->onClick = [this]() { showOverflowMenu(); };
+    overflowButton->setTooltip("More transport controls");
     addChildComponent(*overflowButton);
 
     applyThemedLabelFonts();
@@ -651,6 +652,7 @@ void TransportPanel::setupTransportButtons() {
         playButton->setActive(isPlaying);
         repaint();
     };
+    playButton->setTooltip("Play / stop");
     addAndMakeVisible(*playButton);
 
     // Stop button
@@ -683,6 +685,7 @@ void TransportPanel::setupTransportButtons() {
             onStop();
         repaint();
     };
+    stopButton->setTooltip("Stop and return to the start position");
     addAndMakeVisible(*stopButton);
 
     // Record button
@@ -697,6 +700,7 @@ void TransportPanel::setupTransportButtons() {
         }
         repaint();
     };
+    recordButton->setTooltip("Record onto the armed tracks");
     addAndMakeVisible(*recordButton);
 
     // Automation Write button — purple when enabled (write mode),
@@ -717,6 +721,7 @@ void TransportPanel::setupTransportButtons() {
         repaint();
     };
     automationWriteButton->addMouseListener(this, false);
+    automationWriteButton->setTooltip("Write automation while playing");
     addAndMakeVisible(*automationWriteButton);
 
     // Pause button
@@ -732,6 +737,7 @@ void TransportPanel::setupTransportButtons() {
         }
         repaint();
     };
+    pauseButton->setTooltip("Pause and keep the playhead where it is");
     addAndMakeVisible(*pauseButton);
 
     // Home button
@@ -742,6 +748,7 @@ void TransportPanel::setupTransportButtons() {
         if (onGoHome)
             onGoHome();
     };
+    homeButton->setTooltip("Go to the start of the project");
     addAndMakeVisible(*homeButton);
 
     // Prev button
@@ -752,6 +759,7 @@ void TransportPanel::setupTransportButtons() {
         if (onGoToPrev)
             onGoToPrev();
     };
+    prevButton->setTooltip("Jump to the previous marker or section");
     addAndMakeVisible(*prevButton);
 
     // Next button
@@ -762,6 +770,7 @@ void TransportPanel::setupTransportButtons() {
         if (onGoToNext)
             onGoToNext();
     };
+    nextButton->setTooltip("Jump to the next marker or section");
     addAndMakeVisible(*nextButton);
 
     // Loop button
@@ -774,6 +783,7 @@ void TransportPanel::setupTransportButtons() {
         if (onLoop)
             onLoop(isLooping);
     };
+    loopButton->setTooltip("Loop the loop region");
     addAndMakeVisible(*loopButton);
 
     backToArrangementButton = std::make_unique<SvgButton>(
@@ -783,6 +793,7 @@ void TransportPanel::setupTransportButtons() {
         if (onBackToArrangement)
             onBackToArrangement();
     };
+    backToArrangementButton->setTooltip("Stop session clips and return to the arrangement");
     addAndMakeVisible(*backToArrangementButton);
 
     // QWERTY MIDI keyboard toggle
@@ -796,6 +807,7 @@ void TransportPanel::setupTransportButtons() {
             onQwertyKeyboardToggled(active);
     };
     qwertyKeyboardButton->addMouseListener(this, false);
+    qwertyKeyboardButton->setTooltip("Play notes from the computer keyboard");
     addAndMakeVisible(*qwertyKeyboardButton);
 
     // Punch buttons use one geometry; their active purple is injected in code.
@@ -810,6 +822,7 @@ void TransportPanel::setupTransportButtons() {
         if (onPunchInToggle)
             onPunchInToggle(isPunchInEnabled);
     };
+    punchInButton->setTooltip("Punch in: start recording at the punch-in point (right-click for options)");
     addAndMakeVisible(*punchInButton);
 
     // Punch Out is an independent toggle using the same code-coloured state.
@@ -826,6 +839,7 @@ void TransportPanel::setupTransportButtons() {
     };
     for (auto* button : {punchInButton.get(), punchOutButton.get()})
         button->addMouseListener(this, false);
+    punchOutButton->setTooltip("Punch out: stop recording at the punch-out point");
     addAndMakeVisible(*punchOutButton);
 }
 
@@ -1055,6 +1069,7 @@ void TransportPanel::setupTempoAndQuantize() {
         if (onGridQuantizeChange)
             onGridQuantizeChange(isAutoGrid, gridNumerator, gridDenominator);
     };
+    autoGridButton->setTooltip("Auto grid: follow the zoom level");
     addAndMakeVisible(*autoGridButton);
 
     // Grid numerator (Integer format, range 1-32)
@@ -1150,6 +1165,7 @@ void TransportPanel::setupTempoAndQuantize() {
     metronomeButton->setIconPadding(2.0f);
     metronomeButton->setNormalColor(juce::Colour(0xFFBCBCBC));
     metronomeButton->onClick = [this]() { toggleMetronome(); };
+    metronomeButton->setTooltip("Metronome click");
     addAndMakeVisible(*metronomeButton);
 
     linkChip = std::make_unique<daw::ui::AbletonLinkChip>();
@@ -1189,6 +1205,7 @@ void TransportPanel::setupTempoAndQuantize() {
         if (onSnapToggle)
             onSnapToggle(isSnapEnabled);
     };
+    snapButton->setTooltip("Snap edits to the grid");
     addAndMakeVisible(*snapButton);
 }
 

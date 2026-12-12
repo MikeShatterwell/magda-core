@@ -343,6 +343,25 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
 
         case 2:  // View
         {
+            const auto addCommand = [this, &menu](int id, const juce::String& text,
+                                                  juce::CommandID command) {
+                menu.addItem(id, text + keyHint(command), true, false);
+            };
+            addCommand(ShowPlaylist, "Playlist", CommandIDs::showArrangeView);
+            addCommand(ShowChannelRack, "Channel Rack", CommandIDs::showChannelRack);
+            addCommand(ShowPianoRoll, "Piano Roll", CommandIDs::showPianoRoll);
+            addCommand(ShowPluginBrowser, "Plugin Browser", CommandIDs::togglePluginBrowser);
+            addCommand(ShowMixer, "Mixer", CommandIDs::showMixView);
+            addCommand(ShowEffectsChain, "Effects Chain", CommandIDs::showTrackChain);
+            addCommand(OpenInstrument, "Open Instrument", CommandIDs::openInstrumentEditor);
+            menu.addSeparator();
+            addCommand(ToggleAutomationLanes, "Show/Hide Automation Lanes",
+                       CommandIDs::toggleAutomationLanes);
+            addCommand(FoldAutomationLanes, "Fold/Unfold Automation Lanes",
+                       CommandIDs::toggleAutomationLanesExpanded);
+            menu.addSeparator();
+            menu.addItem(ApplyFlStudioWorkflow, "Apply FL Studio Workflow", true, false);
+            menu.addSeparator();
             menu.addItem(ShowTrackManager, trEllipsis("menu.view.track_manager"), true, false);
             menu.addSeparator();
             bool headersOnRight = Config::getInstance().getScrollbarOnLeft();
@@ -449,6 +468,10 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
 }
 
 void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
+    const auto runCommand = [this](juce::CommandID command) {
+        if (callbacks_.onInvokeCommand)
+            callbacks_.onInvokeCommand(command);
+    };
     switch (menuItemID) {
         // File menu
         case NewProject:
@@ -609,6 +632,36 @@ void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
             break;
 
         // View menu
+        case ShowPlaylist:
+            runCommand(CommandIDs::showArrangeView);
+            break;
+        case ShowChannelRack:
+            runCommand(CommandIDs::showChannelRack);
+            break;
+        case ShowPianoRoll:
+            runCommand(CommandIDs::showPianoRoll);
+            break;
+        case ShowPluginBrowser:
+            runCommand(CommandIDs::togglePluginBrowser);
+            break;
+        case ShowMixer:
+            runCommand(CommandIDs::showMixView);
+            break;
+        case ShowEffectsChain:
+            runCommand(CommandIDs::showTrackChain);
+            break;
+        case OpenInstrument:
+            runCommand(CommandIDs::openInstrumentEditor);
+            break;
+        case ToggleAutomationLanes:
+            runCommand(CommandIDs::toggleAutomationLanes);
+            break;
+        case FoldAutomationLanes:
+            runCommand(CommandIDs::toggleAutomationLanesExpanded);
+            break;
+        case ApplyFlStudioWorkflow:
+            runCommand(CommandIDs::applyFlStudioWorkflow);
+            break;
         case ToggleLeftPanel:
             if (callbacks_.onToggleLeftPanel)
                 callbacks_.onToggleLeftPanel(!leftPanelVisible_);

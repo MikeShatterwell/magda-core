@@ -8,6 +8,7 @@
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/FontManager.hpp"
 #include "../../themes/LocalizedText.hpp"
+#include "../../themes/Skeuo.hpp"
 
 namespace magda::daw::ui {
 
@@ -305,6 +306,9 @@ void ValueLabelControl::paint(juce::Graphics& g) {
             }
         }
     }
+
+    if (drawBackground_)
+        skeuo::shadeInset(g, bounds, 2.0f, 0.7f * alpha);
 
     const bool hasTint = tintState_ != TintState::None;
     const juce::Colour tintColour = tintState_ == TintState::Overridden

@@ -14,6 +14,7 @@
 #include "magda/sdk/meter/MeterPainter.hpp"
 #include "ui/themes/ActiveTheme.hpp"
 #include "ui/themes/SdkColourRoles.hpp"
+#include "ui/themes/Skeuo.hpp"
 
 namespace magda {
 
@@ -93,6 +94,12 @@ class LevelMeter : public juce::Component, private juce::Timer {
             verticalZeroDbY_};
         sdk::paintMeter(model_, layout, displayList_);
         sdk::juce_host::drawDisplayList(g, displayList_, resolveColour);
+        // LED ladder: gaps over the solid bars, then the shadow of the recessed window.
+        const bool vertical = orientation_ == Orientation::Vertical;
+        if ((vertical ? getWidth() : getHeight()) >= 4) {
+            daw::ui::skeuo::paintSegmentGaps(g, getLocalBounds(), vertical);
+            daw::ui::skeuo::shadeInset(g, getLocalBounds().toFloat(), 0.0f, 0.8f);
+        }
     }
 
     static constexpr float MIN_DB = level_meter_scale::minDb;

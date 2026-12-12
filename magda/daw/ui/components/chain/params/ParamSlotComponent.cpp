@@ -16,6 +16,7 @@
 #include "params/ParamModulationPainter.hpp"
 #include "params/ParamWidgetSetup.hpp"
 #include "ui/themes/ActiveTheme.hpp"
+#include "ui/themes/Skeuo.hpp"
 #include "ui/themes/FontManager.hpp"
 
 namespace magda::daw::ui {
@@ -927,6 +928,7 @@ void ParamSlotComponent::paint(juce::Graphics& g) {
     if (!tileArea_.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
         g.fillRoundedRectangle(tileArea_.toFloat(), 5.0f);
+        skeuo::shadeInset(g, tileArea_.toFloat(), 5.0f, 0.6f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
         g.drawRoundedRectangle(tileArea_.toFloat().reduced(0.5f), 5.0f, 1.0f);
 
@@ -1200,15 +1202,8 @@ void ParamSlotComponent::paintKnob(juce::Graphics& g, float normalised) const {
 
     const auto disc =
         juce::Rectangle<float>(discRadius * 2.0f, discRadius * 2.0f).withCentre(centre);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_KNOB_DISC));
-    g.fillEllipse(disc);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE2));
-    g.drawEllipse(disc.reduced(0.5f), 1.0f);
-
-    const auto tip = centre.getPointOnCircumference(discRadius * 0.78f, valueAngle);
-    const auto base = centre.getPointOnCircumference(discRadius * 0.3f, valueAngle);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_POINTER));
-    g.drawLine({base, tip}, 2.0f);
+    skeuo::paintKnob(g, disc, valueAngle, ActiveTheme::getColour(ActiveTheme::DEVICE_KNOB_DISC),
+                     ActiveTheme::getColour(ActiveTheme::DEVICE_POINTER));
 }
 
 void ParamSlotComponent::paintBar(juce::Graphics& g, float normalised) const {

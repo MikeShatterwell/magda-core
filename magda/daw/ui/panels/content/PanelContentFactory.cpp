@@ -6,6 +6,7 @@
 // Include all content implementations for registration
 #include "AIChatConsoleContent.hpp"
 #include "AutomationClipEditorContent.hpp"
+#include "ChannelRackContent.hpp"
 #include "ChordClipContent.hpp"
 #include "DrumGridClipContent.hpp"
 #include "EmptyContent.hpp"
@@ -67,6 +68,9 @@ void PanelContentFactory::registerBuiltinTypes() {
 
     registerContentType(PanelContentType::ChordClipView,
                         []() { return std::make_unique<ChordClipContent>(); });
+
+    registerContentType(PanelContentType::ChannelRack,
+                        []() { return std::make_unique<ChannelRackContent>(); });
 }
 
 void PanelContentFactory::registerContentType(PanelContentType type, ContentCreator creator) {

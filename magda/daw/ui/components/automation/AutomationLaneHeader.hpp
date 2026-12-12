@@ -33,6 +33,12 @@ struct AutoLaneHeaderButtons {
     std::unique_ptr<juce::Button> deleteBtn;
 };
 
+/// Width a host paints over each edge of a lane header, which text and buttons must clear.
+struct AutoLaneHeaderInsets {
+    int left = 0;
+    int right = 0;
+};
+
 /**
  * @brief Build and wire the header buttons for a lane, parented to `host`.
  *
@@ -55,9 +61,11 @@ void syncAutoLaneHeaderButtonStates(AutoLaneHeaderButtons& buttons, const Automa
  * @param laneTopY Top of the lane (its header row) in the host's coordinates.
  * @param topInset Pixels of grab strip above the header (the master band puts
  *                 its resize handle on the top edge); 0 for bottom-handle hosts.
+ * @param sideInsets Columns the host paints over the header's edges (group strips).
  */
 void layoutAutoLaneHeaderButtons(AutoLaneHeaderButtons& buttons, const AutomationLaneInfo& lane,
-                                 int laneTopY, int headerWidth, int topInset = 0);
+                                 int laneTopY, int headerWidth, int topInset = 0,
+                                 AutoLaneHeaderInsets sideInsets = {});
 
 /// One tick on a lane's value axis: where it sits in [0, 1], and what it reads.
 using AutomationGridTick = std::pair<double, juce::String>;
@@ -88,8 +96,10 @@ std::vector<AutomationGridTick> thinAutomationGridTicks(std::vector<AutomationGr
  * @param laneHeight Full lane height (header + curve + resize handle when expanded).
  * @param topInset  Pixels of grab strip above the header (top-handle hosts); 0
  *                  for bottom-handle hosts so per-track lanes are unchanged.
+ * @param sideInsets Columns the host paints over the header's edges (group strips).
  */
 void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane, int laneTopY,
-                               int width, int laneHeight, int topInset = 0);
+                               int width, int laneHeight, int topInset = 0,
+                               AutoLaneHeaderInsets sideInsets = {});
 
 }  // namespace magda

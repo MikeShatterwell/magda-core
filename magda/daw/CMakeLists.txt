@@ -301,6 +301,7 @@ juce_add_binary_data(MagdaAssets
     # themes and the user's own files (see UserTheme.cpp).
     ../../assets/themes/concrete_warehouse.json
     ../../assets/themes/neon_cyberpunk.json
+    ../../assets/themes/slate_studio.json
 )
 
 # =============================================================================

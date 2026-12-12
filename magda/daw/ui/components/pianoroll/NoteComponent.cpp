@@ -6,6 +6,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include "../../themes/ActiveTheme.hpp"
+#include "../../themes/Skeuo.hpp"
 #include "../../themes/CursorManager.hpp"
 #include "../../themes/FontManager.hpp"
 #include "../../utils/SelectionPolicy.hpp"
@@ -63,6 +64,7 @@ void NoteComponent::paint(juce::Graphics& g) {
     auto fillColour = baseColour.darker(0.6f * (1.0f - velocityRatio));
     g.setColour(fillColour);
     g.fillRoundedRectangle(bounds, CORNER_RADIUS);
+    daw::ui::skeuo::shadeRaised(g, bounds, CORNER_RADIUS, 0.9f);
     if (outOfScale) {
         g.saveState();
         g.reduceClipRegion(bounds.toNearestInt());

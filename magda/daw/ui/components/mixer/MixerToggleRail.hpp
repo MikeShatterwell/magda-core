@@ -45,6 +45,8 @@ class MixerToggleRail : public juce::Component, public MixAnalysisService::Liste
     std::unique_ptr<SvgButton> oscilloscopeButton_;
     std::unique_ptr<SvgButton> spectrumButton_;
     std::unique_ptr<SvgButton> fxChainButton_;
+    std::unique_ptr<SvgButton> waveformButton_;
+    std::unique_ptr<SvgButton> analyzerButton_;
 
     void setupButton(std::unique_ptr<SvgButton>& btn, const juce::String& name, const char* svgData,
                      size_t svgSize, const juce::String& tooltip, bool initialState,

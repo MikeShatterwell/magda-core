@@ -6,6 +6,7 @@
 #include <juce_graphics/juce_graphics.h>
 
 #include "../../themes/FontManager.hpp"
+#include "../../themes/Skeuo.hpp"
 
 namespace magda {
 
@@ -213,9 +214,11 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
                 if (drawOn && fillsWhenOn()) {
                     g.setColour(activeBackground);
                     g.fillRoundedRectangle(getLocalBounds().toFloat(), radius);
+                    daw::ui::skeuo::shadeInset(g, getLocalBounds().toFloat(), radius);
                 } else if (hasNormalBackgroundColor) {
                     g.setColour(normalBackground);
                     g.fillRoundedRectangle(getLocalBounds().toFloat(), radius);
+                    daw::ui::skeuo::shadeRaised(g, getLocalBounds().toFloat(), radius);
                 }
                 themedIcon->drawWithin(g, getLocalBounds().toFloat().reduced(iconPadding),
                                        juce::RectanglePlacement::centred, opacity);
@@ -276,6 +279,7 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
     if (isActive && fillsWhenOn()) {
         g.setColour(activeBackground);
         g.fillRoundedRectangle(bgBounds, radius);
+        daw::ui::skeuo::shadeInset(g, bgBounds, radius);
     } else if (shouldDrawButtonAsDown) {
         g.setColour(iconColor.withAlpha(0.2f));
         g.fillRoundedRectangle(bgBounds, radius);
@@ -286,6 +290,7 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
     } else if (hasNormalBackgroundColor) {
         g.setColour(normalBackground);
         g.fillRoundedRectangle(bgBounds, radius);
+        daw::ui::skeuo::shadeRaised(g, bgBounds, radius);
     }
 
     // Draw border if set (colored differently while active, if configured)
@@ -330,9 +335,11 @@ void SvgButton::paintGlyphText(juce::Graphics& g, bool drawOn, bool highlighted,
     if (drawOn && fillsWhenOn()) {
         g.setColour(onBackground());
         g.fillRoundedRectangle(bounds.reduced(0.5f), radius);
+        daw::ui::skeuo::shadeInset(g, bounds.reduced(0.5f), radius);
     } else if (hasNormalBackgroundColor) {
         g.setColour(resolveThemeColour(normalBackgroundColor, normalBackgroundColorRole_));
         g.fillRoundedRectangle(bounds.reduced(0.5f), radius);
+        daw::ui::skeuo::shadeRaised(g, bounds.reduced(0.5f), radius);
     } else if (highlighted && hoverBackgroundRole_) {
         g.setColour(ActiveTheme::getColour(*hoverBackgroundRole_));
         g.fillRoundedRectangle(bounds.reduced(0.5f), radius);

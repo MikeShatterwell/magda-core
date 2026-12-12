@@ -25,6 +25,7 @@ target_sources(magda_daw_app PRIVATE
     LocalizedText.hpp
     CursorManager.hpp
     FocusHighlight.hpp
+    Skeuo.hpp
     MixerLookAndFeel.hpp
     StyledText.hpp
 )

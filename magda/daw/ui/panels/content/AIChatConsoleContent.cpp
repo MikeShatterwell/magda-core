@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "../../../../agents/agent_tool_bridge.hpp"
+#include "../../../../agents/ascend_code_bridge.hpp"
 #include "../../../../agents/automation_agent.hpp"
 #include "../../../../agents/command_agent.hpp"
 #include "../../../../agents/console_agent_orchestrator.hpp"
@@ -1338,9 +1339,45 @@ AIChatConsoleContent::AIChatConsoleContent() {
         *commandAgent_, *musicAgent_, *automationAgent_, *drummerAgent_);
     controllerAgent_ = std::make_unique<magda::ControllerProfileAgent>();
     themeAgent_ = std::make_unique<magda::ThemeAgent>();
+
+    liveInstance_ = this;
+    if (pendingExternal_ != nullptr) {
+        juce::MessageManager::callAsync(
+            [safeThis = juce::Component::SafePointer<AIChatConsoleContent>(this)] {
+                if (safeThis != nullptr && pendingExternal_ != nullptr)
+                    safeThis->runExternal(*std::exchange(pendingExternal_, nullptr));
+            });
+    }
+}
+
+AIChatConsoleContent* AIChatConsoleContent::liveInstance_ = nullptr;
+std::unique_ptr<AIChatConsoleContent::ExternalRequest> AIChatConsoleContent::pendingExternal_;
+
+void AIChatConsoleContent::submitExternal(const juce::String& shown,
+                                          const juce::String& agentPrompt,
+                                          const juce::String& builtinPrompt) {
+    ExternalRequest request{shown, agentPrompt, builtinPrompt};
+    if (liveInstance_ != nullptr)
+        liveInstance_->runExternal(request);
+    else
+        pendingExternal_ = std::make_unique<ExternalRequest>(std::move(request));
+}
+
+void AIChatConsoleContent::runExternal(const ExternalRequest& request) {
+    if (processing_) {
+        appendToChat(juce::String::charToString(0x25C6) +
+                     " Still working on the last request. Send this one again when it is done.");
+        return;
+    }
+    if (magda::Config::getInstance().getAscendCode().enabled)
+        startAscendRequest(request.agentPrompt, request.shown);
+    else
+        sendMessage(request.builtinPrompt);
 }
 
 AIChatConsoleContent::~AIChatConsoleContent() {
+    if (liveInstance_ == this)
+        liveInstance_ = nullptr;
     magda::MixAnalysisService::getInstance().removeListener(this);
     magda::ViewModeController::getInstance().removeListener(this);
     if (inputBox_) {
@@ -1384,6 +1421,157 @@ AIChatConsoleContent::~AIChatConsoleContent() {
             DBG("AIChatConsole: Warning - theme thread did not stop within timeout");
         themeThread_.reset();
     }
+
+    if (ascendThread_) {
+        ascendThread_->signalThreadShouldExit();
+        ascendThread_->stopThread(5000);
+        ascendThread_.reset();
+    }
+}
+
+// ============================================================================
+// Ascend Code backend
+// ============================================================================
+
+namespace {
+
+magda::ascend::Settings ascendSettings() {
+    const auto& stored = magda::Config::getInstance().getAscendCode();
+    return {stored.cli, stored.project, stored.provider, stored.model, stored.threadId};
+}
+
+// What a fresh thread's agent needs to know about where the message came from.
+const char* const kAscendPreamble =
+    "This message was typed into the AI console inside MAGDA, the DAW, which is running now. "
+    "Act on the open MAGDA session through its MCP remote API as this project's guides "
+    "describe. Your reply is shown in a plain-text console: keep it short, no tables or "
+    "markdown headings.\n\n";
+
+}  // namespace
+
+AIChatConsoleContent::AscendRequestThread::AscendRequestThread(AIChatConsoleContent& owner,
+                                                               juce::String message)
+    : juce::Thread("Ascend Code Request"), owner_(owner), message_(std::move(message)) {}
+
+void AIChatConsoleContent::AscendRequestThread::run() {
+    auto safeThis = juce::Component::SafePointer<AIChatConsoleContent>(&owner_);
+    const auto reply =
+        magda::ascend::send(ascendSettings(), message_, [this] { return threadShouldExit(); });
+    if (threadShouldExit())
+        return;  // Cancelled: cancelRequest() already restored the console.
+    juce::MessageManager::callAsync([safeThis, reply]() {
+        if (safeThis)
+            safeThis->finishAscendRequest(reply.ok, reply.text, reply.threadId);
+    });
+}
+
+void AIChatConsoleContent::startAscendRequest(const juce::String& text,
+                                              const juce::String& shown) {
+    if (ascendThread_) {
+        ascendThread_->signalThreadShouldExit();
+        ascendThread_->stopThread(2000);
+        ascendThread_.reset();
+    }
+
+    juce::String message;
+    if (magda::Config::getInstance().getAscendCode().threadId.empty())
+        message << kAscendPreamble;
+    if (contextEnabled_ && contextText_.isNotEmpty())
+        message << "[Selected in MAGDA: " << contextText_ << "]\n";
+    message << resolveAliases(text);
+
+    processing_ = true;
+    shouldStop_ = false;
+    clearInput();
+    inputBox_->setEnabled(false);
+    setThemedButtonIcon(sendButton_, BinaryData::stop_svg, BinaryData::stop_svgSize);
+    updateSendState();
+
+    appendToChat(juce::String::charToString(0x25CF) + " " + (shown.isNotEmpty() ? shown : text));
+    appendToChat(juce::String::charToString(0x25C6) + " Thinking");
+    dotCount_ = 0;
+    startTimer(400);
+
+    ascendThread_ = std::make_unique<AscendRequestThread>(*this, message);
+    ascendThread_->startThread();
+}
+
+void AIChatConsoleContent::finishAscendRequest(bool ok, const juce::String& reply,
+                                               const juce::String& threadId) {
+    if (ok && threadId.isNotEmpty()) {
+        auto& config = magda::Config::getInstance();
+        if (auto settings = config.getAscendCode(); settings.threadId != threadId.toStdString()) {
+            settings.threadId = threadId.toStdString();
+            config.setAscendCode(std::move(settings));
+            config.save();
+        }
+    }
+
+    stopTimer();
+    const auto diamond = juce::String::charToString(0x25C6);
+    auto text = chatHistory_.getText();
+    if (const int thinking = text.lastIndexOf(diamond + " Thinking"); thinking >= 0)
+        text = text.substring(0, thinking);
+    text << diamond << " " << (ok ? reply : "Ascend Code: " + reply) << "\n\n";
+    chatHistory_.setText(text);
+
+    inputBox_->setEnabled(true);
+    processing_ = false;
+    chatHistory_.setActivity({});
+    restoreSendIcon();
+    inputBox_->grabKeyboardFocus();
+    updateConfigStatus();
+}
+
+void AIChatConsoleContent::handleAscendCommand(const juce::String& arguments) {
+    auto& config = magda::Config::getInstance();
+    auto settings = config.getAscendCode();
+    const auto tokens = juce::StringArray::fromTokens(arguments.trim(), " ", "\"");
+    const auto verb = tokens[0].toLowerCase();
+    const auto say = [this](const juce::String& line) {
+        appendToChat(juce::String::charToString(0x25C6) + " " + line + "\n");
+    };
+
+    if (verb == "on" || verb == "off") {
+        settings.enabled = verb == "on";
+        // The session's folder is the natural project when none was chosen.
+        if (settings.enabled && settings.project.empty())
+            settings.project = magda::ProjectManager::getInstance()
+                                   .getCurrentProjectFile()
+                                   .getParentDirectory()
+                                   .getFullPathName()
+                                   .toStdString();
+    } else if (verb == "new") {
+        settings.threadId.clear();
+    } else if (verb == "project" && tokens.size() >= 2) {
+        settings.project = arguments.trim().fromFirstOccurrenceOf(" ", false, false)
+                               .trim()
+                               .unquoted()
+                               .toStdString();
+        settings.threadId.clear();
+    } else if (verb == "model" && tokens.size() == 3) {
+        settings.provider = tokens[1].toStdString();
+        settings.model = tokens[2].toStdString();
+        settings.threadId.clear();
+    } else if (verb.isNotEmpty() && verb != "status") {
+        say("Usage: /ascend on | off | new | status | project <folder> | model <provider> <model>");
+        return;
+    }
+
+    config.setAscendCode(settings);
+    config.save();
+    updateConfigStatus();
+
+    juce::String status;
+    status << "Ascend Code backend is " << (settings.enabled ? "on" : "off") << "\n"
+           << "  project  " << (settings.project.empty() ? "(not set)" : settings.project) << "\n"
+           << "  model    " << settings.provider << " / " << settings.model << "\n"
+           << "  thread   "
+           << (settings.threadId.empty() ? "a new one on the next message" : settings.threadId);
+    if (const auto problem = magda::ascend::validate(ascendSettings());
+        settings.enabled && problem.isNotEmpty())
+        status << "\n  " << problem;
+    say(status);
 }
 
 juce::String AIChatConsoleContent::resolveAliases(const juce::String& text) {
@@ -1448,6 +1636,12 @@ void AIChatConsoleContent::sendMessage(const juce::String& text) {
     syncUserAgentCommands();
     if (slashRegistry_->dispatch(text)) {
         clearInput();
+        return;
+    }
+
+    // With the Ascend Code backend on, that app's agent takes every plain message.
+    if (magda::Config::getInstance().getAscendCode().enabled && !text.trimStart().startsWith("/")) {
+        startAscendRequest(text);
         return;
     }
 
@@ -1520,6 +1714,12 @@ void AIChatConsoleContent::cancelRequest() {
         requestThread_->signalThreadShouldExit();
         requestThread_->stopThread(3000);
         requestThread_.reset();
+    }
+    if (ascendThread_ && ascendThread_->isThreadRunning()) {
+        // Only the wait ends here; the turn itself carries on inside Ascend Code.
+        ascendThread_->signalThreadShouldExit();
+        ascendThread_->stopThread(3000);
+        ascendThread_.reset();
     }
 
     stopTimer();
@@ -2376,6 +2576,18 @@ void AIChatConsoleContent::updateConfigStatus() {
 
     juce::String status;
 
+    if (const auto& ascend = config.getAscendCode(); ascend.enabled) {
+        if (serverToggleButton_)
+            serverToggleButton_->setVisible(false);
+        configStatusLabel_.setColour(juce::Label::textColourId,
+                                     ActiveTheme::getSecondaryTextColour());
+        configStatusLabel_.setText("Ascend Code" + juce::String::fromUTF8(" \xc2\xb7 ") +
+                                       juce::String(ascend.model),
+                                   juce::dontSendNotification);
+        resized();
+        return;
+    }
+
     // Show preset/provider + model
     if (preset == "custom")
         status = "Custom";
@@ -2951,6 +3163,25 @@ void AIChatConsoleContent::buildSlashCommands() {
         return true;
     };
     slashRegistry_->add(std::move(dsl));
+
+    SlashCommand ascend;
+    ascend.name = "ascend";
+    ascend.description = "Send console messages to an Ascend Code agent thread";
+    ascend.usage = "/ascend on | off | new | status | project <folder> | model <provider> <model>";
+    ascend.details = "With the backend on, each message is a turn of an Ascend Code thread whose\n"
+                     "agent can drive MAGDA through its remote API. Ascend Code must be running.\n"
+                     "  on / off    switch the backend\n"
+                     "  new         start a fresh thread on the next message\n"
+                     "  project     the folder of the Ascend Code project to work in\n"
+                     "  model       provider instance and model slug for new threads";
+    ascend.handler = [this](const juce::String& originalText,
+                            const std::map<juce::String, juce::String>& /*flags*/,
+                            const juce::String& positional) {
+        appendToChat(juce::String::charToString(0x25CF) + " " + originalText);
+        handleAscendCommand(positional);
+        return true;
+    };
+    slashRegistry_->add(std::move(ascend));
 
     // /theme - generate a UI colour theme. The handler kicks the agent
     // thread; on success the theme is written to the Themes folder, selected,

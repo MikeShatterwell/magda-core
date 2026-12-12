@@ -10,6 +10,7 @@
 #include "../components/common/SvgButton.hpp"
 #include "../components/pianoroll/MidiEditTool.hpp"
 #include "../components/pianoroll/MidiEditorKey.hpp"
+#include "content/PianoRollAssist.hpp"
 #include "../state/TimelineController.hpp"
 #include "../state/TimelineEvents.hpp"
 #include "../themes/ActiveTheme.hpp"
@@ -343,6 +344,7 @@ BottomPanel::BottomPanel() : TabbedPanel(daw::ui::PanelLocation::Bottom) {
     hideButton_->setNormalColor(ActiveTheme::DEVICE_ICON);
     hideButton_->setHoverColor(ActiveTheme::DEVICE_ICON_HOVER);
     hideButton_->onClick = [this] { setCollapsed(!isCollapsed()); };
+    hideButton_->setTooltip("Collapse this panel");
     addAndMakeVisible(*hideButton_);
 
     toolButtons_ = std::make_unique<EditToolButtons>(
@@ -586,6 +588,7 @@ void BottomPanel::setupHeaderControls() {
 
     // AUTO toggle
     autoGridButton_ = std::make_unique<juce::TextButton>("AUTO");
+    autoGridButton_->setTooltip("Auto grid: follow the zoom level");
     autoGridButton_->setConnectedEdges(
         juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight |
         juce::Button::ConnectedOnTop | juce::Button::ConnectedOnBottom);
@@ -614,6 +617,7 @@ void BottomPanel::setupHeaderControls() {
 
     // SNAP toggle
     snapButton_ = std::make_unique<juce::TextButton>("SNAP");
+    snapButton_->setTooltip("Snap notes and edits to the grid");
     snapButton_->setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight |
                                    juce::Button::ConnectedOnTop | juce::Button::ConnectedOnBottom);
     snapButton_->setWantsKeyboardFocus(false);
@@ -726,6 +730,35 @@ void BottomPanel::setupHeaderControls() {
         updateContentBasedOnSelection();
     };
     headerBar_->addChildComponent(bendButton_.get());
+
+    theoryButton_ = std::make_unique<SvgButton>("ScaleTools", BinaryData::chord_svg,
+                                                BinaryData::chord_svgSize);
+    theoryButton_->setTooltip("Scale tools: snap to scale, transpose by scale step, harmonise, "
+                              "insert scale runs, chords and progressions");
+    styleButton(*theoryButton_);
+    theoryButton_->onClick = [this]() {
+        if (auto* editor = dynamic_cast<daw::ui::MidiEditorContent*>(getActiveContent()))
+            daw::ui::piano_assist::showTheoryMenu(*theoryButton_, editor->getEditingClipId(),
+                                                  editor->getGridResolutionBeats());
+    };
+    headerBar_->addChildComponent(theoryButton_.get());
+
+    aiAssistButton_ = std::make_unique<SvgButton>("AiAssist", BinaryData::aisounddesigner_svg,
+                                                  BinaryData::aisounddesigner_svgSize);
+    aiAssistButton_->setTooltip("AI assist: have the AI write a melody, chords, a bassline or a "
+                                "variation in this clip, in the song key");
+    styleButton(*aiAssistButton_);
+    aiAssistButton_->onClick = [this]() {
+        if (auto* editor = dynamic_cast<daw::ui::MidiEditorContent*>(getActiveContent()))
+            daw::ui::piano_assist::showAiMenu(*aiAssistButton_, editor->getEditingClipId(),
+                                              editor->getGridResolutionBeats());
+    };
+    headerBar_->addChildComponent(aiAssistButton_.get());
+    daw::ui::piano_assist::setAiBusyCallback(
+        [safe = juce::Component::SafePointer<SvgButton>(aiAssistButton_.get())](bool busy) {
+            if (safe != nullptr)
+                safe->setActive(busy);
+        });
 
     chordWheelButton_ = std::make_unique<SvgButton>("ChordWheel", BinaryData::mechordwheel_svg,
                                                     BinaryData::mechordwheel_svgSize);
@@ -1329,6 +1362,12 @@ void BottomPanel::updateContentBasedOnSelection() {
         targetContent = daw::ui::PanelContentType::TrackChain;
     }
 
+    // The channel rack stays open while tracks are picked from it; only an editor replaces it.
+    if (getActiveContentType() == daw::ui::PanelContentType::ChannelRack &&
+        (targetContent == daw::ui::PanelContentType::TrackChain ||
+         targetContent == daw::ui::PanelContentType::Empty))
+        targetContent = daw::ui::PanelContentType::ChannelRack;
+
     // Update tab icons and controls visibility
     showEditorTabs_ = needsTabs;
     showChordEditor_ = targetContent == daw::ui::PanelContentType::ChordClipView;
@@ -1531,6 +1570,8 @@ void BottomPanel::addMidiControlsToHeader() {
     clipNameChip_->setVisible(!showEditorTabs_);
     toolButtons_->setVisible(showEditorTabs_);
     keyChip_->setVisible(showEditorTabs_);
+    theoryButton_->setVisible(showEditorTabs_);
+    aiAssistButton_->setVisible(showEditorTabs_);
     overlayTracksButton_->setVisible(showEditorTabs_);
     updateOverlayTracksButtonState();
 }
@@ -1574,6 +1615,10 @@ void BottomPanel::hideMidiHeaderControls() {
         sampleToolButtons_->setVisible(false);
     if (keyChip_)
         keyChip_->setVisible(false);
+    if (theoryButton_)
+        theoryButton_->setVisible(false);
+    if (aiAssistButton_)
+        aiAssistButton_->setVisible(false);
     if (overlayTracksButton_)
         overlayTracksButton_->setVisible(false);
     if (clipNameChip_)
@@ -1769,7 +1814,9 @@ void BottomPanel::layoutV1Toolbar(juce::Rectangle<int> headerBounds) {
                 .divider()
                 .button(*bendButton_)
                 .divider()
-                .item(*keyChip_, 80, kV1Button);
+                .item(*keyChip_, 80, kV1Button)
+                .button(*theoryButton_)
+                .button(*aiAssistButton_);
         });
     } else if (chordWheelButton_->isVisible()) {
         Row::centred(decor, headerBounds, [&](Row& row) { row.button(*chordWheelButton_); });

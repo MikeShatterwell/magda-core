@@ -15,6 +15,7 @@
 #include "../dialogs/ExportAudioDialog.hpp"
 #include "../dialogs/ExportMidiDialog.hpp"
 #include "../layout/LayoutConfig.hpp"
+#include "../panels/content/PanelContent.hpp"
 #include "CommandIDs.hpp"
 #include "MenuManager.hpp"
 #include "core/TrackManager.hpp"
@@ -289,6 +290,12 @@ class MainWindow::MainComponent : public juce::Component,
 
     /** @brief Collapse or expand the bottom panel, keeping the footer toggle in step. */
     void setBottomPanelCollapsed(bool collapsed);
+    /// Opens the bottom panel on @p content, whatever the selection had it showing.
+    void showBottomPanelContent(daw::ui::PanelContentType content);
+    /// The track a navigation command acts on: the selected one, else the selected clip's.
+    TrackId navigationTrack() const;
+    /// Slate theme, mixer effect slots and FL-style note editing, saved to the config.
+    void applyFlStudioWorkflowSettings();
 
     // Resize handles
     class ResizeHandle;
