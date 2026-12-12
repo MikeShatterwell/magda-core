@@ -23,6 +23,7 @@
 #include "VelocityReadout.hpp"
 #include "core/ChordAnnotationCommands.hpp"
 #include "core/ClipManager.hpp"
+#include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "core/Config.hpp"
 #include "core/ClipTimeBend.hpp"
 #include "core/GestureRouter.hpp"
@@ -754,6 +755,17 @@ void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
     isEditCursorClick_ = false;
     isPendingPlayheadClick_ = false;
 
+    // FL habit: the middle button drags the view about.
+    if (e.mods.isMiddleButtonDown()) {
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>()) {
+            isPanning_ = true;
+            panStartView_ = viewport->getViewPosition();
+            panStartScreen_ = e.getScreenPosition();
+            setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        }
+        return;
+    }
+
     if (e.mods.isPopupMenu()) {
         // FL habit: a right press sweeps notes away; the menu waits for a release that hit none.
         if (Config::getInstance().getFlStyleNoteEditing()) {
@@ -826,6 +838,12 @@ void PianoRollGridComponent::mouseDrag(const juce::MouseEvent& e) {
         return;
     }
 
+    if (isPanning_) {
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+            viewport->setViewPosition(panStartView_ - (e.getScreenPosition() - panStartScreen_));
+        return;
+    }
+
     if (isEditCursorClick_)
         return;
 
@@ -840,7 +858,21 @@ void PianoRollGridComponent::mouseDrag(const juce::MouseEvent& e) {
     }
 
     if (isDrawingNote_) {
-        drawingNoteEndBeat_ = clipBeatForDisplayX(drawingNoteClipId_, e.x);
+        // FL habit: the new note follows the mouse until release; its length stays.
+        if (Config::getInstance().getFlStyleNoteEditing()) {
+            const auto pos = getNoteInsertPosition(e.getPosition());
+            if (pos.has_value() && pos->clipId == drawingNoteClipId_) {
+                if (pos->noteNumber != drawingNoteNumber_ && onNotePreview) {
+                    onNotePreview(drawingNoteClipId_, drawingNoteNumber_, 0, false);
+                    onNotePreview(drawingNoteClipId_, pos->noteNumber, defaultNoteVelocity_, true);
+                }
+                drawingNoteNumber_ = pos->noteNumber;
+                drawingNoteStartBeat_ = pos->beat;
+                drawingNoteEndBeat_ = pos->beat + getDefaultNoteLengthBeats();
+            }
+        } else {
+            drawingNoteEndBeat_ = clipBeatForDisplayX(drawingNoteClipId_, e.x);
+        }
         repaint();
         return;
     }
@@ -860,6 +892,11 @@ void PianoRollGridComponent::mouseDrag(const juce::MouseEvent& e) {
 void PianoRollGridComponent::mouseUp(const juce::MouseEvent& e) {
     if (isExpressionDragging_) {
         handleExpressionMouseUp(e);
+        return;
+    }
+
+    if (std::exchange(isPanning_, false)) {
+        updateEmptyGridCursor(e.mods, e.x);
         return;
     }
 
@@ -1217,6 +1254,8 @@ bool PianoRollGridComponent::keyStateChanged(bool /*isKeyDown*/) {
 }
 
 bool PianoRollGridComponent::keyPressed(const juce::KeyPress& key) {
+    if (QwertyMidiKeyboard::claimsKey(key))
+        return false;
     if (EditToolState::midiEditor().handleKeyPressed(key))
         return true;
 

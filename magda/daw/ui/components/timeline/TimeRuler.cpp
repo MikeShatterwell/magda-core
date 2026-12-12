@@ -12,6 +12,7 @@
 #include "LayoutConfig.hpp"
 #include "LoopStripRenderer.hpp"
 #include "TimelineState.hpp"
+#include "core/Config.hpp"
 #include "core/TempoUtils.hpp"
 
 namespace magda {
@@ -219,6 +220,13 @@ void TimeRuler::mouseDown(const juce::MouseEvent& event) {
     if (loopInteraction_.mouseDown(event.x, event.y))
         return;
 
+    // FL habit: pressing the ruler places the playhead, dragging scrubs it.
+    if (Config::getInstance().getFlStyleNoteEditing() && event.mods.isLeftButtonDown()) {
+        dragMode = DragMode::Scrub;
+        scrubTo(event);
+        return;
+    }
+
     mouseDownX = event.x;
     mouseDownY = event.y;
     lastDragX = event.x;
@@ -248,6 +256,11 @@ void TimeRuler::mouseDrag(const juce::MouseEvent& event) {
         if (onPhaseMarkerChanged) {
             onPhaseMarkerChanged(newPhaseTime);
         }
+        return;
+    }
+
+    if (dragMode == DragMode::Scrub) {
+        scrubTo(event);
         return;
     }
 
@@ -328,6 +341,11 @@ void TimeRuler::mouseUp(const juce::MouseEvent& event) {
         return;
     }
 
+    if (dragMode == DragMode::Scrub) {
+        dragMode = DragMode::None;
+        return;
+    }
+
     // Complete loop marker interaction
     if (loopInteraction_.mouseUp(event.x, event.y)) {
         if (onLoopDragEnded)
@@ -380,6 +398,15 @@ void TimeRuler::mouseDoubleClick(const juce::MouseEvent& event) {
     }
 }
 
+void TimeRuler::scrubTo(const juce::MouseEvent& event) {
+    const bool bypassSnap = event.mods.isAltDown();
+    double time = juce::jlimit(0.0, timelineLength, pixelToTime(event.x));
+    if (!bypassSnap)
+        time = snapTimeToGrid(time);
+    if (onPlayheadPositionClicked)
+        onPlayheadPositionClicked(time, bypassSnap);
+}
+
 bool TimeRuler::onTicks(int y) const {
     return overTicks(y) || tickHold_;
 }
@@ -407,7 +434,9 @@ void TimeRuler::endTickHold() {
 
 juce::MouseCursor TimeRuler::cursorAt(int x, int y, juce::ModifierKeys mods) const {
     juce::MouseCursor desiredCursor =
-        onTicks(y) ? juce::MouseCursor::IBeamCursor : CursorManager::getInstance().getZoomCursor();
+        onTicks(y) || Config::getInstance().getFlStyleNoteEditing()
+            ? juce::MouseCursor::NormalCursor
+            : CursorManager::getInstance().getZoomCursor();
 
     // Alt+hover near phase marker shows resize cursor
     if (mods.isAltDown() && loopEnabled && (loopPhaseVisible || loopPhaseHoverOnly)) {
@@ -423,7 +452,7 @@ juce::MouseCursor TimeRuler::cursorAt(int x, int y, juce::ModifierKeys mods) con
     // inLoopStrip check left the zoom cursor showing in that band even though
     // a click there got captured as a loop-region drag.
     if (desiredCursor == CursorManager::getInstance().getZoomCursor() ||
-        desiredCursor == juce::MouseCursor::IBeamCursor) {
+        desiredCursor == juce::MouseCursor::NormalCursor) {
         auto loopCursor = loopInteraction_.getCursor(x, y);
         if (loopCursor != juce::MouseCursor::NormalCursor)
             desiredCursor = std::move(loopCursor);
@@ -461,8 +490,10 @@ void TimeRuler::mouseWheelMove(const juce::MouseEvent& event,
                                const juce::MouseWheelDetails& wheel) {
     const auto gesture = GestureRouter::getInstance().resolve(
         gestureContext_, GestureArea::Ruler, wheel, event.mods, event.getPosition());
-    if (gesture.type != GestureActionType::ScrollHorizontal || !onScrollRequested)
+    if (gesture.type != GestureActionType::ScrollHorizontal || !onScrollRequested) {
+        juce::Component::mouseWheelMove(event, wheel);  // zoom belongs to the editor around it
         return;
+    }
 
     const int scrollAmount = static_cast<int>(-gesture.magnitude);
     if (scrollAmount != 0)

@@ -1850,7 +1850,7 @@ void WaveformGridComponent::mouseMove(const juce::MouseEvent& event) {
     if (clip->audio().takes.size() > 1 && clip->takesExpanded) {
         auto layout = computeWaveformLayout(*clip);
         if (takeLaneAtY(event.y, layout, static_cast<int>(clip->audio().takes.size())) >= 0) {
-            setMouseCursor(juce::MouseCursor::IBeamCursor);
+            setMouseCursor(juce::MouseCursor::NormalCursor);
             return;
         }
     }

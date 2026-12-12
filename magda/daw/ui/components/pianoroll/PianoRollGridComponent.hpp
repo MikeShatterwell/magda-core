@@ -416,6 +416,9 @@ class PianoRollGridComponent : public juce::Component,
 
     // Shift-drag note creation state
     bool isDrawingNote_ = false;
+    bool isPanning_ = false;  // middle-button drag of the view
+    juce::Point<int> panStartView_;
+    juce::Point<int> panStartScreen_;
     ClipId drawingNoteClipId_ = INVALID_CLIP_ID;
     double drawingNoteStartBeat_ = 0.0;  // clip-relative
     double drawingNoteEndBeat_ = 0.0;    // clip-relative

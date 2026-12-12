@@ -22,7 +22,7 @@ constexpr int kVMargin = 3;
 MidiTakeLanesComponent::MidiTakeLanesComponent() {
     foldMap_.setEnabled(true);
     // Match the audio take lanes: an I-beam signals the swipe-to-comp gesture.
-    setMouseCursor(juce::MouseCursor::IBeamCursor);
+    setMouseCursor(juce::MouseCursor::NormalCursor);
 }
 
 void MidiTakeLanesComponent::setClip(magda::ClipId clipId) {

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/Skeuo.hpp"
@@ -461,6 +462,12 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
     // Zone 1b: Upper ruler area - prepare for click (playhead) or drag (zoom)
     // Don't set playhead yet - wait for mouseUp to distinguish click from drag
     if (inTimeRulerArea) {
+        // FL habit: pressing the ruler places the playhead, dragging scrubs it.
+        if (Config::getInstance().getFlStyleNoteEditing()) {
+            isScrubbing_ = true;
+            scrubTo(event);
+            return;
+        }
         isPendingPlayheadClick = true;
         return;
     }
@@ -533,14 +540,30 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
             if (hitTimeSelectionEdge(event.x, overEndEdge))
                 setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
             else
-                setMouseCursor(juce::MouseCursor::IBeamCursor);
+                setMouseCursor(juce::MouseCursor::NormalCursor);
         } else {
-            setMouseCursor(CursorManager::getInstance().getZoomCursor());
+            setMouseCursor(Config::getInstance().getFlStyleNoteEditing()
+                               ? juce::MouseCursor(juce::MouseCursor::NormalCursor)
+                               : CursorManager::getInstance().getZoomCursor());
         }
     }
 }
 
+void TimelineComponent::scrubTo(const juce::MouseEvent& event) {
+    const bool bypassSnap = event.mods.isAltDown();
+    double beats = juce::jlimit(0.0, getTimelineLengthBeats(), pixelToBeats(event.x));
+    if (snapEnabled && !bypassSnap)
+        beats = snapBeatsToGrid(beats);
+    setPlayheadPositionBeats(beats);
+    if (onPlayheadPositionBeatsChanged)
+        onPlayheadPositionBeatsChanged(beats, bypassSnap);
+}
+
 void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
+    if (isScrubbing_) {
+        scrubTo(event);
+        return;
+    }
     // Handle time selection dragging first
     if (isDraggingTimeSelection) {
         double currentBeats = pixelToBeats(event.x);
@@ -720,6 +743,8 @@ void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseUp(const juce::MouseEvent& event) {
+    if (std::exchange(isScrubbing_, false))
+        return;
     // Finalize time selection if we were dragging
     if (isDraggingTimeSelection) {
         // If selection is too small (just a click), move playhead instead

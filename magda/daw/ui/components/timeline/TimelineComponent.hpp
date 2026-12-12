@@ -218,6 +218,8 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
 
     // Mouse interaction state
     bool isZooming = false;
+    bool isScrubbing_ = false;  // FL-style ruler drag moving the playhead
+    void scrubTo(const juce::MouseEvent& event);
     bool isPendingPlayheadClick = false;  // True if we might set playhead on mouseUp
     int mouseDownX = 0;
     int mouseDownY = 0;

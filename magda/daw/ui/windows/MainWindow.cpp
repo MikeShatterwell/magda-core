@@ -261,10 +261,14 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
             if (!kb)
                 return;
             kb->setEnabled(enabled);
-            if (enabled)
+            // Ahead of the shortcuts, so a note key plays rather than runs a command.
+            auto* shortcuts = mainComponent->getCommandManager().getKeyMappings();
+            removeKeyListener(kb);
+            if (enabled) {
+                removeKeyListener(shortcuts);
                 addKeyListener(kb);
-            else
-                removeKeyListener(kb);
+                addKeyListener(shortcuts);
+            }
 
             // Enable/disable the QWERTY device and notify the routing
             // selectors to refresh their cached device lists.
@@ -272,6 +276,12 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
             MidiBridge::getInstance().notifyMidiDeviceListChanged();
             DBG("QWERTY keyboard " << (enabled ? "ON" : "OFF"));
         };
+        // FL's typing keyboard is on from the start, Z at middle C.
+        if (Config::getInstance().getFlStyleNoteEditing()) {
+            mainComponent->getQwertyKeyboard()->setBaseOctave(5);
+            mainComponent->transportPanel->setQwertyKeyboardEnabled(true);
+            mainComponent->transportPanel->onQwertyKeyboardToggled(true);
+        }
     }
 
     // Setup menu bar

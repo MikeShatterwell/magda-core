@@ -5,6 +5,8 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include <utility>
+
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/Skeuo.hpp"
 #include "../../themes/CursorManager.hpp"
@@ -133,6 +135,12 @@ void NoteComponent::resized() {
 }
 
 void NoteComponent::mouseDown(const juce::MouseEvent& e) {
+    // The middle button pans the view, over a note as much as beside it.
+    middlePan_ = e.mods.isMiddleButtonDown() && getParentComponent() != nullptr;
+    if (middlePan_) {
+        getParentComponent()->mouseDown(e.getEventRelativeTo(getParentComponent()));
+        return;
+    }
     // Block all interaction on frozen tracks
     if (sourceClipId_ != INVALID_CLIP_ID) {
         auto* clip = ClipManager::getInstance().getClip(sourceClipId_);
@@ -237,7 +245,11 @@ void NoteComponent::mouseDown(const juce::MouseEvent& e) {
     repaint();
 }
 
-void NoteComponent::mouseDrag(const juce::MouseEvent& /*e*/) {
+void NoteComponent::mouseDrag(const juce::MouseEvent& e) {
+    if (middlePan_) {
+        getParentComponent()->mouseDrag(e.getEventRelativeTo(getParentComponent()));
+        return;
+    }
     if (dragMode_ == DragMode::None || !parentGrid_) {
         return;
     }
@@ -351,7 +363,11 @@ void NoteComponent::mouseDrag(const juce::MouseEvent& /*e*/) {
     }
 }
 
-void NoteComponent::mouseUp(const juce::MouseEvent& /*e*/) {
+void NoteComponent::mouseUp(const juce::MouseEvent& e) {
+    if (std::exchange(middlePan_, false)) {
+        getParentComponent()->mouseUp(e.getEventRelativeTo(getParentComponent()));
+        return;
+    }
     // Release the auditioned note before committing edits (which may rebuild
     // note components), so the preview note-off always reaches the instrument.
     if (previewNoteActive_) {

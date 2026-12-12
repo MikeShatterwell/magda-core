@@ -181,7 +181,7 @@ void AutomationLaneComponent::mouseDown(const juce::MouseEvent& e) {
         if (snapBeatToGrid)
             timeSelectionStartBeat_ = snapBeatToGrid(timeSelectionStartBeat_);
         SelectionManager::getInstance().selectAutomationLane(laneId_);
-        setMouseCursor(juce::MouseCursor::IBeamCursor);
+        setMouseCursor(juce::MouseCursor::NormalCursor);
         return;
     }
 
@@ -305,7 +305,7 @@ void AutomationLaneComponent::mouseUp(const juce::MouseEvent& e) {
         }
 
         isCreatingTimeSelection_ = false;
-        setMouseCursor(juce::MouseCursor::IBeamCursor);
+        setMouseCursor(juce::MouseCursor::NormalCursor);
         return;
     }
 
@@ -319,7 +319,7 @@ void AutomationLaneComponent::mouseMove(const juce::MouseEvent& e) {
     if (isInResizeArea(e.y)) {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     } else if (isInTimeSelectionStrip(e.x, e.y)) {
-        setMouseCursor(juce::MouseCursor::IBeamCursor);
+        setMouseCursor(juce::MouseCursor::NormalCursor);
     } else if (e.mods.isAltDown() && canDrawClipAt(e.x, e.y)) {
         setMouseCursor(CursorManager::getInstance().getNoteDrawCursor());
     } else {

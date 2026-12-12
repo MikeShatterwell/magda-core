@@ -51,6 +51,9 @@ class QwertyMidiKeyboard : public juce::KeyListener {
         return heldNotes_;
     }
 
+    /** @brief Whether the enabled keyboard plays @p key, so a shortcut on it should stand down. */
+    static bool claimsKey(const juce::KeyPress& key);
+
     // juce::KeyListener
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
     bool keyStateChanged(bool isKeyDown, juce::Component* originatingComponent) override;

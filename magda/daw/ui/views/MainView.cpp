@@ -27,6 +27,7 @@
 #include "../themes/FontManager.hpp"
 #include "ArrangementViewportPolicy.hpp"
 #include "Config.hpp"
+#include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "TrackHeightPresetsPanel.hpp"
 #include "audio/TrackMeters.hpp"
 #include "audio/controllers/ControllerParamWriter.hpp"
@@ -1592,7 +1593,8 @@ bool MainView::keyPressed(const juce::KeyPress& key) {
     }
 
     // Check for 'L' to create loop from time selection or selected clip
-    if (key == juce::KeyPress('l') || key == juce::KeyPress('L')) {
+    if ((key == juce::KeyPress('l') || key == juce::KeyPress('L')) &&
+        !QwertyMidiKeyboard::claimsKey(key)) {
         if (timelineController->getState().selection.isActive()) {
             timelineController->dispatch(CreateLoopFromSelectionEvent{});
         } else {

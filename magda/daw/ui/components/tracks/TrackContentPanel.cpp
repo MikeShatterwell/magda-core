@@ -25,6 +25,7 @@
 #include "../common/EditTool.hpp"
 #include "../common/InternalFileDrag.hpp"
 #include "TrackControlsPolicy.hpp"
+#include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "core/AutomationCommands.hpp"
 #include "core/ChordProgressionConverter.hpp"
 #include "core/ClipCommands.hpp"
@@ -3116,7 +3117,7 @@ bool TrackContentPanel::keyPressed(const juce::KeyPress& key) {
 
     // B: Blade - Split clips at edit cursor position
     // Works on selected clips if they contain the cursor, otherwise splits any clip under cursor
-    if (key == juce::KeyPress('b')) {
+    if (key == juce::KeyPress('b') && !QwertyMidiKeyboard::claimsKey(key)) {
         if (!timelineController) {
             return false;
         }

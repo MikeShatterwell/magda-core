@@ -688,7 +688,7 @@ class DrumGridClipGrid : public juce::Component,
         } else if (e.mods.isShiftDown()) {
             setMouseCursor(magda::CursorManager::getInstance().getNoteRepeatCursor());
         } else if (e.mods.isAltDown() && isNearGridLine(e.x)) {
-            setMouseCursor(juce::MouseCursor::IBeamCursor);
+            setMouseCursor(juce::MouseCursor::NormalCursor);
         } else {
             setMouseCursor(juce::MouseCursor::NormalCursor);
         }

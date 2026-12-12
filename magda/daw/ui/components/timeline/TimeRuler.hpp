@@ -237,7 +237,7 @@ class TimeRuler : public juce::Component, private juce::Timer {
     void initLoopInteraction();
 
     // Drag state (zoom or scroll)
-    enum class DragMode { None, Zooming, Scrolling, PhaseDrag };
+    enum class DragMode { None, Zooming, Scrolling, PhaseDrag, Scrub };
     DragMode dragMode = DragMode::None;
     GestureAxis dragGestureAxis = GestureAxis::Vertical;
     int mouseDownX = 0;
@@ -254,6 +254,8 @@ class TimeRuler : public juce::Component, private juce::Timer {
         return y >= getHeight() - tickHeightMajor();
     }
     bool onTicks(int y) const;
+    /** @brief Put the playhead under the mouse, snapped unless Alt is held. */
+    void scrubTo(const juce::MouseEvent& event);
     void trackTickZone(int y);
     void endTickHold();
     juce::MouseCursor cursorAt(int x, int y, juce::ModifierKeys mods) const;
