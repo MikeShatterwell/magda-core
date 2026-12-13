@@ -59,6 +59,9 @@
 #include "ui/themes/UserTheme.hpp"
 #include "ui/windows/MainWindow.hpp"
 #include "version.hpp"
+#if JUCE_WINDOWS
+#include <windows.h>
+#endif
 
 using namespace juce;
 
@@ -677,7 +680,13 @@ class MagdaDAWApplication : public JUCEApplication {
         // Some third-party plugins (e.g. "Kick 3") have buggy static destructors
         // that cause heap corruption during normal exit(). Since all our own
         // cleanup is already done above, _exit() is safe here.
-        std::_Exit(0);
+       #if JUCE_WINDOWS
+        // _Exit still runs DLL_PROCESS_DETACH on Windows. Plugin detach can
+        // spin forever after the GUI, API and engine have already shut down.
+        // Exit only this process after completing the normal save/close path.
+        ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(getApplicationReturnValue()));
+       #endif
+        std::_Exit(getApplicationReturnValue());
     }
 
     void anotherInstanceStarted(const String& commandLine) override {
