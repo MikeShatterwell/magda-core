@@ -203,12 +203,16 @@ class DeleteTrackCommand : public UndoableCommand {
  */
 class DuplicateTrackCommand : public UndoableCommand {
   public:
+    /// @param layer the copy holds no clips and plays the source track's MIDI through its own
+    ///              devices, so one part sounds on both.
     explicit DuplicateTrackCommand(TrackId sourceTrackId, bool duplicateContent = true,
-                                   bool duplicateDevices = true);
+                                   bool duplicateDevices = true, bool layer = false);
 
     void execute() override;
     void undo() override;
     juce::String getDescription() const override {
+        if (layer_)
+            return "Add Layer Track";
         if (duplicateContent_ && duplicateDevices_)
             return "Duplicate Track";
         if (!duplicateContent_ && duplicateDevices_)
@@ -226,6 +230,7 @@ class DuplicateTrackCommand : public UndoableCommand {
     TrackId sourceTrackId_;
     bool duplicateContent_;
     bool duplicateDevices_;
+    bool layer_;
     TrackId duplicatedTrackId_ = INVALID_TRACK_ID;
     /// What the first run actually made, ids and position included.
     ///

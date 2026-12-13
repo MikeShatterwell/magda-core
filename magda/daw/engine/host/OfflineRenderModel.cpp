@@ -28,6 +28,11 @@ bool hasHardwareOutput(const juce::String& output) {
            engine::parseTrackRoute(output).kind == engine::RouteKind::External;
 }
 
+bool namesKeptTrack(const juce::String& device, const std::set<TrackId>& kept) {
+    const auto route = engine::parseTrackRoute(device);
+    return route.namesTrack() && kept.contains(route.trackId);
+}
+
 void routeHardwareOutputToOfflineMaster(TrackInfo& track) {
     if (hasHardwareOutput(track.audioOutputDevice))
         track.audioOutputDevice = "master";
@@ -133,11 +138,16 @@ OfflineRenderModel narrowForRender(OfflineRenderModel model, const OfflineRender
     for (auto& track : model.tracks) {
         detachFromDropped(track, kept, original);
         routeHardwareOutputToOfflineMaster(track);
-        // A render plays nothing to the outside world (#3048).
-        track.midiOutputDevice.clear();
+        // A render plays nothing to the outside world (#3048). MIDI to a kept track is the mix.
+        if (!namesKeptTrack(track.midiOutputDevice, kept))
+            track.midiOutputDevice.clear();
 
-        // Live input is monitoring, and a render has nobody to monitor.
-        track.inputMonitor = InputMonitorMode::Off;
+        // Live input is monitoring, and a render has nobody to monitor. A layer playing another
+        // track's MIDI is not live input, so its switch stays as the mix has it.
+        if (!namesKeptTrack(track.midiInputDevice, kept))
+            track.inputMonitor = InputMonitorMode::Off;
+        else if (track.monitorsInput())
+            track.inputMonitor = InputMonitorMode::In;
         track.recordArmed = false;
 
         if (!request.usePlugins)

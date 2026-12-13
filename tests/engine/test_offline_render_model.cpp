@@ -225,6 +225,22 @@ TEST_CASE("A render hears no live input", "[engine][offline][2555]") {
     CHECK(source->inputMonitor == magda::InputMonitorMode::Off);
 }
 
+TEST_CASE("A render keeps a layer playing another track's MIDI", "[engine][offline]") {
+    auto model = project();
+    model.tracks[1].midiInputDevice = "track:1";
+    model.tracks[1].inputMonitor = magda::InputMonitorMode::In;
+    model.tracks[0].midiOutputDevice = "track:2";
+
+    const auto narrowed = narrowForRender(model, {});
+    CHECK(find(narrowed, 2)->inputMonitor == magda::InputMonitorMode::In);
+    CHECK(find(narrowed, 1)->midiOutputDevice == "track:2");
+
+    // With the source dropped there is nothing left to play.
+    OfflineRenderRequest alone;
+    alone.trackIds = {2};
+    CHECK(find(narrowForRender(model, alone), 2)->inputMonitor == magda::InputMonitorMode::Off);
+}
+
 TEST_CASE("A freeze renders its track up to the fader, unmuted, with nothing soloed",
           "[engine][offline][2555]") {
     auto model = project();

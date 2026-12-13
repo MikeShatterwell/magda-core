@@ -3244,6 +3244,7 @@ void TrackHeadersPanel::showContextMenu(int trackIndex, juce::Point<int> positio
         ToggleSimpleHeaders = 61,
         DuplicateContentOnly = 7,
         ToggleFreeze = 8,
+        AddLayerTrack = 17,
         PreferDrumGrid = 9,
         ToggleEnabled = 16,
         GroupSelectedTracks = 10,
@@ -3398,6 +3399,8 @@ void TrackHeadersPanel::showContextMenu(int trackIndex, juce::Point<int> positio
         menu.addItem(DuplicateWithContent, tr("tracks.duplicate"));
         menu.addItem(DuplicateNoContent, tr("tracks.duplicate_no_content"));
         menu.addItem(DuplicateContentOnly, tr("tracks.duplicate_content_only"));
+        if (track->takesExternalInput() && track->canHostInstrument())
+            menu.addItem(AddLayerTrack, tr("tracks.add_layer"));
     }
 
     // Delete track
@@ -3490,6 +3493,10 @@ void TrackHeadersPanel::showContextMenu(int trackIndex, juce::Point<int> positio
                 auto cmd = std::make_unique<DuplicateTrackCommand>(
                     trackId, /*duplicateContent=*/true, /*duplicateDevices=*/false);
                 UndoManager::getInstance().executeCommand(std::move(cmd));
+            } else if (result == AddLayerTrack) {
+                UndoManager::getInstance().executeCommand(std::make_unique<DuplicateTrackCommand>(
+                    trackId, /*duplicateContent=*/false, /*duplicateDevices=*/true,
+                    /*layer=*/true));
             } else if (result == ToggleIORouting) {
                 toggleIORouting();
             } else if (result == ToggleSimpleHeaders) {

@@ -132,6 +132,7 @@
     "duplicate": "Duplicate Track",
     "duplicate_no_content": "Duplicate Track Without Content",
     "duplicate_content_only": "Duplicate Track Content Only",
+    "add_layer": "Add Layer Track (Plays This Track's MIDI)",
     "delete": "Delete Track",
     "show_io_routing": "Show I/O Routing",
     "hide_io_routing": "Hide I/O Routing",

@@ -761,10 +761,11 @@ void deleteTracksFromMenu(TrackId clicked) {
 // ============================================================================
 
 DuplicateTrackCommand::DuplicateTrackCommand(TrackId sourceTrackId, bool duplicateContent,
-                                             bool duplicateDevices)
+                                             bool duplicateDevices, bool layer)
     : sourceTrackId_(sourceTrackId),
-      duplicateContent_(duplicateContent),
-      duplicateDevices_(duplicateDevices) {}
+      duplicateContent_(duplicateContent && !layer),
+      duplicateDevices_(duplicateDevices),
+      layer_(layer) {}
 
 void DuplicateTrackCommand::execute() {
     auto& trackManager = TrackManager::getInstance();
@@ -801,6 +802,15 @@ void DuplicateTrackCommand::execute() {
                                             bpm);
             }
         }
+    }
+
+    if (layer_ && duplicatedTrackId_ != INVALID_TRACK_ID) {
+        if (const auto* source = trackManager.getTrack(sourceTrackId_))
+            trackManager.setTrackName(duplicatedTrackId_, source->name + " Layer");
+        trackManager.setTrackMidiInput(duplicatedTrackId_,
+                                       "track:" + juce::String(sourceTrackId_));
+        // The route is gated by the monitor switch, so the layer sounds only with it on.
+        trackManager.setTrackInputMonitor(duplicatedTrackId_, InputMonitorMode::In);
     }
 
     // What it made, so a redo can make exactly that again.
