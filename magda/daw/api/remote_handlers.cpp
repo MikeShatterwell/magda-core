@@ -3475,7 +3475,7 @@ HandlerResult devicesListParameters(MagdaApi& api, const juce::var& input, const
 
     const auto query = input["query"].toString();
     std::vector<juce::var> items;
-    for (const auto& parameter : makeDeviceParameterDtos(*device, *path))
+    for (const auto& parameter : makeDeviceParameterDtos(*device, *path, true))
         if (query.isEmpty() || parameter.name.containsIgnoreCase(query))
             items.push_back(toJson(parameter));
     return HandlerResult::ok(pagedJsonArray(items, input));
@@ -3557,7 +3557,7 @@ HandlerResult devicesSetParameterConfig(MagdaApi& api, const juce::var& input,
                     override_.minValue = static_cast<float>(static_cast<double>(item["minValue"]));
                 if (has(item, "maxValue"))
                     override_.maxValue = static_cast<float>(static_cast<double>(item["maxValue"]));
-                const auto& info = device->parameters[static_cast<size_t>(override_.index)];
+                const auto& info = parameters[static_cast<size_t>(override_.index)];
                 if (override_.minValue.value_or(info.minValue) >=
                     override_.maxValue.value_or(info.maxValue))
                     return HandlerResult::fail(ErrorCode::ValidationFailed,

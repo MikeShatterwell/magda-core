@@ -159,6 +159,7 @@ SpectrumAnalyzerUI::SpectrumAnalyzerUI() {
                                                        BinaryData::open_in_new_svgSize);
     daw::ui::node_header::applyHeaderIconStyle(*popoutButton_,
                                                ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+    popoutButton_->setTooltip("Toggle floating analyzer window");
     popoutButton_->onClick = [this] { openPopout(); };
     addChildComponent(*popoutButton_);  // shown only in compact mode
 
@@ -608,6 +609,67 @@ void SpectrumAnalyzerUI::syncDocked() {
 }
 
 void SpectrumAnalyzerUI::mouseDown(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu()) {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Spectrum");
+        menu.addItem(1, frozen_ ? "Resume live display" : "Freeze display");
+        menu.addItem(2, "Show peak trace", true, showPeaks_);
+        menu.addItem(3, "Reset peaks");
+        auto choices = [&menu](const char* title, int first, int current, juce::StringArray labels) {
+            juce::PopupMenu items;
+            for (int i = 0; i < labels.size(); ++i)
+                items.addItem(first + i, labels[i], true, current == i);
+            menu.addSubMenu(title, items);
+        };
+        choices("FFT size", 10, fftChoice_.getSelectedIndex(), {"2048", "4096", "8192"});
+        choices("Display slope", 20, slopeChoice_.getSelectedIndex(),
+                {"Flat", "3 dB/oct", "4.5 dB/oct", "6 dB/oct"});
+        choices("Response", 30, speedChoice_.getSelectedIndex(), {"Slow", "Medium", "Fast"});
+        juce::PopupMenu colours;
+        for (int i = 0; i < kAnalyzerColourCount; ++i)
+            colours.addItem(60 + i, kAnalyzerColourNames[i], true, i == colourDots_.getSelectedIndex());
+        menu.addSubMenu("Trace color", colours);
+        if (controlsToggle())
+            menu.addItem(4, controlsExpanded_ ? "Hide settings" : "Show settings");
+        if (compact_)
+            menu.addItem(5, popoutButton_->getToggleState() ? "Close floating window" : "Open floating window");
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(
+            {e.getScreenX(), e.getScreenY(), 1, 1}),
+            [safe = juce::Component::SafePointer<SpectrumAnalyzerUI>(this)](int id) {
+                if (!safe || !id)
+                    return;
+                if (id >= 60 && id < 60 + kAnalyzerColourCount) {
+                    safe->colourDots_.setSelectedIndex(id - 60);
+                    safe->colourDots_.onChange(id - 60);
+                    return;
+                }
+                if (id == 1)
+                    safe->frozen_ = !safe->frozen_;
+                if (id == 4)
+                    safe->setControlsExpanded(!safe->controlsExpanded_);
+                if (id == 5) {
+                    safe->popoutButton_->triggerClick();
+                    return;
+                }
+                if (id == 2)
+                    safe->showPeaks_ = !safe->showPeaks_;
+                if (id == 3)
+                    safe->peakDb_ = safe->smoothedDb_;
+                if (id >= 10) {
+                    auto& choice = id < 20 ? safe->fftChoice_ : id < 30 ? safe->slopeChoice_ : safe->speedChoice_;
+                    const int index = id % 10;
+                    if (choice.getSelectedIndex() != index) {
+                        safe->frozen_ = false;
+                        choice.setSelectedIndex(index);
+                        choice.onChange(index);
+                    }
+                    return;
+                }
+                if (safe)
+                    safe->repaint();
+            });
+        return;
+    }
     if (compact_ && chevronRect_.contains(e.getPosition()))
         setControlsExpanded(!controlsExpanded_);  // pop-out is handled by popoutButton_
 }
@@ -643,6 +705,11 @@ void SpectrumAnalyzerUI::timerCallback() {
     advanceControlsFade();
     bool needsRepaint = fadeWasActive || controlsFadeActive_;
 
+    if (frozen_) {
+        if (needsRepaint)
+            repaint();
+        return;
+    }
     if (!isScrolledIntoView(*this))
         return;
 
@@ -796,9 +863,15 @@ void SpectrumAnalyzerUI::paint(juce::Graphics& g) {
     const juce::Colour trace =
         analyzerTraceColour(telemetry_ != nullptr ? telemetry_->traceColourIndex() : 0);
     g.setColour(trace.withAlpha(0.4f));  // peak-hold
-    g.strokePath(columnPath(peakDb_, plot), juce::PathStrokeType(1.0f));
+    if (showPeaks_)
+        g.strokePath(columnPath(peakDb_, plot), juce::PathStrokeType(1.0f));
     g.setColour(trace);  // live spectrum, last so columnDb_ holds it for the readout
     g.strokePath(columnPath(smoothedDb_, plot), juce::PathStrokeType(1.5f));
+    if (frozen_) {
+        g.setFont(FontManager::getInstance().getUIFontBold(11.f));
+        g.setColour(ActiveTheme::getAccentColour());
+        g.drawText("HOLD", plot.toNearestInt().reduced(5), juce::Justification::topRight);
+    }
 
     // Hover readout: a vertical cursor plus the frequency and spectrum level at it.
     if (mouseOver_) {

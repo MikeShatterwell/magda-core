@@ -10,6 +10,7 @@
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/Skeuo.hpp"
 #include "../../themes/CursorManager.hpp"
+#include "../../interaction/TouchErase.hpp"
 #include "../../themes/FontManager.hpp"
 #include "../../utils/SelectionPolicy.hpp"
 #include "MidiEditTool.hpp"
@@ -135,9 +136,12 @@ void NoteComponent::resized() {
 }
 
 void NoteComponent::mouseDown(const juce::MouseEvent& e) {
-    // The middle button pans the view, over a note as much as beside it.
-    middlePan_ = e.mods.isMiddleButtonDown() && getParentComponent() != nullptr;
-    if (middlePan_) {
+    // A stroke starting on a note must keep going across the rest of the grid.
+    forwardingGesture_ = (e.mods.isMiddleButtonDown() || interaction::isTouchErase(e.mods)) &&
+                         getParentComponent() != nullptr;
+    if (forwardingGesture_) {
+        if (interaction::isTouchErase(e.mods))
+            setMouseCursor(CursorManager::getInstance().getEraseCursor());
         getParentComponent()->mouseDown(e.getEventRelativeTo(getParentComponent()));
         return;
     }
@@ -246,7 +250,7 @@ void NoteComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void NoteComponent::mouseDrag(const juce::MouseEvent& e) {
-    if (middlePan_) {
+    if (forwardingGesture_) {
         getParentComponent()->mouseDrag(e.getEventRelativeTo(getParentComponent()));
         return;
     }
@@ -364,7 +368,8 @@ void NoteComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void NoteComponent::mouseUp(const juce::MouseEvent& e) {
-    if (std::exchange(middlePan_, false)) {
+    if (std::exchange(forwardingGesture_, false)) {
+        updateCursor();
         getParentComponent()->mouseUp(e.getEventRelativeTo(getParentComponent()));
         return;
     }
@@ -565,6 +570,7 @@ bool NoteComponent::handleToolClick(const juce::MouseEvent& e) {
 }
 
 void NoteComponent::updateCursor() {
+    if (forwardingGesture_) return;
     const auto mods = juce::ModifierKeys::currentModifiers;
     const auto tool = EditToolState::midiEditor().getTool();
     if (tool != EditTool::Pointer && tool != EditTool::Pencil) {

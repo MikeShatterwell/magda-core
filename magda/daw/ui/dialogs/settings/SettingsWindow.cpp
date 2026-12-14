@@ -231,8 +231,8 @@ class SettingsWindow::Panel : public juce::Component, private juce::Timer {
         okButton_.addShortcut(juce::KeyPress(juce::KeyPress::returnKey));
         MagdaAlertWindow::setRole(okButton_, MagdaAlertWindow::ButtonRole::Primary);
         okButton_.onClick = [this] {
-            applyAll();
-            close_();
+            if (applyAll())
+                close_();
         };
         addAndMakeVisible(okButton_);
 
@@ -592,7 +592,14 @@ class SettingsWindow::Panel : public juce::Component, private juce::Timer {
         applyButton_.setEnabled(total > 0);
     }
 
-    void applyAll() {
+    bool applyAll() {
+        for (auto& section : sections_) {
+            if (auto error = section->validationError(); error.isNotEmpty()) {
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                    section->getTitle(), error);
+                return false;
+            }
+        }
         auto& config = Config::getInstance();
         const auto before = config.clone();
 
@@ -612,6 +619,7 @@ class SettingsWindow::Panel : public juce::Component, private juce::Timer {
         for (auto* section : buffered)
             section->captureBaseline();
         updateCounts();
+        return true;
     }
 };
 

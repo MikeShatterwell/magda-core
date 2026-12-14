@@ -40,6 +40,26 @@ class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
     // ── Shared with the media browser's other lists ─────────────────────
 
     static constexpr int kRowHeight = 30;
+
+    // Sample packs often put the take number and pitch at the end of each name.
+    static juce::String fitName(const juce::String& name, const juce::Font& font, int width) {
+        if (juce::GlyphArrangement::getStringWidth(font, name) <= width)
+            return name;
+        int low = 0, high = name.length();
+        const auto shorten = [&](int count) {
+            const int suffix = (count + 1) / 2;
+            return name.substring(0, count - suffix) + juce::String::charToString(0x2026)
+                   + name.substring(name.length() - suffix);
+        };
+        while (low + 1 < high) {
+            const int mid = (low + high) / 2;
+            if (juce::GlyphArrangement::getStringWidth(font, shorten(mid)) <= width)
+                low = mid;
+            else
+                high = mid;
+        }
+        return shorten(low);
+    }
     static constexpr int kFieldHeight = 30;
     static constexpr float kFieldRadius = 5.0f;
 
@@ -249,7 +269,9 @@ class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
         }
         g.setFont(FontManager::getInstance().getUIFont(12.5f));
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(filename, text.withTrimmedRight(6), juce::Justification::centredLeft, true);
+        text.removeFromRight(6);
+        g.drawText(fitName(filename, g.getCurrentFont(), text.getWidth()), text,
+                   juce::Justification::centredLeft, false);
     }
 
     // ── Go-up button ────────────────────────────────────────────────────

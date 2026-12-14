@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/StudioIcons.hpp"
 #include "BottomPanel.hpp"
 
 #include "../components/common/DraggableValueLabel.hpp"
@@ -35,6 +36,7 @@
 #include "core/ClipPropertyCommands.hpp"
 #include "core/MidiNoteCommands.hpp"
 #include "core/PluginPreferences.hpp"
+#include "content/ChannelRackContent.hpp"
 #include "core/SelectionManager.hpp"
 #include "core/TrackCommands.hpp"
 #include "core/UndoManager.hpp"
@@ -1362,6 +1364,12 @@ void BottomPanel::updateContentBasedOnSelection() {
         targetContent = daw::ui::PanelContentType::TrackChain;
     }
 
+    // A selection made by the embedded editor must not replace its parent tab.
+    if (auto* rack = dynamic_cast<daw::ui::ChannelRackContent*>(getActiveContent());
+        rack && selectedClip != INVALID_CLIP_ID && rack->editingPattern() == selectedClip) {
+        needsTabs = false;
+        targetContent = daw::ui::PanelContentType::ChannelRack;
+    }
     // The channel rack stays open while tracks are picked from it; only an editor replaces it.
     if (getActiveContentType() == daw::ui::PanelContentType::ChannelRack &&
         (targetContent == daw::ui::PanelContentType::TrackChain ||
@@ -1925,6 +1933,20 @@ void BottomPanel::showKeyChipMenu() {
     menu.addItem(kQualityIdBase, "Major", key.valid(), key.valid() && key.quality == 0);
     menu.addItem(kQualityIdBase + 1, "Minor", key.valid(), key.valid() && key.quality == 1);
 
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case kLitId:
+                return {G::fold, true};
+            case kNoKeyId:
+                return {G::power};
+            case kQualityIdBase:
+            case kQualityIdBase + 1:
+                return {G::notes};
+            default:
+                return G::piano;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(keyChip_.get()),
                        [key](int result) {
                            auto& projects = ProjectManager::getInstance();
@@ -1986,7 +2008,7 @@ void BottomPanel::showDrumGridTabContextMenu(juce::Point<int> screenPos) {
                                  : nullptr;
 
     if (instrument == nullptr) {
-        menu.addItem(0, "No instrument plugin on this track", false, false);
+        menu.addItem(2, "No instrument plugin on this track", false, false);
     } else {
         auto& prefs = magda::PluginPreferences::getInstance();
         const auto identifier = magda::PluginPreferences::identifierForDevice(*instrument);
@@ -1998,6 +2020,15 @@ void BottomPanel::showDrumGridTabContextMenu(juce::Point<int> screenPos) {
                                         ? magda::PluginPreferences::identifierForDevice(*instrument)
                                         : juce::String();
     auto rect = juce::Rectangle<int>(screenPos.x, screenPos.y, 1, 1);
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::grid, true};
+            default:
+                return G::info;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(rect),
                        [identifier](int result) {
                            if (result != 1 || identifier.isEmpty())

@@ -983,6 +983,7 @@ const juce::var& deviceParameterSchema() {
             "scale":{"type":"string",
                      "enum":["linear","logarithmic","exponential","discrete","boolean","fader_db"]},
             "choices":{"type":"array","items":{"type":"string"}},
+            "displayValue":{"type":"string"},
             "visible":{"type":"boolean"},
             "miniMixer":{"type":"boolean"},
             "aiAgentEnabled":{"type":"boolean"}
@@ -2305,6 +2306,8 @@ juce::var toJson(const DeviceParameterDto& dto) {
     for (const auto& choice : dto.choices)
         choices.add(choice);
     object->setProperty("choices", choices);
+    if (dto.displayValue.isNotEmpty())
+        object->setProperty("displayValue", dto.displayValue);
     object->setProperty("visible", dto.visible);
     object->setProperty("miniMixer", dto.miniMixer);
     object->setProperty("aiAgentEnabled", dto.aiAgentEnabled);
@@ -2875,6 +2878,7 @@ std::optional<DeviceParameterDto> deviceParameterFromJson(const juce::var& json,
         for (const auto& choice : *choices)
             dto.choices.push_back(choice.toString());
     }
+    dto.displayValue = json["displayValue"].toString();
     dto.visible = static_cast<bool>(json["visible"]);
     dto.miniMixer = static_cast<bool>(json["miniMixer"]);
     dto.aiAgentEnabled = static_cast<bool>(json["aiAgentEnabled"]);

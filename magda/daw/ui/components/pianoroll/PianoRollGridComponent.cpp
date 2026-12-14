@@ -14,6 +14,7 @@
 #include "../../state/TimelineEvents.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/CursorManager.hpp"
+#include "../../interaction/TouchErase.hpp"
 #include "../../utils/SelectionPolicy.hpp"
 #include "../../windows/CommandIDs.hpp"
 #include "MidiEditTool.hpp"
@@ -257,6 +258,49 @@ void PianoRollGridComponent::paint(juce::Graphics& g) {
     }
 
     // Draw Shift-drag note creation preview
+    if (pencilPreview_ && !pitchExpressionMode_ && !pendingChord_.active &&
+        EditToolState::midiEditor().getTool() == EditTool::Pencil) {
+        const auto pos = *pencilPreview_;
+        MidiNote n;
+        n.startBeat = pos.beat;
+        n.noteNumber = pos.noteNumber;
+        n.lengthBeats = getDefaultNoteLengthBeats();
+        if (const auto* clip = ClipManager::getInstance().getClip(pos.clipId);
+            clip && ClipOperations::clipMidiNoteToVisibleRange(*clip, n)) {
+            const auto colour = getColourForClip(pos.clipId);
+            const int y = noteNumberToY(n.noteNumber);
+            const int x = beatToPixel(displayBeatForClipBeat(pos.clipId, n.startBeat));
+            const int w = juce::jmax(2, juce::roundToInt(n.lengthBeats * pixelsPerBeat_) - 1);
+            auto rect = juce::Rectangle<int>(x, y + 1, w, noteHeight_ - 2);
+            g.setColour(colour.withAlpha(0.10f));
+            g.fillRect(0, y, getWidth(), noteHeight_);
+            g.setColour(colour.withAlpha(0.28f));
+            g.fillRoundedRectangle(rect.toFloat(), 2.f);
+            g.setColour(colour.brighter());
+            g.drawRoundedRectangle(rect.toFloat(), 2.f, 1.f);
+            if (w >= 34 && noteHeight_ >= 13) {
+                g.setFont(juce::Font(juce::FontOptions(11.f)).boldened());
+                g.drawText(juce::MidiMessage::getMidiNoteName(n.noteNumber, true, true, 3),
+                           rect.reduced(4, 0), juce::Justification::centredLeft);
+            }
+        }
+    }
+
+    if (isPainting_ && !brushNotes_.empty()) {
+        const auto colour = getColourForClip(brushClip_);
+        for (const auto& entry : brushNotes_) {
+            const auto& n = entry.second;
+            const auto x = beatToPixel(displayBeatForClipBeat(brushClip_, n.startBeat));
+            const auto y = noteNumberToY(n.noteNumber);
+            const auto w = juce::jmax(2, juce::roundToInt(n.lengthBeats * pixelsPerBeat_) - 1);
+            auto rect = juce::Rectangle<int>(x, y + 1, w, noteHeight_ - 2).toFloat();
+            g.setColour(colour.withAlpha(0.66f));
+            g.fillRoundedRectangle(rect, 2.f);
+            g.setColour(colour.brighter());
+            g.drawRoundedRectangle(rect, 2.f, 1.f);
+        }
+    }
+
     if (isDrawingNote_ && drawingNoteClipId_ != INVALID_CLIP_ID) {
         const double startBeat = std::min(drawingNoteStartBeat_, drawingNoteEndBeat_);
         const double endBeat = std::max(drawingNoteStartBeat_, drawingNoteEndBeat_);
@@ -307,7 +351,7 @@ void PianoRollGridComponent::paint(juce::Graphics& g) {
         }
     }
 
-    // Draw playhead line if playing
+    // Align the transport line with the ruler during playback and stopped seeks.
     {
         int playheadX = 0;
         if (getPlayheadDisplayX(playheadX) && playheadX >= 0 && playheadX <= bounds.getRight()) {
@@ -731,6 +775,10 @@ void PianoRollGridComponent::showGridContextMenu() {
 }
 
 void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
+    if (pencilPreview_) {
+        pencilPreview_.reset();
+        repaint();
+    }
     // Pitch glide overlay editing takes priority when active
     if (pitchExpressionMode_ && handleExpressionMouseDown(e))
         return;
@@ -768,8 +816,10 @@ void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
 
     if (e.mods.isPopupMenu()) {
         // FL habit: a right press sweeps notes away; the menu waits for a release that hit none.
-        if (Config::getInstance().getFlStyleNoteEditing()) {
+        if (interaction::isTouchErase(e.mods)) {
             rightErasePending_ = true;
+            eraseFrom_ = e.getPosition();
+            setMouseCursor(CursorManager::getInstance().getEraseCursor());
             isErasing_ = true;
             eraseNotesAt(e.getPosition());
             return;
@@ -780,16 +830,16 @@ void PianoRollGridComponent::mouseDown(const juce::MouseEvent& e) {
 
     const auto tool = EditToolState::midiEditor().getTool();
     if (tool == EditTool::Erase) {
+        eraseFrom_ = e.getPosition();
         isErasing_ = true;
         eraseNotesAt(e.getPosition());
         return;
     }
 
     // FL's paint brush: Shift with the pencil stamps a run of notes along the drag.
-    if (tool == EditTool::Pencil && e.mods.isShiftDown() && onNoteAdded &&
-        Config::getInstance().getFlStyleNoteEditing()) {
+    if (tool == EditTool::Pencil && onNoteAdded && (brushEnabled_ || e.mods.isShiftDown())) {
+        finishBrush(false);
         isPainting_ = true;
-        paintedSlots_.clear();
         paintNoteAt(e.getPosition());
         return;
     }
@@ -901,6 +951,8 @@ void PianoRollGridComponent::mouseUp(const juce::MouseEvent& e) {
     }
 
     if (isErasing_) {
+        eraseNotesAt(e.getPosition());
+        updateEmptyGridCursor(e.mods, e.x);
         const bool wantsMenu = std::exchange(rightErasePending_, false) &&
                                erasedNotes_.empty() && !e.mouseWasDraggedSinceMouseDown();
         commitErase();
@@ -910,8 +962,8 @@ void PianoRollGridComponent::mouseUp(const juce::MouseEvent& e) {
     }
 
     if (isPainting_) {
-        isPainting_ = false;
-        paintedSlots_.clear();
+        paintNoteAt(e.getPosition());
+        finishBrush(true);
         return;
     }
 
@@ -1066,6 +1118,20 @@ void PianoRollGridComponent::mouseMove(const juce::MouseEvent& e) {
     auto localPos = e.getEventRelativeTo(this).getPosition();
 
     updateEmptyGridCursor(e.mods, localPos.x);
+    std::optional<NoteInsertPosition> preview;
+    if (e.eventComponent == this && !pitchExpressionMode_ &&
+        EditToolState::midiEditor().getTool() == EditTool::Pencil)
+        preview = getNoteInsertPosition(localPos);
+    if (preview.has_value() != pencilPreview_.has_value() ||
+        (preview && (preview->clipId != pencilPreview_->clipId ||
+                     preview->noteNumber != pencilPreview_->noteNumber ||
+                     preview->beat != pencilPreview_->beat))) {
+        if (pencilPreview_)
+            repaint(0, noteNumberToY(pencilPreview_->noteNumber), getWidth(), noteHeight_);
+        pencilPreview_ = preview;
+        if (preview)
+            repaint(0, noteNumberToY(preview->noteNumber), getWidth(), noteHeight_);
+    }
 
     // Check proximity to phase marker for hover display
     bool wasNear = nearPhaseMarker_;
@@ -1084,6 +1150,10 @@ void PianoRollGridComponent::mouseMove(const juce::MouseEvent& e) {
 }
 
 void PianoRollGridComponent::mouseExit(const juce::MouseEvent& e) {
+    if (pencilPreview_) {
+        pencilPreview_.reset();
+        repaint();
+    }
     if (!e.mods.isAltDown())
         EditToolState::midiEditor().setAltHeld(false);
     setMouseCursor(juce::MouseCursor::NormalCursor);
@@ -1232,13 +1302,15 @@ bool PianoRollGridComponent::perform(const InvocationInfo& info) {
     if (clipId_ == INVALID_CLIP_ID)
         return false;
 
+    const auto* clip = ClipManager::getInstance().getClip(clipId_);
+    if (!clip)
+        return true;
     std::vector<size_t> allIndices;
-    for (auto& nc : noteComponents_) {
-        if (nc->getSourceClipId() == clipId_) {
-            nc->setSelected(true);
-            allIndices.push_back(nc->getNoteIndex());
-        }
-    }
+    allIndices.reserve(clip->midiNotes.size());
+    for (size_t i = 0; i < clip->midiNotes.size(); ++i)
+        allIndices.push_back(i);
+    for (auto& nc : noteComponents_)
+        nc->setSelected(nc->getSourceClipId() == clipId_);
     rebuildSelectedPitchRows();
 
     if (onNoteSelectionChanged) {
@@ -1254,6 +1326,10 @@ bool PianoRollGridComponent::keyStateChanged(bool /*isKeyDown*/) {
 }
 
 bool PianoRollGridComponent::keyPressed(const juce::KeyPress& key) {
+    if (isPainting_ && key.getKeyCode() == juce::KeyPress::escapeKey) {
+        finishBrush(false);
+        return true;
+    }
     if (QwertyMidiKeyboard::claimsKey(key))
         return false;
     if (EditToolState::midiEditor().handleKeyPressed(key))
@@ -1457,22 +1533,71 @@ void PianoRollGridComponent::paintNoteAt(juce::Point<int> position) {
         track != nullptr && track->frozen)
         return;
 
-    MidiNote note;
-    note.lengthBeats = getDefaultNoteLengthBeats();
-    // One note per length-sized slot, so the run is evenly spaced whatever the mouse speed.
-    const auto slot = static_cast<juce::int64>(std::floor(insertPos->beat / note.lengthBeats));
-    if (!paintedSlots_.insert({slot, insertPos->noteNumber}).second)
-        return;
-    note.startBeat = static_cast<double>(slot) * note.lengthBeats;
-    note.noteNumber = insertPos->noteNumber;
-    if (!ClipOperations::clipMidiNoteToVisibleRange(*clip, note))
+    if (brushClip_ == INVALID_CLIP_ID) {
+        brushClip_ = insertPos->clipId;
+        brushOrigin_ = insertPos->beat;
+        brushLength_ = std::max(0.001, getDefaultNoteLengthBeats());
+        brushSlot_ = 0;
+        brushY_ = position.y;
+    }
+    if (insertPos->clipId != brushClip_)
         return;
 
-    onNoteAdded(insertPos->clipId, note.startBeat, note.noteNumber, note.lengthBeats,
-                defaultNoteVelocity_);
-    if (onNoteAuditionOnce)
-        onNoteAuditionOnce(insertPos->clipId, note.noteNumber, defaultNoteVelocity_,
-                           note.lengthBeats);
+    // Interpolate screen rows, so folded scales stay folded even on a fast diagonal.
+    const int target = juce::roundToInt((insertPos->beat - brushOrigin_) / brushLength_);
+    const int distance = std::abs(target - brushSlot_);
+    if (distance > 16384)
+        return;
+    bool added = false;
+    for (int i = 0; i <= distance; ++i) {
+        const int slot = brushSlot_ + (target < brushSlot_ ? -i : i);
+        const int y = distance ? brushY_ + juce::roundToInt((position.y - brushY_) *
+                                                            double(i) / distance)
+                               : position.y;
+        MidiNote n;
+        n.noteNumber = yToNoteNumber(y);
+        n.startBeat = brushOrigin_ + slot * brushLength_;
+        n.lengthBeats = brushLength_;
+        n.velocity = defaultNoteVelocity_;
+        if (!ClipOperations::clipMidiNoteToVisibleRange(*clip, n))
+            continue;
+        const auto key = std::pair{slot, n.noteNumber};
+        if (brushNotes_.contains(key) ||
+            std::ranges::any_of(clip->midiNotes, [&](const MidiNote& existing) {
+                return existing.noteNumber == n.noteNumber &&
+                       std::abs(existing.startBeat - n.startBeat) < 1.e-6;
+            }))
+            continue;
+        brushNotes_.emplace(key, n);
+        added = added || slot == target;
+    }
+    brushSlot_ = target;
+    brushY_ = position.y;
+    repaint();
+    if (added && onNoteAuditionOnce)
+        onNoteAuditionOnce(brushClip_, insertPos->noteNumber, defaultNoteVelocity_, brushLength_);
+}
+
+void PianoRollGridComponent::finishBrush(bool commit) {
+    isPainting_ = false;
+    const auto id = brushClip_;
+    brushClip_ = INVALID_CLIP_ID;
+    auto pending = std::move(brushNotes_);
+    brushNotes_.clear();
+    repaint();
+    if (!commit || pending.empty())
+        return;
+    const auto* clip = ClipManager::getInstance().getClip(id);
+    const auto* track = clip ? TrackManager::getInstance().getTrack(clip->trackId) : nullptr;
+    if (!track || track->frozen || !std::ranges::contains(selectedClipIds_, id))
+        return;
+    std::vector<MidiNote> notes;
+    for (auto& entry : pending)
+        if (ClipOperations::clipMidiNoteToVisibleRange(*clip, entry.second))
+            notes.push_back(entry.second);
+    if (!notes.empty())
+        UndoManager::getInstance().executeCommand(
+            std::make_unique<AddMultipleMidiNotesCommand>(id, std::move(notes), "Paint Notes"));
 }
 
 void PianoRollGridComponent::rememberTouchedNote(ClipId clipId, size_t index) {
@@ -1502,6 +1627,7 @@ void PianoRollGridComponent::rememberAddedNoteLength(double lengthBeats) {
 }
 
 void PianoRollGridComponent::addDefaultNoteMenuItems(juce::PopupMenu& menu) const {
+    menu.addItem(109, "Paint with pencil (Shift for temporary paint)", true, brushEnabled_);
     juce::PopupMenu lengthMenu;
     lengthMenu.addItem(100, "Current Grid", true,
                        !rememberLastNoteLength_ && defaultNoteLengthBeats_ <= 0.0);
@@ -1531,6 +1657,13 @@ void PianoRollGridComponent::addDefaultNoteMenuItems(juce::PopupMenu& menu) cons
 }
 
 bool PianoRollGridComponent::handleDefaultNoteMenuResult(int result) {
+    if (result == 109) {
+        brushEnabled_ = !brushEnabled_;
+        if (brushEnabled_)
+            EditToolState::midiEditor().setTool(EditTool::Pencil);
+        repaint();
+        return true;
+    }
     if (result == 100) {
         defaultNoteLengthBeats_ = 0.0;
         rememberLastNoteLength_ = false;
@@ -2294,19 +2427,39 @@ void PianoRollGridComponent::updateEmptyGridCursor(const juce::ModifierKeys& mod
 
 void PianoRollGridComponent::eraseNotesAt(juce::Point<int> position) {
     for (auto& nc : noteComponents_) {
-        if (nc->isVisible() && !nc->isGhost() && nc->getBounds().contains(position)) {
-            nc->setVisible(false);
-            erasedNotes_[nc->getSourceClipId()].push_back(nc->getNoteIndex());
-        }
+        if (!nc->isVisible() || nc->isGhost() || nc->getAlpha() == 0.f ||
+            !interaction::touches(nc->getBounds(), eraseFrom_, position))
+            continue;
+        const auto* clip = ClipManager::getInstance().getClip(nc->getSourceClipId());
+        if (!clip)
+            continue;
+        const auto* track = TrackManager::getInstance().getTrack(clip->trackId);
+        if (track && track->frozen)
+            continue;
+        nc->setAlpha(0.f);
+        erasedNotes_[nc->getSourceClipId()].push_back(nc->getNoteIndex());
     }
+    eraseFrom_ = position;
 }
 
 void PianoRollGridComponent::commitErase() {
     isErasing_ = false;
     auto erased = std::exchange(erasedNotes_, {});
+    if (erased.empty())
+        return;
+    for (auto& nc : noteComponents_)
+        if (nc->getAlpha() == 0.f)
+            nc->setAlpha(1.f);
+    auto remove = onDeleteNotes;
+    if (!remove)
+        return;
+    auto& undo = UndoManager::getInstance();
+    if (erased.size() > 1)
+        undo.beginCompoundOperation("Erase Notes");
     for (auto& [clipId, indices] : erased)
-        if (onDeleteNotes)
-            onDeleteNotes(clipId, std::move(indices));
+        remove(clipId, std::move(indices));
+    if (erased.size() > 1)
+        undo.endCompoundOperation();
 }
 
 void PianoRollGridComponent::modifierKeysChanged(const juce::ModifierKeys& modifiers) {
@@ -2579,24 +2732,16 @@ void PianoRollGridComponent::createNoteComponents() {
 
             noteComp->snapBeatToGrid = [this](double beat) { return snapBeatToGrid(beat); };
 
-            noteComp->onRightClick = [this, clipId](size_t index, const juce::MouseEvent& event) {
-                // FL habit: right-click deletes the note; Ctrl keeps the menu reachable. Deferred,
-                // as the delete destroys the note component this callback runs in.
-                if (Config::getInstance().getFlStyleNoteEditing() && !event.mods.isCommandDown()) {
-                    juce::Component::SafePointer<PianoRollGridComponent> safeThis(this);
-                    juce::MessageManager::callAsync([safeThis, clipId, index]() {
-                        if (safeThis != nullptr && safeThis->onDeleteNotes)
-                            safeThis->onDeleteNotes(clipId, {index});
-                    });
-                    return;
-                }
+            noteComp->onRightClick = [this, clipId](size_t index, const juce::MouseEvent&) {
                 // Collect all selected note indices
                 std::vector<size_t> selectedIndices;
                 for (const auto& nc : noteComponents_) {
-                    if (nc->isSelected()) {
+                    if (nc->isSelected() && nc->getSourceClipId() == clipId)
                         selectedIndices.push_back(nc->getNoteIndex());
-                    }
                 }
+                if (std::find(selectedIndices.begin(), selectedIndices.end(), index) ==
+                    selectedIndices.end())
+                    selectedIndices = {index};
 
                 juce::PopupMenu menu;
                 bool hasSelection = !selectedIndices.empty();

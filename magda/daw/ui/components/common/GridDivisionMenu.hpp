@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/StudioIcons.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
@@ -252,7 +253,6 @@ inline void showGridDivisionMenu(juce::Component& target, int numerator, int den
                                  std::function<void(int, int)> onSelected) {
     enum : int { straightStart = 1, tripletStart = 20, dottedStart = 40, custom = 100 };
     juce::PopupMenu menu;
-    menu.setLookAndFeel(&SmallComboBoxLookAndFeel::getInstance());
     menu.addSectionHeader("Straight");
     for (int i = 0; i < 6; ++i)
         menu.addItem(straightStart + i, kStandardGridDivisions[i].label);
@@ -266,6 +266,15 @@ inline void showGridDivisionMenu(juce::Component& target, int numerator, int den
     menu.addItem(custom, "Custom...");
 
     const juce::Component::SafePointer<juce::Component> safeTarget(&target);
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case custom:
+                return {G::pen};
+            default:
+                return G::grid;
+        }
+    });
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetComponent(&target),
         [safeTarget, numerator, denominator, onSelected = std::move(onSelected)](int id) {

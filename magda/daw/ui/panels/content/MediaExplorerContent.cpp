@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/StudioIcons.hpp"
 #include "MediaExplorerContent.hpp"
 
 #include <algorithm>
@@ -20,6 +21,12 @@
 #include "BinaryData.h"
 #include "MediaDbBrowserContent.hpp"
 #include "MediaExplorerPreviewState.hpp"
+#include "SamplePackImport.hpp"
+#include "SoundSearch.hpp"
+#include "core/ClipCommands.hpp"
+#include "core/TrackCommands.hpp"
+#include "core/TrackManager.hpp"
+#include "core/UndoManager.hpp"
 #include "media_db/MediaDbMetadata.hpp"
 #include "ui/state/TimelineController.hpp"
 #include "ui/utils/AudioFileTypes.hpp"
@@ -458,10 +465,6 @@ class MediaExplorerContent::SidebarComponent : public juce::Component {
     std::function<void(const juce::File&, SidebarTarget)> onLocationSelected;
     std::function<void()> onLibrarySelected;  // Fired when the DB / library icon is picked.
 
-    bool canAddFavorite() const {
-        return static_cast<int>(favoriteButtons_.size()) < kMaxFavorites;
-    }
-
   private:
     void layoutFavoriteButtons() {
         const int iconSize = 24;
@@ -483,6 +486,15 @@ class MediaExplorerContent::SidebarComponent : public juce::Component {
         menu.addItem(1, "Remove from favorites");
         menu.addItem(2, "Set as default directory");
 
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            switch (id) {
+                case 1:
+                    return {G::pin};
+                default:
+                    return G::folder;
+            }
+        });
         menu.showMenuAsync(juce::PopupMenu::Options(), [this, path](int result) {
             if (result == 1) {
                 // Remove
@@ -520,8 +532,6 @@ class MediaExplorerContent::SidebarComponent : public juce::Component {
     std::unique_ptr<magda::SvgButton> projectButton_;
     std::unique_ptr<magda::SvgButton> diskButton_;
     std::unique_ptr<magda::SvgButton> libraryButton_;
-
-    static constexpr int kMaxFavorites = 8;
 
     // Favorites
     juce::Viewport favoritesViewport_;
@@ -575,12 +585,14 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
     explicit SearchResultsComponent(MediaExplorerContent& owner)
         : juce::Thread("MediaSearch"), owner_(owner) {
         list_.setModel(this);
-        list_.setRowHeight(FileBrowserLookAndFeel::kRowHeight);
+        list_.addKeyListener(&owner_);
+        list_.setRowHeight(25);
         list_.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
         addAndMakeVisible(list_);
     }
 
     ~SearchResultsComponent() override {
+        list_.removeKeyListener(&owner_);
         cancelPendingUpdate();
         stopThread(2000);  // signalThreadShouldExit + notify wakes the idle wait
     }
@@ -590,10 +602,11 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
         {
             const juce::ScopedLock sl(lock_);
             ++generation_;
-            request_ = {root, term.toLowerCase(), wildcardPattern, generation_};
+            request_ = {root, term, wildcardPattern, generation_};
             hasRequest_ = true;
             pending_.clear();
         }
+        list_.deselectAllRows();
         results_.clear();
         displayRoot_ = root;
         list_.updateContent();
@@ -634,6 +647,30 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
         }
     }
 
+    bool navigate(const juce::KeyPress& key) {
+        if (!isVisible() || results_.isEmpty())
+            return false;
+        const int current = list_.getSelectedRow();
+        if (key == juce::KeyPress::returnKey) {
+            if (current < 0)
+                list_.selectRow(0);
+            if (current >= 0 || !owner_.autoPlayButton_->getToggleState())
+                owner_.fileDoubleClicked(results_[juce::jmax(0, current)]);
+            return true;
+        }
+        if (key != juce::KeyPress::downKey && key != juce::KeyPress::upKey)
+            return false;
+        const int step = key == juce::KeyPress::downKey ? 1 : -1;
+        list_.selectRow(juce::jlimit(0, results_.size() - 1, current + step));
+        return true;
+    }
+
+    juce::String getTooltipForRow(int row) override {
+        if (!juce::isPositiveAndBelow(row, results_.size()))
+            return {};
+        return results_[row].getFullPathName() + "\nSelect to preview, drag to the arrangement.";
+    }
+
     // ListBoxModel
     int getNumRows() override {
         return results_.size();
@@ -663,7 +700,8 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
         const int nameWidth =
             juce::jmin(bounds.getWidth(),
                        juce::roundToInt(glyphs.getBoundingBox(0, -1, false).getWidth()) + 4);
-        g.drawText(name, bounds.removeFromLeft(nameWidth), juce::Justification::centredLeft);
+        g.drawText(FileBrowserLookAndFeel::fitName(name, nameFont, nameWidth),
+                   bounds.removeFromLeft(nameWidth), juce::Justification::centredLeft, false);
 
         const auto relativeDir = file.getParentDirectory().getRelativePathFrom(displayRoot_);
         if (relativeDir.isNotEmpty() && relativeDir != ".") {
@@ -692,7 +730,7 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
   private:
     struct Request {
         juce::File root;
-        juce::String term;  // pre-lowered
+        juce::String term;
         juce::String pattern;
         int generation = 0;
     };
@@ -726,14 +764,15 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
     void runScan(const Request& request) {
         const juce::WildcardFileFilter wildcard(request.pattern, "*", "Media files");
         int found = 0;
+        const SoundSearch query(request.term);
         for (juce::RangedDirectoryIterator it(request.root, true, "*", juce::File::findFiles);
              it != juce::RangedDirectoryIterator(); ++it) {
             if (threadShouldExit() || !requestIsCurrent(request))
                 return;  // abandoned - a newer search or cancel superseded it
             const auto file = (*it).getFile();
-            if (!file.getFileName().toLowerCase().contains(request.term))
-                continue;
             if (!wildcard.isFileSuitable(file))
+                continue;
+            if (!query.matches(file.getRelativePathFrom(request.root)))
                 continue;
             {
                 const juce::ScopedLock sl(lock_);
@@ -797,9 +836,15 @@ MediaExplorerContent::MediaExplorerContent() {
     // Can be added back later if needed
 
     searchBox_.onTextChange = [this]() {
-        searchTerm_ = searchBox_.getText();
+        searchBox_.refreshClearButton();
+        searchTerm_ = searchBox_.getText().trim();
         stopTimer();
-        startTimer(300);  // 300 ms debounce
+        if (searchResults_)
+            searchResults_->cancel();
+        if (searchTerm_.isEmpty())
+            updateMediaFilter();
+        else
+            startTimer(140);
     };
     // Library-mode (DB) search runs the ONNX text encoder + a cosine scan
     // over media_embedding — too costly to fire per-keystroke. Trigger it
@@ -807,14 +852,16 @@ MediaExplorerContent::MediaExplorerContent() {
     // user types (cheap glob match). An empty box also re-pushes so clearing
     // the field restores the unfiltered library view without an extra Enter.
     searchBox_.onReturnKey = [this]() {
-        searchTerm_ = searchBox_.getText();
-        if (dbBrowser_ != nullptr) {
+        searchTerm_ = searchBox_.getText().trim();
+        if (inLibraryMode() && dbBrowser_ != nullptr) {
             dbBrowser_->setQueryText(searchTerm_);
         }
     };
-    // Picked up now so the initial applyView() queries the library with an inherited term.
-    searchBox_.shareSearchTerm();
-    searchTerm_ = searchBox_.getText();
+    searchBox_.setTooltip(
+        "Search file and folder names together. Up/down auditions results, Enter replays.");
+    searchBox_.onResultKey = [this](const juce::KeyPress& key) {
+        return !inLibraryMode() && searchResults_ && searchResults_->navigate(key);
+    };
     addAndMakeVisible(searchBox_);
 
     // Setup type filter buttons with icons (issue #768).
@@ -904,22 +951,88 @@ MediaExplorerContent::MediaExplorerContent() {
     };
     addAndMakeVisible(desktopButton_);
 
-    browseButton_.setButtonText("Browse...");
-    browseButton_.onClick = [this]() {
-        fileChooser_ = std::make_unique<juce::FileChooser>(
-            "Choose a folder to browse",
-            juce::File::getSpecialLocation(juce::File::userHomeDirectory));
-        auto flags =
-            juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
-        fileChooser_->launchAsync(flags, [this](const juce::FileChooser& fc) {
-            auto result = fc.getResult();
-            if (result.exists()) {
-                navigateToDirectory(result);
+    importButton_.setTooltip("Add folders or ZIP packs. You can also drop them here.");
+    importButton_.onClick = [this] { showImportMenu(); };
+    addAndMakeVisible(importButton_);
+    places_.setTooltip("Jump to a favorite or pin the current sample folder");
+    places_.onClick = [this] {
+        auto& config = magda::Config::getInstance();
+        const auto favorites = config.getBrowserFavorites();
+        const auto root = fileBrowser_->getRoot();
+        const auto path = root.getFullPathName().toStdString();
+        const bool pinned = std::ranges::contains(favorites, path);
+        juce::PopupMenu menu;
+        menu.addItem(5, "Open folder...");
+        menu.addItem(1, "Music folder");
+        menu.addItem(2, "Default folder");
+        if (!inLibraryMode()) {
+            menu.addSeparator();
+            menu.addItem(3, pinned ? "Unpin current folder" : "Pin current folder");
+            menu.addItem(4, "Use as default folder");
+        }
+        if (!favorites.empty())
+            menu.addSectionHeader("Sample packs and pinned folders");
+        int id = 10;
+        for (const auto& favorite : favorites) {
+            const juce::File dir(favorite);
+            const auto parent = dir.getParentDirectory().getFileName();
+            auto label = dir.getFileName();
+            if (label.isEmpty())
+                label = dir.getFullPathName();
+            else if (parent.isNotEmpty() && dir.getParentDirectory() != samplepacks::library())
+                label += "   /   " + parent;
+            menu.addItem(id++, label, true, !inLibraryMode() && dir == root);
+        }
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            switch (id) {
+                case 3:
+                    return {G::pin};
+                case 4:
+                    return {G::settings};
+                case 1:
+                    return {G::notes};
+                default:
+                    return G::folder;
             }
-            fileChooser_.reset();  // Clean up after callback completes
         });
+        menu.showMenuAsync(
+            juce::PopupMenu::Options().withTargetComponent(&places_),
+            [safe = juce::Component::SafePointer<MediaExplorerContent>(this), favorites,
+             path](int result) {
+                if (!safe || result == 0)
+                    return;
+                auto& prefs = magda::Config::getInstance();
+                if (result == 5) {
+                    safe->browseFolder();
+                } else if (result == 3) {
+                    auto pins = prefs.getBrowserFavorites();
+                    if (!std::erase(pins, path))
+                        pins.push_back(path);
+                    prefs.setBrowserFavorites(pins);
+                    prefs.save();
+                    safe->sidebarComponent_->rebuildFavoriteButtons();
+                } else if (result == 4) {
+                    prefs.setBrowserDefaultDirectory(path);
+                    prefs.save();
+                } else {
+                    auto location =
+                        result == 1 ? juce::File::getSpecialLocation(juce::File::userMusicDirectory)
+                        : result == 2 ? safe->pickStartupFilesystemRoot()
+                                      : juce::File(favorites[static_cast<size_t>(result - 10)]);
+                    if (location.isDirectory())
+                        safe->applyView(
+                            {ViewState::Mode::Filesystem,
+                             result >= 10 ? SidebarTarget::Favorite : SidebarTarget::Disk,
+                             location});
+                    else
+                        juce::AlertWindow::showMessageBoxAsync(
+                            juce::MessageBoxIconType::WarningIcon, "Folder unavailable",
+                            location.getFullPathName());
+                }
+            });
     };
-    addAndMakeVisible(browseButton_);
+    addAndMakeVisible(places_);
 
     // Setup preview controls with icon buttons
     const auto stylePreviewTransportButton = [](magda::SvgButton& button) {
@@ -984,6 +1097,16 @@ MediaExplorerContent::MediaExplorerContent() {
     autoPlayButton_ =
         makePreviewToggle("Auto", BinaryData::preview_auto_svg, BinaryData::preview_auto_svgSize,
                           "Auto: play files as they are selected");
+
+    autoPlayButton_->setToggleState(magda::Config::getInstance().getBrowserAutoPreview(),
+                                    juce::dontSendNotification);
+    autoPlayButton_->onClick = [this] {
+        auto& config = magda::Config::getInstance();
+        config.setBrowserAutoPreview(autoPlayButton_->getToggleState());
+        config.save();
+        if (!autoPlayButton_->getToggleState())
+            stopPreview();
+    };
 
     syncButton_ =
         makePreviewToggle("Sync", BinaryData::preview_sync_svg, BinaryData::preview_sync_svgSize,
@@ -1205,6 +1328,9 @@ void MediaExplorerContent::rebuildFileBrowser() {
 }
 
 MediaExplorerContent::~MediaExplorerContent() {
+    if (importCancel_)
+        *importCancel_ = true;
+    importPool_.reset();
     teardownFileBrowser();
     viewModeSelector_.setLookAndFeel(nullptr);
 
@@ -1696,13 +1822,8 @@ juce::String MediaExplorerContent::getMediaFilterPattern() const {
     juce::StringArray patterns;
 
     if (audioFilterActive_) {
-        // Audio file formats
-        patterns.add("*.wav");
-        patterns.add("*.aiff");
-        patterns.add("*.aif");
-        patterns.add("*.mp3");
-        patterns.add("*.ogg");
-        patterns.add("*.flac");
+        for (const auto& extension : audioFileExtensions())
+            patterns.add("*" + extension);
     }
 
     if (midiFilterActive_ || progressionFilterActive_) {
@@ -1724,12 +1845,8 @@ juce::String MediaExplorerContent::getMediaFilterPattern() const {
 
     // If no filters active, show all supported types
     if (patterns.isEmpty()) {
-        patterns.add("*.wav");
-        patterns.add("*.aiff");
-        patterns.add("*.aif");
-        patterns.add("*.mp3");
-        patterns.add("*.ogg");
-        patterns.add("*.flac");
+        for (const auto& extension : audioFileExtensions())
+            patterns.add("*" + extension);
         patterns.add("*.mid");
         patterns.add("*.midi");
         patterns.add("*.magdapreset");
@@ -1755,12 +1872,15 @@ bool MediaExplorerContent::isPresetFile(const juce::File& file) {
 }
 
 void MediaExplorerContent::applyThemeColours() {
+    importButton_.setColour(juce::TextButton::buttonColourId,
+                            ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+    importButton_.setColour(juce::TextButton::textColourOffId, juce::Colours::black);
     viewModeSelector_.setColour(juce::ComboBox::backgroundColourId,
                                 ActiveTheme::getColour(ActiveTheme::SURFACE));
     viewModeSelector_.setColour(juce::ComboBox::textColourId, ActiveTheme::getTextColour());
     viewModeSelector_.setColour(juce::ComboBox::outlineColourId, ActiveTheme::getBorderColour());
 
-    for (auto* button : {&homeButton_, &musicButton_, &desktopButton_, &browseButton_}) {
+    for (auto* button : {&homeButton_, &musicButton_, &desktopButton_, &places_}) {
         button->setColour(juce::TextButton::buttonColourId,
                           ActiveTheme::getColour(ActiveTheme::BUTTON_NORMAL));
         button->setColour(juce::TextButton::textColourOffId, ActiveTheme::getTextColour());
@@ -1839,7 +1959,7 @@ void MediaExplorerContent::paint(juce::Graphics& g) {
 void MediaExplorerContent::resized() {
     auto bounds = getLocalBounds().reduced(8, 6);
 
-    constexpr int kSegmentWidth = 34;
+    const int kSegmentWidth = juce::jlimit(20, 34, (bounds.getWidth() - 80) / 4);
     constexpr int kSegments = 4;
     constexpr int kViewModeWidth = 72;
     constexpr int kMinSearchWidth = 160;
@@ -1859,7 +1979,7 @@ void MediaExplorerContent::resized() {
     auto group = filterGroupBounds_;
     for (auto* btn : {audioFilterButton_.get(), midiFilterButton_.get(),
                       progressionFilterButton_.get(), presetFilterButton_.get()})
-        btn->setBounds(group.removeFromLeft(kSegmentWidth).reduced(6));
+        btn->setBounds(group.removeFromLeft(kSegmentWidth).withSizeKeepingCentre(20, 20));
     controlsRow.removeFromRight(8);
     if (controlsRow.getY() == topBar.getY())
         searchBox_.setBounds(controlsRow);
@@ -1869,12 +1989,16 @@ void MediaExplorerContent::resized() {
     homeButton_.setVisible(false);
     musicButton_.setVisible(false);
     desktopButton_.setVisible(false);
-    browseButton_.setVisible(false);
+    auto locations = bounds.removeFromTop(24);
+    places_.setBounds(locations.removeFromLeft(locations.getWidth() / 2).withTrimmedRight(2));
+    importButton_.setBounds(locations.withTrimmedLeft(2));
+    bounds.removeFromTop(4);
 
     // Name row, waveform, transport. Collapsed keeps only the transport, except while a
     // media scan reports its progress in the waveform area.
     const bool showDetails = detailsButton_->getToggleState() || previewLockedForIndexing_;
-    constexpr int kDetailsHeight = 22 + 6 + 56 + 8;
+    const int waveformHeight = getHeight() < 440 ? 34 : 56;
+    const int kDetailsHeight = 22 + 6 + waveformHeight + 8;
     constexpr int kTransportHeight = 24;
     const int previewHeight = 6 + (showDetails ? kDetailsHeight : 0) + kTransportHeight;
     previewBounds_ = bounds.removeFromBottom(previewHeight).expanded(8, 0);
@@ -1890,7 +2014,7 @@ void MediaExplorerContent::resized() {
         fileInfoLabel_.setBounds(nameRow);
         preview.removeFromTop(6);
 
-        thumbnailComponent_->setBounds(preview.removeFromTop(56));
+        thumbnailComponent_->setBounds(preview.removeFromTop(waveformHeight));
         preview.removeFromTop(8);
     }
 
@@ -1924,9 +2048,189 @@ void MediaExplorerContent::resized() {
     }
 }
 
+bool MediaExplorerContent::isInterestedInFileDrag(const juce::StringArray& files) {
+    return !importCancel_ && std::ranges::any_of(files, [](const auto& path) {
+        const juce::File file(path);
+        return file.hasFileExtension("zip") || file.isDirectory();
+    });
+}
+
+void MediaExplorerContent::fileDragEnter(const juce::StringArray&, int, int) {
+    importButton_.setButtonText("Drop to import");
+    importButton_.setToggleState(true, juce::dontSendNotification);
+}
+
+void MediaExplorerContent::fileDragExit(const juce::StringArray&) {
+    if (!importCancel_) {
+        importButton_.setButtonText("+ Import pack");
+        importButton_.setToggleState(false, juce::dontSendNotification);
+    }
+}
+
+void MediaExplorerContent::filesDropped(const juce::StringArray& paths, int, int) {
+    fileDragExit(paths);
+    juce::Array<juce::File> sources;
+    for (const auto& path : paths)
+        sources.addIfNotAlreadyThere(juce::File(path));
+    importPacks(std::move(sources));
+}
+
+void MediaExplorerContent::browseFolder() {
+    fileChooser_ =
+        std::make_unique<juce::FileChooser>("Choose a folder to browse", fileBrowser_->getRoot());
+    const auto flags =
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories;
+    fileChooser_->launchAsync(flags, [safe = juce::Component::SafePointer<MediaExplorerContent>(
+                                          this)](const juce::FileChooser& fc) {
+        auto result = fc.getResult();
+        if (safe && result.isDirectory())
+            safe->applyView({ViewState::Mode::Filesystem, SidebarTarget::Disk, result});
+    });
+}
+
+void MediaExplorerContent::showImportMenu() {
+    if (importCancel_) {
+        *importCancel_ = true;
+        importButton_.setButtonText("Stopping...");
+        return;
+    }
+    juce::PopupMenu menu;
+    menu.addItem(1, "Add folders in place...");
+    menu.addItem(2, "Extract ZIP packs...");
+    if (!inLibraryMode())
+        menu.addItem(3, "Add current folder");
+    menu.addSeparator();
+    menu.addItem(4, "Open extracted packs", samplepacks::library().isDirectory());
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::plus};
+            case 2:
+                return {G::importFile};
+            case 3:
+                return {G::link};
+            default:
+                return G::folder;
+        }
+    });
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(&importButton_),
+        [safe = juce::Component::SafePointer<MediaExplorerContent>(this)](int action) {
+            if (!safe || !action || safe->importCancel_)
+                return;
+            if (action == 3) {
+                safe->importPacks({safe->fileBrowser_->getRoot()});
+                return;
+            }
+            if (action == 4) {
+                safe->applyView(
+                    {ViewState::Mode::Filesystem, SidebarTarget::Disk, samplepacks::library()});
+                return;
+            }
+            const bool zip = action == 2;
+            const auto downloads = juce::File::getSpecialLocation(juce::File::userHomeDirectory)
+                                       .getChildFile("Downloads");
+            safe->fileChooser_ = std::make_unique<juce::FileChooser>(
+                zip ? "Import ZIP packs into " + samplepacks::library().getFullPathName()
+                    : "Add sample folders in place",
+                downloads.isDirectory() ? downloads : safe->fileBrowser_->getRoot(),
+                zip ? "*.zip" : "");
+            using Browser = juce::FileBrowserComponent;
+            safe->fileChooser_->launchAsync(
+                Browser::openMode | Browser::canSelectMultipleItems |
+                    (zip ? Browser::canSelectFiles : Browser::canSelectDirectories),
+                [safe](const juce::FileChooser& chooser) {
+                    if (safe)
+                        safe->importPacks(chooser.getResults());
+                });
+        });
+}
+
+void MediaExplorerContent::importPacks(juce::Array<juce::File> sources) {
+    if (sources.isEmpty() || importCancel_)
+        return;
+    importCancel_ = std::make_shared<std::atomic<bool>>(false);
+    if (!importPool_)
+        importPool_ = std::make_unique<juce::ThreadPool>(1);
+    importButton_.setButtonText("Cancel import");
+    importButton_.setToggleState(true, juce::dontSendNotification);
+    importButton_.setTooltip("Stop after the current file. Completed packs will stay available.");
+    const auto destination = samplepacks::library();
+    importPool_->addJob([safe = juce::Component::SafePointer<MediaExplorerContent>(this),
+                         cancel = importCancel_, sources = std::move(sources), destination] {
+        juce::Array<juce::File> roots;
+        juce::StringArray errors;
+        bool audio = false, midi = false;
+        int last = -1;
+        for (int i = 0; i < sources.size() && !*cancel; ++i) {
+            const auto update = [&](int percent) {
+                const int total = (100 * i + percent) / sources.size();
+                if (last == total)
+                    return;
+                last = total;
+                juce::MessageManager::callAsync([safe, cancel, total] {
+                    if (safe && !*cancel && safe->importCancel_ == cancel)
+                        safe->importButton_.setButtonText("Cancel  " + juce::String(total) + "%");
+                });
+            };
+            update(0);
+            const auto& source = sources.getReference(i);
+            auto pack = samplepacks::importPack(source, destination, *cancel, update);
+            if (pack.error.isNotEmpty())
+                errors.add(source.getFileName() + "  -  " + pack.error);
+            if (pack.folder != juce::File{}) {
+                roots.addIfNotAlreadyThere(pack.folder);
+                audio |= pack.audio;
+                midi |= pack.midi;
+            }
+        }
+        juce::MessageManager::callAsync([safe, roots, errors, audio, midi] {
+            if (!safe)
+                return;
+            safe->importCancel_.reset();
+            safe->fileDragExit({});
+            safe->importButton_.setTooltip(
+                "Add folders or ZIP packs. You can also drop them here.");
+            if (!roots.isEmpty()) {
+                auto& config = magda::Config::getInstance();
+                auto pins = config.getBrowserFavorites();
+                int added = 0;
+                for (const auto& root : roots)
+                    if (samplepacks::pin(pins, root))
+                        ++added;
+                config.setBrowserFavorites(pins);
+                config.save();
+                safe->sidebarComponent_->rebuildFavoriteButtons();
+                safe->stopPreview();
+                safe->stopTimer();
+                safe->searchTerm_.clear();
+                safe->searchBox_.setText({}, juce::dontSendNotification);
+                safe->searchBox_.refreshClearButton();
+                safe->audioFilterActive_ |= audio;
+                safe->midiFilterActive_ |= midi;
+                safe->applyView({ViewState::Mode::Filesystem, SidebarTarget::Favorite, roots[0]});
+                safe->updateMediaFilter();
+                if (safe->isShowing())
+                    safe->onPanelExpanded();
+                safe->importButton_.setButtonText(added ? juce::String(added) + " added"
+                                                        : "Already added");
+                juce::Timer::callAfterDelay(2400, [safe] {
+                    if (safe && !safe->importCancel_)
+                        safe->fileDragExit({});
+                });
+            }
+            if (!errors.isEmpty())
+                juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                       "Could not import " +
+                                                           juce::String(errors.size()) + " pack(s)",
+                                                       errors.joinIntoString("\n\n", 0, 5));
+        });
+    });
+}
+
 void MediaExplorerContent::onActivated() {
-    // The term may have changed in the plugin browser, and Library search otherwise waits for
-    // Return (#3217). setQueryText skips an unchanged term.
+    // Library searches normally wait for Return.
     if (dbBrowser_ != nullptr && inLibraryMode())
         dbBrowser_->setQueryText(searchTerm_);
 }
@@ -1938,6 +2242,8 @@ void MediaExplorerContent::onDeactivated() {
 
 // FileBrowserListener implementation
 void MediaExplorerContent::selectionChanged() {
+    if (searchResults_ && searchResults_->isVisible())
+        return;
     if (previewLockedForIndexing_) {
         return;
     }
@@ -2065,6 +2371,77 @@ void MediaExplorerContent::selectionChanged() {
 }
 
 void MediaExplorerContent::fileClicked(const juce::File& file, const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu() && file.existsAsFile()) {
+        juce::PopupMenu menu;
+        if (isAudioFile(file)) {
+            menu.addItem(1, "Preview", !previewLockedForIndexing_);
+            menu.addItem(2, "New track at edit cursor",
+                         TimelineController::getCurrent() != nullptr);
+            menu.addSeparator();
+        }
+        menu.addItem(3, "Browse containing folder");
+        menu.addItem(4, "Show in file manager");
+        menu.addItem(5, "Copy file path");
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            switch (id) {
+                case 1:
+                    return {G::play};
+                case 2:
+                    return {G::track};
+                case 5:
+                    return {G::copy};
+                default:
+                    return G::folder;
+            }
+        });
+        menu.showMenuAsync(
+            juce::PopupMenu::Options().withTargetScreenArea(
+                juce::Rectangle<int>(e.getScreenX(), e.getScreenY(), 1, 1)),
+            [safe = juce::Component::SafePointer<MediaExplorerContent>(this), file](int choice) {
+                if (!safe || !choice)
+                    return;
+                if (choice == 1) {
+                    safe->fileDoubleClicked(file);
+                } else if (choice == 2) {
+                    auto* controller = TimelineController::getCurrent();
+                    std::unique_ptr<juce::AudioFormatReader> reader(
+                        safe->formatManager_.createReaderFor(file));
+                    if (!controller || !reader || reader->sampleRate <= 0 ||
+                        reader->lengthInSamples <= 0)
+                        return;
+                    safe->stopPreview();
+                    const auto& state = controller->getState();
+                    const double start = state.playhead.editPositionBeats;
+                    const double seconds =
+                        static_cast<double>(reader->lengthInSamples) / reader->sampleRate;
+                    const double length =
+                        state.secondsToBeats(state.beatsToSeconds(start) + seconds) - start;
+                    CompoundOperationScope scope("Import " + file.getFileName());
+                    auto& undo = UndoManager::getInstance();
+                    auto create = std::make_unique<CreateTrackCommand>(
+                        TrackType::Media, file.getFileNameWithoutExtension());
+                    auto* created = create.get();
+                    undo.executeCommand(std::move(create));
+                    const auto track = created->getCreatedTrackId();
+                    if (track != INVALID_TRACK_ID) {
+                        undo.executeCommand(std::make_unique<CreateClipCommand>(
+                            ClipType::Audio, track, BeatPosition{start}, BeatDuration{length},
+                            file.getFullPathName().toStdString(), ClipView::Arrangement));
+                        TrackManager::getInstance().setSelectedTrack(track);
+                    }
+                } else if (choice == 3) {
+                    safe->searchBox_.setText({});
+                    safe->applyView({ViewState::Mode::Filesystem, SidebarTarget::Disk,
+                                     file.getParentDirectory()});
+                } else if (choice == 4) {
+                    file.revealToUser();
+                } else if (choice == 5) {
+                    juce::SystemClipboard::copyTextToClipboard(file.getFullPathName());
+                }
+            });
+        return;
+    }
     // Right-click on a directory: favorites + index actions.
     if (e.mods.isPopupMenu() && file.isDirectory()) {
         juce::PopupMenu menu;
@@ -2074,13 +2451,8 @@ void MediaExplorerContent::fileClicked(const juce::File& file, const juce::Mouse
 
         if (alreadyFavorite) {
             menu.addItem(1, "Remove from favorites");
-        } else if (sidebarComponent_->canAddFavorite()) {
-            menu.addItem(2, "Add to favorites");
         } else {
-            // SectionHeader, not addItem(0, …) — JUCE asserts on id 0
-            // because it's reserved for "user dismissed". Section headers
-            // are the sanctioned way to put non-clickable label text.
-            menu.addSectionHeader("Favorites full (max 8)");
+            menu.addItem(2, "Add to favorites");
         }
         menu.addSeparator();
         // Context-aware: first-time Index when nothing under this folder is
@@ -2100,6 +2472,22 @@ void MediaExplorerContent::fileClicked(const juce::File& file, const juce::Mouse
             menu.addItem(3, "Index this folder");
         }
 
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            switch (id) {
+                case 1:
+                case 2:
+                    return {G::pin};
+                case 3:
+                    return {G::search};
+                case 4:
+                    return {G::refresh};
+                case 5:
+                    return {G::trash};
+                default:
+                    return G::folder;
+            }
+        });
         menu.showMenuAsync(juce::PopupMenu::Options(), [this, path, file,
                                                         alreadyIndexed](int result) {
             if (result == 1) {
@@ -2302,6 +2690,7 @@ void MediaExplorerContent::browserRootChanged(const juce::File& /*newRoot*/) {
     if (searchTerm_.isNotEmpty()) {
         searchTerm_ = juce::String();
         searchBox_.setText(juce::String(), juce::dontSendNotification);
+        searchBox_.refreshClearButton();
         stopTimer();
         updateMediaFilter();
     }
@@ -2328,7 +2717,10 @@ void MediaExplorerContent::mouseDrag(const juce::MouseEvent& e) {
     juce::StringArray paths;
 
     // Prefer the sticky selection if the drag started from one of its files.
-    if (stickySelection_.size() >= 2 && stickySelection_.contains(fileForDrag_)) {
+    if (searchResults_ && searchResults_->isVisible()) {
+        // The visible hit already passed the type filter and may match a parent folder.
+        paths.add(fileForDrag_.getFullPathName());
+    } else if (stickySelection_.size() >= 2 && stickySelection_.contains(fileForDrag_)) {
         for (const auto& f : stickySelection_) {
             if (f.existsAsFile() && mediaFileFilter_->isFileSuitable(f))
                 paths.addIfNotAlreadyThere(f.getFullPathName());
@@ -2442,10 +2834,7 @@ void MediaExplorerContent::searchResultSelected(const juce::File& file) {
 }
 
 void MediaExplorerContent::searchResultClicked(const juce::File& file, const juce::MouseEvent& e) {
-    // Mirror fileClicked's drag capture so results can drag to the arrangement.
-    fileForDrag_ = file;
-    mouseDownPosition_ = e.getScreenPosition();
-    isDraggingFile_ = false;
+    fileClicked(file, e);
 }
 
 }  // namespace magda::daw::ui

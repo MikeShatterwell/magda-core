@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "params/ParamLinkMenu.hpp"
 
 #include "core/AutomationInfo.hpp"
@@ -19,6 +20,7 @@ void showParamLinkMenu(juce::Component* anchor, const ParamLinkContext& ctx,
 
     magda::ControlTarget thisTarget =
         magda::ControlTarget::pluginParam(ctx.devicePath, ctx.paramIndex);
+    magda::addAutomationClipItem(menu, thisTarget);
     auto linkedMods = getLinkedMods(ctx);
     auto linkedMacros = getLinkedMacros(ctx);
 

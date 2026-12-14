@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/StudioIcons.hpp"
 #include "FooterBar.hpp"
 
 #include <BinaryData.h>
@@ -609,6 +610,15 @@ void FooterBar::showLocalModelDownloadMenu() {
     menu.addItem(1, tr("footer.menu.cancel_download"));
     menu.addItem(2, tr("footer.menu.open_local_settings"));
 
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::close};
+            default:
+                return G::settings;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(localModelButtons_[0].get()),
                        [safeThis = juce::Component::SafePointer<FooterBar>(this)](int result) {
                            if (result == 1)

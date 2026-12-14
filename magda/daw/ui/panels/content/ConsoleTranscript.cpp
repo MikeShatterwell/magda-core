@@ -113,6 +113,17 @@ class ConsoleTranscript::Content : public juce::Component {
     }
 
     void paintEmptyState(juce::Graphics& g) {
+        if (!owner_.draftActions_.empty() && owner_.draftActions_.front()->isVisible()) {
+            auto box = owner_.draftActions_.front()->getBounds().translated(0, -62);
+            g.setFont(FontManager::getInstance().getUIFontBold(16.f));
+            g.setColour(ActiveTheme::getTextColour());
+            g.drawText("AI Studio", box, juce::Justification::centred);
+            g.setColour(ActiveTheme::getSecondaryTextColour());
+            g.setFont(bodyFont());
+            g.drawFittedText("Choose a draft to edit before sending.", box.translated(0, 26).withHeight(32),
+                             juce::Justification::centredTop, 2);
+            return;
+        }
         const auto area = getLocalBounds().reduced(kPad * 2);
         const auto c = area.getCentre().toFloat().translated(0.0f, -22.0f);
         juce::Path diamond;
@@ -273,7 +284,26 @@ void ConsoleTranscript::rebuild() {
     layoutBlocks();
 }
 
+void ConsoleTranscript::addDraftAction(const juce::String& label, std::function<void()> insert) {
+    auto button = std::make_unique<juce::TextButton>(label);
+    button->setWantsKeyboardFocus(false);
+    button->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    button->setTooltip("Insert an editable request. Nothing is sent until you press Send.");
+    button->onClick = std::move(insert);
+    addChildComponent(*button);
+    draftActions_.push_back(std::move(button));
+    layoutBlocks();
+}
+
 void ConsoleTranscript::layoutBlocks() {
+    const int actionHeight = static_cast<int>(draftActions_.size()) * 34;
+    int actionY = (getHeight() - actionHeight + 62) / 2;
+    for (auto& button : draftActions_) {
+        button->setVisible(blocks_.empty() && activity_.isEmpty() && getHeight() >= actionHeight + 84);
+        const int w = juce::jlimit(0, 224, getWidth() - 28);
+        button->setBounds((getWidth() - w) / 2, actionY, w, 29);
+        actionY += 34;
+    }
     const int width = juce::jmax(80, viewport_.getMaximumVisibleWidth());
     const bool wasAtBottom =
         viewport_.getViewPositionY() + viewport_.getViewHeight() >= content_->getHeight() - 4;

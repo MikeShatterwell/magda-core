@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "modulation/ModulatorEditorPanel.hpp"
 
 #include <algorithm>
@@ -700,6 +701,7 @@ void ModulatorEditorPanel::showRateSliderContextMenu() {
     target.modParamIndex = 0;
 
     juce::PopupMenu menu;
+    magda::addAutomationClipItem(menu, target);
     constexpr int kShowLaneId = 1;
     constexpr int kUnlinkBaseId = 100;
     if (!ownerDevicePath_.isPostFx())

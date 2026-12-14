@@ -194,7 +194,7 @@ class TrackHeadersPanel : public juce::Component,
         bool isSeparator = false;   // A row with no head: a rule and an optional name (#3228)
         bool isGroupTrack = false;  // A real group, with a strip beside its own row (#3228)
         bool isCollapsed = false;   // Is group collapsed?
-        bool hasLanes = false;      // Has automation lanes (simple rows show their button)
+        std::unique_ptr<juce::TextButton> laneDisclosure;
         // Which controls this track type exposes — shared with the inspector
         // so the two views can't drift. Set from TrackControlsPolicy::forTrack.
         TrackControlsPolicy policy;

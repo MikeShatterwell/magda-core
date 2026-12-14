@@ -35,7 +35,7 @@ class AnalyzerWindow;
  * trace. FFT size, display slope (tilt) and response speed
  * are user controls, persisted on the plugin.
  */
-class SpectrumAnalyzerUI : public juce::Component, private juce::Timer {
+class SpectrumAnalyzerUI : public juce::Component, public juce::TooltipClient, private juce::Timer {
   public:
     SpectrumAnalyzerUI();
     ~SpectrumAnalyzerUI() override;
@@ -81,6 +81,11 @@ class SpectrumAnalyzerUI : public juce::Component, private juce::Timer {
     void resized() override;
     void mouseMove(const juce::MouseEvent& e) override;
     void mouseExit(const juce::MouseEvent& e) override;
+    juce::String getTooltip() override {
+        if (compact_ && chevronRect_.contains(getMouseXYRelative()))
+            return controlsExpanded_ ? "Hide settings" : "Show settings";
+        return "Hover to read frequency and level. Right-click for FFT, slope, response and peak controls.";
+    }
     void mouseDown(const juce::MouseEvent& e) override;
     void visibilityChanged() override;
     void parentHierarchyChanged() override;
@@ -128,6 +133,8 @@ class SpectrumAnalyzerUI : public juce::Component, private juce::Timer {
         return compact_ || overlayHosted();
     }
 
+    bool frozen_ = false;
+    bool showPeaks_ = true;
     bool compact_ = false;
     bool controlsExpanded_ = false;
     bool controlsFadeActive_ = false;

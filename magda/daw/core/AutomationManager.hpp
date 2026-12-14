@@ -198,6 +198,7 @@ class AutomationManager : public TrackManagerListener {
     /** @brief Whether a track's lanes are folded away: simple headers fold them until opened. */
     bool areTrackLanesFolded(TrackId trackId) const;
     void setTrackLanesFolded(TrackId trackId, bool folded);
+    void showAllTrackLanes();
     /** @brief Whether a track's lanes show at all: not hidden globally and not folded. */
     bool areLanesShownFor(TrackId trackId) const {
         return globalLaneVisibilityEnabled_ && !areTrackLanesFolded(trackId);
@@ -617,7 +618,8 @@ class AutomationManager : public TrackManagerListener {
     std::vector<AutomationLaneId> pendingPointsChangedLanes_;
 
     bool globalLaneVisibilityEnabled_ = true;
-    std::unordered_set<TrackId> unfoldedTracks_;  // session only
+    std::unordered_map<TrackId, bool> trackFolds_;  // explicit session overrides
+    void revealTrack(TrackId trackId);
 
     // Notification helpers
     void notifyLanesChanged();

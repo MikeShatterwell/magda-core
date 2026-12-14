@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "EngineHost.hpp"
+#include "audio/plugins/engine/EditorAutomation.hpp"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -3059,6 +3060,9 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (!path.isValid() || observation.source != ObservationSource::EditorGesture)
             return;
 
+        if (auto* editor = automationEditor(key))
+            editor->touched(observation.slot);
+
         // setDeviceParameterValueFromPlugin does nothing for a slot the
         // document holds no value for, and that is the rule, not an accident.
         auto* device = modelDevice(key);
@@ -3928,6 +3932,13 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
      * Synchronous: every caller is a click whose slot draws the answer, and
      * the drain is what makes it arrive before this returns.
      */
+    EditorAutomation* automationEditor(engine::DeviceKey key) const {
+        if (auto* device = externalDeviceFor(key))
+            if (auto* editor = device->plugin().getActiveEditor())
+                return dynamic_cast<EditorAutomation*>(editor->getTopLevelComponent());
+        return nullptr;
+    }
+
     bool deviceEditor(const ChainNodePath& devicePath, adapter::EditorAction action) {
         const auto key = keyOfDeviceAt(devicePath);
         if (!key.has_value() || !factory_.isExternalKey(*key))
@@ -3951,6 +3962,13 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         // The completion writes a local, so it must have run before this
         // returns. drain() is what says it has.
         control_->drain();
+        if (showing && !devicePath.isPostFx())
+            if (auto* editor = automationEditor(*key))
+                editor->createClip = [id = *key](int slot, float value) {
+                    const auto path = TrackManager::getInstance().findDevicePath(id.deviceId, id.segment);
+                    if (path.isValid() && !path.isPostFx() && EditorAutomation::onCreate)
+                        EditorAutomation::onCreate(path, slot, value);
+                };
         return showing;
     }
 

@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <limits>
 
+#include "../TestAudioEngine.hpp"
 #include "magda/daw/api/device_api_live.hpp"
 #include "magda/daw/core/AppPaths.hpp"
 #include "magda/daw/core/ChainWalk.hpp"
@@ -82,6 +83,15 @@ magda::DeviceInfo makeExternalDevice() {
     device.parameters[2].stableId = "mode";
     return device;
 }
+
+class DescribingEngine final : public magda::test::TestAudioEngine {
+  public:
+    magda::HostParameters describeDeviceParameters(const magda::ChainNodePath&) const override {
+        magda::HostParameters reported;
+        reported.parameters = makeExternalDevice().parameters;
+        return reported;
+    }
+};
 
 }  // namespace
 
@@ -552,5 +562,33 @@ TEST_CASE("A partial config update keeps the selections of a device with no conf
     CHECK(live.miniMixerParameters == std::vector<int>{2});
     CHECK(live.aiSoundDesignerParameters == std::vector<int>{0});
 
+    tm.clearAllTracks();
+}
+
+TEST_CASE("A hosted device that mirrors no parameters can still be configured",
+          "[param-config-store]") {
+    TempDataDir temp;
+    auto& tm = magda::TrackManager::getInstance();
+    tm.clearAllTracks();
+    DescribingEngine engine;
+    auto* previous = tm.getAudioEngine();
+    tm.setAudioEngine(&engine);
+
+    const auto trackId = tm.createTrack("Track");
+    auto device = makeExternalDevice();
+    device.parameters.clear();
+    const auto deviceId = tm.addDeviceToTrack(trackId, device);
+    const auto path = tm.findDevicePath(deviceId);
+
+    magda::DeviceApiLive devices;
+    magda::DeviceParameterConfigUpdate update;
+    update.aiAgentParameters = std::vector<int>{0, 2};
+    REQUIRE(devices.setDeviceParameterConfig(path, update));
+
+    const auto* live = devices.getDevice(path);
+    REQUIRE(live != nullptr);
+    CHECK(live->aiSoundDesignerParameters == std::vector<int>{0, 2});
+
+    tm.setAudioEngine(previous);
     tm.clearAllTracks();
 }

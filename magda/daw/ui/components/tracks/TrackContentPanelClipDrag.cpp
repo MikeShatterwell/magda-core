@@ -12,6 +12,7 @@
 #include "../../interaction/ClipNudge.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "../clips/ClipComponent.hpp"
+#include "../common/Toast.hpp"
 #include "../clips/ClipNotePainter.hpp"
 #include "../waveform/ClipWaveformPainter.hpp"
 #include "TrackContentPanel.hpp"
@@ -251,6 +252,15 @@ int TrackContentPanel::clipDragSlotDelta(int pointerY) const {
     // Off either end of the arrangement the pointer counts as being at whichever
     // end it left through, so a drag dragged past the top keeps travelling
     // upwards rather than stalling on the last lane it was over.
+    // Keep horizontal edits on the original lane until the pointer has
+    // deliberately crossed its edge. Apply the same margin at release.
+    const int source = clipDragHostLanes_[static_cast<size_t>(clipDragAnchorSlot_)];
+    const int top = getTrackYPosition(source);
+    const int height = getTrackTotalHeight(source);
+    const int margin = std::clamp(getTrackHeight(source) / 4, 8, 18);
+    if (pointerY >= top - margin && pointerY < top + height + margin)
+        return 0;
+
     const int lane = clipDragRowAtY(pointerY);
     if (lane < 0)
         return 0;
@@ -262,6 +272,28 @@ int TrackContentPanel::clipDragSlotDelta(int pointerY) const {
     return interaction::blockSlotDelta(slot - clipDragAnchorSlot_, clipDragMinSlot_,
                                        clipDragMaxSlot_,
                                        static_cast<int>(clipDragHostLanes_.size()));
+}
+
+bool TrackContentPanel::canDropAcrossTracks(ClipId id, TrackId destination, double start,
+                                           bool copy) const {
+    auto& manager = ClipManager::getInstance();
+    const auto* clip = manager.getClip(id);
+    if (!clip)
+        return false;
+    if (clip->trackId == destination)
+        return true;
+
+    // The move command first changes time on the source lane. Neither step
+    // may trim another clip. Exact neighbours sharing an endpoint are safe.
+    const double end = start + clip->getTimelineLength(getTempo());
+    auto clear = [&](TrackId lane) {
+        constexpr double epsilon = 1.e-7;
+        for (auto other : manager.getClipsInRange(lane, start + epsilon, end - epsilon))
+            if (other != id)
+                return false;
+        return true;
+    };
+    return clear(destination) && (copy || clear(clip->trackId));
 }
 
 int TrackContentPanel::clipDragTargetLane(TrackId originalTrackId, int slotDelta) const {
@@ -463,6 +495,19 @@ void TrackContentPanel::finishMultiClipDrag() {
     int slotDelta = multiClipDragSlotDelta_;
 
     bool hasTrackChange = slotDelta != 0;
+    if (hasTrackChange) {
+        // Validate the whole gesture before starting any undoable edit.
+        for (const auto& info : multiClipDragInfos_) {
+            auto destination = clipDragTargetTrackId(info.originalTrackId, slotDelta);
+            if (!canDropAcrossTracks(info.clipId, destination,
+                                     juce::jmax(0.0, info.originalStartTime + actualDeltaTime),
+                                     isMultiClipDuplicating_)) {
+                cancelMultiClipDrag();
+                daw::ui::Toast::showGlobal("Move cancelled. Choose an empty space for the clips.");
+                return;
+            }
+        }
+    }
     bool isCompound = multiClipDragInfos_.size() > 1 || hasTrackChange;
     std::unordered_set<ClipId> duplicatedClipIds;
 

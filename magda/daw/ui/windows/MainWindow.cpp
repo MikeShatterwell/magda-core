@@ -16,6 +16,7 @@
 #include "../../core/SelectionManager.hpp"
 #include "../../engine/AudioEngine.hpp"
 #include "../../profiling/PerformanceProfiler.hpp"
+#include "../components/common/EditTool.hpp"
 #include "../components/common/ResizeSeam.hpp"
 #include "../debug/DebugDialog.hpp"
 #include "../debug/DebugSettings.hpp"
@@ -30,6 +31,7 @@
 #include "../panels/PanelFocusTracker.hpp"
 #include "../panels/RightPanel.hpp"
 #include "../panels/TransportPanel.hpp"
+#include "../panels/state/PanelController.hpp"
 #include "../state/KeyMappingStore.hpp"
 #include "../state/TimelineController.hpp"
 #include "../state/TimelineEvents.hpp"
@@ -48,9 +50,14 @@
 #include "AppShortcuts.hpp"
 #include "CpuLoadWindow.hpp"
 #include "FloatingWindows.hpp"
+#include "RoutingGraph.hpp"
+#include "core/AppPaths.hpp"
+#include "StudioBar.hpp"
 #include "audio/MidiBridge.hpp"
 #include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "audio/plugins/engine/EngineExternalDevice.hpp"
+#include "audio/plugins/engine/EditorAutomation.hpp"
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "audio/transport/AbletonLinkSession.hpp"
 #include "audio/transport/MidiClockFollower.hpp"
 #include "core/AutomationManager.hpp"
@@ -60,8 +67,6 @@
 #include "core/StringTable.hpp"
 #include "core/TechnicalText.hpp"
 #include "core/TrackCommands.hpp"
-#include "../components/common/EditTool.hpp"
-#include "../panels/state/PanelController.hpp"
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
 #include "core/UserAlert.hpp"
@@ -261,14 +266,11 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
             if (!kb)
                 return;
             kb->setEnabled(enabled);
-            // Ahead of the shortcuts, so a note key plays rather than runs a command.
-            auto* shortcuts = mainComponent->getCommandManager().getKeyMappings();
-            removeKeyListener(kb);
-            if (enabled) {
-                removeKeyListener(shortcuts);
-                addKeyListener(kb);
-                addKeyListener(shortcuts);
-            }
+            // JUCE visits listeners in reverse registration order. Handle notes
+            // on the content component before its own command mappings.
+            mainComponent->removeKeyListener(kb);
+            if (enabled)
+                mainComponent->addKeyListener(kb);
 
             // Enable/disable the QWERTY device and notify the routing
             // selectors to refresh their cached device lists.
@@ -276,12 +278,9 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
             MidiBridge::getInstance().notifyMidiDeviceListChanged();
             DBG("QWERTY keyboard " << (enabled ? "ON" : "OFF"));
         };
-        // FL's typing keyboard is on from the start, Z at middle C.
-        if (Config::getInstance().getFlStyleNoteEditing()) {
-            mainComponent->getQwertyKeyboard()->setBaseOctave(5);
-            mainComponent->transportPanel->setQwertyKeyboardEnabled(true);
-            mainComponent->transportPanel->onQwertyKeyboardToggled(true);
-        }
+        mainComponent->getQwertyKeyboard()->setBaseOctave(5);
+        mainComponent->transportPanel->setQwertyKeyboardEnabled(true);
+        mainComponent->transportPanel->onQwertyKeyboardToggled(true);
     }
 
     // Setup menu bar
@@ -334,7 +333,7 @@ MainWindow::~MainWindow() {
     // Remove QWERTY keyboard listener from this window before content is destroyed
     if (mainComponent) {
         if (auto* kb = mainComponent->getQwertyKeyboard()) {
-            removeKeyListener(kb);
+            mainComponent->removeKeyListener(kb);
             kb->setEnabled(false);
         }
     }
@@ -369,6 +368,8 @@ void MainWindow::minimisationStateChanged(bool isNowMinimised) {
 }
 
 void MainWindow::timerCallback() {
+    if (mainComponent)
+        mainComponent->syncStudioBar();
     if (permissionPromptActive_)
         return;
     auto* host = remote::activeHost();
@@ -719,6 +720,9 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     // MAGDA's own floating windows route unconsumed keys the same way.
     setAppShortcuts(&commandManager, this);
     setFloatingWindowOwner(this);
+    EditorAutomation::onCreate = [](const ChainNodePath& path, int slot, float value) {
+        createTimelineAutomationClip(ControlTarget::pluginParam(path, slot), value);
+    };
     daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(&floatOverMainWindow,
                                                                              &releaseToMainWindow);
 
@@ -789,10 +793,42 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     juce::Logger::writeToLog("[MainComponent] Creating TransportPanel...");
     transportPanel = std::make_unique<TransportPanel>();
     addAndMakeVisible(*transportPanel);
+    studioBar_ = std::make_unique<StudioBar>(commandManager);
+    studioBar_->onTrackChosen = [this](TrackId id) {
+        SelectionManager::getInstance().selectTrack(id);
+        if (currentViewMode == ViewMode::Mix) {
+            mixerView->revealChannel(id);
+        } else if (currentViewMode == ViewMode::Arrange) {
+            const auto& ids = mainView->getTrackContentPanel()->getVisibleTrackIds();
+            const auto it = std::ranges::find(ids,id);
+            if (it != ids.end())
+                mainView->scrollToTrack(static_cast<int>(it - ids.begin()));
+        }
+    };
+    studioBar_->onToggleAI = [this] {
+        auto& panels = daw::ui::PanelController::getInstance();
+        const auto location = daw::ui::PanelLocation::Right;
+        if (leftPanelVisible && !leftPanelCollapsed &&
+            panels.getPanelState(location).getActiveContentType() ==
+                daw::ui::PanelContentType::AIChatConsole)
+            panels.setCollapsed(location, true);
+        else
+            commandManager.invokeDirectly(CommandIDs::showAIChat, false);
+    };
+    studioBar_->onToggleAnalyzer = [this] { toggleAnalyzer(); };
+    studioBar_->onHidePanel = [this](int id) {
+        if (id == CommandIDs::showPluginBrowser || id == CommandIDs::showSampleBrowser)
+            daw::ui::PanelController::getInstance().setCollapsed(daw::ui::PanelLocation::Left, true);
+        else
+            setBottomPanelCollapsed(true);
+        resized();
+    };
+    addAndMakeVisible(*studioBar_);
 
     juce::Logger::writeToLog("[MainComponent] Creating LeftPanel...");
     leftPanel = std::make_unique<LeftPanel>();
     leftPanel->setAudioEngine(externalEngine);
+    leftPanel->onActiveContentChanged = [this] { syncStudioBar(); };
     leftPanel->onCollapseChanged = [this](bool collapsed) {
         leftPanelCollapsed = collapsed;
         resized();
@@ -802,6 +838,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     juce::Logger::writeToLog("[MainComponent] Creating RightPanel...");
     rightPanel = std::make_unique<RightPanel>();
     rightPanel->setAudioEngine(externalEngine);
+    rightPanel->onActiveContentChanged = [this] { syncStudioBar(); };
     rightPanel->onCollapseChanged = [this](bool collapsed) {
         rightPanelCollapsed = collapsed;
         resized();
@@ -870,6 +907,8 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     juce::Logger::writeToLog("[MainComponent] Creating MixerView...");
     mixerView = std::make_unique<MixerView>(externalEngine);
     addChildComponent(*mixerView);
+    addChildComponent(mixerView->masterAnalyzer());
+    mixerView->onAnalyzerChanged = [this] { resized(); };
     juce::Logger::writeToLog("[MainComponent] MixerView created");
 
     SettingsWindow::setContext(&commandManager, getAudioEngine());
@@ -1202,6 +1241,7 @@ void MainWindow::MainComponent::setupResizeHandles() {
 
     // Bottom panel resizer
     bottomResizer = std::make_unique<ResizeHandle>(ResizeHandle::Vertical);
+    bottomResizer->onDoubleClick=[this]{toggleEditorFullscreen();};
     bottomResizer->onResize = [this, &layout](int delta) {
         // Manual drag exits piano-roll fullscreen so the toggle doesn't
         // jump back to a stale saved height (issue #1282).
@@ -1548,6 +1588,11 @@ void MainWindow::MainComponent::applySyncSource() {
 }
 
 MainWindow::MainComponent::~MainComponent() {
+    for (auto& window : detached_) if(window){
+        window->removeKeyListener(commandManager.getKeyMappings());
+        window->clearContentComponent();
+        window.reset();
+    }
     DBG("    [5d] MainComponent::~MainComponent start");
     // Link's session lets the engine go itself; the follower is let go of here.
     if (clockFollower_ != nullptr && clockFollower_->isEnabled())
@@ -1588,6 +1633,7 @@ MainWindow::MainComponent::~MainComponent() {
     // Stop plugin editor windows referencing this command manager once it's gone.
     daw::audio::engine_adapter::EngineExternalDevice::setApplicationCommands(nullptr, nullptr);
     setAppShortcuts(nullptr, nullptr);
+    EditorAutomation::onCreate = nullptr;
     daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(nullptr, nullptr);
     setFloatingWindowOwner(nullptr);
 
@@ -1641,6 +1687,7 @@ MainWindow::MainComponent::~MainComponent() {
 
     DBG("    [5m] Destroying panels...");
     capturePanel.reset();
+    studioBar_.reset();
     transportPanel.reset();
     leftPanel.reset();
     rightPanel.reset();
@@ -1716,6 +1763,7 @@ void MainWindow::MainComponent::resized() {
     layoutBottomPanel(bounds);
     layoutSidePanels(bounds);
     layoutContentArea(bounds);
+    syncStudioBar();
 
     if (!relayingOut_ && !bottomPanelCollapsed && bottomPanelHeight < minimumBottomPanelHeight() &&
         bottomPanelHeight < maxBottomHeight) {
@@ -1735,7 +1783,9 @@ void MainWindow::MainComponent::toggleCapturePanel() {
 void MainWindow::MainComponent::layoutTransportArea(juce::Rectangle<int>& bounds) {
     auto& layout = LayoutConfig::getInstance();
 
-    transportPanel->setBounds(bounds.removeFromTop(layout.transportHeight));
+    studioBar_->setBounds(bounds.removeFromTop(getHeight() < 610 || editorFullscreen_ ? 0 : StudioBar::preferredHeight(getWidth())));
+    const int captions = getHeight() >= 740 && !editorFullscreen_ ? 16 : 0;
+    transportPanel->setBounds(bounds.removeFromTop(layout.transportHeight + TransportPanel::switchSpace + captions));
     if (capturePanel != nullptr && capturePanel->isVisible())
         capturePanel->setBounds(bounds.removeFromTop(CapturePanel::kHeight));
     bounds.removeFromTop(layout.panelPadding);  // Spacing below transport
@@ -1748,6 +1798,7 @@ void MainWindow::MainComponent::layoutFooterArea(juce::Rectangle<int>& bounds) {
 }
 
 void MainWindow::MainComponent::layoutBottomPanel(juce::Rectangle<int>& bounds) {
+    if(detached_[2]){bottomResizer->setVisible(false);detached_[2]->setVisible(bottomPanelVisible&&!bottomPanelCollapsed);return;}
     auto& layout = LayoutConfig::getInstance();
 
     if (!bottomPanelVisible) {
@@ -1791,6 +1842,7 @@ void MainWindow::MainComponent::showBottomPanelContent(daw::ui::PanelContentType
         daw::ui::PanelController::getInstance().setActiveTabByType(
             daw::ui::PanelLocation::Bottom, content);
     resized();
+    if(detached_[2])detached_[2]->toFront(true);
 }
 
 void MainWindow::MainComponent::applyFlStudioWorkflowSettings() {
@@ -1819,6 +1871,7 @@ void MainWindow::MainComponent::setBottomPanelCollapsed(bool collapsed) {
 }
 
 void MainWindow::MainComponent::toggleEditorFullscreen() {
+    if(detached_[2]) { detached_[2]->setFullScreen(!detached_[2]->isFullScreen());return; }
     if (!bottomPanel)
         return;
 
@@ -1845,11 +1898,46 @@ void MainWindow::MainComponent::toggleEditorFullscreen() {
     resized();
 }
 
+#include "StudioWorkspaces.inc"
+
+void MainWindow::MainComponent::toggleAnalyzer() {
+    if (currentViewMode == ViewMode::Mix)
+        mixerView->toggleAnalyzer();
+    else {
+        analyzerOpen_ = !analyzerOpen_;
+        resized();
+    }
+}
+
+void MainWindow::MainComponent::syncStudioBar() {
+    if (!studioBar_ || !mixerView || !bottomPanel || !rightPanel || !leftPanel)
+        return;
+    using namespace daw::ui;
+    const auto& panels = PanelController::getInstance();
+    const auto bottom = bottomPanelVisible && !bottomPanelCollapsed
+        ? panels.getPanelState(PanelLocation::Bottom).getActiveContentType()
+        : PanelContentType::Empty;
+    studioBar_->setAIVisible(leftPanelVisible && !leftPanelCollapsed &&
+        panels.getPanelState(PanelLocation::Right).getActiveContentType() == PanelContentType::AIChatConsole);
+    const auto& automation = AutomationManager::getInstance();
+    const bool lanesShown = std::ranges::any_of(automation.getLanes(), [&](const auto& lane) {
+        return lane.visible && automation.areLanesShownFor(lane.target.isEditScoped() ? MASTER_TRACK_ID : lane.target.devicePath.trackId);
+    });
+    studioBar_->setPanels(rightPanel->isVisible() && !rightPanelCollapsed &&
+        panels.getPanelState(PanelLocation::Left).getActiveContentType() == PanelContentType::PluginBrowser,
+        bottom == PanelContentType::ChannelRack, bottom == PanelContentType::PianoRoll,
+        bottom == PanelContentType::TrackChain,
+        currentViewMode == ViewMode::Arrange && lanesShown,
+        mixerView->masterAnalyzer().isVisible(),
+        rightPanel->isVisible() && !rightPanelCollapsed &&
+        panels.getPanelState(PanelLocation::Left).getActiveContentType() == PanelContentType::MediaExplorer);
+}
+
 void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
     auto& layout = LayoutConfig::getInstance();
 
     // Left panel
-    if (leftPanelVisible) {
+    if(detached_[0]){leftResizer->setVisible(false);detached_[0]->setVisible(leftPanelVisible&&!leftPanelCollapsed);}else if(leftPanelVisible){
         int effectiveWidth = leftPanelCollapsed ? layout.collapsedPanelSize : leftPanelWidth;
         leftPanel->setBounds(bounds.removeFromLeft(effectiveWidth));
         leftPanel->setCollapsed(leftPanelCollapsed);
@@ -1866,8 +1954,22 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
         leftResizer->setVisible(false);
     }
 
-    // Right panel
-    if (rightPanelVisible) {
+    // The analyzer replaces the browser without changing its selected tab or width.
+    auto& analyzer = mixerView->masterAnalyzer();
+    const bool analyzing = currentViewMode == ViewMode::Mix
+        ? Config::getInstance().getMixerShowAnalyzer() : analyzerOpen_;
+    if (analyzing && !analyzer.isVisible()) {
+        MasterAnalyzerPanel::ensureDevices();
+        analyzer.refreshSources();
+    }
+    analyzer.setVisible(analyzing);
+    if(detached_[1]){rightResizer->setVisible(false);detached_[1]->setVisible(rightPanelVisible&&!rightPanelCollapsed);}
+    if (analyzing) {
+        const int dockWidth = juce::jlimit(MasterAnalyzerPanel::kWidth, 380, getWidth() / 6);
+        analyzer.setBounds(bounds.removeFromRight(dockWidth));
+        if(!detached_[1]) rightPanel->setVisible(false);
+        rightResizer->setVisible(false);
+    } else if(detached_[1]) return; else if(rightPanelVisible) {
         int effectiveWidth = rightPanelCollapsed ? layout.collapsedPanelSize : rightPanelWidth;
         rightPanel->setBounds(bounds.removeFromRight(effectiveWidth));
         rightPanel->setCollapsed(rightPanelCollapsed);
@@ -1967,6 +2069,7 @@ void MainWindow::MainComponent::switchToView(ViewMode mode) {
             break;
     }
 
+    resized();
     DBG("Switched to view mode: " << getViewModeName(mode));
 }
 

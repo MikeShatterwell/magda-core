@@ -3,6 +3,8 @@
 
 #include "AutomationLaneComponent.hpp"
 
+#include "AutomationLaneHeader.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <magda/sdk/curve/AutomationCurveSimplifier.hpp>
@@ -55,10 +57,19 @@ void AutomationLaneComponent::paint(juce::Graphics& g) {
     // background lines up with the one the header column paints.
     bounds.removeFromTop(headerTop());
 
-    // Header area - just a simple background (name is painted by TrackHeadersPanel)
+    // Keep the destination visible when the arrangement scrolls horizontally.
     auto headerBounds = bounds.removeFromTop(HEADER_HEIGHT);
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_LANE_HEADER));
     g.fillRect(headerBounds);
+    if (auto* lane = AutomationManager::getInstance().getLane(laneId_)) {
+        auto route = headerBounds;
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+            route = route.getIntersection(getLocalArea(viewport, viewport->getLocalBounds()));
+        g.setFont(FontManager::getInstance().getUIFont(12.0f));
+        g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_TEXT));
+        g.drawText(automationDestination(*lane), route.reduced(10, 0),
+                   juce::Justification::centredLeft);
+    }
 
     // Header border
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_DIVIDER));
@@ -573,11 +584,43 @@ void AutomationLaneComponent::showContextMenu() {
     const bool canSimplify =
         (lane != nullptr) && lane->isAbsolute() && lane->absolutePoints.size() > 2;
     menu.addItem(SimplifyLane, "Simplify Curve", canSimplify);
+    double start=-1,end=-1;
+    if(auto* controller=TimelineController::getCurrent()){
+        const auto& sel=controller->getState().selection;
+        if(sel.isVisuallyActive()){start=sel.startBeats;end=sel.endBeats;}
+    }
+    juce::PopupMenu shapes;
+    shapes.addItem(10,"Rise");shapes.addItem(11,"Fall");shapes.addItem(12,"Triangle");
+    shapes.addItem(13,"Sine cycle");shapes.addItem(14,"Four pulses");
+    menu.addSubMenu("Replace time selection with curve",shapes,lane&&lane->isAbsolute()&&end>start);
 
     auto options = juce::PopupMenu::Options().withTargetComponent(this);
 
     auto laneId = laneId_;  // Capture for lambda
-    menu.showMenuAsync(options, [laneId](int result) {
+    menu.showMenuAsync(options, [laneId,start,end](int result) {
+        if(result>=10&&result<=14&&end>start){
+            auto& lanes=AutomationManager::getInstance();
+            auto* current=lanes.getLane(laneId);
+            if(!current||!current->isAbsolute())return;
+            std::vector<AutomationPointId> remove;
+            for(auto& p:current->absolutePoints)
+                if(p.beatPosition>=start&&p.beatPosition<=end)remove.push_back(p.id);
+            CompoundOperationScope edit("Insert automation shape");
+            auto& undo=UndoManager::getInstance();
+            lanes.beginNotificationBatch();
+            for(auto id:remove)undo.executeCommand(std::make_unique<DeleteAutomationPointCommand>(laneId,INVALID_AUTOMATION_CLIP_ID,id));
+            const int steps=result==14?64:result==13?24:result==12?2:1;
+            for(int i=0;i<=steps;++i){
+                const double t=static_cast<double>(i)/steps;
+                double value=t;
+                if(result==11)value=1-t;
+                if(result==12)value=1-std::abs(2*t-1);
+                if(result>=13)value=0.5-0.5*std::cos(juce::MathConstants<double>::twoPi*t*(result==14?4:1));
+                undo.executeCommand(std::make_unique<AddAutomationPointCommand>(laneId,INVALID_AUTOMATION_CLIP_ID,start+t*(end-start),value));
+            }
+            lanes.endNotificationBatch();
+            return;
+        }
         switch (result) {
             case HideLane:
                 juce::MessageManager::callAsync(

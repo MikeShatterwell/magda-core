@@ -465,8 +465,8 @@ void AutomationManager::setLaneVisible(AutomationLaneId laneId, bool visible) {
         lane->visible = visible;
         // Showing a lane opens its track's fold; tempo and the like live with the master.
         if (visible) {
-            unfoldedTracks_.insert(lane->target.isEditScoped() ? MASTER_TRACK_ID
-                                                               : lane->target.devicePath.trackId);
+            revealTrack(lane->target.isEditScoped() ? MASTER_TRACK_ID
+                                                    : lane->target.devicePath.trackId);
         }
         notifyLanePropertyChanged(laneId);
     }
@@ -480,14 +480,49 @@ void AutomationManager::setGlobalLaneVisibility(bool enabled) {
 }
 
 bool AutomationManager::areTrackLanesFolded(TrackId trackId) const {
-    return Config::getInstance().getSimpleTrackHeaders() && !unfoldedTracks_.contains(trackId);
+    if (auto it = trackFolds_.find(trackId); it != trackFolds_.end())
+        return it->second;
+    return Config::getInstance().getSimpleTrackHeaders();
+}
+
+void AutomationManager::revealTrack(TrackId trackId) {
+    if (!globalLaneVisibilityEnabled_) {
+        // Convert the global hide to individual folds before opening just this track.
+        for (const auto& lane : lanes_)
+            trackFolds_[lane.target.isEditScoped() ? MASTER_TRACK_ID
+                                                   : lane.target.devicePath.trackId] = true;
+        globalLaneVisibilityEnabled_ = true;
+    }
+    trackFolds_[trackId] = false;
 }
 
 void AutomationManager::setTrackLanesFolded(TrackId trackId, bool folded) {
-    const bool changed = folded ? unfoldedTracks_.erase(trackId) > 0
-                                : unfoldedTracks_.insert(trackId).second;
-    if (changed)
-        notifyLanesChanged();
+    if (folded) {
+        trackFolds_[trackId] = true;
+    } else {
+        revealTrack(trackId);
+        // Preserve a partial filter. If everything was hidden, restore the track.
+        const auto belongs = [trackId](const AutomationLaneInfo& lane) {
+            return (lane.target.isEditScoped() ? MASTER_TRACK_ID
+                                               : lane.target.devicePath.trackId) == trackId;
+        };
+        if (std::none_of(lanes_.begin(), lanes_.end(),
+                         [&](const auto& lane) { return belongs(lane) && lane.visible; }))
+            for (auto& lane : lanes_)
+                if (belongs(lane))
+                    lane.visible = true;
+    }
+    notifyLanesChanged();
+}
+
+void AutomationManager::showAllTrackLanes() {
+    globalLaneVisibilityEnabled_ = true;
+    for (auto& lane : lanes_) {
+        lane.visible = true;
+        trackFolds_[lane.target.isEditScoped() ? MASTER_TRACK_ID : lane.target.devicePath.trackId] =
+            false;
+    }
+    notifyLanesChanged();
 }
 
 void AutomationManager::setLaneExpanded(AutomationLaneId laneId, bool expanded) {
@@ -1176,7 +1211,7 @@ void AutomationManager::notifyPointDragPreview(AutomationLaneId laneId, Automati
 void AutomationManager::clearAll() {
     lanes_.clear();
     clips_.clear();
-    unfoldedTracks_.clear();
+    trackFolds_.clear();
     userTouchedTargets_.clear();
     touchBaselines_.clear();
     nextLaneId_ = 1;

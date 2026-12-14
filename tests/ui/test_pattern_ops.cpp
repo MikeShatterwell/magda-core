@@ -4,6 +4,8 @@
 // The channel rack's pattern and step arithmetic: pure functions over ClipInfo.
 
 #include <catch2/catch_test_macros.hpp>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include "magda/daw/ui/panels/content/PerformanceTools.hpp"
 
 #include "magda/daw/ui/panels/content/PatternOps.hpp"
 
@@ -100,4 +102,70 @@ TEST_CASE("A beat maps to the start of its bar", "[pattern_ops]") {
     CHECK(ops::barStart(8.0, 4.0) == 8.0);
     CHECK(ops::barStart(7.0, 3.0) == 6.0);
     CHECK(ops::barStart(-2.0, 4.0) == 0.0);
+}
+
+TEST_CASE("Rack dynamics match the first editable note at each step", "[pattern_ops]") {
+    auto clip = midiClip(1, 0, 4);
+    addNote(clip, 0, 60);
+    clip.midiNotes.back().velocity = 0;
+    addNote(clip, 0.1, 60);
+    addNote(clip, 0.25, 61);
+    addNote(clip, 0.5, 60);
+    clip.midiNotes.back().velocity = 127;
+    addNote(clip, 1, 60);
+    const auto cells = ops::stepVelocities(clip, 4, 60);
+    REQUIRE(cells.size() == 4);
+    CHECK(cells[0] == 0);
+    CHECK(cells[1] == -1);
+    CHECK(cells[2] == 127);
+    CHECK(cells[3] == -1);
+    CHECK(ops::stepVelocities(clip, 0, 60).empty());
+}
+
+TEST_CASE("Offbeat fill respects trim, existing hits and other pads", "[pattern_ops]") {
+    auto clip = midiClip(1, 0, 3.6);
+    clip.midiTrimOffset = 2.0;
+    addNote(clip, 2.52, 24);
+    addNote(clip, 3.5, 25);
+    CHECK(ops::noteAtStep(clip, 2, 24) == std::optional<size_t>{0});
+    const auto hits = ops::missingHits(clip, 24, ops::kOffbeatEighths);
+    REQUIRE(hits.size() == 2);
+    CHECK(hits[0].startBeat == 3.5);
+    CHECK(hits[1].startBeat == 4.5);
+    CHECK(hits[0].noteNumber == 24);
+    CHECK(ops::missingHits(clip, 24, 0).empty());
+}
+
+TEST_CASE("Chop preserves note ends and protects keyswitches", "[pattern_ops]") {
+    namespace perf = magda::performance;
+    auto clip = midiClip(1, 0, 4);
+    addNote(clip, 0.125, 60);
+    clip.midiNotes.front().lengthBeats = 0.625;
+    addNote(clip, 1, 12);
+    clip.midiNotes.back().keyswitch = true;
+    clip.midiNotes.back().lengthBeats = 1;
+    juce::Random random(42);
+    auto out = perf::transform(clip.midiNotes, perf::Chop16, 0, 4, random);
+    REQUIRE(out.size() == 4);
+    CHECK(out[0].startBeat == 0.125);
+    CHECK(out[1].startBeat == 0.375);
+    CHECK(out[2].startBeat == 0.625);
+    CHECK(out[2].lengthBeats == 0.125);
+    CHECK(out.back() == clip.midiNotes.back());
+}
+
+TEST_CASE("Velocity ramps use beat positions and keep chords together", "[pattern_ops]") {
+    namespace perf = magda::performance;
+    auto clip = midiClip(1, 0, 4);
+    for (int pitch : {60, 64, 67})
+        addNote(clip, 0, pitch);
+    addNote(clip, 2, 60);
+    for (auto& n : clip.midiNotes)
+        n.velocity = 100;
+    juce::Random random(42);
+    auto out = perf::transform(clip.midiNotes, perf::Crescendo, 0, 4, random);
+    REQUIRE(out.size() == 4);
+    CHECK(out[0].velocity == 35);
+    CHECK(out[2].velocity == 35);
+    CHECK(out[3].velocity == 100);
 }

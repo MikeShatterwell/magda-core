@@ -41,6 +41,9 @@ int stepCount(const ClipInfo& clip, double beatsPerBar);
 /// The note of @p noteNumber starting inside @p step, if the clip has one.
 std::optional<size_t> noteAtStep(const ClipInfo& clip, int step, int noteNumber);
 
+/// One cell per sixteenth. Empty cells are -1 so even velocity zero remains editable.
+std::vector<int> stepVelocities(const ClipInfo& clip, int count, int noteNumber);
+
 /// The pitch a track's row plays: the clip's most used note, else @p fallback.
 int rowPitch(const ClipInfo* clip, int fallback = kDefaultStepPitch);
 
@@ -59,11 +62,23 @@ double projectBeatsPerBar();
 /// The arrangement MIDI clip on @p trackId that covers @p beat.
 ClipId midiClipAtBeat(TrackId trackId, double beat);
 
+/// The selected MIDI clip, or the current track's clip at or nearest the edit cursor.
+ClipId pianoRollTarget();
+inline constexpr auto pianoRollLockedHint =
+    "Piano roll locked. Select a MIDI clip or a track containing one.";
+
 /// A new one-bar pattern on @p trackId, in the bar at @p beat. Undoable.
 ClipId createPattern(TrackId trackId, double beat);
 
 /// A ghost of @p sourceClipId at @p beat on @p trackId (its own track when invalid). Undoable.
 ClipId stampPattern(ClipId sourceClipId, double beat, TrackId trackId = INVALID_TRACK_ID);
+
+inline constexpr int kOffbeatEighths = 6;
+std::vector<MidiNote> missingHits(const ClipInfo& clip, int pitch, int stride);
+void fillClipSteps(const ClipInfo& clip, int pitch, int stride);
+
+/// Add missing hits to one pitch without replacing notes or crossing the clip end.
+void fillSteps(TrackId track, double beat, int pitch, int stride);
 
 /// Turns @p step of the track's pattern at @p beat on or off, creating the pattern if the bar
 /// is empty. Undoable. Returns the edited clip.

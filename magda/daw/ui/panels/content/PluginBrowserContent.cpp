@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/StudioIcons.hpp"
 #include "PluginBrowserContent.hpp"
+#include "core/AppPaths.hpp"
+#include "engine/PluginIsolation.hpp"
 
 #include <BinaryData.h>
 
@@ -18,6 +21,7 @@
 #include "../../themes/SmallComboBoxLookAndFeel.hpp"
 #include "PluginBrowserMetadataMerge.hpp"
 #include "PluginBrowserOrder.hpp"
+#include "SoundSearch.hpp"
 #include "audio/plugins/ArpeggiatorPlugin.hpp"
 #include "audio/plugins/FaustPlugin.hpp"
 #include "audio/plugins/InternalPluginRegistry.hpp"
@@ -36,7 +40,9 @@
 #include "core/PluginPreferences.hpp"
 #include "core/PresetManager.hpp"
 #include "core/RackDevices.hpp"
+#include "core/TrackCommands.hpp"
 #include "core/TrackManager.hpp"
+#include "core/UndoManager.hpp"
 #include "engine/PluginMetadataStore.hpp"
 #include "engine/PluginService.hpp"
 #include "ui/components/common/MagdaAlertWindow.hpp"
@@ -272,8 +278,7 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
 
         // Alias after the name (dimmed)
         constexpr int kMinAliasWidth = 28;
-        if (plugin_.alias.isNotEmpty() &&
-            nameBounds.getWidth() - nameWidth - 6 >= kMinAliasWidth) {
+        if (plugin_.alias.isNotEmpty() && nameBounds.getWidth() - nameWidth - 6 >= kMinAliasWidth) {
             auto aliasBounds = nameBounds.withLeft(nameBounds.getX() + nameWidth + 6);
             g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.5f));
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
@@ -292,8 +297,17 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
             setOpen(!isOpen());
     }
 
-    void itemDoubleClicked(const juce::MouseEvent&) override {
-        owner_.addToSelectedTrack(plugin_);
+    juce::String getTooltip() override {
+        return plugin_.name + "  " + plugin_.manufacturer +
+               "\nDrag to a track, double-click to add, or Shift+double-click for a new track.";
+    }
+
+    void load(bool newTrack) {
+        owner_.addToSelectedTrack(plugin_, newTrack);
+    }
+
+    void itemDoubleClicked(const juce::MouseEvent& e) override {
+        load(e.mods.isShiftDown());
     }
 
     int getItemHeight() const override {
@@ -481,8 +495,38 @@ PluginBrowserContent::PluginBrowserContent() {
     setName("Plugin Browser");
 
     // Setup search box
-    searchBox_.onTextChange = [this]() { filterBySearch(searchBox_.getText()); };
-    searchBox_.shareSearchTerm();
+    searchBox_.setTooltip(
+        "Search by name, maker or type. Arrows select, Enter adds, Shift+Enter creates a track.");
+    searchBox_.onTextChange = [this] {
+        searchBox_.refreshClearButton();
+        rebuildTree();
+    };
+    searchBox_.onResultKey = [this](const juce::KeyPress& key) {
+        if (key == juce::KeyPress::upKey || key == juce::KeyPress::downKey)
+            return pluginTree_.keyPressed(key);
+        if (key.getKeyCode() == juce::KeyPress::returnKey) {
+            if (auto* item = dynamic_cast<PluginTreeItem*>(pluginTree_.getSelectedItem(0)))
+                item->load(key.getModifiers().isShiftDown());
+            return true;
+        }
+        return false;
+    };
+    for (auto* button : {&all_, &instruments_, &effects_, &stars_}) {
+        addAndMakeVisible(button);
+        button->setWantsKeyboardFocus(false);
+        button->onClick = [this, button] {
+            filter_ = button;
+            rebuildTree();
+            searchBox_.grabKeyboardFocus();
+        };
+    }
+    all_.setTooltip("All plugins and browsing options");
+    instruments_.setTooltip("Show all instruments in one list");
+    effects_.setTooltip("Show audio and MIDI effects");
+    stars_.setTooltip("Favorites. Right-click a plugin to save it here.");
+    empty_.setJustificationType(juce::Justification::centred);
+    empty_.setInterceptsMouseClicks(false, false);
+    addChildComponent(empty_);
     addAndMakeVisible(searchBox_);
 
     // Setup view mode selector, opening on the grouping the user last chose
@@ -529,6 +573,14 @@ void PluginBrowserContent::applyThemeColours() {
                           ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     pluginTree_.setColour(juce::TreeView::linesColourId, ActiveTheme::getBorderColour());
 
+    for (auto* button : {&all_, &instruments_, &effects_, &stars_}) {
+        button->setColour(juce::TextButton::buttonColourId,
+                          ActiveTheme::getColour(ActiveTheme::SURFACE));
+        button->setColour(juce::TextButton::buttonOnColourId,
+                          ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+        button->setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+        button->setColour(juce::TextButton::textColourOffId, ActiveTheme::getTextColour());
+    }
     loadCategoryIcons();
 }
 
@@ -570,6 +622,20 @@ void PluginBrowserContent::paint(juce::Graphics& g) {
 void PluginBrowserContent::resized() {
     auto bounds = getLocalBounds().reduced(8);
 
+    auto row = bounds.removeFromTop(26);
+    const int unit = row.getWidth() / 6;
+    all_.setBounds(row.removeFromLeft(unit).reduced(1, 0));
+    instruments_.setBounds(row.removeFromLeft(3 * unit).reduced(1, 0));
+    effects_.setBounds(row.removeFromLeft(unit).reduced(1, 0));
+    stars_.setBounds(row.reduced(1, 0));
+    bounds.removeFromTop(5);
+    empty_.setBounds(bounds.withTrimmedTop(SearchTextEditor::kHeight));
+    if (!viewModeSelector_.isVisible()) {
+        searchBox_.setBounds(bounds.removeFromTop(SearchTextEditor::kHeight));
+        pluginTree_.setBounds(bounds.withTrimmedTop(4));
+        return;
+    }
+
     // Top row: search box and view mode selector, stacked when the panel is narrow (#3117)
     constexpr int kSelectorWidth = 130;
     constexpr int kMinSearchWidth = 160;
@@ -608,6 +674,7 @@ void PluginBrowserContent::onDeactivated() {
 
 void PluginBrowserContent::onPanelExpanded() {
     searchBox_.grabKeyboardFocus();
+    searchBox_.selectAll();
 }
 
 std::vector<PluginBrowserInfo> PluginBrowserContent::getInternalPlugins() {
@@ -718,11 +785,22 @@ void PluginBrowserContent::refreshPluginList() {
     loadFavorites();
     loadAliases();
     loadFolders();
-    // The shared term may have been typed in the media browser before this list arrived.
-    filterBySearch(searchBox_.getText());
+    rebuildTree();
 }
 
+static juce::File recentSoundFile(){return paths::dataDir().getChildFile("RecentSounds.txt");}
 void PluginBrowserContent::rebuildTree() {
+    for (auto* button : {&all_, &instruments_, &effects_, &stars_})
+        button->setToggleState(filter_ == button, juce::dontSendNotification);
+    const auto term = searchBox_.getText().trim();
+    const bool flat = filter_ != &all_ || term.isNotEmpty();
+    viewModeSelector_.setVisible(!flat);
+    empty_.setVisible(false);
+    resized();
+    if (flat) {
+        filterBySearch(term);
+        return;
+    }
     pluginTree_.setRootItem(nullptr);
     rootItem_.reset();
 
@@ -766,6 +844,12 @@ void PluginBrowserContent::rebuildTree() {
         if (favorites->getNumSubItems() > 0)
             root->addSubItem(favorites.release());
     } else {
+        auto recent=std::make_unique<CategoryTreeItem>("Recently loaded");
+        for(auto& key:juce::StringArray::fromLines(recentSoundFile().loadFileAsString())){
+            auto it=std::ranges::find_if(plugins_,[&](const auto& plugin){return preferenceIdentifierForPlugin(plugin)==key;});
+            if(it!=plugins_.end())recent->addSubItem(new PluginTreeItem(*it,*this));
+        }
+        if(recent->getNumSubItems()>0)root->addSubItem(recent.release());
         const bool byCategory = currentViewMode_ == ViewMode::ByCategory;
         const auto folderOf = [this](const PluginBrowserInfo& plugin) {
             if (currentViewMode_ == ViewMode::ByCategory)
@@ -829,47 +913,71 @@ void PluginBrowserContent::rebuildTree() {
 }
 
 void PluginBrowserContent::filterBySearch(const juce::String& searchText) {
-    // For now just rebuild - a real implementation would filter the tree
-    if (searchText.isEmpty()) {
-        rebuildTree();
-        return;
-    }
-
     pluginTree_.setRootItem(nullptr);
-    rootItem_.reset();
-
     auto root = std::make_unique<CategoryTreeItem>("Search Results");
-
+    const SoundSearch query(searchText);
     for (const auto& plugin : plugins_) {
-        const auto effectiveCategory = effectiveCategoryForPlugin(plugin);
-        const auto effectiveSubcategory = effectiveSubcategoryForPlugin(plugin);
-        if (plugin.name.containsIgnoreCase(searchText) ||
-            plugin.manufacturer.containsIgnoreCase(searchText) ||
-            plugin.category.containsIgnoreCase(searchText) ||
-            plugin.subcategory.containsIgnoreCase(searchText) ||
-            plugin.categoryOverride.containsIgnoreCase(searchText) ||
-            plugin.alias.containsIgnoreCase(searchText) ||
-            plugin.uniqueId.containsIgnoreCase(searchText) ||
-            plugin.fileOrIdentifier.containsIgnoreCase(searchText) ||
-            plugin.searchKeywords.containsIgnoreCase(searchText) ||
-            effectiveCategory.containsIgnoreCase(searchText) ||
-            effectiveSubcategory.containsIgnoreCase(searchText)) {
-            root->addSubItem(new PluginTreeItem(plugin, *this));
+        if ((filter_ == &instruments_ && !effectiveIsInstrument(plugin)) ||
+            (filter_ == &effects_ && effectiveIsInstrument(plugin)) ||
+            (filter_ == &stars_ && !plugin.isFavorite))
+            continue;
+        if (searchText.isNotEmpty()) {
+            const auto fields = juce::StringArray{plugin.name,
+                                                  plugin.manufacturer,
+                                                  plugin.format,
+                                                  plugin.category,
+                                                  plugin.subcategory,
+                                                  plugin.categoryOverride,
+                                                  plugin.alias,
+                                                  plugin.uniqueId,
+                                                  plugin.fileOrIdentifier,
+                                                  plugin.searchKeywords,
+                                                  effectiveCategoryForPlugin(plugin),
+                                                  effectiveSubcategoryForPlugin(plugin)}
+                                    .joinIntoString(" ");
+            if (!query.matches(fields))
+                continue;
         }
+        root->addSubItem(new PluginTreeItem(plugin, *this));
     }
-
     rootItem_ = std::move(root);
     pluginTree_.setRootItem(rootItem_.get());
     pluginTree_.setRootItemVisible(false);
     rootItem_->setOpen(true);
+    if (auto* first = rootItem_->getSubItem(0)) {
+        first->setSelected(true, true);
+        pluginTree_.scrollToKeepItemVisible(first);
+    } else {
+        empty_.setText(filter_ == &stars_ && searchText.isEmpty()
+                           ? "Right-click a plugin to favorite it"
+                           : "No matching plugins",
+                       juce::dontSendNotification);
+        empty_.setVisible(true);
+    }
 }
 
-void PluginBrowserContent::addToSelectedTrack(const PluginBrowserInfo& plugin) {
+void PluginBrowserContent::addToSelectedTrack(PluginBrowserInfo plugin, bool newTrack) {
     auto& tm = magda::TrackManager::getInstance();
-    const auto selectedTrack = tm.getSelectedTrack();
-    // TODO: make the insertion point configurable; track devices display before racks.
-    if (selectedTrack != magda::INVALID_TRACK_ID)
-        tm.addDeviceToTrack(selectedTrack, deviceForPlugin(plugin));
+    auto track = tm.getSelectedTrack();
+    auto& undo = UndoManager::getInstance();
+    CompoundOperationScope scope("Load " + plugin.name);
+    if (newTrack || track == magda::INVALID_TRACK_ID) {
+        auto create = std::make_unique<CreateTrackCommand>(TrackType::Media, plugin.name);
+        auto* created = create.get();
+        undo.executeCommand(std::move(create));
+        track = created->getCreatedTrackId();
+        if (track == magda::INVALID_TRACK_ID)
+            return;
+        tm.setSelectedTrack(track);
+    }
+    undo.executeCommand(std::make_unique<AddDeviceToTrackCommand>(track, deviceForPlugin(plugin)));
+    const auto key=preferenceIdentifierForPlugin(plugin);
+    if(key.isNotEmpty()){
+        auto recent=juce::StringArray::fromLines(recentSoundFile().loadFileAsString());
+        recent.removeString(key);recent.insert(0,key);
+        while(recent.size()>12)recent.remove(recent.size()-1);
+        recentSoundFile().replaceWithText(recent.joinIntoString("\n"));
+    }
 }
 
 void PluginBrowserContent::showPluginContextMenu(const PluginBrowserInfo& plugin,
@@ -880,7 +988,13 @@ void PluginBrowserContent::showPluginContextMenu(const PluginBrowserInfo& plugin
     bool hasTrack = trackManager.getSelectedTrack() != magda::INVALID_TRACK_ID;
     bool hasChain = trackManager.hasSelectedChain();
 
-    // Only show add options when selection exists
+#if JUCE_WINDOWS
+    if(plugin.format=="VST3"&&plugin.uniqueId.isNotEmpty()){
+        menu.addItem(60,"Isolate in separate process on next load (experimental)",true,magda::isolation::enabled(plugin.uniqueId));
+        menu.addSeparator();
+    }
+#endif
+    menu.addItem(50, "Add to New Track");
     if (hasTrack) {
         menu.addItem(1, "Add to Selected Track");
     }
@@ -951,12 +1065,50 @@ void PluginBrowserContent::showPluginContextMenu(const PluginBrowserInfo& plugin
         menu.addItem(6, "Show in Finder", !plugin.fileOrIdentifier.isEmpty());
     }
 
+    studio_icons::style(menu,
+                        [](int id) -> studio_icons::Mark {
+                            using G = studio_icons::Glyph;
+                            switch (id) {
+                                case 50:
+                                    return {G::plus};
+                                case 1:
+                                    return {G::track};
+                                case 2:
+                                    return {G::rack};
+                                case 3:
+                                    return {G::settings};
+                                case 13:
+                                    return {G::ai};
+                                case 7:
+                                    return {G::pen};
+                                case 10:
+                                    return {G::grid, true};
+                                case 11:
+                                    return {G::notes, true};
+                                case 5:
+                                    return {G::pin};
+                                case 99:
+                                    return {G::plus};
+                                case 98:
+                                    return {G::minus};
+                                default:
+                                    return G::folder;
+                            }
+                        },
+                        {studio_icons::Glyph::folder});
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea({position.x, position.y, 1, 1}),
         [this, plugin](int result) {
             auto& tm = magda::TrackManager::getInstance();
 
             switch (result) {
+                case 60:
+                    if(!magda::isolation::toggle(plugin.uniqueId))
+                        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Plugin isolation","Could not save preference.");
+                    break;
+                case 50:
+                    addToSelectedTrack(plugin, true);
+                    break;
                 case 1:
                     addToSelectedTrack(plugin);
                     break;
@@ -1228,6 +1380,17 @@ void PluginBrowserContent::showFolderContextMenu(const juce::String& folderName,
         menu.addItem(2, "Rename...");
         menu.addItem(3, "Delete Folder");
     }
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::plus};
+            case 2:
+                return {G::pen};
+            default:
+                return G::trash;
+        }
+    });
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea({position.x, position.y, 1, 1}),
         [this, folderName](int result) {

@@ -269,13 +269,14 @@ TEST_CASE("Clip: fade handles exist on selected audio clips only", "[hit-tester]
 TEST_CASE("Clip: only the handle on the volume line takes a volume drag", "[hit-tester]") {
     auto s = makeAudioClip();
 
-    REQUIRE(clipVolumeHandleBounds(s) == juce::Rectangle<float>(96.0f, 26.0f, 8.0f, 8.0f));
+    REQUIRE(clipVolumeHandleBounds(s) == juce::Rectangle<float>(88.0f, 26.0f, 24.0f, 8.0f));
     const auto onHandle = clipHit(100, 30, s);
     REQUIRE(onHandle.zone == ClipZone::Volume);
     REQUIRE(clipCursor(onHandle, true, NO_MODS) == CursorKind::UpDownResize);
-    // The hit square reaches 3px past the drawn one.
+    // The hit area reaches 3px past the drawn one.
     REQUIRE(clipHit(106, 36, s).onVolume);
-    REQUIRE_FALSE(clipHit(108, 30, s).onVolume);
+    REQUIRE(clipHit(113, 30, s).onVolume);
+    REQUIRE_FALSE(clipHit(116, 30, s).onVolume);
 
     // The rest of the line is not a target (#3340).
     REQUIRE_FALSE(clipHit(150, 30, s).onVolume);
@@ -293,9 +294,10 @@ TEST_CASE("Clip: only the handle on the volume line takes a volume drag", "[hit-
     REQUIRE(clipVolumeHandleBounds(s).getBottom() == 42.0f);
     REQUIRE(clipHit(100, 40, s).zone == ClipZone::Volume);
 
-    // Unselected clips and clips under a shown gain envelope have no handle.
+    // First press adjusts volume unless a gain envelope owns the waveform.
     s.selected = false;
-    REQUIRE_FALSE(clipHit(100, 40, s).onVolume);
+    REQUIRE(clipHit(100, 40, s).onVolume);
+    REQUIRE(clipCursor(clipHit(100, 40, s), false, NO_MODS) == CursorKind::UpDownResize);
     s.selected = true;
     s.volumeLineShown = false;
     REQUIRE(clipVolumeHandleBounds(s).isEmpty());

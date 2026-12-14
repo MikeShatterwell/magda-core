@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "MixerView.hpp"
 
 #include <algorithm>
@@ -552,6 +553,12 @@ void MixerView::ChannelStrip::setupControls() {
         panTarget.kind = ControlTarget::Kind::TrackPan;
         panTarget.devicePath = magda::ChainNodePath::trackLevel(trackId_);
         panSlider->setAutomationTarget(panTarget);
+        panSlider->setRightClickEditsText(false);
+        panSlider->onRightClicked = [panTarget] {
+            juce::PopupMenu menu;
+            addAutomationClipItem(menu, panTarget);
+            menu.showMenuAsync(juce::PopupMenu::Options());
+        };
     }
     addAndMakeVisible(*panSlider);
 
@@ -634,11 +641,17 @@ void MixerView::ChannelStrip::setupControls() {
     // peakLabel, and the slider itself only paints the thumb on top of the
     // LevelMeter that shares its bounds.
     volumeSlider->setShowText(false);
-    if (!isMaster_) {
+    {
         AutomationTarget volTarget;
         volTarget.kind = ControlTarget::Kind::TrackVolume;
         volTarget.devicePath = magda::ChainNodePath::trackLevel(trackId_);
         volumeSlider->setAutomationTarget(volTarget);
+        volumeSlider->setRightClickEditsText(false);
+        volumeSlider->onRightClicked = [volTarget] {
+            juce::PopupMenu menu;
+            addAutomationClipItem(menu, volTarget);
+            menu.showMenuAsync(juce::PopupMenu::Options());
+        };
     }
     addAndMakeVisible(*volumeSlider);
 
@@ -1219,15 +1232,29 @@ void MixerView::ChannelStrip::paint(juce::Graphics& g) {
         else
             g.setColour(swatch);
     };
-    g.setColour(ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
-                                                : ActiveTheme::PANEL_BACKGROUND));
+    const auto panel = ActiveTheme::getPanelBackgroundColour();
+    const auto identity = coloured ? swatch : ActiveTheme::getAccentColour();
+    const auto face = panel.interpolatedWith(identity, selected ? 0.19f : 0.035f);
+    g.setGradientFill(juce::ColourGradient(face.brighter(0.055f),0.f,0.f,face.darker(0.08f),
+                                           0.f,static_cast<float>(getHeight()),false));
     g.fillRect(ownBounds);
+    if (selected) {
+        g.setColour(identity);
+        g.fillRect(ownBounds.getX(),0,2,ownBounds.getHeight());
+    }
     // Brushed panel: lit along the left edge, with a recessed bay behind the meter and fader.
     g.setColour(juce::Colours::white.withAlpha(0.05f));
     g.fillRect(ownBounds.getX(), 0, 1, ownBounds.getHeight());
     if (!faderArea_.isEmpty())
         daw::ui::skeuo::fillInset(g, meterArea_.getUnion(faderArea_).expanded(3, 4).toFloat(),
                                   juce::Colours::black.withAlpha(0.28f), 3.0f);
+
+    if (!faderArea_.isEmpty() && volumeSlider && volumeSlider->isVisible()) {
+        const float unity = faderArea_.getY() + faderArea_.getHeight() * (1.f-dbToMeterPos(0.f));
+        g.setColour(ActiveTheme::getTextColour().withAlpha(0.58f));
+        g.fillRect(static_cast<float>(faderArea_.getX()),unity-0.5f,
+                   static_cast<float>(faderArea_.getWidth()),1.f);
+    }
 
     // Separator on right side of own column
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
@@ -1965,7 +1992,7 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     addAndMakeVisible(*masterStrip);
 
     analyzerPanel_ = std::make_unique<MasterAnalyzerPanel>();
-    addChildComponent(*analyzerPanel_);
+    // The main window docks the analyzer alongside any production view.
 
     // Channel resize handles are created lazily, one per top-level strip, in
     // layoutChannelResizeHandles().
@@ -1976,6 +2003,8 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
         reconcileAnalysisDevices();
         if (analyzerPanel_)
             analyzerPanel_->refreshSources();
+        if (onAnalyzerChanged)
+            onAnalyzerChanged();
         resized();
         relayoutAllStrips();
     };
@@ -2630,9 +2659,10 @@ void MixerView::resized() {
 
     // Left-edge toggle rail (always visible)
     if (toggleRail_) {
-        toggleRail_->setBounds(bounds.removeFromLeft(MixerToggleRail::RAIL_WIDTH));
-        widthPresets_->setBounds(
-            TrackWidthPresetButtons::boundsInRail(toggleRail_->getLocalBounds()));
+        toggleRail_->setBounds(bounds.removeFromLeft(bounds.getWidth() >= 900 ? 112 : MixerToggleRail::RAIL_WIDTH));
+        const int presetHeight = toggleRail_->presetHeight();
+        widthPresets_->setVisible(presetHeight > 0);
+        widthPresets_->setBounds(toggleRail_->getLocalBounds().removeFromBottom(presetHeight).reduced(4,2));
     }
 
     // Master strip on the right (only if visible)
@@ -2642,21 +2672,12 @@ void MixerView::resized() {
                                    .withTrimmedBottom(MainViewScrollContainer::SLIM_BAR_HEIGHT));
     }
 
-    // Master analyzer sits against the master strip while there is room for the channels.
-    const bool showAnalyzer = masterStrip->isVisible() &&
-                              Config::getInstance().getMixerShowAnalyzer() &&
-                              bounds.getWidth() > MasterAnalyzerPanel::kWidth * 3;
-    analyzerPanel_->setVisible(showAnalyzer);
-    if (showAnalyzer)
-        analyzerPanel_->setBounds(
-            bounds.removeFromRight(MasterAnalyzerPanel::kWidth)
-                .withTrimmedBottom(MainViewScrollContainer::SLIM_BAR_HEIGHT));
-
-    // Aux strips between regular channels and master
-    int numPinned = static_cast<int>(pinnedStrips.size());
     int pinnedWidth = 0;
     for (const auto& strip : pinnedStrips)
         pinnedWidth += strip->preferredChannelWidth();
+
+    // Aux strips between regular channels and master
+    int numPinned = static_cast<int>(pinnedStrips.size());
     if (pinnedWidth > 0) {
         auto pinnedArea = bounds.removeFromRight(pinnedWidth);
         pinnedContainer->setBounds(pinnedArea);
@@ -3208,6 +3229,18 @@ void MixerView::selectChannel(int index, bool isMaster) {
     // Notify listener
     if (onChannelSelected) {
         onChannelSelected(selectedChannelIndex, selectedIsMaster);
+    }
+}
+
+void MixerView::revealChannel(TrackId id) {
+    for (const auto& strip : channelStrips) {
+        if (strip->getTrackId() != id || !strip->isShowing() ||
+            !channelContainer->isParentOf(strip.get()))
+            continue;
+        const int centre = channelContainer->getLocalPoint(strip.get(),juce::Point<int>(
+            strip->preferredChannelWidth()/2,0)).x;
+        channelViewport->setViewPosition(juce::jmax(0,centre-channelViewport->getWidth()/2),0);
+        return;
     }
 }
 

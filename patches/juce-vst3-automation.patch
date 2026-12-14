@@ -1,0 +1,77 @@
+diff --git a/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp b/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp
+index 80faf802ae..586c9a6f0c 100644
+--- a/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp
++++ b/modules/juce_audio_processors/format_types/juce_VST3PluginFormat.cpp
+@@ -47,12 +47,34 @@ JUCE_BEGIN_NO_SANITIZE ("vptr")
+ class VST3HostContextWithContextMenu : public VST3HostContextHeadless
+ {
+ public:
+-    Vst::IContextMenu* PLUGIN_API createContextMenu (IPlugView*, const Vst::ParamID*) override
++    Vst::IContextMenu* PLUGIN_API createContextMenu (IPlugView*, const Vst::ParamID* id) override
+     {
+         if (auto* p = getPlugin())
+         {
+             auto* result = new ContextMenu (*p);
+             result->addRef();
++            if (id != nullptr)
++                if (auto* parameter = p->getParameterForID (*id))
++                    if (auto* editor = p->getActiveEditor())
++                        if (auto* host = editor->getHostContext())
++                            if (auto menu = host->getContextMenuForParameter (parameter))
++                            {
++                                const auto popup = menu->getEquivalentPopupMenu();
++                                PopupMenu::MenuItemIterator it (popup);
++                                while (it.next())
++                                {
++                                    const auto& action = it.getItem();
++                                    if (! action.action || ! action.isEnabled)
++                                        continue;
++
++                                    Vst::IContextMenu::Item item {};
++                                    item.tag = 0x4d410000 + result->getItemCount();
++                                    CharPointer_UTF16::CharType name[128] {};
++                                    action.text.copyToUTF16 (name, sizeof (name));
++                                    std::copy_n (name, 128, item.name);
++                                    result->addItem (item, new HostAction (action.action));
++                                }
++                            }
+             return result;
+         }
+ 
+@@ -60,6 +82,20 @@ public:
+     }
+ 
+ private:
++    struct HostAction final : Vst::IContextMenuTarget
++    {
++        explicit HostAction (std::function<void()> fn) : action (std::move (fn)) {}
++        JUCE_DECLARE_VST3_COM_REF_METHODS
++        JUCE_DECLARE_VST3_COM_QUERY_METHODS
++        tresult PLUGIN_API executeMenuItem (Steinberg::int32) override
++        {
++            action();
++            return kResultOk;
++        }
++        Atomic<int> refCount;
++        std::function<void()> action;
++    };
++
+     struct ContextMenu final : public Vst::IContextMenu
+     {
+         explicit ContextMenu (VST3PluginInstanceHeadless& pluginInstance)  : owner (pluginInstance) {}
+@@ -95,13 +131,13 @@ private:
+             return kResultOk;
+         }
+ 
+-        tresult PLUGIN_API getItem (Steinberg::int32 tag, Item& result, IContextMenuTarget** target) override
++        tresult PLUGIN_API getItem (Steinberg::int32 index, Item& result, IContextMenuTarget** target) override
+         {
+             for (int i = 0; i < items.size(); ++i)
+             {
+                 auto& item = items.getReference (i);
+ 
+-                if (item.item.tag == tag)
++                if (i == index)
+                 {
+                     result = item.item;
+ 

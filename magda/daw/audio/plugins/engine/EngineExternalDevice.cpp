@@ -5,6 +5,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "EditorAutomation.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -118,12 +119,18 @@ void EngineExternalDevice::setFloatingWindowHooks(void (*opened)(juce::Component
  * Its close button tells the owner rather than deleting itself. It sits outside the main window's
  * key chain, so keys the editor leaves unhandled go to the app's shortcuts.
  */
-class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow {
+class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow,
+                                                  public juce::AudioProcessorEditorHostContext,
+                                                  public magda::EditorAutomation {
   public:
-    EditorWindow(juce::AudioPluginInstance& plugin, std::function<void()> closed)
+    EditorWindow(EngineExternalDevice& device, juce::AudioPluginInstance& plugin, std::function<void()> closed)
         : juce::DocumentWindow(plugin.getName(), juce::Colours::black,
                                juce::DocumentWindow::closeButton),
-          closed_(std::move(closed)) {
+          device_(device), closed_(std::move(closed)) {
+        addAndMakeVisible(automate_);
+        automate_.setEnabled(false);
+        automate_.setTooltip("Move a plug-in control, then click here to create an automation clip");
+        automate_.onClick = [this] { automate(lastSlot_); };
         // A native title bar stops the main window repainting on Windows while the
         // editor is open (#3150).
         setUsingNativeTitleBar(false);
@@ -134,11 +141,59 @@ class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow {
         // Over MAGDA, so clicking back into the app does not bury it.
         if (editorFloatingWindowHook != nullptr)
             editorFloatingWindowHook(*this);
+        if (editor)
+            editor->setHostContext(this);
         setContentOwned(editor, true);
         if (editor != nullptr)
             editor->addKeyListener(&shortcuts_);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
+    }
+
+    void resized() override {
+        juce::DocumentWindow::resized();
+        automate_.setBounds(6, 4, juce::jmin(156, getWidth() / 3), getTitleBarHeight() - 4);
+    }
+
+    void touched(int slot) override {
+        auto* p = parameter(slot);
+        if (!p || !p->isAutomatable() || !createClip)
+            return;
+        lastSlot_ = slot;
+        automate_.setButtonText("Automate " + p->getName(16));
+        automate_.setEnabled(true);
+    }
+
+    struct Menu final : juce::HostProvidedContextMenu {
+        juce::Component::SafePointer<EditorWindow> window;
+        int slot = -1;
+        juce::PopupMenu getEquivalentPopupMenu() const override {
+            juce::PopupMenu menu;
+            menu.addItem("Create Automation Clip", [safe = window, index = slot] {
+                if (safe) safe->automate(index);
+            });
+            return menu;
+        }
+        void showNativeMenu(juce::Point<int>) const override {
+            if (window)
+                getEquivalentPopupMenu().showMenuAsync(juce::PopupMenu::Options());
+        }
+    };
+
+    std::unique_ptr<juce::HostProvidedContextMenu> getContextMenuForParameter(
+        const juce::AudioProcessorParameter* p) const override {
+        if (!p || !p->isAutomatable() || !createClip)
+            return {};
+        const auto index = p->getParameterIndex();
+        if (!juce::isPositiveAndBelow(index, static_cast<int>(device_.slotOfParameter_.size())))
+            return {};
+        const auto slot = device_.slotOfParameter_[static_cast<size_t>(index)];
+        if (slot < 0 || parameter(slot) != p)
+            return {};
+        auto menu = std::make_unique<Menu>();
+        menu->window = const_cast<EditorWindow*>(this);
+        menu->slot = slot;
+        return menu;
     }
 
     /// The editor goes while the plugin is still there to be told.
@@ -161,6 +216,20 @@ class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow {
     }
 
   private:
+    juce::AudioProcessorParameter* parameter(int slot) const {
+        if (!juce::isPositiveAndBelow(slot, static_cast<int>(device_.parameters_.size())))
+            return nullptr;
+        return device_.parameters_[static_cast<size_t>(slot)].parameter;
+    }
+
+    void automate(int slot) {
+        if (auto* p = parameter(slot); p && createClip && p->isAutomatable())
+            createClip(slot, p->getValue());
+    }
+
+    EngineExternalDevice& device_;
+    juce::TextButton automate_{"Automate last touched"};
+    int lastSlot_ = -1;
     std::function<void()> closed_;
     EditorShortcutListener shortcuts_;
 };
@@ -1029,7 +1098,7 @@ bool EngineExternalDevice::showEditor() {
     if (!instance_->hasEditor())
         return false;
 
-    editor_ = std::make_unique<EditorWindow>(*instance_, [this] { hideEditor(); });
+    editor_ = std::make_unique<EditorWindow>(*this, *instance_, [this] { hideEditor(); });
     if (attachment_ != nullptr)
         attachment_->editorOpened();
     return true;

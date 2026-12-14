@@ -733,7 +733,8 @@ DevicePresetDto makeDevicePresetDto(const DevicePresetEntry& entry) {
 }
 
 std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device,
-                                                        const ChainNodePath& devicePath) {
+                                                        const ChainNodePath& devicePath,
+                                                        bool withDisplayText) {
     const auto contains = [](const std::vector<int>& slots, int slot) {
         return std::ranges::contains(slots, slot);
     };
@@ -761,6 +762,8 @@ std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device
         dto.normalizedValue = normalized.value;
         dto.scale = info.scale;
         dto.choices = info.choices;
+        if (withDisplayText && info.displayText != nullptr)
+            dto.displayValue = info.displayText->format(normalized.value);
         dto.visible = contains(device.visibleParameters, dto.index);
         dto.miniMixer = contains(device.miniMixerParameters, dto.index);
         // Configure Parameters offers the AI opt-in only for external plugins;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "modulation/MacroKnobComponent.hpp"
 
 #include "BinaryData.h"
@@ -450,6 +451,7 @@ void MacroKnobComponent::showLinkMenu() {
 
     constexpr int kShowAutomationLaneId = 30000;
     constexpr int kRenameId = 60000;
+    magda::addAutomationClipItem(menu, magda::ControlTarget::deviceMacro(parentPath_, macroIndex_));
     menu.addItem(kRenameId, "Rename");
     if (!parentPath_.isPostFx())
         menu.addItem(kShowAutomationLaneId, "Show Automation Lane");

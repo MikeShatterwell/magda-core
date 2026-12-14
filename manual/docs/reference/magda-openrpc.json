@@ -36182,6 +36182,9 @@
                   "type": "string"
                 }
               },
+              "displayValue": {
+                "type": "string"
+              },
               "visible": {
                 "type": "boolean"
               },
@@ -36393,6 +36396,9 @@
               "items": {
                 "type": "string"
               }
+            },
+            "displayValue": {
+              "type": "string"
             },
             "visible": {
               "type": "boolean"
@@ -36614,6 +36620,9 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "displayValue": {
+                "type": "string"
               },
               "visible": {
                 "type": "boolean"
@@ -36911,6 +36920,9 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "displayValue": {
+                "type": "string"
               },
               "visible": {
                 "type": "boolean"

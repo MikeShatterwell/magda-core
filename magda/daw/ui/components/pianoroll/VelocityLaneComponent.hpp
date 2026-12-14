@@ -20,8 +20,12 @@ namespace magda {
  * Displays vertical bars representing note velocities.
  * Users can click and drag to adjust velocity values.
  */
-class VelocityLaneComponent : public juce::Component {
+class VelocityLaneComponent : public juce::Component, public juce::TooltipClient {
   public:
+    juce::String getTooltip() override {
+        return "Drag to paint velocities. Right-drag for a line. Alt-drag to ramp selected notes.";
+    }
+
     VelocityLaneComponent();
     ~VelocityLaneComponent() override = default;
 

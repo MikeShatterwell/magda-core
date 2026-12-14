@@ -384,6 +384,7 @@ juce::var Config::toVar() const {
     root->setProperty("browserFilterMidi", browserFilterMidi);
     root->setProperty("browserFilterPreset", browserFilterPreset);
     root->setProperty("browserTreeView", browserTreeView);
+    root->setProperty("browserAutoPreview", browserAutoPreview);
     root->setProperty("browserPreviewExpanded", browserPreviewExpanded);
     root->setProperty("browserDefaultDirectory", toJuceString(browserDefaultDirectory));
     root->setProperty("browserLastView", toJuceString(browserLastView));
@@ -996,6 +997,7 @@ void Config::fromVar(const juce::var& parsed) {
     browserFilterMidi = getBool("browserFilterMidi", browserFilterMidi);
     browserFilterPreset = getBool("browserFilterPreset", browserFilterPreset);
     browserTreeView = getBool("browserTreeView", browserTreeView);
+    browserAutoPreview = getBool("browserAutoPreview", browserAutoPreview);
     browserPreviewExpanded = getBool("browserPreviewExpanded", browserPreviewExpanded);
     browserDefaultDirectory = getString("browserDefaultDirectory", browserDefaultDirectory);
     browserLastView = getString("browserLastView", browserLastView);

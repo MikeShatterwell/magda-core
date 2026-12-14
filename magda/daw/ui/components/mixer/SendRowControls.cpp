@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "SendRowControls.hpp"
 
 #include <cmath>
@@ -33,6 +34,7 @@ void showAutomationMenu(const AutomationTarget& target) {
         AutomationManager::getInstance().getLaneForTarget(target) != INVALID_AUTOMATION_LANE_ID;
 
     juce::PopupMenu menu;
+    magda::addAutomationClipItem(menu, target);
     menu.addItem(1, hasLane ? "Show Automation Lane" : "Add Automation Lane");
     if (hasLane)
         menu.addItem(2, "Delete Automation Lane");

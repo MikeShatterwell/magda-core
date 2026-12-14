@@ -69,8 +69,18 @@ void PanelContentFactory::registerBuiltinTypes() {
     registerContentType(PanelContentType::ChordClipView,
                         []() { return std::make_unique<ChordClipContent>(); });
 
-    registerContentType(PanelContentType::ChannelRack,
-                        []() { return std::make_unique<ChannelRackContent>(); });
+    registerContentType(PanelContentType::ChannelRack, []() {
+        return std::make_unique<ChannelRackContent>(
+            [](ClipId id, bool drums) -> std::unique_ptr<PanelContent> {
+                std::unique_ptr<MidiEditorContent> editor;
+                if (drums)
+                    editor = std::make_unique<DrumGridClipContent>();
+                else
+                    editor = std::make_unique<PianoRollContent>();
+                editor->pinPattern(id);
+                return editor;
+            });
+    });
 }
 
 void PanelContentFactory::registerContentType(PanelContentType type, ContentCreator creator) {

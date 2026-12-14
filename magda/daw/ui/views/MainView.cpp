@@ -614,6 +614,8 @@ void MainView::setupCallbacks() {
     // Set up timeline callbacks
     timeline->onPlayheadPositionBeatsChanged = [this](double positionBeats, bool bypassSnap) {
         dispatchUserPlayheadPositionBeats(positionBeats, bypassSnap);
+        if (audioEngine_ && audioEngine_->isPlaying() && !audioEngine_->isRecording())
+            audioEngine_->locate(timelineController->getState().playhead.editPosition);
     };
 
     // Mouse-wheel gestures over the arrangement (ruler + track content) resolve
@@ -847,10 +849,9 @@ void MainView::timelineStateChanged(const TimelineState& state, ChangeFlags chan
         // the right edge (or jumps back, e.g. on loop), page the arrangement so
         // it sits near the left. Dispatching re-enters with a Scroll flag, which
         // syncs every horizontal surface (handled above).
-        // A ruler or scrollbar zoom drag re-pins its own anchor on every move, so
+        // A scrollbar zoom drag re-pins its own anchor on every move, so
         // paging here would make the view ping-pong between the two.
         const bool userZoomDragActive =
-            isZoomActive ||
             scrollContainer_->getScrollBar(MainViewScrollContainer::Axis::Horizontal).isDragging();
         if (state.playhead.isPlaying && Config::getInstance().getFollowPlayhead() &&
             !userZoomDragActive) {
@@ -1911,34 +1912,6 @@ void MainView::revealVerticalArrangementScrollbar() {
 }
 
 void MainView::setupTimelineCallbacks() {
-    // Set up timeline zoom callback - dispatches to TimelineController
-    timeline->onZoomChanged = [this](double newZoom, double anchorBeats, int anchorContentX) {
-        revealHorizontalArrangementScrollbar();
-
-        // Set crosshair cursor during zoom operations
-        setMouseCursor(juce::MouseCursor::CrosshairCursor);
-
-        // On first zoom callback, capture the viewport-relative position
-        if (!isZoomActive) {
-            isZoomActive = true;
-            int currentScrollX = trackContentViewport->getViewPositionX();
-            zoomAnchorViewportX = anchorContentX - currentScrollX;
-        }
-
-        // Dispatch to controller with anchor information
-        timelineController->dispatch(
-            SetZoomAnchoredBeatsEvent{newZoom, anchorBeats, zoomAnchorViewportX});
-    };
-
-    // Set up timeline zoom end callback
-    timeline->onZoomEnd = [this]() {
-        // Reset zoom anchor tracking for next zoom operation
-        isZoomActive = false;
-
-        // Reset cursor to normal when zoom ends
-        setMouseCursor(juce::MouseCursor::NormalCursor);
-    };
-
     // Set up zoom-to-fit callback (e.g., double-click to fit loop region)
     timeline->onZoomToFitBeatsRequested = [this](double startBeats, double endBeats) {
         if (endBeats <= startBeats)
@@ -2769,12 +2742,10 @@ void MainView::MasterHeaderPanel::setupControls() {
             am.setGlobalLaneVisibility(!am.isGlobalLaneVisibilityEnabled());
             return;
         }
-        // Simple headers fold the master's lanes: the button opens and folds them.
         auto& am = AutomationManager::getInstance();
-        const bool hasLanes = !am.getLanesForTrack(MASTER_TRACK_ID).empty() ||
-                              !am.getEditScopedLanes().empty();
-        if (Config::getInstance().getSimpleTrackHeaders() && hasLanes) {
-            am.setTrackLanesFolded(MASTER_TRACK_ID, !am.areTrackLanesFolded(MASTER_TRACK_ID));
+        if (!juce::ModifierKeys::getCurrentModifiers().isShiftDown() &&
+            (!am.getLanesForTrack(MASTER_TRACK_ID).empty() || !am.getEditScopedLanes().empty())) {
+            am.setTrackLanesFolded(MASTER_TRACK_ID, automationButton->isActive());
             return;
         }
         showMasterAutomationMenu(automationButton.get());
@@ -2933,9 +2904,16 @@ void MainView::MasterHeaderPanel::automationLanePropertyChanged(AutomationLaneId
 }
 
 void MainView::MasterHeaderPanel::updateAutomationButtonState() {
-    if (automationButton)
-        automationButton->setActive(
-            !AutomationManager::getInstance().getLanesForTrack(MASTER_TRACK_ID).empty());
+    if (!automationButton)
+        return;
+    auto& am = AutomationManager::getInstance();
+    const bool open = am.areLanesShownFor(MASTER_TRACK_ID) &&
+        std::ranges::any_of(am.getLanes(), [](const auto& lane) {
+            return lane.visible && (lane.target.isEditScoped() ||
+                                     lane.target.devicePath.trackId == MASTER_TRACK_ID);
+        });
+    automationButton->setActive(open);
+    automationButton->setTooltip("Master automation | Click to unfold or fold, Shift-click to manage parameters");
 }
 
 void MainView::MasterHeaderPanel::setPeakLevels(float leftPeak, float rightPeak) {

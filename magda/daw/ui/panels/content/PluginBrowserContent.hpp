@@ -109,6 +109,9 @@ class PluginBrowserContent : public PanelContent,
   private:
     // UI Components
     SearchTextEditor searchBox_{"Search plugins"};
+    juce::TextButton all_{"All"}, instruments_{"Instruments"}, effects_{"FX"}, stars_{"Fav"};
+    juce::Label empty_;
+    juce::TextButton* filter_ = &all_;
     juce::TreeView pluginTree_;
     juce::ComboBox viewModeSelector_;
 
@@ -147,7 +150,7 @@ class PluginBrowserContent : public PanelContent,
     void showPluginContextMenu(const PluginBrowserInfo& plugin, juce::Point<int> position);
     void showParameterConfigDialog(const PluginBrowserInfo& plugin);
     /** @brief Adds the plugin to the selected track's chain; no-op without a selected track. */
-    static void addToSelectedTrack(const PluginBrowserInfo& plugin);
+    static void addToSelectedTrack(PluginBrowserInfo plugin, bool newTrack = false);
 
     // Favorites
     void toggleFavorite(const PluginBrowserInfo& plugin);

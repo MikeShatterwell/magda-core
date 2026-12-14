@@ -100,6 +100,7 @@ OscilloscopeUI::OscilloscopeUI() {
                                                        BinaryData::open_in_new_svgSize);
     daw::ui::node_header::applyHeaderIconStyle(*popoutButton_,
                                                ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+    popoutButton_->setTooltip("Toggle floating analyzer window");
     popoutButton_->onClick = [this] { openPopout(); };
     addChildComponent(*popoutButton_);  // shown only in compact mode
 
@@ -347,6 +348,53 @@ juce::Rectangle<int> OscilloscopeUI::controlsRow() const {
 }
 
 void OscilloscopeUI::mouseDown(const juce::MouseEvent& e) {
+    if (e.mods.isPopupMenu()) {
+        juce::PopupMenu menu;
+        menu.addSectionHeader("Oscilloscope");
+        menu.addItem(1, frozen_ ? "Resume live display" : "Freeze display");
+        menu.addSectionHeader("Time span");
+        for (int ms : {5, 10, 20, 50, 100, 250, 500, 1000, 2000, 5000})
+            menu.addItem(100 + ms, ms < 1000 ? juce::String(ms) + " ms" : juce::String(ms / 1000) + " s",
+                         telemetry_ != nullptr, std::abs(timeSlider_.getValue() - ms) < 0.5);
+        juce::PopupMenu colours;
+        for (int i = 0; i < kAnalyzerColourCount; ++i)
+            colours.addItem(60 + i, kAnalyzerColourNames[i], true, i == colourDots_.getSelectedIndex());
+        menu.addSubMenu("Trace color", colours);
+        if (controlsToggle())
+            menu.addItem(4, controlsExpanded_ ? "Hide settings" : "Show settings");
+        if (compact_)
+            menu.addItem(5, popoutButton_->getToggleState() ? "Close floating window" : "Open floating window");
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(
+            {e.getScreenX(), e.getScreenY(), 1, 1}),
+            [safe = juce::Component::SafePointer<OscilloscopeUI>(this)](int id) {
+                if (!safe || !id)
+                    return;
+                if (id >= 60 && id < 60 + kAnalyzerColourCount) {
+                    safe->colourDots_.setSelectedIndex(id - 60);
+                    safe->colourDots_.onChange(id - 60);
+                    return;
+                }
+                if (id == 1)
+                    safe->frozen_ = !safe->frozen_;
+                if (id == 4)
+                    safe->setControlsExpanded(!safe->controlsExpanded_);
+                if (id == 5) {
+                    safe->popoutButton_->triggerClick();
+                    return;
+                }
+                if (id > 100) {
+                    safe->frozen_ = false;
+                    safe->timeSlider_.setValue(id - 100, juce::dontSendNotification);
+                    safe->timeSlider_.onValueChanged(id - 100);
+                    if (safe)
+                        safe->timeSlider_.onDragEnd();
+                    return;
+                }
+                if (safe)
+                    safe->repaint();
+            });
+        return;
+    }
     if (compact_ && chevronRect_.contains(e.getPosition()))
         setControlsExpanded(!controlsExpanded_);  // pop-out is handled by popoutButton_
 }
@@ -382,6 +430,11 @@ void OscilloscopeUI::timerCallback() {
     advanceControlsFade();
     bool needsRepaint = fadeWasActive || controlsFadeActive_;
 
+    if (frozen_) {
+        if (needsRepaint)
+            repaint();
+        return;
+    }
     if (!isScrolledIntoView(*this))
         return;
 
@@ -450,6 +503,11 @@ void OscilloscopeUI::paint(juce::Graphics& g) {
     g.drawHorizontalLine(static_cast<int>(midY), area.getX(), area.getRight());
 
     drawTrace(g, area);
+    if (frozen_) {
+        g.setFont(FontManager::getInstance().getUIFontBold(11.f));
+        g.setColour(ActiveTheme::getAccentColour());
+        g.drawText("HOLD", area.toNearestInt().reduced(5), juce::Justification::topRight);
+    }
 
     if (docked() && showControls()) {
         // A backdrop so the docked control row reads over the trace.

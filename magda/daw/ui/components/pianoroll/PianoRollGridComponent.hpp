@@ -404,9 +404,15 @@ class PianoRollGridComponent : public juce::Component,
 
     // Erase-tool sweep: notes crossed so far, hidden until mouseUp deletes them.
     bool isErasing_ = false;
+    juce::Point<int> eraseFrom_;
     bool rightErasePending_ = false;  // FL-style right press: erase, or the menu if it hit nothing
+    bool brushEnabled_ = false;
     bool isPainting_ = false;
-    std::set<std::pair<juce::int64, int>> paintedSlots_;  // (slot, pitch) stamped this gesture
+    ClipId brushClip_ = INVALID_CLIP_ID;
+    double brushOrigin_ = 0.0, brushLength_ = 0.0;
+    int brushSlot_ = 0, brushY_ = 0;
+    std::map<std::pair<int, int>, MidiNote> brushNotes_;
+    void finishBrush(bool commit);
     void paintNoteAt(juce::Point<int> position);
     void rememberTouchedNote(ClipId clipId, size_t index);
     void showGridContextMenu();
@@ -583,6 +589,7 @@ class PianoRollGridComponent : public juce::Component,
         double beat = 0.0;  // clip-relative
         int noteNumber = 60;
     };
+    std::optional<NoteInsertPosition> pencilPreview_;
     std::optional<NoteInsertPosition> getNoteInsertPosition(juce::Point<int> localPos) const;
     double displayBeatForClipBeat(ClipId clipId, double clipBeat) const;
     double clipBeatForDisplayBeat(ClipId clipId, double displayBeat) const;

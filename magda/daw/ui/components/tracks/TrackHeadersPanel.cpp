@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "TrackHeadersPanel.hpp"
 #include "TrackRowHeight.hpp"
 
@@ -14,6 +15,7 @@
 #include "../../../audio/TrackMeters.hpp"
 #include "../../../core/AutomationCommands.hpp"
 #include "../../../core/Config.hpp"
+#include "../../../core/ClipManager.hpp"
 #include "../../../core/DeviceInfo.hpp"
 #include "../../../core/GestureRouter.hpp"
 #include "../../../core/ParameterUtils.hpp"
@@ -249,6 +251,73 @@ class SessionModeButton : public juce::Component {
 }  // namespace
 
 namespace {
+class AutomationDisclosure final : public juce::TextButton {
+  public:
+    std::function<void()> manage;
+
+    void clicked(const juce::ModifierKeys& mods) override {
+        if (mods.isPopupMenu() || getButtonText().isEmpty()) {
+            manage();
+            return;
+        }
+        auto& manager = AutomationManager::getInstance();
+        manager.setTrackLanesFolded(track, getToggleState());
+    }
+
+    TrackId track = INVALID_TRACK_ID;
+
+    void paintButton(juce::Graphics& g, bool hover, bool down) override {
+        const bool open = getToggleState();
+        const auto ink =
+            open || hover ? ActiveTheme::getAccentColour() : ActiveTheme::getTextColour();
+        g.setColour(ink.withAlpha(down ? 0.3f : hover || open ? 0.18f : 0.08f));
+        g.fillRoundedRectangle(getLocalBounds().toFloat(), 3.f);
+        g.setColour(ink);
+        auto area = getLocalBounds();
+        const float y = area.getCentreY();
+        auto label = getButtonText();
+        if (label.isEmpty()) {
+            label = getWidth() >= 42 ? "+ Auto" : "Auto";
+        } else {
+            juce::Path arrow;
+            if (open)
+                arrow.addTriangle(4, y - 2, 12, y - 2, 8, y + 3);
+            else
+                arrow.addTriangle(6, y - 4, 11, y, 6, y + 4);
+            g.fillPath(arrow);
+            area.removeFromLeft(13);
+            if (getWidth() >= 55)
+                label = "Auto " + label;
+        }
+        g.setFont(FontManager::getInstance().getUIFont(11.f));
+        g.drawText(label, area, juce::Justification::centred);
+    }
+};
+
+class TrackSourceButton final : public juce::TextButton {
+    void paintButton(juce::Graphics& g, bool hover, bool down) override {
+        auto area = getLocalBounds().toFloat().reduced(0.5f);
+        auto ink = hover ? ActiveTheme::getAccentColour() : ActiveTheme::getTextColour();
+        g.setColour(ink.withAlpha(down ? 0.3f : hover ? 0.18f : 0.09f));
+        g.fillRoundedRectangle(area, 3.f);
+        g.setColour(ink);
+        const auto x = area.getCentreX(), y = area.getCentreY();
+        if (getButtonText() == "Keys") {
+            for (int i = -2; i <= 2; ++i)
+                g.fillRect(x + 3.f * i - 1.f, y - 5.f, 2.f, 10.f);
+            g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND_ALT));
+            for (int i : {-2, -1, 1})
+                g.fillRect(x + 3.f * i, y - 5.f, 2.f, 6.f);
+        } else if (getButtonText() == "Audio") {
+            constexpr float peaks[] = {2, 4, 6, 3, 5, 2, 1};
+            for (int i = 0; i < 7; ++i)
+                g.drawVerticalLine(juce::roundToInt(x) - 6 + 2 * i, y - peaks[i], y + peaks[i]);
+        } else {
+            g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred);
+        }
+    }
+};
+
 // Track name label that yields to selection-modifier clicks: Cmd/Shift+click
 // must toggle / range-select the track (handled by the panel's child mouse
 // listener), not open the rename editor.
@@ -317,7 +386,7 @@ TrackHeadersPanel::TrackHeader::TrackHeader(const juce::String& trackName) : nam
                          ActiveTheme::getColour(ActiveTheme::SURFACE));
     nameLabel->setColour(juce::Label::outlineWhenEditingColourId,
                          ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-    nameLabel->setFont(FontManager::getInstance().getTrackNameFont(12.0f));
+    nameLabel->setFont(FontManager::getInstance().getTrackNameFont(13.5f));
 
     // Track mute: grey speaker while audible, crossed speaker (master_off) in yellow when muted.
     muteButton = std::make_unique<magda::SvgButton>(
@@ -374,13 +443,12 @@ TrackHeadersPanel::TrackHeader::TrackHeader(const juce::String& trackName) : nam
                                                 ActiveTheme::ACCENT_MODULATION);
     automationButton->setIconPadding(5.0f);
 
-    instrumentButton = std::make_unique<juce::TextButton>();
-    instrumentButton->setTooltip("Instrument on this track. Click to open it, add one, or show "
-                                 "the effects chain.");
-    instrumentButton->setColour(juce::TextButton::buttonColourId,
-                                ActiveTheme::getColour(ActiveTheme::SURFACE));
-    instrumentButton->setColour(juce::TextButton::textColourOffId,
-                                ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
+    laneDisclosure = std::make_unique<AutomationDisclosure>();
+    laneDisclosure->setWantsKeyboardFocus(false);
+    laneDisclosure->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    instrumentButton = std::make_unique<TrackSourceButton>();
+    instrumentButton->setWantsKeyboardFocus(false);
+    instrumentButton->setMouseCursor(juce::MouseCursor::PointingHandCursor);
 
     // Volume label (shows dB, draggable)
     volumeLabel = std::make_unique<DraggableValueLabel>(DraggableValueLabel::Format::Decibels);
@@ -890,6 +958,7 @@ void TrackHeadersPanel::tracksChanged() {
         removeChildComponent(header->recordButton.get());
         removeChildComponent(header->monitorButton.get());
         removeChildComponent(header->automationButton.get());
+        removeChildComponent(header->laneDisclosure.get());
         removeChildComponent(header->instrumentButton.get());
         removeChildComponent(header->chordAuditionButton.get());
         removeChildComponent(header->volumeLabel.get());
@@ -968,6 +1037,7 @@ void TrackHeadersPanel::tracksChanged() {
         addAndMakeVisible(*header->recordButton);
         addAndMakeVisible(*header->monitorButton);
         addAndMakeVisible(*header->automationButton);
+        addChildComponent(*header->laneDisclosure);
         addChildComponent(*header->instrumentButton);
         addChildComponent(*header->chordAuditionButton);
         addAndMakeVisible(*header->volumeLabel);
@@ -1682,14 +1752,18 @@ void TrackHeadersPanel::syncAutomationLaneVisibility() {
 void TrackHeadersPanel::updateAutomationButtonStates() {
     auto& manager = AutomationManager::getInstance();
     for (auto& header : trackHeaders) {
-        const bool hasLanes = !manager.getLanesForTrack(header->trackId).empty();
-        const bool simpleRow = simpleHeaders() && !header->isMaster;
-        if (header->automationButton)
-            header->automationButton->setActive(
-                hasLanes && (!simpleRow || !manager.areTrackLanesFolded(header->trackId)));
-        // Simple rows show the button only where there are lanes to open.
-        if (simpleRow && std::exchange(header->hasLanes, hasLanes) != hasLanes)
-            resized();
+        const auto ids = manager.getLanesForTrack(header->trackId);
+        auto& button = *header->laneDisclosure;
+        const bool open = visibleAutomationLanes_.contains(header->trackId);
+        button.setButtonText(ids.empty() ? juce::String() : juce::String(static_cast<int>(ids.size())));
+        button.setToggleState(open, juce::dontSendNotification);
+        juce::String tip = ids.empty() ? "Add automation" : open ? "Fold automation" : "Show automation";
+        button.setTitle(tip + " on " + header->nameLabel->getText());
+        for (auto id : ids)
+            if (const auto* lane = manager.getLane(id))
+                tip += "\n" + automationDestination(*lane) + (lane->visible ? "" : " (hidden)");
+        button.setTooltip(tip + "\nRight-click to manage parameters");
+        header->automationButton->setActive(open);
     }
 }
 
@@ -1859,6 +1933,7 @@ void TrackHeadersPanel::setupTrackHeaderWithId(TrackHeader& header, int trackId)
         auto& autoMgr = AutomationManager::getInstance();
         const bool hasLane = autoMgr.getLaneForTarget(target) != magda::INVALID_AUTOMATION_LANE_ID;
         juce::PopupMenu menu;
+        magda::addAutomationClipItem(menu, target);
         menu.addItem(1, hasLane ? "Show Automation Lane" : "Add Automation Lane");
         if (hasLane)
             menu.addItem(2, "Delete Automation Lane");
@@ -2097,7 +2172,18 @@ void TrackHeadersPanel::setupTrackHeaderWithId(TrackHeader& header, int trackId)
     };
 
     header.instrumentButton->onClick = [this, trackId, &header]() {
-        showInstrumentMenu(trackId, *header.instrumentButton);
+        if (juce::ModifierKeys::getCurrentModifiers().isPopupMenu()) {
+            showInstrumentMenu(trackId, *header.instrumentButton);
+            return;
+        }
+        SelectionManager::getInstance().selectTrack(trackId);
+        invokeAppCommand(*this, CommandIDs::openInstrumentEditor);
+    };
+
+    auto& disclosure = static_cast<AutomationDisclosure&>(*header.laneDisclosure);
+    disclosure.track = trackId;
+    disclosure.manage = [this, trackId, &header] {
+        showAutomationMenu(trackId, header.laneDisclosure.get());
     };
 
     // Automation button - show automation lane menu. Alt/Option-click is a
@@ -2107,11 +2193,6 @@ void TrackHeadersPanel::setupTrackHeaderWithId(TrackHeader& header, int trackId)
         auto& am = AutomationManager::getInstance();
         if (juce::ModifierKeys::getCurrentModifiers().isAltDown()) {
             am.setGlobalLaneVisibility(!am.isGlobalLaneVisibilityEnabled());
-            return;
-        }
-        // In a simple row the button opens and folds the track's lanes.
-        if (simpleHeaders() && !header.isMaster) {
-            am.setTrackLanesFolded(trackId, !am.areTrackLanesFolded(trackId));
             return;
         }
         showAutomationMenu(trackId, header.automationButton.get());
@@ -2167,6 +2248,11 @@ void TrackHeadersPanel::rebuildSendLabels(TrackHeader& header, TrackId trackId) 
         // Right-click to remove send
         label->onRightClick = [trackId, busIndex]() {
             juce::PopupMenu menu;
+            AutomationTarget target;
+            target.kind = ControlTarget::Kind::SendLevel;
+            target.devicePath = ChainNodePath::trackLevel(trackId);
+            target.sendBusIndex = busIndex;
+            addAutomationClipItem(menu, target);
             menu.addItem(1, tr("tracks.remove_send_label"));
             menu.showMenuAsync(juce::PopupMenu::Options(), [trackId, busIndex](int result) {
                 if (result == 1) {
@@ -2527,7 +2613,6 @@ void TrackHeadersPanel::hideControlAreaComponents(TrackHeader& header) {
     header.recordButton->setVisible(false);
     header.monitorButton->setVisible(false);
     header.automationButton->setVisible(false);
-    header.instrumentButton->setVisible(false);
     header.volumeLabel->setVisible(false);
     header.panLabel->setVisible(false);
     header.masterPeakLabel->setVisible(false);
@@ -2795,12 +2880,43 @@ void TrackHeadersPanel::updateTrackHeaderLayout() {
                 if (!header.isGroup)
                     nameRow.removeFromLeft(12);
                 const bool simpleRow = simpleHeaders() && !header.isMaster;
+                const bool source = !header.isMaster && !header.isChordTrack &&
+                                    nameRow.getWidth() >= 50;
+                header.instrumentButton->setVisible(source);
+                if (source) {
+                    const auto* instrument =
+                        TrackManager::getInstance().getPrimaryInstrument(header.trackId);
+                    auto& clips = ClipManager::getInstance();
+                    const bool audio = !instrument && !header.isGroup && std::ranges::any_of(
+                        clips.getClipsOnTrack(header.trackId, ClipView::Arrangement),
+                        [&clips](ClipId id) {
+                            const auto* clip = clips.getClip(id);
+                            return clip && clip->isAudio();
+                        });
+                    auto& button = *header.instrumentButton;
+                    button.setButtonText(instrument ? "Keys" : header.isGroup ? "FX" :
+                                         audio ? "Audio" : "+");
+                    const juce::String action = instrument ? "Open " + instrument->name :
+                        header.isGroup ? "Open group devices" :
+                        audio ? "Open audio clip at playhead or first sample" : "Choose instrument";
+                    button.setTitle(action);
+                    button.setTooltip(action + "  |  Right-click for options");
+                    button.setBounds(nameRow.removeFromLeft(22));
+                    nameRow.removeFromLeft(3);
+                }
                 if (simpleRow) {
                     hideControlAreaComponents(header);
                     layoutSimpleControls(header, nameRow);
                 }
-                auto nameArea =
-                    simpleRow ? nameRow : nameRow.withTrimmedRight(nameRow.getWidth() / 4);
+                const bool populated = header.laneDisclosure->getButtonText().isNotEmpty();
+                const int width = nameRow.getWidth() >= 122 ? (populated ? 60 : 46) : 32;
+                const bool show = !header.isChordTrack && nameRow.getWidth() >= width + 12;
+                header.laneDisclosure->setVisible(show);
+                if (show) {
+                    header.laneDisclosure->setBounds(nameRow.removeFromRight(width));
+                    nameRow.removeFromRight(3);
+                }
+                auto nameArea = nameRow;
                 header.nameLabel->setBounds(nameArea);
                 header.nameLabel->setVisible(true);
                 header.nameLabel->setJustificationType(juce::Justification::centredLeft);
@@ -4293,24 +4409,12 @@ void TrackHeadersPanel::reloadTrackHeights() {
 
 void TrackHeadersPanel::layoutSimpleControls(TrackHeader& header, juce::Rectangle<int>& nameRow) {
     constexpr int buttonW = 22;
-    constexpr int minName = 52;
     const auto& p = header.policy;
     const auto place = [&nameRow](juce::Component& c, int width) {
         c.setBounds(nameRow.removeFromRight(width));
         c.setVisible(true);
         nameRow.removeFromRight(2);
     };
-    if (p.midiIn && nameRow.getWidth() >= minName + 3 * (buttonW + 2)) {
-        const auto* instrument = TrackManager::getInstance().getPrimaryInstrument(header.trackId);
-        const juce::String name = instrument != nullptr ? instrument->name : "+";
-        // The name shows only where the track name keeps its room.
-        const int spare = nameRow.getWidth() - minName - 2 * (buttonW + 2);
-        const bool named = spare >= 70;
-        header.instrumentButton->setButtonText(named ? name : juce::String::fromUTF8("\xe2\x96\xbe"));
-        place(*header.instrumentButton, named ? juce::jmin(96, spare) : buttonW);
-    }
-    if (header.hasLanes && nameRow.getWidth() >= 40 + 20 + 2 * (buttonW + 2))
-        place(*header.automationButton, 18);
     if (p.solo)
         place(*header.soloButton, buttonW);
     if (p.muteStyle == TrackControlsPolicy::MuteStyle::ChordAudition)

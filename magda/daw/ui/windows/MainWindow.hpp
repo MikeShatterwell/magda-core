@@ -26,6 +26,7 @@
 
 namespace magda {
 
+class StudioBar;
 class TransportPanel;
 class CapturePanel;
 class ThemeFileWatcher;
@@ -216,6 +217,19 @@ class MainWindow::MainComponent : public juce::Component,
     bool rightPanelCollapsed = false;
     bool bottomPanelCollapsed = false;
 
+    std::unique_ptr<StudioBar> studioBar_;
+    bool analyzerOpen_ = false;
+    void syncStudioBar();
+    void toggleAnalyzer();
+    void showWorkspaceMenu();
+    void switchWorkspace(int id);
+    void floatPanel(int index, bool detach);
+    std::array<std::unique_ptr<juce::DocumentWindow>, 3> detached_;
+    std::array<juce::String, 3> detachedBounds_;
+    juce::var previousWorkspace_;
+    juce::var captureWorkspace() const;
+    void restoreWorkspace(const juce::var& data);
+    void showHistory();
     std::unique_ptr<TransportPanel> transportPanel;
     std::unique_ptr<CapturePanel> capturePanel;  // under the transport, opened from capture
     void toggleCapturePanel();

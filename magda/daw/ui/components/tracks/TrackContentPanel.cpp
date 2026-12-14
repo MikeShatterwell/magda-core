@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "TrackContentPanel.hpp"
+#include "TrackContentPanel.hpp"
+
 #include "TrackRowHeight.hpp"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -17,6 +18,7 @@
 #include "../../state/TimelineEvents.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/CursorManager.hpp"
+#include "../../interaction/TouchErase.hpp"
 #include "../../utils/SelectionPolicy.hpp"
 #include "../../utils/TimelineUtils.hpp"
 #include "../../views/ArrangementViewportPolicy.hpp"
@@ -759,7 +761,13 @@ void TrackContentPanel::paintTrackLane(juce::Graphics& g, const TrackLane& /*lan
     // Background (semi-transparent to let grid show through)
     auto bgColour = isSelected ? ActiveTheme::getColour(ActiveTheme::TRACK_SELECTED)
                                : ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND);
-    g.setColour(bgColour.withAlpha(0.7f));
+    if (!isSelected && trackIndex % 2 == 1)
+        bgColour = bgColour.interpolatedWith(ActiveTheme::getTextColour(),0.028f);
+    if (isSelected && juce::isPositiveAndBelow(trackIndex,static_cast<int>(visibleTrackIds_.size()))) {
+        if (const auto* selectedTrack = TrackManager::getInstance().getTrack(visibleTrackIds_[trackIndex]))
+            bgColour = bgColour.interpolatedWith(selectedTrack->colour,0.15f);
+    }
+    g.setColour(bgColour.withAlpha(isSelected ? 0.94f : 0.85f));
     g.fillRect(paintArea);
 
     // Border (horizontal separators between tracks). Drawn on the whole lane,
@@ -768,7 +776,7 @@ void TrackContentPanel::paintTrackLane(juce::Graphics& g, const TrackLane& /*lan
     // of around the lane. A clip moving away leaves its old bounds as the
     // damage, so that box stayed behind as a ghost outline (#2026). Fills are
     // uniform and can stay clipped; outlines cannot.
-    g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
+    g.setColour(ActiveTheme::getColour(ActiveTheme::TRACK_SEPARATOR));
     g.drawRect(area, 1);
 
     // Frozen overlay
@@ -1239,6 +1247,16 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
     // Reset drag type
     currentDragType_ = DragType::None;
 
+    if (interaction::isTouchErase(event.mods)) {
+        rightErase_ = true;
+        eraseFrom_ = event.getPosition();
+        setMouseCursor(CursorManager::getInstance().getEraseCursor());
+        touchClips(eraseFrom_);
+        return;
+    }
+    if (event.mods.isPopupMenu())
+        return;
+
     if (event.mods.isShiftDown() && event.mods.isCtrlDown()) {
         if (auto* clipComp = getClipComponentAt(event.x, event.y)) {
             isCreatingSelection = false;
@@ -1293,10 +1311,6 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
             return;
         }
     }
-
-    // Right-click is handled in mouseUp (context menu); don't start drag/selection
-    if (event.mods.isPopupMenu())
-        return;
 
     // Zone-based behavior:
     // Upper half of track = clip operations
@@ -1424,6 +1438,10 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
+    if (rightErase_) {
+        touchClips(event.getPosition());
+        return;
+    }
     if (isErasingSweep_) {
         eraseClipAt(event.x, event.y);
         return;
@@ -1594,6 +1612,28 @@ void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
+    if (rightErase_) {
+        rightErase_ = false;
+        touchClips(event.getPosition());
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        auto touched = std::exchange(touchedClips_, {});
+        if (touched.empty()) {
+            if (!event.mouseWasDraggedSinceMouseDown() && !getClipComponentAt(event.x, event.y))
+                showEmptySpaceContextMenu(event);
+            return;
+        }
+        for (const auto& component : clipComponents_)
+            if (touched.contains(component->getClipId()))
+                component->setAlpha(1.f);
+        auto& undo = UndoManager::getInstance();
+        undo.beginCompoundOperation("Erase Clips");
+        for (auto id : touched)
+            if (clipIsEditable(id))
+                undo.executeCommand(std::make_unique<DeleteClipCommand>(id));
+        undo.endCompoundOperation();
+        return;
+    }
+
     if (isErasingSweep_) {
         isErasingSweep_ = false;
         UndoManager::getInstance().endCompoundOperation();
@@ -2460,6 +2500,19 @@ bool TrackContentPanel::handleToolMouseDown(const juce::MouseEvent& event) {
             SelectionManager::getInstance().selectClip(joined);
     }
     return true;
+}
+
+void TrackContentPanel::touchClips(juce::Point<int> point) {
+    // Keep the pressed component alive for mouse capture until the button is up.
+    for (const auto& component : clipComponents_) {
+        if (!component->isVisible() ||
+            !interaction::touches(component->getBounds(), eraseFrom_, point))
+            continue;
+        const auto id = component->getClipId();
+        if (clipIsEditable(id) && touchedClips_.insert(id).second)
+            component->setAlpha(0.f);
+    }
+    eraseFrom_ = point;
 }
 
 void TrackContentPanel::eraseClipAt(int x, int y) {

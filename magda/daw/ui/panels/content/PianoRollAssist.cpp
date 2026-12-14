@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/StudioIcons.hpp"
 #include "PianoRollAssist.hpp"
+#include "NoteReview.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +24,7 @@
 #include "core/ClipOperations.hpp"
 #include "core/Config.hpp"
 #include "core/LLMClientProvider.hpp"
+#include "ui/utils/AssistantProviders.hpp"
 #include "core/MidiNoteCommands.hpp"
 #include "core/SelectionManager.hpp"
 #include "core/TrackManager.hpp"
@@ -393,6 +396,24 @@ std::atomic<int> assistGeneration{0};
 std::function<void(bool)> busyChanged;
 juce::String lastRequest;
 juce::String lastAnswer;
+struct AuditionTake {
+    std::vector<MidiNote> notes;
+    juce::String label;
+    bool replace;
+};
+struct TakeBank {
+    std::uint64_t project=0;
+    ClipId clip=INVALID_CLIP_ID;
+    std::vector<MidiNote> snapshot;
+    std::vector<size_t> indices;
+    std::vector<AuditionTake> takes;
+    bool matches(const ClipInfo& c) const{
+        return project==ProjectManager::getInstance().getProjectGeneration()&&clip==c.id&&snapshot==c.midiNotes;
+    }
+};
+TakeBank bank;
+ClipId lastRequestClip=INVALID_CLIP_ID;
+std::uint64_t lastRequestProject=0;
 const char* const kAiUndoPrefix = "AI: ";
 const char* const kAscend = "ascend";
 
@@ -402,22 +423,8 @@ struct Backend {
     std::string model;
 };
 
-struct ModelChoice {
-    const char* label;
-    const char* provider;
-    const char* model;
-};
-
-const std::vector<ModelChoice>& modelChoices() {
-    static const std::vector<ModelChoice> choices{
-        {"Claude Haiku 5.5 (fastest)", provider::ANTHROPIC, "claude-haiku-5-5"},
-        {"Claude Sonnet 5.5", provider::ANTHROPIC, "claude-sonnet-5-5"},
-        {"Claude Opus 5.5", provider::ANTHROPIC, "claude-opus-5-5"},
-        {"GPT-5.4 mini (fast)", provider::OPENAI_CHAT, model::GPT_5_4_MINI},
-        {"GPT-5.5", provider::OPENAI_CHAT, model::GPT_5_5},
-        {"Ascend Code agent", kAscend, ""},
-    };
-    return choices;
+const auto& modelChoices() {
+    return assistant::noteChoices();
 }
 
 bool hasKey(const std::string& llmProvider) {
@@ -445,6 +452,10 @@ Backend resolveBackend() {
 juce::String backendName(const Backend& backend) {
     if (backend.provider.empty())
         return "built-in agent";
+    if (backend.provider == kAscend) {
+        const auto& route = Config::getInstance().getAscendCode();
+        return assistant::name(route.provider) + " / " + assistant::modelName(route.assistModel);
+    }
     for (const auto& choice : modelChoices())
         if (backend.provider == choice.provider &&
             (backend.provider == kAscend || backend.model == choice.model))
@@ -582,7 +593,7 @@ void showAssistError(const juce::String& message) {
 }
 
 /** @brief Turns the model's JSON into notes in the clip, as one undo step. */
-void applyNotes(ClipId clipId, double grid, const std::vector<MidiNote>& targetsThen,
+void applyNotes(ClipId clipId, double grid, const std::vector<MidiNote>& targetsThen,const std::vector<size_t>& targetIndices,
                 const juce::String& request, const juce::String& text) {
     const auto json = juce::JSON::parse(
         text.fromFirstOccurrenceOf("{", true, false).upToLastOccurrenceOf("}", true, false));
@@ -604,7 +615,7 @@ void applyNotes(ClipId clipId, double grid, const std::vector<MidiNote>& targets
         note.startBeat = static_cast<double>((*v)[1]);
         note.lengthBeats = static_cast<double>((*v)[2]);
         note.velocity = juce::jlimit(1, 127, v->size() > 3 ? static_cast<int>((*v)[3]) : 96);
-        if (note.startBeat < range.startBeat || note.startBeat >= range.endBeat() - 1.0e-3)
+        if (!std::isfinite(note.startBeat)||!std::isfinite(note.lengthBeats)||note.startBeat < range.startBeat || note.startBeat > range.endBeat() - 1.0/32.0)
             continue;
         note.lengthBeats =
             juce::jlimit(1.0 / 32.0, range.endBeat() - note.startBeat, note.lengthBeats);
@@ -612,37 +623,19 @@ void applyNotes(ClipId clipId, double grid, const std::vector<MidiNote>& targets
     }
 
     bool replace = json["mode"].toString() == "replace";
-    if (replace) {
-        // Indices are only good if nobody edited the targets while the model wrote.
-        bool same = targetsThen.size() == c.targets.size();
-        for (size_t i = 0; same && i < c.targets.size(); ++i) {
-            const auto& now = c.clip->midiNotes[c.targets[i]];
-            same = now.noteNumber == targetsThen[i].noteNumber &&
-                   std::abs(now.startBeat - targetsThen[i].startBeat) < 1.0e-6;
-        }
-        if (!same)
-            return showAssistError("The notes changed while the AI was writing, so nothing was "
-                                   "replaced. Ask again.");
-    }
+    if(c.clip->midiNotes!=targetsThen)
+        return showAssistError("The clip changed during generation. Request a new take.");
     if (notes.empty())
         return showAssistError("The model returned no notes that fit inside the clip.");
 
     lastAnswer = juce::JSON::toString(json["notes"], true).substring(0, 6000);
     const auto summary = json["summary"].toString();
     const auto description = kAiUndoPrefix + (summary.isNotEmpty() ? summary : request);
-    AddMultipleMidiNotesCommand* added = nullptr;
-    {
-        CompoundOperationScope scope(description);
-        if (replace && !c.targets.empty())
-            UndoManager::getInstance().executeCommand(
-                std::make_unique<DeleteMultipleMidiNotesCommand>(clipId, c.targets));
-        auto command =
-            std::make_unique<AddMultipleMidiNotesCommand>(clipId, std::move(notes), description);
-        added = command.get();
-        UndoManager::getInstance().executeCommand(std::move(command));
-        // Selected, so the next request or a velocity drag works on what was just written.
-        SelectionManager::getInstance().selectNotes(clipId, added->getInsertedIndices());
-    }
+    if(!bank.matches(*c.clip)||bank.indices!=targetIndices)
+        bank={ProjectManager::getInstance().getProjectGeneration(),clipId,targetsThen,targetIndices,{}};
+    bank.takes.insert(bank.takes.begin(),AuditionTake{notes,description,replace});
+    if(bank.takes.size()>5)bank.takes.pop_back();
+    NoteReview::show(*c.clip,targetIndices,std::move(notes),description,replace);
 }
 
 /** @brief Asks the chosen model for notes and writes them into the clip, with no console between. */
@@ -668,19 +661,22 @@ void requestNotes(juce::Component& anchor, const Context& c, const juce::String&
     }
 
     lastRequest = request;
+    if(!anotherTake)lastAnswer.clear();
+    lastRequestProject=ProjectManager::getInstance().getProjectGeneration();
+    lastRequestClip=c.clipId;
     const int generation = ++assistGeneration;
     setBusy(true);
 
-    std::vector<MidiNote> targetsThen;
-    for (auto index : c.targets)
-        targetsThen.push_back(c.clip->midiNotes[index]);
+    const auto projectGeneration=ProjectManager::getInstance().getProjectGeneration();
+    const auto targetsThen=c.clip->midiNotes;
+    const auto targetIndices=c.targets;
     const auto stored = Config::getInstance().getAscendCode();
     magda::ascend::Settings settings{stored.cli,            stored.project,
                                      stored.provider,       stored.assistModel,
                                      stored.assistThreadId, "MAGDA piano roll"};
     const auto prompt = notePrompt(c, request, anotherTake ? lastAnswer : juce::String());
 
-    juce::Thread::launch([client, settings, prompt, targetsThen, request, generation,
+    juce::Thread::launch([client, settings, prompt, projectGeneration, targetsThen, targetIndices, request, generation,
                           system = noteInstructions(), clipId = c.clipId,
                           grid = c.grid]() mutable {
         magda::ascend::Reply reply;
@@ -708,13 +704,16 @@ void requestNotes(juce::Component& anchor, const Context& c, const juce::String&
                 reply = magda::ascend::send(settings, message, cancelled);
             }
         }
-        juce::MessageManager::callAsync([reply, targetsThen, request, clipId, grid, generation] {
+        juce::MessageManager::callAsync([reply, projectGeneration, targetsThen, targetIndices, request, clipId, grid, generation, settings] {
             if (generation != assistGeneration)
                 return;  // Cancelled, which already cleared the busy light.
             setBusy(false);
+            if(projectGeneration!=ProjectManager::getInstance().getProjectGeneration())return;
             auto& config = Config::getInstance();
             if (auto ascendCode = config.getAscendCode();
-                reply.threadId.isNotEmpty() &&
+                reply.threadId.isNotEmpty() && settings.project.toStdString() == ascendCode.project &&
+                settings.cli.toStdString() == ascendCode.cli && settings.provider.toStdString() == ascendCode.provider &&
+                settings.model.toStdString() == ascendCode.assistModel &&
                 ascendCode.assistThreadId != reply.threadId.toStdString()) {
                 ascendCode.assistThreadId = reply.threadId.toStdString();
                 config.setAscendCode(ascendCode);
@@ -722,7 +721,7 @@ void requestNotes(juce::Component& anchor, const Context& c, const juce::String&
             }
             if (!reply.ok)
                 return showAssistError(reply.text);
-            applyNotes(clipId, grid, targetsThen, request, reply.text);
+            applyNotes(clipId, grid, targetsThen, targetIndices, request, reply.text);
         });
     });
 }
@@ -795,6 +794,7 @@ void showTheoryMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
         menu.addItem(-1, "Set a key (the key chip, or Detect) to use the tools below", false);
 
     menu.addSectionHeader(scope);
+    juce::PopupMenu performanceMenu; performance::addMenu(performanceMenu);menu.addSubMenu("Performance...",performanceMenu,hasNotes);
     menu.addItem(kSnap, "Snap to Scale", keyed && hasNotes);
     menu.addItem(kUp, "Up One Scale Step", keyed && hasNotes);
     menu.addItem(kDown, "Down One Scale Step", keyed && hasNotes);
@@ -823,6 +823,45 @@ void showTheoryMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
     menu.addSubMenu("Seventh Chord", sevenths, keyed);
     menu.addSubMenu("Progression (one bar each)", progressionMenu, keyed);
 
+    studio_icons::style(menu,
+                        [](int id) -> studio_icons::Mark {
+                            using G = studio_icons::Glyph;
+                            switch (id) {
+                                case performance::Strum:
+                                    return {G::up};
+                                case performance::Reverse:
+                                    return {G::down};
+                                case performance::Arp:
+                                    return {G::notes};
+                                case performance::Swing:
+                                    return {G::clock};
+                                case performance::Humanize:
+                                    return {G::automation};
+                                case performance::Flam:
+                                    return {G::beat};
+                                case kDetect:
+                                    return {G::search};
+                                case kSnap:
+                                    return {G::snap};
+                                case kRunUp:
+                                case kUp:
+                                case kOctaveUp:
+                                    return {G::up};
+                                case kRunDown:
+                                case kDown:
+                                case kOctaveDown:
+                                    return {G::down};
+                                case kFollowKey:
+                                    return {G::link};
+                                case -1:
+                                    return {G::info};
+                                default:
+                                    return G::notes;
+                            }
+                        },
+                        {studio_icons::Glyph::piano, studio_icons::Glyph::beat,
+                         studio_icons::Glyph::stack, studio_icons::Glyph::notes,
+                         studio_icons::Glyph::notes, studio_icons::Glyph::arrange});
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetComponent(&anchor), [clipId, gridBeats](int result) {
             if (result <= 0)
@@ -834,6 +873,7 @@ void showTheoryMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
             const auto c = contextFor(clipId, gridBeats);
             if (c.clip == nullptr)
                 return;
+            if(result>=performance::Strum&&result<=performance::Tighten)return NoteReview::tool(*c.clip,c.targets,result);
             if (result == kDetect)
                 return detectKey(c);
             if (result == kOctaveUp || result == kOctaveDown)
@@ -927,6 +967,10 @@ void showAiMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
     if (assistBusy) {
         menu.addSectionHeader("AI assist is writing notes...");
         menu.addItem(kCancel, "Cancel");
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            return G::close;
+        });
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor), [](int result) {
             if (result == kCancel) {
                 ++assistGeneration;
@@ -946,13 +990,16 @@ void showAiMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
     for (int i = 0; i < static_cast<int>(modelChoices().size()); ++i) {
         const auto& choice = modelChoices()[static_cast<size_t>(i)];
         const bool viaAscend = juce::String(choice.provider) == kAscend;
-        const bool ready = viaAscend ? config.getAscendCode().enabled : hasKey(choice.provider);
+        const auto& route = config.getAscendCode();
+        const bool ready = viaAscend ? !route.project.empty() && !route.assistModel.empty()
+                                     : hasKey(choice.provider);
         const bool ticked = !isAuto && backend.provider == choice.provider &&
                             (viaAscend || backend.model == choice.model);
         listed = listed || ticked;
         models.addItem(kModelBase + i,
-                       juce::String(choice.label) +
-                           (ready ? "" : viaAscend ? "  (turned off)" : "  (needs API key)"),
+                       (viaAscend ? "Ascend Code  /  " + backendName({kAscend, ""})
+                                  : juce::String(choice.label)) +
+                           (ready ? "" : viaAscend ? "  (set up in AI Settings)" : "  (needs API key)"),
                        ready || !viaAscend, ticked);
     }
     models.addItem(kOtherModel,
@@ -964,7 +1011,16 @@ void showAiMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
     models.addItem(kOpenAiKey, "OpenAI API Key...");
     menu.addSubMenu("Model: " + backendName(backend), models);
     menu.addSeparator();
-    if (lastRequest.isNotEmpty())
+    if(bank.matches(*context.clip)&&!bank.takes.empty()){
+        juce::PopupMenu takes;
+        int i=0;
+        for(auto& take:bank.takes){
+            takes.addItem(1500+i,juce::String(i+1)+"    "+take.label.substring(0,52)+"  ("+juce::String((int)take.notes.size())+" notes)");
+            ++i;
+        }
+        menu.addSubMenu("Review recent takes",takes);
+    }
+    if (lastRequest.isNotEmpty()&&lastRequestClip==clipId&&lastRequestProject==ProjectManager::getInstance().getProjectGeneration())
         menu.addItem(kAgain, "Try Again (another take)");
     for (int i = 0; i < static_cast<int>(quick.size()); ++i)
         menu.addItem(i + 1, quick[static_cast<size_t>(i)].label,
@@ -974,6 +1030,24 @@ void showAiMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
     menu.addItem(kConsole, "Custom Request in the AI Console...");
 
     juce::Component::SafePointer<juce::Component> safeAnchor(&anchor);
+    studio_icons::style(menu,
+                        [](int id) -> studio_icons::Mark {
+                            using G = studio_icons::Glyph;
+                            switch (id) {
+                                case kAgain:
+                                    return {G::refresh};
+                                case kCustom:
+                                    return {G::pen};
+                                case kConsole:
+                                    return {G::window};
+                                case kAnthropicKey:
+                                case kOpenAiKey:
+                                    return {G::key};
+                                default:
+                                    return G::ai;
+                            }
+                        },
+                        {studio_icons::Glyph::ai, studio_icons::Glyph::clock});
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&anchor),
                        [safeAnchor, clipId, gridBeats, quick](int result) {
                            if (result <= 0 || safeAnchor == nullptr)
@@ -988,16 +1062,21 @@ void showAiMenu(juce::Component& anchor, ClipId clipId, double gridBeats) {
                            if (result == kAnthropicKey || result == kOpenAiKey)
                                return askApiKey(result == kAnthropicKey ? provider::ANTHROPIC
                                                                         : provider::OPENAI_CHAT);
+                           if(result>=1500&&result<1505){
+                               auto* clip=ClipManager::getInstance().getClip(clipId);
+                               auto idx=static_cast<size_t>(result-1500);
+                               if(clip&&bank.matches(*clip)&&idx<bank.takes.size()){
+                                   auto& take=bank.takes[idx];
+                                   NoteReview::show(*clip,bank.indices,take.notes,take.label,take.replace);
+                               }
+                               return;
+                           }
                            if (result >= kModelBase) {
                                const auto& choice =
                                    modelChoices()[static_cast<size_t>(result - kModelBase)];
                                return chooseBackend({choice.provider, choice.model});
                            }
                            if (result == kAgain) {
-                               // Take back the last answer if it is still the newest edit.
-                               auto& undo = UndoManager::getInstance();
-                               if (undo.getUndoDescription().startsWith(kAiUndoPrefix))
-                                   undo.undo();
                                const auto again = contextFor(clipId, gridBeats);
                                if (again.clip != nullptr)
                                    requestNotes(*safeAnchor, again, lastRequest, true);

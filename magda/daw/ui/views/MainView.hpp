@@ -255,10 +255,6 @@ class MainView : public juce::Component,
     // Initial zoom setup flag
     bool initialZoomSet = false;
 
-    // Zoom anchor tracking (for smooth zoom centering)
-    bool isZoomActive = false;
-    int zoomAnchorViewportX = 0;  // Viewport-relative position to keep stable
-
     // Layout - uses LayoutConfig for centralized configuration
     // The marker lane folds away while the project has no markers.
     void syncMarkerLaneToggle();

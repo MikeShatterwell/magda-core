@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "DrumGridClipContent.hpp"
+#include "NoteReview.hpp"
+#include "PatternOps.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -10,6 +12,7 @@
 #include <set>
 
 #include "../../components/pianoroll/PhaseMarker.hpp"
+#include "../../interaction/TouchErase.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/CursorManager.hpp"
 #include "../../themes/FontManager.hpp"
@@ -785,101 +788,17 @@ class DrumGridClipGrid : public juce::Component,
         if (!padRows_ || padRows_->empty() || clipId_ == magda::INVALID_CLIP_ID)
             return;
 
-        // Right-click context menu
+        // A right press sweeps hits away; the menu waits for a release that hit none.
         if (e.mods.isPopupMenu()) {
-            std::vector<size_t> selectedIndices;
-            for (const auto& nc : noteComponents_) {
-                if (nc->isSelected())
-                    selectedIndices.push_back(nc->getNoteIndex());
+            if (magda::interaction::isTouchErase(e.mods)) {
+                rightErasePending_ = true;
+                eraseFrom_ = e.getPosition();
+                setMouseCursor(magda::CursorManager::getInstance().getEraseCursor());
+                isErasing_ = true;
+                eraseNotesAt(e.getPosition());
+                return;
             }
-
-            juce::PopupMenu menu;
-            bool hasSelection = !selectedIndices.empty();
-
-            menu.addItem(10, "Copy", hasSelection);
-            menu.addItem(11, "Paste", magda::ClipManager::getInstance().hasNotesInClipboard());
-            menu.addItem(12, "Duplicate", hasSelection);
-            menu.addItem(13, "Delete", hasSelection);
-            menu.addItem(15, "Slice...", hasSelection);
-            menu.addSeparator();
-            addDefaultNoteMenuItems(menu);
-            menu.addSeparator();
-
-            // Quantize submenu
-            {
-                juce::PopupMenu quantizeMenu;
-                {
-                    juce::PopupMenu modeMenu;
-                    modeMenu.addItem(1, "Start");
-                    modeMenu.addItem(2, "Length");
-                    modeMenu.addItem(3, "Start & Length");
-                    quantizeMenu.addSubMenu("Current Grid", modeMenu,
-                                            hasSelection && gridResolutionBeats_ > 0.0);
-                }
-                quantizeMenu.addSeparator();
-
-                struct GridOption {
-                    const char* name;
-                    double beats;
-                };
-                // clang-format off
-                const GridOption grids[] = {
-                    {"1/1",   4.0},    {"1/2",   2.0},    {"1/4",   1.0},
-                    {"1/8",   0.5},    {"1/16",  0.25},   {"1/32",  0.125},
-                    {"1/2.",  3.0},    {"1/4.",  1.5},
-                    {"1/8.",  0.75},   {"1/16.", 0.375},
-                    {"1/2T",  4.0/3},  {"1/4T",  2.0/3},
-                    {"1/8T",  1.0/3},  {"1/16T", 1.0/6},
-                };
-                // clang-format on
-                int itemId = 20;
-                for (const auto& grid : grids) {
-                    juce::PopupMenu modeMenu;
-                    modeMenu.addItem(itemId++, "Start");
-                    modeMenu.addItem(itemId++, "Length");
-                    modeMenu.addItem(itemId++, "Start & Length");
-                    quantizeMenu.addSubMenu(grid.name, modeMenu, hasSelection);
-                }
-                menu.addSubMenu("Quantize", quantizeMenu, hasSelection);
-            }
-
-            menu.showMenuAsync(
-                juce::PopupMenu::Options(), [this, indices = std::move(selectedIndices),
-                                             gridRes = gridResolutionBeats_](int result) {
-                    if (result == 0)
-                        return;
-                    if (result == 10 && onCopyNotes)
-                        onCopyNotes(clipId_, indices);
-                    else if (result == 11 && onPasteNotes)
-                        onPasteNotes(clipId_);
-                    else if (result == 12 && onDuplicateNotes)
-                        onDuplicateNotes(clipId_, indices);
-                    else if (result == 13 && onDeleteNotes)
-                        onDeleteNotes(clipId_, indices);
-                    else if (result == 15)
-                        magda::showSliceNotesPopup(clipId_, indices);
-                    else if (handleDefaultNoteMenuResult(result))
-                        return;
-                    else if (result >= 1 && result <= 3 && onQuantizeNotes) {
-                        const magda::QuantizeMode modes[] = {magda::QuantizeMode::StartOnly,
-                                                             magda::QuantizeMode::LengthOnly,
-                                                             magda::QuantizeMode::StartAndLength};
-                        onQuantizeNotes(clipId_, indices, modes[result - 1], gridRes);
-                    } else if (result >= 20 && result <= 61 && onQuantizeNotes) {
-                        // clang-format off
-                        const double gridBeats[] = {
-                            4.0, 2.0, 1.0, 0.5, 0.25, 0.125,
-                            3.0, 1.5, 0.75, 0.375,
-                            4.0/3, 2.0/3, 1.0/3, 1.0/6,
-                        };
-                        // clang-format on
-                        const magda::QuantizeMode modes[] = {magda::QuantizeMode::StartOnly,
-                                                             magda::QuantizeMode::LengthOnly,
-                                                             magda::QuantizeMode::StartAndLength};
-                        int offset = result - 20;
-                        onQuantizeNotes(clipId_, indices, modes[offset % 3], gridBeats[offset / 3]);
-                    }
-                });
+            showContextMenu();
             return;
         }
 
@@ -894,6 +813,7 @@ class DrumGridClipGrid : public juce::Component,
         isRepeatStamping_ = false;
 
         if (magda::EditToolState::midiEditor().getTool() == magda::EditTool::Erase) {
+            eraseFrom_ = e.getPosition();
             isErasing_ = true;
             eraseNotesAt(e.getPosition());
             return;
@@ -959,15 +879,21 @@ class DrumGridClipGrid : public juce::Component,
             padAuditionActive_ = false;
         }
 
-        // Don't deselect on right-click release (context menu was shown)
-        if (e.mods.isPopupMenu()) {
+        if (isErasing_) {
+            eraseNotesAt(e.getPosition());
+            isErasing_ = false;
+            setMouseCursor(juce::MouseCursor::NormalCursor);
+            const bool wantsMenu = std::exchange(rightErasePending_, false) &&
+                                   erasedNotes_.empty() && !e.mouseWasDraggedSinceMouseDown();
+            if (!erasedNotes_.empty() && onDeleteNotes)
+                onDeleteNotes(clipId_, std::exchange(erasedNotes_, {}));
+            if (wantsMenu)
+                showContextMenu();
             return;
         }
 
-        if (isErasing_) {
-            isErasing_ = false;
-            if (!erasedNotes_.empty() && onDeleteNotes)
-                onDeleteNotes(clipId_, std::exchange(erasedNotes_, {}));
+        // Don't deselect on right-click release (context menu was shown)
+        if (e.mods.isPopupMenu()) {
             return;
         }
 
@@ -1045,13 +971,117 @@ class DrumGridClipGrid : public juce::Component,
         emptyClickRow_ = -1;
     }
 
+    // Hidden by alpha: a hit that started the stroke must keep receiving its drag.
     void eraseNotesAt(juce::Point<int> position) {
+        const auto* clip = magda::ClipManager::getInstance().getClip(clipId_);
+        const auto* track =
+            clip ? magda::TrackManager::getInstance().getTrack(clip->trackId) : nullptr;
+        if (track && track->frozen)
+            return;
         for (auto& nc : noteComponents_) {
-            if (nc->isVisible() && nc->getBounds().contains(position)) {
-                nc->setVisible(false);
+            if (nc->isVisible() && nc->getAlpha() > 0.f &&
+                magda::interaction::touches(nc->getBounds(), eraseFrom_, position)) {
+                nc->setAlpha(0.f);
                 erasedNotes_.push_back(nc->getNoteIndex());
             }
         }
+        eraseFrom_ = position;
+    }
+
+    void showContextMenu() {
+        std::vector<size_t> selectedIndices;
+        for (const auto& nc : noteComponents_) {
+            if (nc->isSelected())
+                selectedIndices.push_back(nc->getNoteIndex());
+        }
+
+        juce::PopupMenu menu;
+        bool hasSelection = !selectedIndices.empty();
+
+        menu.addItem(10, "Copy", hasSelection);
+        menu.addItem(11, "Paste", magda::ClipManager::getInstance().hasNotesInClipboard());
+        menu.addItem(12, "Duplicate", hasSelection);
+        menu.addItem(13, "Delete", hasSelection);
+        menu.addItem(15, "Slice...", hasSelection);
+        menu.addSeparator();
+        addDefaultNoteMenuItems(menu);
+        menu.addSeparator();
+
+        // Quantize submenu
+        {
+            juce::PopupMenu quantizeMenu;
+            {
+                juce::PopupMenu modeMenu;
+                modeMenu.addItem(1, "Start");
+                modeMenu.addItem(2, "Length");
+                modeMenu.addItem(3, "Start & Length");
+                quantizeMenu.addSubMenu("Current Grid", modeMenu,
+                                        hasSelection && gridResolutionBeats_ > 0.0);
+            }
+            quantizeMenu.addSeparator();
+
+            struct GridOption {
+                const char* name;
+                double beats;
+            };
+            // clang-format off
+            const GridOption grids[] = {
+                {"1/1",   4.0},    {"1/2",   2.0},    {"1/4",   1.0},
+                {"1/8",   0.5},    {"1/16",  0.25},   {"1/32",  0.125},
+                {"1/2.",  3.0},    {"1/4.",  1.5},
+                {"1/8.",  0.75},   {"1/16.", 0.375},
+                {"1/2T",  4.0/3},  {"1/4T",  2.0/3},
+                {"1/8T",  1.0/3},  {"1/16T", 1.0/6},
+            };
+            // clang-format on
+            int itemId = 20;
+            for (const auto& grid : grids) {
+                juce::PopupMenu modeMenu;
+                modeMenu.addItem(itemId++, "Start");
+                modeMenu.addItem(itemId++, "Length");
+                modeMenu.addItem(itemId++, "Start & Length");
+                quantizeMenu.addSubMenu(grid.name, modeMenu, hasSelection);
+            }
+            menu.addSubMenu("Quantize", quantizeMenu, hasSelection);
+        }
+
+        menu.showMenuAsync(
+            juce::PopupMenu::Options(), [this, indices = std::move(selectedIndices),
+                                         gridRes = gridResolutionBeats_](int result) {
+                if (result == 0)
+                    return;
+                if (result == 10 && onCopyNotes)
+                    onCopyNotes(clipId_, indices);
+                else if (result == 11 && onPasteNotes)
+                    onPasteNotes(clipId_);
+                else if (result == 12 && onDuplicateNotes)
+                    onDuplicateNotes(clipId_, indices);
+                else if (result == 13 && onDeleteNotes)
+                    onDeleteNotes(clipId_, indices);
+                else if (result == 15)
+                    magda::showSliceNotesPopup(clipId_, indices);
+                else if (handleDefaultNoteMenuResult(result))
+                    return;
+                else if (result >= 1 && result <= 3 && onQuantizeNotes) {
+                    const magda::QuantizeMode modes[] = {magda::QuantizeMode::StartOnly,
+                                                         magda::QuantizeMode::LengthOnly,
+                                                         magda::QuantizeMode::StartAndLength};
+                    onQuantizeNotes(clipId_, indices, modes[result - 1], gridRes);
+                } else if (result >= 20 && result <= 61 && onQuantizeNotes) {
+                    // clang-format off
+                    const double gridBeats[] = {
+                        4.0, 2.0, 1.0, 0.5, 0.25, 0.125,
+                        3.0, 1.5, 0.75, 0.375,
+                        4.0/3, 2.0/3, 1.0/3, 1.0/6,
+                    };
+                    // clang-format on
+                    const magda::QuantizeMode modes[] = {magda::QuantizeMode::StartOnly,
+                                                         magda::QuantizeMode::LengthOnly,
+                                                         magda::QuantizeMode::StartAndLength};
+                    int offset = result - 20;
+                    onQuantizeNotes(clipId_, indices, modes[offset % 3], gridBeats[offset / 3]);
+                }
+            });
     }
 
     bool keyStateChanged(bool /*isKeyDown*/) override {
@@ -1192,6 +1222,8 @@ class DrumGridClipGrid : public juce::Component,
     // Rubber band selection state
     bool isDragSelecting_ = false;
     bool isErasing_ = false;
+    bool rightErasePending_ = false;
+    juce::Point<int> eraseFrom_;
     std::vector<size_t> erasedNotes_;
     juce::Point<int> dragSelectStart_;
     juce::Point<int> dragSelectEnd_;
@@ -2799,12 +2831,18 @@ void DrumGridClipContent::mouseWheelMove(const juce::MouseEvent& e,
 void DrumGridClipContent::onActivated() {
     installMidiNoteMonitor();
 
-    magda::ClipId selectedClip = magda::ClipManager::getInstance().getSelectedClip();
+    magda::ClipId selectedClip = pinnedPattern_ != magda::INVALID_CLIP_ID
+                                    ? pinnedPattern_ : magda::ClipManager::getInstance().getSelectedClip();
     if (selectedClip != magda::INVALID_CLIP_ID) {
         const auto* clip = magda::ClipManager::getInstance().getClip(selectedClip);
         if (clip && clip->isMidi()) {
             setClip(selectedClip);
         }
+    }
+    if (pinnedPattern_ != magda::INVALID_CLIP_ID) {
+        setRelativeTimeMode(true);
+        fitPinnedPattern();
+        centerOnNotes();
     }
     startTimer(500);  // Poll pad names at 2Hz
     repaint();
@@ -2872,6 +2910,8 @@ void DrumGridClipContent::clipsChanged() {
 }
 
 void DrumGridClipContent::clipSelectionChanged(magda::ClipId clipId) {
+    if (pinnedPattern_ != magda::INVALID_CLIP_ID)
+        return;
     if (clipId == magda::INVALID_CLIP_ID) {
         editingClipId_ = magda::INVALID_CLIP_ID;
         hasPadDevice_ = false;
@@ -3373,6 +3413,17 @@ void DrumGridClipContent::showRowContextMenu(int noteNumber, juce::Point<int> sc
 
     juce::PopupMenu menu;
 
+    juce::PopupMenu fill;
+    fill.addItem(11, "Every step");
+    fill.addItem(12, "Every two steps");
+    fill.addItem(14, "Every four steps");
+    fill.addItem(16, "Offbeat eighths");
+    menu.addSubMenu("Fill steps", fill);
+    juce::PopupMenu hits;
+    performance::addMenu(hits, false);
+    menu.addSubMenu("Edit hits", hits);
+    menu.addSeparator();
+
     // "Set instrument" submenu (full role vocabulary + None at the top)
     juce::PopupMenu instrumentMenu;
     juce::String currentRole;
@@ -3420,7 +3471,27 @@ void DrumGridClipContent::showRowContextMenu(int noteNumber, juce::Point<int> sc
     auto rect = juce::Rectangle<int>(screenPos.x, screenPos.y, 1, 1);
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea(rect),
-        [this, noteNumber, roleIds, savedDrumkitNames](int result) {
+        [this, safe = juce::Component::SafePointer<DrumGridClipContent>(this),
+         clipId = editingClipId_, noteNumber, roleIds, savedDrumkitNames](int result) {
+            if (!safe || editingClipId_ != clipId)
+                return;
+            if ((result >= 11 && result <= 16) || result >= performance::Strum) {
+                const auto* clip = ClipManager::getInstance().getClip(clipId);
+                const auto* track = clip ? TrackManager::getInstance().getTrack(clip->trackId)
+                                         : nullptr;
+                if (!track || track->frozen)
+                    return;
+                if (result >= performance::Strum) {
+                    std::vector<size_t> indices;
+                    for (size_t i = 0; i < clip->midiNotes.size(); ++i)
+                        if (clip->midiNotes[i].noteNumber == noteNumber)
+                            indices.push_back(i);
+                    NoteReview::tool(*clip, std::move(indices), result);
+                } else {
+                    pattern_ops::fillClipSteps(*clip, noteNumber, result - 10);
+                }
+                return;
+            }
             constexpr int numBuiltIn =
                 static_cast<int>(daw::audio::drum_grid_templates::kBuiltIn.size());
             if (result == 0)

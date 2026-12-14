@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "modulation/ModKnobComponent.hpp"
 
 #include "BinaryData.h"
@@ -355,6 +356,7 @@ void ModKnobComponent::showContextMenu() {
     constexpr int kClearMidiId = 50001;
 
     bool isEnabled = currentMod_.enabled;
+    magda::addAutomationClipItem(menu, magda::ControlTarget::modParam(parentPath_, currentMod_.id, 0));
     menu.addItem(kRenameId, "Rename");
     if (!parentPath_.isPostFx())
         menu.addItem(kShowAutomationLaneId, "Show Automation Lane");

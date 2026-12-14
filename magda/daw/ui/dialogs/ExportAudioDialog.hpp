@@ -141,6 +141,7 @@ class ExportAudioDialog : public juce::Component {
     std::vector<TrackId> selectedTracks_;
 
     // Buttons
+    juce::TextButton presets_{"Presets..."};
     juce::TextButton exportButton_;
     juce::TextButton cancelButton_;
 

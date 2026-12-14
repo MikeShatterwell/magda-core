@@ -24,6 +24,7 @@ class MediaDbBrowserContent;  // forward decl — defined in MediaDbBrowserConte
  * File browser for media files (audio samples, MIDI, presets, clips) with preview functionality.
  */
 class MediaExplorerContent : public PanelContent,
+                             public juce::FileDragAndDropTarget,
                              public juce::FileBrowserListener,
                              public juce::ChangeListener,
                              public juce::Timer,
@@ -45,6 +46,10 @@ class MediaExplorerContent : public PanelContent,
     void lookAndFeelChanged() override;
 
     void onActivated() override;
+    void onPanelExpanded() override {
+        searchBox_.grabKeyboardFocus();
+        searchBox_.selectAll();
+    }
     void onDeactivated() override;
 
     /**
@@ -52,6 +57,11 @@ class MediaExplorerContent : public PanelContent,
      * Uses the shared device manager to avoid conflicts with main audio
      */
     void setAudioEngine(magda::AudioEngine* engine);
+
+    bool isInterestedInFileDrag(const juce::StringArray&) override;
+    void fileDragEnter(const juce::StringArray&, int, int) override;
+    void fileDragExit(const juce::StringArray&) override;
+    void filesDropped(const juce::StringArray&, int, int) override;
 
     // FileBrowserListener
     void selectionChanged() override;
@@ -84,7 +94,7 @@ class MediaExplorerContent : public PanelContent,
 
     // Top Bar Components
     juce::ComboBox sourceSelector_;               // Left: Source dropdown (User, Library, etc.)
-    SearchTextEditor searchBox_{"Search media"};  // Center-left: Search
+    SearchTextEditor searchBox_{"Find samples"};  // Center-left: Search
     std::unique_ptr<magda::SvgButton> audioFilterButton_;        // Center: Audio type filter
     std::unique_ptr<magda::SvgButton> midiFilterButton_;         // Center: MIDI type filter
     std::unique_ptr<magda::SvgButton> presetFilterButton_;       // Center: Preset type filter
@@ -95,7 +105,13 @@ class MediaExplorerContent : public PanelContent,
     juce::TextButton homeButton_;
     juce::TextButton musicButton_;
     juce::TextButton desktopButton_;
-    juce::TextButton browseButton_;
+    void browseFolder();
+    void showImportMenu();
+    void importPacks(juce::Array<juce::File> sources);
+    juce::TextButton importButton_{"+ Import pack"};
+    std::shared_ptr<std::atomic<bool>> importCancel_;
+    std::unique_ptr<juce::ThreadPool> importPool_;
+    juce::TextButton places_{"Locations"};
 
     // Preview controls
     std::unique_ptr<magda::SvgButton> playButton_;

@@ -630,7 +630,7 @@ void printUsage(std::ostream& out) {
         << "  magda-cli exec <project.mgd> <commands...> [--out <out.mgd>] [--dump-json]\n"
         << "  magda-cli render <project.mgd> (--wav <out.wav> | --flac <out.flac> |\n"
         << "                   --opus <out.opus> | --mp3 <out.mp3>) [--from <time>]\n"
-        << "                   [--to <time>] [--sample-rate <hz>] [--bit-depth <bits>]\n"
+        << "                   [--to <time>] [--sample-rate <hz>] [--bit-depth <bits>] [--instrument-stems]\n"
         << "                   [--dither off|tpdf|shaped] [--bitrate <kbps> | --vbr <0-9>]\n"
         << "  magda-cli openrpc [--out <file.json>]\n"
         << "\n"
@@ -651,6 +651,7 @@ struct RunOptions {
 };
 
 struct RenderOptions {
+    bool instrumentStems = false;
     juce::File input;
     juce::File output;
     magda::OfflineRenderFormat format = magda::OfflineRenderFormat::Wav;
@@ -795,6 +796,29 @@ bool renderProjectAudio(magda::AudioEngine& engine, const RenderOptions& options
         return false;
     }
 
+    if (options.instrumentStems) {
+        // Keep the entire routing graph (including sends and automation) while
+        // restricting each pass to the clips of one source track.
+        task.reset();
+        auto& api = engine.getMagdaApi();
+        for (const auto& track : api.tracks().getTracks()) {
+            request.clipIds.clear();
+            for (const auto id : api.clips().getClipsOnTrack(track.id))
+                request.clipIds.push_back(id);
+            if (request.clipIds.empty())
+                continue;
+            request.destination = options.output.getSiblingFile(
+                options.output.getFileNameWithoutExtension() + "-track-" + juce::String(track.id)
+                + options.output.getFileExtension());
+            if (request.destination.exists())
+                return false;
+            auto stem = session->createTask(request);
+            if (!stem || !runOffMessageThread(*stem).success) {
+                std::cerr << "Instrument render failed for track " << track.id << "\n";
+                return false;
+            }
+        }
+    }
     std::cout << "Rendered " << options.output.getFullPathName() << "\n";
     return true;
 }
@@ -973,6 +997,8 @@ int renderProject(const juce::StringArray& args) {
                 return 2;
             }
             toToken = args[i];
+        } else if (args[i] == "--instrument-stems") {
+            options.instrumentStems = true;
         } else if (args[i] == "--sample-rate") {
             if (++i >= args.size()) {
                 printUsage(std::cerr);

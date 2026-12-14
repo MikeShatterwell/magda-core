@@ -99,10 +99,10 @@ llm::ProviderConfig toLLMProviderConfig(const Config::AgentLLMConfig& config,
     if (isLocalServer && pc.model.isEmpty())
         pc.model = juce::String(Config::getInstance().getLocalServerModel());
 
-    // Collapse Haiku to its dated snapshot (the id the API accepts). Opus and
+    // Resolve the legacy 4.5 alias only. Newer Haiku, Opus and
     // Sonnet versions pass through as-is so per-agent Advanced-panel choices are
     // honoured.
-    if (pc.model.startsWith("claude-haiku-"))
+    if (pc.model == "claude-haiku-4-5")
         pc.model = model::CLAUDE_HAIKU;
 
     // Gate temperature by API, not by model. The Anthropic Messages API and the

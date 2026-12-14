@@ -58,6 +58,7 @@
 #include "ui/themes/MainLookAndFeel.hpp"
 #include "ui/themes/UserTheme.hpp"
 #include "ui/windows/MainWindow.hpp"
+#include "ui/windows/SamuraiPanel.hpp"
 #include "version.hpp"
 #if JUCE_WINDOWS
 #include <windows.h>
@@ -182,10 +183,16 @@ class MagdaDAWApplication : public JUCEApplication {
   public:
     MagdaDAWApplication() = default;
 
+    static bool isSamurai() {
+        return juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+            .getFileNameWithoutExtension().equalsIgnoreCase("MAGDA-Samurai");
+    }
+
     // Not the edition's name: JUCE keys the single-instance lock on it, and every
     // edition shares one install's data.
     const String getApplicationName() override {
-        return "MAGDA";
+        if(getCommandLineParameters()=="--samurai-layout-test")return "SamuraiLayoutTest";
+        return isSamurai() ? "MAGDA-Samurai" : "MAGDA";
     }
     const String getApplicationVersion() override {
         return MAGDA_VERSION;
@@ -206,7 +213,23 @@ class MagdaDAWApplication : public JUCEApplication {
     }
 
     void initialise(const String& commandLine) override {
+        if(commandLine=="--samurai-layout-test"){
+            magda::SamuraiPanel test(false);
+            setApplicationReturnValue(test.renderLayouts()?0:1);
+            quit();
+            return;
+        }
         runningAsApp_ = true;
+#if JUCE_WINDOWS
+        // The audition workstation has its own JUCE instance lock and writable profile.
+        if (isSamurai()) {
+            auto profile = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+                               .getChildFile("MAGDA-Samurai");
+            profile.createDirectory();
+            _putenv_s("MAGDA_DATA_DIR", profile.getFullPathName().toRawUTF8());
+            _putenv_s("MAGDA_CONFIG_FILE", profile.getChildFile("config.json").getFullPathName().toRawUTF8());
+        }
+#endif
 
         // 0. Configurable user-data paths. Two-phase resolution (issue:
         //    custom data dir).
@@ -557,6 +580,8 @@ class MagdaDAWApplication : public JUCEApplication {
             }
         }
 
+        if (isSamurai())
+            juce::MessageManager::callAsync([] { magda::SamuraiPanel::show(); });
         juce::Logger::writeToLog("=== MAGDA is ready! ===");
 
         // Silent GitHub release check. Rate-limited to once per 24h via
@@ -702,6 +727,8 @@ class MagdaDAWApplication : public JUCEApplication {
         // ours instead. Unconditional: a bare relaunch carries no file and would
         // otherwise look like the launch did nothing at all.
         mainWindow_->toFront(true);
+        if (isSamurai() && commandLine.trim().isEmpty())
+            magda::SamuraiPanel::show();
 
         auto filePath = commandLine.unquoted().trim();
         juce::File projectFile(filePath);

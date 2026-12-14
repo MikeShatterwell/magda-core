@@ -22,8 +22,18 @@ class TimelineController;
 
 // TimeDisplayMode and ArrangementSection are now defined in TimelineState.hpp
 
-class TimelineComponent : public juce::Component, public TimelineStateListener {
+class TimelineComponent : public juce::Component, public juce::TooltipClient, public TimelineStateListener {
   public:
+    juce::String getTooltip() override {
+        const auto p = getMouseXYRelative();
+        const auto rows = rulerRows();
+        if (p.y >= rows.rangeTop && p.y < rows.rangeBottom)
+            return "Drag to select time across all tracks. Drag a diamond to resize. Click to clear.";
+        if (p.y >= rows.loopTop && p.y < rows.loopBottom && loopInteraction_.getStartPosition() >= 0)
+            return "Drag the loop or its ends. Double-click an enabled loop to fit it.";
+        return "Drag to scrub. Hold Alt for free positioning. Right-click for markers and punch points.";
+    }
+
     TimelineComponent();
     ~TimelineComponent() override;
 
@@ -152,9 +162,6 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
     std::function<void(double, bool)> onPlayheadPositionBeatsChanged;
     std::function<void(int, const ArrangementSection&)> onSectionChanged;
     std::function<void(const juce::String&, double, double)> onSectionAddedBeats;
-    std::function<void(double, double, int)>
-        onZoomChanged;  // Callback for zoom changes (newZoom, anchorBeats, anchorScreenX)
-    std::function<void()> onZoomEnd;  // Callback when zoom operation ends
     std::function<void(double, double)>
         onLoopRegionBeatsChanged;  // Callback when loop region changes
     std::function<void(const ResolvedGesture&)>
@@ -217,17 +224,8 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
     bool secondsRulerVisible_ = false;  // Splits the ruler into bars + seconds rows
 
     // Mouse interaction state
-    bool isZooming = false;
-    bool isScrubbing_ = false;  // FL-style ruler drag moving the playhead
+    bool isScrubbing_ = false;
     void scrubTo(const juce::MouseEvent& event);
-    bool isPendingPlayheadClick = false;  // True if we might set playhead on mouseUp
-    int mouseDownX = 0;
-    int mouseDownY = 0;
-    double zoomStartValue = 1.0;
-    double zoomAnchorBeats = 0.0;  // Beat position to keep stable during zoom
-    int zoomAnchorScreenX = 0;     // Screen X position where anchor should stay
-    GestureAxis zoomDragAxis = GestureAxis::Vertical;
-    static constexpr int DRAG_THRESHOLD = 5;  // Pixels of movement before it's a drag
 
     // Helper methods — beats are the native domain
     int beatsToPixel(double beats) const;
@@ -259,12 +257,13 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
     // Bar numbers grow when the seconds row is hidden (the bars row is taller).
     float barLabelFontSize() const;
 
-    // The ruler is a fixed-height stack of four rows. When the seconds row is
+    // The ruler is a fixed-height stack of five rows. When the seconds row is
     // hidden its height folds into the bars row, so the total never changes.
     struct RulerRows {
         int barsTop, barsBottom;
         int secondsTop, secondsBottom;  // equal (zero height) when hidden
         int loopTop, loopBottom;
+        int rangeTop, rangeBottom;
         int playheadTop, playheadBottom;
         bool hasSeconds;
     };

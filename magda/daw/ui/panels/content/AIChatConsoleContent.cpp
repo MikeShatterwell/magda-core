@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/StudioIcons.hpp"
 #include "AIChatConsoleContent.hpp"
+#include "ProjectEditPreview.hpp"
+#include "ui/utils/AssistantProviders.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -187,10 +190,56 @@ std::string runAgentDefinition(const magda::agent::AgentDefinition& definition,
         });
     StreamingToolExecutor executor(remoteExecutor, stream, activity);
     activity("Thinking");
-    // Approving here matches the DSL executors, which apply mutations without a per-step
-    // prompt; the hook is where an approval UI lands.
-    magda::agent::AgentRuntime runtime(model, executor, [](const magda::agent::ApprovalRequest&) {
-        return magda::agent::ApprovalDecision{};
+    // The model runs off the message thread. Only the dialog touches JUCE UI.
+    // Granting the rest of the request never carries over to another chat turn.
+    int policy=0;
+    magda::agent::AgentRuntime runtime(model,executor,[&](const magda::agent::ApprovalRequest& request){
+        using Decision=magda::agent::ApprovalDecision;
+        if(cancellation.isCancellationRequested()||policy<0)return Decision{false,"Changes declined for this request"};
+        if(policy==2)return Decision{};
+        struct Pending {
+            juce::WaitableEvent done;
+            std::atomic<int> result{-1};
+            juce::Component::SafePointer<juce::AlertWindow> window;
+        };
+        auto pending=std::make_shared<Pending>();
+        activity("Reviewing "+request.call.name);
+        if(!juce::MessageManager::callAsync([pending,name=request.call.name,arguments=request.call.arguments.clone()]{
+            if(pending->result.load()!=-1)return;
+            auto* dialog=new juce::AlertWindow("Review AI edit",name+"  /  Allow this change or all changes in this request?",juce::MessageBoxIconType::QuestionIcon);
+            pending->window=dialog;
+            auto editor=std::make_shared<juce::TextEditor>();
+            editor->setMultiLine(true,true);
+            editor->setReadOnly(true);
+            editor->setScrollbarsShown(true);
+            editor->setSize(640,330);
+            editor->setText(describeProjectEdits(name,arguments),false);
+            editor->setCaretPosition(0);
+            dialog->addCustomComponent(editor.get());
+            dialog->addButton("Allow once",1);
+            dialog->addButton("Allow this request",2);
+            dialog->addButton("Decline changes",0,juce::KeyPress(juce::KeyPress::escapeKey));
+            dialog->enterModalState(true,juce::ModalCallbackFunction::create([pending,editor](int answer){
+                pending->result.store(answer);
+                pending->done.signal();
+            }),true);
+        }))return Decision{false,"Review window unavailable"};
+        while(!pending->done.wait(75)){
+            if(cancellation.isCancellationRequested()){
+                pending->result.store(0);
+                juce::MessageManager::callAsync([pending]{if(pending->window)pending->window->exitModalState(0);});
+                return Decision{false,"Request cancelled"};
+            }
+        }
+        if(host.service().currentRevision()!=request.projectRevision)
+            return Decision{false,"Project changed during review. Refresh project context before retrying."};
+        policy=pending->result.load();
+        if(policy!=1&&policy!=2){
+            policy=-1;
+            stream("\n  Declined changes for this request\n");
+            return Decision{false,"User declined edits. Do not retry mutations."};
+        }
+        return Decision{};
     });
 
     magda::agent::AgentRunInput input;
@@ -316,7 +365,7 @@ std::optional<std::string> runUserAgent(const std::string& message,
     if (client == nullptr)
         return "Error: " + handle +
                " needs a model that calls tools. Choose one for Custom agents in Settings > AI > "
-               "Assistant.";
+               "Agents.";
 
     magda::agent::RemoteAgentToolExecutor executor(host->service(), juce::String(handle),
                                                    agent->tools);
@@ -1094,7 +1143,7 @@ void AIChatConsoleContent::RequestThread::run() {
             safeThis->inputBox_->setEnabled(true);
             safeThis->processing_ = false;
             safeThis->chatHistory_.setActivity({});
-            safeThis->restoreSendIcon();
+            safeThis->updateSendState();
             safeThis->inputBox_->grabKeyboardFocus();
             juce::MouseCursor::hideWaitCursor();
         });
@@ -1112,6 +1161,15 @@ AIChatConsoleContent::AIChatConsoleContent() {
                               "selections and arranges on the target track.");
     chatHistory_.setText(juce::String::charToString(0x25C6) + " MAGDA\n\n");
     addAndMakeVisible(chatHistory_);
+    chatHistory_.addDraftAction("Develop a variation", [this] {
+        insertDraft("Draft a four-bar variation of the selected MIDI on a new track. Keep the original intact.");
+    });
+    chatHistory_.addDraftAction("Review the mix", [this] {
+        insertDraft("Review the available mix measurements for masking and headroom. Name the tracks and suggest listening checks. Leave the project unchanged.");
+    });
+    chatHistory_.addDraftAction("Plan a transition", [this] {
+        insertDraft("Suggest two transitions into the next section using the current instruments. Wait for my choice before editing.");
+    });
 
     // Input box: CodeEditorComponent driven by ChatPromptTokeniser so
     // @plugin / @plugin.param / /command get coloured automatically. Same
@@ -1184,16 +1242,8 @@ AIChatConsoleContent::AIChatConsoleContent() {
     agentChip_.addMouseListener(this, false);
     addChildComponent(agentChip_);
 
-    // Send button (embedded in bottom bar) — SVG icon
-    setThemedButtonIcon(sendButton_, BinaryData::enter_svg, BinaryData::enter_svgSize);
-    sendButton_.setEdgeIndent(5);
-    sendButton_.setColour(juce::DrawableButton::backgroundColourId,
-                          juce::Colours::transparentBlack);
-    sendButton_.setColour(juce::DrawableButton::backgroundOnColourId,
-                          juce::Colours::transparentBlack);
     sendButton_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    sendButton_.setAlpha(0.45f);
-    sendButton_.setTooltip("Send");
+    sendButton_.setWantsKeyboardFocus(false);
     sendButton_.onClick = [this]() {
         if (processing_) {
             cancelRequest();
@@ -1204,6 +1254,24 @@ AIChatConsoleContent::AIChatConsoleContent() {
             sendMessage(text);
     };
     addAndMakeVisible(sendButton_);
+
+    for (auto* button : {&contextSwitch_, &draftButton_, &recallButton_}) {
+        button->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        button->setWantsKeyboardFocus(false);
+        addAndMakeVisible(*button);
+    }
+    contextSwitch_.setTooltip(
+        "Include the current selection and picked MIDI clips with your request");
+    contextSwitch_.onClick = [this] {
+        contextEnabled_ = !contextEnabled_;
+        magda::dsl::Interpreter::setContextEnabled(contextEnabled_);
+        updateContextBar();
+    };
+    draftButton_.setTooltip("Insert an editable production brief without sending it");
+    draftButton_.onClick = [this] { showDraftMenu(); };
+    recallButton_.setTooltip("Append the last request to your draft");
+    recallButton_.onClick = [this] { insertDraft(lastPrompt_); };
+    recallButton_.setEnabled(false);
 
     // Clear chat button
     setThemedButtonIcon(clearButton_, BinaryData::delete_svg, BinaryData::delete_svgSize);
@@ -1219,6 +1287,8 @@ AIChatConsoleContent::AIChatConsoleContent() {
         chatHistory_.setText(juce::String::charToString(0x25C6) + " MAGDA\n\n");
         // The visible chat is one shared buffer across views, so clearing it
         // wipes every view's conversation memory too.
+        lastPrompt_.clear();
+        recallButton_.setEnabled(false);
         conversation_.clearAll();
         agentFollowUp_ = {};
         setActiveAgent({});
@@ -1241,16 +1311,17 @@ AIChatConsoleContent::AIChatConsoleContent() {
     addAndMakeVisible(copyButton_);
 
     // Config status bar
-    configStatusLabel_.setFont(FontManager::getInstance().getMonoFont(10.0f));
+    configStatusLabel_.setFont(FontManager::getInstance().getUIFont(12.0f));
+    configStatusLabel_.setMinimumHorizontalScale(0.85f);
     configStatusLabel_.setColour(juce::Label::textColourId,
                                  ActiveTheme::getSecondaryTextColour().withAlpha(0.6f));
     configStatusLabel_.setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
     configStatusLabel_.setJustificationType(juce::Justification::centredLeft);
-    // Clickable: opens AI Settings so the footer both reports and edits config.
+    // The entire header chip opens the chat route picker.
     configStatusLabel_.setInterceptsMouseClicks(true, false);
     configStatusLabel_.addMouseListener(this, false);
     configStatusLabel_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
-    configStatusLabel_.setTooltip("Open Settings > AI");
+    configStatusLabel_.setTooltip("Choose a chat provider and model");
     addAndMakeVisible(configStatusLabel_);
 
     // Model load/unload button (shown only for local_embedded preset)
@@ -1311,6 +1382,9 @@ AIChatConsoleContent::AIChatConsoleContent() {
             trackSelectionChanged(trackId);
         }
     }
+
+    updateContextBar();
+    updateSendState();
 
     // Register for project lifecycle events
     magda::ProjectManager::getInstance().addListener(this);
@@ -1455,12 +1529,15 @@ AIChatConsoleContent::AscendRequestThread::AscendRequestThread(AIChatConsoleCont
 
 void AIChatConsoleContent::AscendRequestThread::run() {
     auto safeThis = juce::Component::SafePointer<AIChatConsoleContent>(&owner_);
-    const auto reply =
-        magda::ascend::send(ascendSettings(), message_, [this] { return threadShouldExit(); });
+    const auto generation = owner_.ascendGeneration_;
+    const auto& route = owner_.requestRoute_;
+    const auto reply = magda::ascend::send(
+        {route.cli, route.project, route.provider, route.model, route.threadId},
+        message_, [this] { return threadShouldExit(); });
     if (threadShouldExit())
         return;  // Cancelled: cancelRequest() already restored the console.
-    juce::MessageManager::callAsync([safeThis, reply]() {
-        if (safeThis)
+    juce::MessageManager::callAsync([safeThis, reply, generation]() {
+        if (safeThis && safeThis->waitingForAscend_ && safeThis->ascendGeneration_ == generation)
             safeThis->finishAscendRequest(reply.ok, reply.text, reply.threadId);
     });
 }
@@ -1474,17 +1551,24 @@ void AIChatConsoleContent::startAscendRequest(const juce::String& text,
     }
 
     juce::String message;
-    if (magda::Config::getInstance().getAscendCode().threadId.empty())
+    requestRoute_ = magda::Config::getInstance().getAscendCode();
+    if (requestRoute_.threadId.empty())
         message << kAscendPreamble;
     if (contextEnabled_ && contextText_.isNotEmpty())
         message << "[Selected in MAGDA: " << contextText_ << "]\n";
+    message << timelineContext();
+    auto midi = requestMidiContext();
+    if (midi.isNotEmpty())
+        message << midi << "\n";
     message << resolveAliases(text);
+    ++ascendGeneration_;
+    waitingForAscend_ = true;
+    chatHistory_.noteNextUserTarget(contextEnabled_ ? contextText_ : juce::String{});
 
     processing_ = true;
     shouldStop_ = false;
     clearInput();
     inputBox_->setEnabled(false);
-    setThemedButtonIcon(sendButton_, BinaryData::stop_svg, BinaryData::stop_svgSize);
     updateSendState();
 
     appendToChat(juce::String::charToString(0x25CF) + " " + (shown.isNotEmpty() ? shown : text));
@@ -1500,7 +1584,9 @@ void AIChatConsoleContent::finishAscendRequest(bool ok, const juce::String& repl
                                                const juce::String& threadId) {
     if (ok && threadId.isNotEmpty()) {
         auto& config = magda::Config::getInstance();
-        if (auto settings = config.getAscendCode(); settings.threadId != threadId.toStdString()) {
+        if (auto settings = config.getAscendCode(); assistant::sameProject(settings, requestRoute_) &&
+            settings.model == requestRoute_.model && settings.threadId == requestRoute_.threadId &&
+            settings.threadId != threadId.toStdString()) {
             settings.threadId = threadId.toStdString();
             config.setAscendCode(std::move(settings));
             config.save();
@@ -1516,9 +1602,10 @@ void AIChatConsoleContent::finishAscendRequest(bool ok, const juce::String& repl
     chatHistory_.setText(text);
 
     inputBox_->setEnabled(true);
+    waitingForAscend_ = false;
     processing_ = false;
     chatHistory_.setActivity({});
-    restoreSendIcon();
+    updateSendState();
     inputBox_->grabKeyboardFocus();
     updateConfigStatus();
 }
@@ -1550,6 +1637,10 @@ void AIChatConsoleContent::handleAscendCommand(const juce::String& arguments) {
                                .toStdString();
         settings.threadId.clear();
     } else if (verb == "model" && tokens.size() == 3) {
+        if (!magda::ascend::isSafeToken(tokens[1]) || !magda::ascend::isSafeToken(tokens[2]))
+            return say("Use a provider ID and model slug without spaces.");
+        if (tokens[1].toStdString() != settings.provider)
+            settings.assistModel = tokens[2].toStdString();
         settings.provider = tokens[1].toStdString();
         settings.model = tokens[2].toStdString();
         settings.threadId.clear();
@@ -1558,6 +1649,7 @@ void AIChatConsoleContent::handleAscendCommand(const juce::String& arguments) {
         return;
     }
 
+    settings = assistant::reconcile(config.getAscendCode(), settings);
     config.setAscendCode(settings);
     config.save();
     updateConfigStatus();
@@ -1639,6 +1731,7 @@ void AIChatConsoleContent::sendMessage(const juce::String& text) {
         return;
     }
 
+    lastPrompt_ = text;
     // With the Ascend Code backend on, that app's agent takes every plain message.
     if (magda::Config::getInstance().getAscendCode().enabled && !text.trimStart().startsWith("/")) {
         startAscendRequest(text);
@@ -1674,8 +1767,6 @@ void AIChatConsoleContent::sendMessage(const juce::String& text) {
     clearInput();
     inputBox_->setEnabled(false);
 
-    // Swap send button to stop icon
-    setThemedButtonIcon(sendButton_, BinaryData::stop_svg, BinaryData::stop_svgSize);
     updateSendState();
 
     chatHistory_.noteNextUserTarget(contextEnabled_ ? contextText_ : juce::String());
@@ -1687,11 +1778,7 @@ void AIChatConsoleContent::sendMessage(const juce::String& text) {
     if (agentOrchestrator_)
         agentOrchestrator_->resetCancellation();
 
-    pruneMidiContextSelection();
-    std::vector<magda::ClipId> requestContextClips;
-    if (contextEnabled_)
-        requestContextClips.assign(midiContextClipIds_.begin(), midiContextClipIds_.end());
-    auto midiContext = magda::buildMidiContext(*magdaApi_, requestContextClips);
+    auto midiContext = requestMidiContext();
     auto drummerContext = contextEnabled_ ? formatSelectedClipsAsDrummerContext() : juce::String{};
 
     dotCount_ = 0;
@@ -1726,21 +1813,154 @@ void AIChatConsoleContent::cancelRequest() {
     processing_ = false;
     chatHistory_.setActivity({});
 
-    appendToChat("[cancelled]\n");
+    appendToChat(waitingForAscend_
+                     ? "[Detached from Ascend Code. The remote task may still edit the project.]\n"
+                     : "[cancelled]\n");
+    waitingForAscend_ = false;
     inputBox_->setEnabled(true);
     inputBox_->grabKeyboardFocus();
-    restoreSendIcon();
-}
-
-void AIChatConsoleContent::restoreSendIcon() {
-    setThemedButtonIcon(sendButton_, BinaryData::enter_svg, BinaryData::enter_svgSize);
     updateSendState();
 }
 
+juce::String AIChatConsoleContent::requestMidiContext() {
+    if (!contextEnabled_ || !magdaApi_)
+        return {};
+    pruneMidiContextSelection();
+    const std::vector<magda::ClipId> clips(midiContextClipIds_.begin(), midiContextClipIds_.end());
+    return magda::buildMidiContext(*magdaApi_, clips);
+}
+
+void AIChatConsoleContent::insertDraft(const juce::String& draft) {
+    if (processing_ || draft.isEmpty())
+        return;
+    const auto existing = inputDocument_.getAllContent();
+    inputDocument_.newTransaction();
+    inputDocument_.insertText(existing.length(), (existing.isEmpty() ? "" : "\n") + draft);
+    inputBox_->moveCaretTo(
+        juce::CodeDocument::Position(inputDocument_, inputDocument_.getNumCharacters()), false);
+    hideAutocomplete();
+    inputBox_->grabKeyboardFocus();
+}
+
+juce::String AIChatConsoleContent::timelineContext() const {
+    auto* timeline = magda::TimelineController::getCurrent();
+    if (!contextEnabled_ || !timeline)
+        return {};
+    const auto& state = timeline->getState();
+    const auto& tempo = state.tempo;
+    juce::String result;
+    result << juce::String(tempo.bpm, 2) << " BPM   " << tempo.timeSignatureNumerator << "/"
+           << tempo.timeSignatureDenominator << "\n";
+    auto range = [&](const char* name, double start, double end) {
+        result << name << " (beats from project start)   " << juce::String(start, 3) << " to "
+               << juce::String(end, 3) << "\n";
+    };
+    if (state.selection.isVisuallyActive())
+        range(state.selection.automationOnly ? "Automation selection" : "Time selection",
+              state.selection.startBeats, state.selection.endBeats);
+    if (state.loop.enabled && state.loop.isValid())
+        range("Loop", state.loop.startBeats, state.loop.endBeats);
+    return result;
+}
+
+juce::String AIChatConsoleContent::productionBrief() {
+    juce::String body;
+    body << timelineContext() << "Selection   "
+         << (!contextEnabled_         ? "Context off"
+             : contextText_.isEmpty() ? "None"
+                                      : contextText_)
+         << "\n\nDraft\n"
+         << inputDocument_.getAllContent() << "\n\nMIDI references\n";
+    const auto midi = requestMidiContext();
+    body << (midi.isEmpty() ? "None" : midi)
+         << "\n\nThis snapshot excludes agent instructions, conversation history and tools.";
+    return body;
+}
+
+void AIChatConsoleContent::previewBrief() {
+    auto preview = std::make_unique<juce::TextEditor>();
+    preview->setMultiLine(true, true);
+    preview->setReadOnly(true);
+    preview->setFont(FontManager::getInstance().getMonoFont(13.0f));
+    preview->setSize(480, 340);
+    preview->setText(productionBrief(), false);
+    preview->setCaretPosition(0);
+    juce::CallOutBox::launchAsynchronously(std::move(preview), draftButton_.getScreenBounds(),
+                                           nullptr);
+}
+
+void AIChatConsoleContent::showDraftMenu() {
+    juce::PopupMenu menu;
+    menu.addItem(100, "Preview selection, MIDI and draft");
+    menu.addItem(103, "Copy brief to clipboard");
+    menu.addItem(101, "Choose MIDI reference clips...");
+    menu.addItem(102, "Recall last request", lastPrompt_.isNotEmpty());
+    std::vector<juce::String> drafts;
+    auto item = [&](const char* name, const char* prompt) {
+        drafts.emplace_back(prompt);
+        menu.addItem(static_cast<int>(drafts.size()), name);
+    };
+    auto mix = [&] {
+        menu.addSectionHeader("Mix review");
+        item("Check balance",
+             "Review the available mix measurements for masking, level and headroom. List the "
+             "three most audible issues with track names. Ask for missing measurements before "
+             "drawing conclusions. Do not change the project.");
+        item("Separate kick and bass",
+             "Propose a kick and bass separation plan using the current routing and devices. Give "
+             "starting values and an A/B listening check. Wait for approval before editing.");
+        item("Check export readiness",
+             "Check the master for clipping, stereo compatibility and loudness using available "
+             "measurements. Flag missing data. Do not change settings or export.");
+    };
+    if (currentViewMode_ == magda::ViewMode::Mix)
+        mix();
+    menu.addSectionHeader("Write and arrange");
+    item("Develop a motif",
+         "Write a four-bar response to the reference MIDI on a new track. Preserve the original "
+         "and match its key and rhythmic feel. Leave space at the end of each phrase.");
+    item("Humanize selected notes",
+         "Humanize only the selected notes. Keep downbeats tight, vary velocities subtly, and "
+         "preserve pitches, note count and clip boundaries.");
+    item("Build a transition", "Create a two-bar fill leading into the next section on a separate "
+                               "track. Echo the existing groove and leave the final beat open.");
+    item("Plan an arrangement",
+         "Map the current sections by bar and suggest two ways to improve contrast and pacing. "
+         "Explain the tradeoffs and wait for my choice before editing.");
+    if (currentViewMode_ != magda::ViewMode::Mix)
+        mix();
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        return G::pen;
+    });
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&draftButton_),
+                       [safe = juce::Component::SafePointer<AIChatConsoleContent>(this),
+                        drafts = std::move(drafts)](int choice) {
+                           if (!safe || safe->processing_)
+                               return;
+                           if (choice == 100)
+                               safe->previewBrief();
+                           else if (choice == 103)
+                               juce::SystemClipboard::copyTextToClipboard(safe->productionBrief());
+                           else if (choice == 101)
+                               safe->showMidiContextPicker();
+                           else if (choice == 102)
+                               safe->insertDraft(safe->lastPrompt_);
+                           else if (choice > 0 && choice <= static_cast<int>(drafts.size()))
+                               safe->insertDraft(drafts[choice - 1]);
+                       });
+}
+
 void AIChatConsoleContent::updateSendState() {
-    sendReady_ = processing_ || inputDocument_.getAllContent().trim().isNotEmpty();
-    sendButton_.setAlpha(sendReady_ ? 1.0f : 0.45f);
-    repaint(sendButton_.getBounds());
+    sendButton_.setButtonText(waitingForAscend_ ? "Detach" : processing_ ? "Stop" : "Send");
+    sendButton_.setTooltip(waitingForAscend_
+                               ? "Stop waiting. The Ascend Code task continues remotely."
+                           : processing_ ? "Stop request"
+                                         : "Send (Enter)   New line (Shift+Enter)");
+    sendButton_.setEnabled(processing_ || inputDocument_.getAllContent().trim().isNotEmpty());
+    sendButton_.setToggleState(sendButton_.isEnabled(), juce::dontSendNotification);
+    draftButton_.setEnabled(!processing_);
+    recallButton_.setEnabled(!processing_ && lastPrompt_.isNotEmpty());
 }
 
 void AIChatConsoleContent::setThemedButtonIcon(juce::DrawableButton& button, const void* svgData,
@@ -1755,8 +1975,6 @@ void AIChatConsoleContent::lookAndFeelChanged() {
     // DrawableButton retains its own copy of the supplied drawable. Recreate
     // those copies when the active palette changes so the persistent chat
     // controls follow the same code-side SVG mapping as SvgButton.
-    setThemedButtonIcon(sendButton_, processing_ ? BinaryData::stop_svg : BinaryData::enter_svg,
-                        processing_ ? BinaryData::stop_svgSize : BinaryData::enter_svgSize);
     setThemedButtonIcon(clearButton_, BinaryData::delete_svg, BinaryData::delete_svgSize);
     setThemedButtonIcon(copyButton_, BinaryData::copycontent_svg, BinaryData::copycontent_svgSize);
 
@@ -1832,7 +2050,8 @@ void AIChatConsoleContent::paint(juce::Graphics& g) {
     diamond.addQuadrilateral(mark.getCentreX(), mark.getY(), mark.getRight(), mark.getCentreY(),
                              mark.getCentreX(), mark.getBottom(), mark.getX(), mark.getCentreY());
     g.setColour(ActiveTheme::getAccentColour());
-    g.fillPath(diamond);
+    if (showWordmark_)
+        g.fillPath(diamond);
     brand.removeFromLeft(8);
     g.setColour(ActiveTheme::getTextColour());
     g.setFont(
@@ -1846,9 +2065,8 @@ void AIChatConsoleContent::paint(juce::Graphics& g) {
         g.fillRoundedRectangle(chip, 5.0f);
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(chip.reduced(0.5f), 5.0f, 1.0f);
-        const bool live = !configStatusLabel_.getText().containsIgnoreCase("no model");
-        g.setColour(live ? ActiveTheme::getColour(ActiveTheme::STATUS_SUCCESS)
-                         : ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
+        g.setColour(ActiveTheme::getColour(processing_ ? ActiveTheme::STATUS_SUCCESS
+                                                      : ActiveTheme::ACCENT_PRIMARY));
         g.fillEllipse(chip.getX() + 9.0f, chip.getCentreY() - 3.0f, 6.0f, 6.0f);
         const auto c = juce::Point<float>(chip.getRight() - 12.0f, chip.getCentreY());
         juce::Path caret;
@@ -1881,16 +2099,6 @@ void AIChatConsoleContent::paint(juce::Graphics& g) {
         g.setColour(colour);
         g.fillRoundedRectangle(contextIconBounds_.toFloat().withSizeKeepingCentre(10.0f, 10.0f),
                                2.0f);
-    }
-
-    // Send: a filled accent square once there is something to send.
-    const auto send = sendButton_.getBounds().toFloat();
-    g.setColour(sendReady_ ? ActiveTheme::getAccentColour()
-                           : ActiveTheme::getColour(ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(send, 5.0f);
-    if (!sendReady_) {
-        g.setColour(ActiveTheme::getBorderColour());
-        g.drawRoundedRectangle(send.reduced(0.5f), 5.0f, 1.0f);
     }
 
     paintKeyHints(g);
@@ -1955,7 +2163,7 @@ void AIChatConsoleContent::resized() {
 
     // Header: MAGDA, the model chip (opens AI settings), copy and clear.
     headerBounds_ = bounds.removeFromTop(40);
-    auto header = headerBounds_.reduced(12, 8);
+    auto header = headerBounds_.reduced(getWidth() < 260 ? 5 : 12, 8);
     copyButton_.setBounds(header.removeFromRight(24));
     header.removeFromRight(4);
     clearButton_.setBounds(header.removeFromRight(24));
@@ -1963,28 +2171,28 @@ void AIChatConsoleContent::resized() {
     const bool showServer = serverToggleButton_ && serverToggleButton_->isVisible();
     const int serverWidth = showServer ? 30 : 0;
     constexpr int kWordmarkWidth = 78;  // diamond + MAGDA
-    constexpr int kChipMinWidth = 44;
+    constexpr int kChipMinWidth = 116;
     showWordmark_ = header.getWidth() >= kWordmarkWidth + kChipMinWidth + serverWidth;
-    header.removeFromLeft(showWordmark_ ? kWordmarkWidth : 20);
+    header.removeFromLeft(showWordmark_ ? kWordmarkWidth : 0);
     const int labelWidth =
-        juce::jmin(header.getWidth() - serverWidth - 60,
+        juce::jmin(header.getWidth() - serverWidth - 44,
                    juce::roundToInt(juce::GlyphArrangement::getStringWidth(
                        configStatusLabel_.getFont(), configStatusLabel_.getText())) +
                        8);
     modelChipBounds_ = header.removeFromLeft(
         juce::jmin(juce::jmax(0, labelWidth) + 44, juce::jmax(0, header.getWidth() - serverWidth)));
-    configStatusLabel_.setBounds(modelChipBounds_.withTrimmedLeft(20).withTrimmedRight(22));
+    configStatusLabel_.setBounds(modelChipBounds_.withTrimmedLeft(16).withTrimmedRight(16));
     if (showServer) {
         header.removeFromLeft(6);
         serverToggleButton_->setBounds(header.removeFromLeft(24).reduced(2));
     }
 
-    // Target chip, key hints and send sit in a row under the composer.
+    // Target and send stay accessible even when the transcript is collapsed.
     auto controls = bounds.removeFromBottom(44).reduced(10, 8);
     composerBounds_ = bounds.removeFromBottom(84).reduced(10, 0);
     inputBox_->setBounds(composerBounds_.reduced(8, 8).withTrimmedLeft(4));
 
-    sendButton_.setBounds(controls.removeFromRight(28));
+    sendButton_.setBounds(controls.removeFromRight(66));
     controls.removeFromRight(8);
     if (agentChip_.isVisible()) {
         agentChip_.setBounds(controls.removeFromRight(juce::jlimit(
@@ -2001,15 +2209,27 @@ void AIChatConsoleContent::resized() {
         controls.removeFromRight(8);
     }
 
-    const int contextWidth = juce::jlimit(60, juce::jmax(60, controls.getWidth() / 2),
-                                          contextLabel_.getIdealWidth() + 30);
+    // Keep the target readable before reserving room for optional key hints.
+    const int contextWidth = juce::jmin(controls.getWidth(),
+                                       juce::jmax(96, contextLabel_.getIdealWidth() + 30));
     contextChipBounds_ = controls.removeFromLeft(contextWidth);
     auto chip = contextChipBounds_;
-    contextIconBounds_ = chip.removeFromLeft(26);
+    contextIconBounds_ = chip.removeFromLeft(chip.getWidth() < 130 ? 16 : 26);
     contextLabel_.setBounds(chip.withTrimmedRight(4));
     hintsBounds_ = controls.withTrimmedLeft(12);
 
-    bounds.removeFromBottom(10);
+    const bool room = bounds.getHeight() >= 54;
+    auto tools = bounds.removeFromBottom(room ? 36 : 0).reduced(10, 4);
+    contextSwitch_.setBounds(tools.removeFromLeft(juce::jmin(98, tools.getWidth() / 2)));
+    tools.removeFromLeft(5);
+    if (tools.getWidth() >= 155) {
+        recallButton_.setBounds(tools.removeFromRight(60));
+        tools.removeFromRight(5);
+    } else {
+        recallButton_.setBounds({});
+    }
+    draftButton_.setBounds(tools.removeFromLeft(104));
+    bounds.removeFromBottom(4);
     chatHistory_.setBounds(bounds);
 }
 
@@ -2041,6 +2261,8 @@ void AIChatConsoleContent::resetForProjectBoundary() {
     // Reset chat history
     chatHistory_.setText(juce::String::charToString(0x25C6) + " MAGDA\n\n");
 
+    lastPrompt_.clear();
+    recallButton_.setEnabled(false);
     // A different project means a fresh conversation; drop all view memory.
     conversation_.clearAll();
     agentFollowUp_ = {};
@@ -2522,26 +2744,13 @@ juce::String AIChatConsoleContent::getMidiContextSummary() const {
 
 int AIChatConsoleContent::ContextLabel::getIdealWidth() const {
     const auto font = getFont();
-    const auto lead = FontManager::getInstance().getMonoFont(11.0f);
-    return juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, getText())) +
-           (prefix.isNotEmpty()
-                ? juce::roundToInt(juce::GlyphArrangement::getStringWidth(lead, prefix)) + 6
-                : 0) +
-           18;  // caret
+    return juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, getText())) + 18;  // caret
 }
 
 void AIChatConsoleContent::ContextLabel::paint(juce::Graphics& g) {
     auto area = getLocalBounds();
     const auto textColour = findColour(juce::Label::textColourId);
     const auto caretArea = area.removeFromRight(14).toFloat();
-    if (prefix.isNotEmpty()) {
-        const auto lead = FontManager::getInstance().getMonoFont(11.0f);
-        const int leadW = juce::roundToInt(juce::GlyphArrangement::getStringWidth(lead, prefix));
-        g.setFont(lead);
-        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText(prefix, area.removeFromLeft(leadW), juce::Justification::centredLeft, false);
-        area.removeFromLeft(6);
-    }
     g.setFont(getFont());
     g.setColour(textColour);
     g.drawText(getText(), area, juce::Justification::centredLeft, true);
@@ -2558,8 +2767,11 @@ void AIChatConsoleContent::updateContextBar() {
     auto displayText = getMidiContextSummary();
     if (displayText.isEmpty())
         displayText = contextText_;
-    contextLabel_.prefix = displayText.isNotEmpty() ? "on" : "";
-    contextLabel_.setText(displayText.isNotEmpty() ? displayText : "Add MIDI context",
+    contextSwitch_.setButtonText(contextEnabled_ ? "Context on" : "Context off");
+    contextSwitch_.setToggleState(contextEnabled_, juce::dontSendNotification);
+    contextLabel_.setTooltip(displayText.isEmpty() ? "Choose MIDI reference clips" :
+        displayText + "   Click to choose MIDI reference clips.");
+    contextLabel_.setText(displayText.isNotEmpty() ? displayText : "Add MIDI",
                           juce::dontSendNotification);
     contextLabel_.setColour(juce::Label::textColourId,
                             contextEnabled_
@@ -2567,6 +2779,100 @@ void AIChatConsoleContent::updateContextBar() {
                                 : ActiveTheme::getSecondaryTextColour().withAlpha(0.3f));
     resized();
     repaint();
+}
+
+void AIChatConsoleContent::showProviderMenu() {
+    const auto& config = magda::Config::getInstance();
+    const auto route = config.getAscendCode();
+    juce::PopupMenu menu;
+    menu.addSectionHeader("AI Assistant");
+    menu.addItem(1, "MAGDA agents", !processing_, !route.enabled);
+    menu.addItem(2,
+                 "Ascend Code  /  " + assistant::name(route.provider) + "  /  " +
+                     assistant::modelName(route.model),
+                 !processing_, route.enabled);
+    menu.addSectionHeader("Ascend Code models");
+    std::vector<assistant::Route> choices;
+    for (const auto& item : assistant::providers()) {
+        juce::PopupMenu sub;
+        auto models = item.models;
+        if (item.id.toStdString() == route.provider) {
+            if (!route.model.empty())
+                models.addIfNotAlreadyThere(route.model);
+            if (!route.assistModel.empty())
+                models.addIfNotAlreadyThere(route.assistModel);
+        }
+        if (models.isEmpty())
+            continue;
+        for (const auto& model : models) {
+            auto next = route;
+            assistant::choose(next, item, model);
+            choices.push_back(next);
+            sub.addItem(
+                100 + static_cast<int>(choices.size()), assistant::modelName(model), !processing_,
+                route.enabled && next.provider == route.provider && next.model == route.model);
+        }
+        menu.addSubMenu(item.name, sub, !processing_);
+    }
+    menu.addSeparator();
+    menu.addItem(3, "New Ascend conversation",
+                 route.enabled && !processing_ && !route.threadId.empty());
+    menu.addItem(4, "Assistant settings and custom models...");
+    menu.addItem(5, "MAGDA agent models...");
+    menu.addItem(6, "API keys...");
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 3:
+                return {G::plus};
+            case 4:
+                return {G::settings};
+            case 5:
+                return {G::rack};
+            case 6:
+                return {G::key};
+            default:
+                return G::ai;
+        }
+    });
+    menu.showMenuAsync(
+        juce::PopupMenu::Options().withTargetComponent(&configStatusLabel_),
+        [safe = juce::Component::SafePointer<AIChatConsoleContent>(this), choices](int id) {
+            if (!safe || id == 0)
+                return;
+            if (id >= 4 && id <= 6) {
+                magda::openSettings(magda::SettingsSectionId::AI, id == 4   ? "Assistant"
+                                                                  : id == 5 ? "Agents"
+                                                                            : "API keys");
+                return;
+            }
+            if (safe->processing_)
+                return;
+            auto& prefs = magda::Config::getInstance();
+            auto next = prefs.getAscendCode();
+            if (id > 100) {
+                const auto& choice = choices.at(static_cast<size_t>(id - 101));
+                if (next.provider != choice.provider)
+                    next.assistModel = choice.assistModel;
+                next.provider = choice.provider;
+                next.model = choice.model;
+            }
+            next.enabled = id != 1;
+            if (id == 3)
+                next.threadId.clear();
+            next = assistant::reconcile(prefs.getAscendCode(), next);
+            if (next.enabled && magda::ascend::validate({next.cli, next.project, next.provider,
+                                                         next.model, next.threadId})
+                                    .isNotEmpty()) {
+                magda::openSettings(magda::SettingsSectionId::AI, "Assistant");
+                return;
+            }
+            prefs.setAscendCode(next);
+            prefs.save();
+            if (id == 3)
+                safe->appendToChat("New Ascend conversation starts with your next message.\n");
+            safe->inputBox_->grabKeyboardFocus();
+        });
 }
 
 void AIChatConsoleContent::updateConfigStatus() {
@@ -2581,9 +2887,15 @@ void AIChatConsoleContent::updateConfigStatus() {
             serverToggleButton_->setVisible(false);
         configStatusLabel_.setColour(juce::Label::textColourId,
                                      ActiveTheme::getSecondaryTextColour());
-        configStatusLabel_.setText("Ascend Code" + juce::String::fromUTF8(" \xc2\xb7 ") +
-                                       juce::String(ascend.model),
+        const auto label =
+            assistant::name(ascend.provider) + "  /  " + assistant::modelName(ascend.model);
+        const auto problem = magda::ascend::validate(ascendSettings());
+        configStatusLabel_.setText(problem.isEmpty() ? label : juce::String("Set up Ascend"),
                                    juce::dontSendNotification);
+        configStatusLabel_.setTooltip(
+            "Ascend Code  /  " + label + "\n" +
+            (problem.isEmpty() ? juce::String(ascend.project) : problem) +
+            "\nChoose a provider, change models or start a new conversation");
         resized();
         return;
     }
@@ -2640,6 +2952,7 @@ void AIChatConsoleContent::updateConfigStatus() {
                                      ActiveTheme::getSecondaryTextColour());
     }
 
+    configStatusLabel_.setTooltip("MAGDA agents  /  " + status + "\nChoose a provider or open AI settings");
     configStatusLabel_.setText(status, juce::dontSendNotification);
     resized();
 }
@@ -2653,8 +2966,9 @@ bool AIChatConsoleContent::isLocalPreset() {
 }
 
 void AIChatConsoleContent::mouseUp(const juce::MouseEvent& event) {
-    if (event.originalComponent == &configStatusLabel_) {
-        magda::openSettings(magda::SettingsSectionId::AI);
+    if (event.originalComponent == &configStatusLabel_ ||
+        (event.originalComponent == this && modelChipBounds_.contains(event.getPosition()))) {
+        showProviderMenu();
         return;
     }
     if (event.originalComponent == &contextLabel_) {
@@ -2666,9 +2980,7 @@ void AIChatConsoleContent::mouseUp(const juce::MouseEvent& event) {
         return;
     }
     if (event.originalComponent == this && contextIconBounds_.contains(event.getPosition())) {
-        contextEnabled_ = !contextEnabled_;
-        magda::dsl::Interpreter::setContextEnabled(contextEnabled_);
-        updateContextBar();
+        contextSwitch_.triggerClick();
     }
 }
 
@@ -3483,6 +3795,15 @@ void AIChatConsoleContent::finishControllerGeneration(bool success, const juce::
         menu.addSeparator();
         menu.addItem(9999, "Skip");
 
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            switch (id) {
+                case 9999:
+                    return {G::close};
+                default:
+                    return G::route;
+            }
+        });
         menu.showMenuAsync(
             juce::PopupMenu::Options().withTargetComponent(safeThis->inputBox_.get()),
             [safeThis, finalId, displayName, ports](int result) {
@@ -3545,6 +3866,17 @@ void AIChatConsoleContent::finishControllerGeneration(bool success, const juce::
         const auto& baseId = profileId;
         const auto& displayName = profileName;
 
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            switch (id) {
+                case 9999:
+                    return {G::close};
+                case 1:
+                    return {G::save};
+                default:
+                    return G::plus;
+            }
+        });
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(inputBox_.get()),
                            [safeThis, writeAndPromptPort, rawJson, baseId, displayName](int r) {
                                if (!safeThis || r <= 0 || r == 9999) {

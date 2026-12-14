@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "../../magda/daw/core/AutomationCommands.hpp"
+#include "../../magda/daw/core/InsertAutomationEnvelopeCommand.hpp"
 #include "../../magda/daw/core/AutomationManager.hpp"
 #include "../../magda/daw/core/ClipLaneFlattener.hpp"
 #include "../../magda/daw/core/TrackManager.hpp"
@@ -638,4 +639,51 @@ TEST_CASE("Clip commands - create/move/resize/delete/duplicate with undo",
     REQUIRE(mgr.getClip(clipId) != nullptr);
     REQUIRE(mgr.getClip(clipId)->points.size() == 3);  // seeded line + added point
     REQUIRE(fx.lane().clipIds == std::vector<AutomationClipId>{clipId});
+}
+
+TEST_CASE_METHOD(ClipLaneFixture, "Parameter menu creates a flat clip and restores IDs on redo",
+                 "[automation][clip]") {
+    auto& mgr = AutomationManager::getInstance();
+    const auto target = lane().target;
+    mgr.deleteLane(laneId);
+    InsertAutomationEnvelopeCommand command(target, 8.0, 3.0, 0.72);
+    command.execute();
+    laneId = mgr.getLaneForTarget(target);
+    REQUIRE(lane().visible);
+    REQUIRE(lane().clipIds.size() == 1);
+    const auto id = lane().clipIds.front();
+    const auto* clip = mgr.getClip(id);
+    REQUIRE(clip);
+    CHECK(clip->startBeats == 8.0);
+    CHECK(clip->lengthBeats == 3.0);
+    REQUIRE(clip->points.size() == 2);
+    CHECK(clip->points.front().value == Approx(0.72));
+    CHECK(clip->points.back().value == Approx(0.72));
+    CHECK(clip->points.back().beatPosition == 3.0);
+    const auto pointId = clip->points.back().id;
+    command.undo();
+    CHECK(mgr.getLaneForTarget(target) == INVALID_AUTOMATION_LANE_ID);
+    command.execute();
+    REQUIRE(mgr.getClip(id));
+    CHECK(mgr.getClip(id)->points.back().id == pointId);
+    command.undo();
+}
+
+TEST_CASE_METHOD(ClipLaneFixture, "Parameter menu preserves an existing absolute envelope",
+                 "[automation][clip]") {
+    auto& mgr = AutomationManager::getInstance();
+    const auto target = lane().target;
+    mgr.deleteLane(laneId);
+    laneId = mgr.createLane(target, AutomationLaneType::Absolute);
+    const auto pointId = mgr.addPoint(laneId, 12.0, 0.8);
+    InsertAutomationEnvelopeCommand command(target, 8.0, 4.0, 0.2);
+    command.execute();
+    REQUIRE(lane().clipIds.size() == 1);
+    const auto* clip = mgr.getClip(lane().clipIds.front());
+    REQUIRE(clip);
+    CHECK(clip->lengthBeats == 12.0);
+    CHECK(clip->points.back().id == pointId);
+    command.undo();
+    REQUIRE(lane().isAbsolute());
+    CHECK(lane().absolutePoints.back().id == pointId);
 }

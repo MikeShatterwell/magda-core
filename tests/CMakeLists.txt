@@ -973,6 +973,15 @@ target_sources(magda_juce_tests PRIVATE
     # (#2071). Needs a graphics context, so it lives here rather than in
     # magda_tests, which asserts the same layout as pure arithmetic.
     ui/test_transport_layout_juce.cpp
+    ui/test_studio_bar_juce.cpp
+    # Exercise keyboard selection and right-button strokes on the production note grid.
+    ../magda/daw/ui/components/pianoroll/PianoRollGridComponent.cpp
+    ../magda/daw/ui/components/pianoroll/NoteComponent.cpp
+    ../magda/daw/ui/components/pianoroll/PitchFoldMap.cpp
+    ../magda/daw/ui/components/pianoroll/MidiEditorKey.cpp
+    ../magda/daw/ui/components/pianoroll/MidiEditTool.cpp
+    ../magda/daw/ui/components/common/NoteSlicePopup.cpp
+    ../magda/daw/ui/panels/content/ChannelRackContent.cpp
     ../magda/daw/ui/panels/TransportLayout.cpp
     ../magda/daw/ui/panels/TransportTextWidths.cpp
     # Keep test runs out of the developer's real config.json (see the copy in
@@ -1004,6 +1013,7 @@ target_sources(magda_juce_tests PRIVATE
     # target, and nothing else in either suite paints a lane header.
     automation/test_automation_grid_ticks_juce.cpp
     ../magda/daw/ui/components/automation/AutomationLaneHeader.cpp
+    ../magda/daw/ui/components/automation/AutomationMenu.cpp
     ui/test_runtime_theme_juce.cpp
     ui/test_track_swatch_juce.cpp
     ui/test_user_theme_juce.cpp
@@ -1038,6 +1048,7 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/clips/ClipEnvelopeOverlay.cpp
     ../magda/daw/ui/components/clips/ClipNotePainter.cpp
     ../magda/daw/ui/components/tracks/TrackContentPanel.cpp
+    ../magda/daw/ui/panels/content/PatternOps.cpp
     ../magda/daw/ui/components/tracks/TrackContentPanelClipDrag.cpp
     ../magda/daw/ui/components/automation/AutomationLaneComponent.cpp
     ../magda/daw/ui/components/automation/AutomationCurveEditor.cpp

@@ -25,8 +25,14 @@ namespace magda {
  * SDK meter model and the drawing its display list (magda-sdk docs/meter.md), so a browser shell
  * renders the same meter.
  */
-class LevelMeter : public juce::Component, private juce::Timer {
+class LevelMeter : public juce::Component, public juce::TooltipClient, private juce::Timer {
   public:
+    juce::String getTooltip() override {
+        const auto peak = getPeakDb();
+        return peak <= MIN_DB ? juce::String("Peak hold below meter range")
+                             : "Peak hold   " + juce::String(peak, 1) + " dBFS";
+    }
+
     enum class Orientation { Vertical, Horizontal };
 
     LevelMeter() {

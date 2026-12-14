@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/StudioIcons.hpp"
 #include <algorithm>
 #include <atomic>
 #include <set>
@@ -508,6 +509,10 @@ void MainWindow::showRecoveryBrowser() {
     menu.addSeparator();
     menu.addItem(browseId, "Open Older Autosave...");
     auto safeThis = juce::Component::SafePointer<MainWindow>(this);
+    studio_icons::style(menu, [browseId](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        return id == browseId ? G::folder : G::clock;
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safeThis, entries,
                                                                               browseId](
                                                                                  int result) {

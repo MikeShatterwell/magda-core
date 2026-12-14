@@ -4,6 +4,7 @@
 #include "plugins/engine/EngineDeviceFactory.hpp"
 
 #include <utility>
+#include "engine/IsolatedProxy.hpp"
 
 #include "core/ChainWalk.hpp"
 #include "core/Config.hpp"
@@ -368,7 +369,12 @@ ExternalDeviceResult createEngineExternalDevice(const magda::DeviceInfo& device,
         return {.device = {}, .failure = resolved.failure};
 
     juce::String error;
-    auto instance = services.formats->createPluginInstance(
+    auto instance =
+#if JUCE_WINDOWS
+        resolved.description.pluginFormatName=="VST3"&&magda::isolation::enabled(resolved.description.createIdentifierString())
+        ?magda::isolation::make(resolved.description,services.context.sampleRate,services.context.maxBlockSize,error):
+#endif
+        services.formats->createPluginInstance(
         resolved.description, services.context.sampleRate, services.context.maxBlockSize, error);
 
     if (instance == nullptr)
@@ -427,9 +433,7 @@ ExternalPluginResolution createEngineExternalDeviceAsync(
         return resolved;
     }
 
-    services.formats->createPluginInstanceAsync(
-        resolved.description, services.context.sampleRate, services.context.maxBlockSize,
-        [requested = RequestedPlugin{.assignment = assignments.request(key),
+    auto finish = [requested = RequestedPlugin{.assignment = assignments.request(key),
                                      .displayName = device.name,
                                      .resolvedIsInstrument = resolved.description.isInstrument},
          currentDevice = std::move(currentDevice), offlineRender, completed = std::move(completed)](
@@ -442,7 +446,22 @@ ExternalPluginResolution createEngineExternalDeviceAsync(
 
             completed(completeExternalPluginLoad(std::move(instance), error, requested,
                                                  currentDevice, offlineRender));
+        };
+#if JUCE_WINDOWS
+    if(resolved.description.pluginFormatName=="VST3"&&magda::isolation::enabled(resolved.description.createIdentifierString())){
+        juce::Thread::launch([d=resolved.description,rate=services.context.sampleRate,block=services.context.maxBlockSize,finish]()mutable{
+            juce::String error;
+            auto session=std::make_shared<std::unique_ptr<magda::isolation::Session>>(std::make_unique<magda::isolation::Session>());
+            if(!(*session)->start(d,rate,block,error))session->reset();
+            juce::MessageManager::callAsync([d,session,error,finish]()mutable{
+                if(*session)finish(std::make_unique<magda::isolation::Proxy>(d,std::move(*session)),error);
+                else finish(nullptr,error);
+            });
         });
+        return resolved;
+    }
+#endif
+    services.formats->createPluginInstanceAsync(resolved.description,services.context.sampleRate,services.context.maxBlockSize,std::move(finish));
 
     return resolved;
 }

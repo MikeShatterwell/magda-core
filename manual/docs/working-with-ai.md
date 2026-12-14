@@ -1,4 +1,19 @@
-# AI in MAGDA: Philosophy and Expectations
+# Working with AI in MAGDA
+
+## Start from the music
+
+Select a track or clip, then open **AI Studio** above the transport. On short windows and in the full-screen piano roll, press **Ctrl+K** or **Cmd+K** and search for **Show AI Chat**. The command finder searches names, descriptions and shortcuts. Use the arrow keys to select a result, Enter to run it or Escape to leave.
+
+1. Choose **Draft request** to start from a writing, arranging or mix review prompt. Templates append to your draft. Nothing is sent until you press **Send** or Enter. Shift+Enter adds a line.
+2. Use **Choose MIDI reference clips** to attach musical examples. The track you selected can differ from the reference clips. To write a variation, name the destination and say whether to preserve the original.
+3. Choose **Preview selection, MIDI and draft** to inspect the brief. **Copy brief to clipboard** makes a text handoff for another collaborator. Both use the current selection, so preview again if you change it.
+4. For Ascend Code, **Context on** includes the selection, tempo, meter, visible time range, enabled loop and chosen MIDI references. Beat offsets start at zero. MIDI references are limited to 16 clips, 128 notes per clip and 256 notes total. Built-in agents use their own project context and receive the chosen MIDI references.
+5. **Context off** omits those optional attachments. The agent can still have conversation history and access to project tools. The preview shows the brief only.
+6. Use **Recall** to revise the last request. While Ascend Code is running, **Detach** stops waiting in MAGDA. The remote task can still edit the project. Check its status before starting another edit.
+
+For a listening review, ask for recommendations and specify that the agent should wait for approval before editing. This instruction leaves the agent?s tool permissions unchanged. The workspace bar shows the latest undoable edit when space permits. A single request may involve several edits.
+
+## Philosophy and expectations
 
 MAGDA's automation features are not exclusively about music generation.
 

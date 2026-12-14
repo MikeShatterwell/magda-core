@@ -461,6 +461,7 @@ struct DeviceParameterDto {
     double normalizedValue = 0.0;
     ParameterScale scale = ParameterScale::Linear;  // serialized as the store's wire strings
     std::vector<juce::String> choices;  // labels for discrete parameters; empty otherwise
+    juce::String displayValue;          // the plugin's own text for the current value, if any
     bool visible = false;
     bool miniMixer = false;
     bool aiAgentEnabled = false;
@@ -1028,8 +1029,10 @@ DevicePresetDto makeDevicePresetDto(const DevicePresetEntry& entry);
  * The list comes from DeviceParameterList.hpp, so a hosted plugin reports what
  * its instance has (#2634); the flags come from @p device's own selections.
  */
+/// @p withDisplayText asks the plugin to name every value, so only listings should set it.
 std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device,
-                                                        const ChainNodePath& devicePath);
+                                                        const ChainNodePath& devicePath,
+                                                        bool withDisplayText = false);
 SelectionDto makeSelectionDto(MagdaApi& api);
 /// @p target converts the clip's points into its lane target's units.
 AutomationClipDto makeAutomationClipDto(const AutomationClipInfo& clip,

@@ -71,12 +71,17 @@ class MixerView : public juce::Component,
     explicit MixerView(AudioEngine* audioEngine = nullptr);
     ~MixerView() override;
 
+    MasterAnalyzerPanel& masterAnalyzer() { return *analyzerPanel_; }
+    void toggleAnalyzer() { toggleRail_->toggleAnalyzer(); }
+    std::function<void()> onAnalyzerChanged;
+
     void setAudioEngine(AudioEngine* audioEngine) {
         audioEngine_ = audioEngine;
     }
 
     void paint(juce::Graphics& g) override;
     void resized() final;
+    void revealChannel(TrackId id);
     void lookAndFeelChanged() override;
     void configChanged() override;
     bool keyPressed(const juce::KeyPress& key) override;

@@ -41,7 +41,7 @@ juce::MouseEvent makeMouseEvent(juce::Component& component, juce::Point<int> pos
 }
 
 // A selected 4-beat audio clip at 40 px/beat: 160x60, waveform area y:[18,42), so at 0 dB the
-// handle is the 8px square centred at x=80 on the waveform's top edge.
+// handle is the 24px grip centred at x=80 on the waveform's top edge.
 struct VolumeHandleFixture {
     TrackContentPanel panel;
     ClipId clipId = INVALID_CLIP_ID;
@@ -94,11 +94,20 @@ class ClipVolumeHandleJuceTest final : public juce::UnitTest {
         beginTest("Dragging the handle changes the clip's volume");
         magda::test::runWithCleanJuceState([this] {
             VolumeHandleFixture f;
-            f.dragAndRelease(f.handle, 20);  // 0.5 dB per px, down = quieter
-            expectWithinAbsoluteError(f.clip().volumeDB, -10.0f, 1e-4f);
+            f.dragAndRelease(f.handle, 20);  // 0.2 dB per px, down = quieter
+            expectWithinAbsoluteError(f.clip().volumeDB, -4.0f, 1e-4f);
             expectWithinAbsoluteError(f.clip().gainDB, 0.0f, 1e-4f);
             UndoManager::getInstance().undo();
             expectWithinAbsoluteError(f.clip().volumeDB, 0.0f, 1e-4f);
+        });
+
+        beginTest("The wider grip takes a first drag on an unselected clip");
+        magda::test::runWithCleanJuceState([this] {
+            VolumeHandleFixture f;
+            SelectionManager::getInstance().clearSelection();
+            f.component->setSelected(false);
+            f.dragAndRelease(f.handle.translated(11, 0), 10);
+            expectWithinAbsoluteError(f.clip().volumeDB, -2.0f, 1e-4f);
         });
 
         beginTest("Pressing the line away from the handle leaves the volume alone");
@@ -115,14 +124,14 @@ class ClipVolumeHandleJuceTest final : public juce::UnitTest {
         magda::test::runWithCleanJuceState([this, shift] {
             VolumeHandleFixture f;
             f.dragAndRelease(f.handle, -10, shift);  // up = louder
-            expectWithinAbsoluteError(f.clip().gainDB, 5.0f, 1e-4f);
+            expectWithinAbsoluteError(f.clip().gainDB, 2.0f, 1e-4f);
             expectWithinAbsoluteError(f.clip().volumeDB, 0.0f, 1e-4f);
 
             // A second drag is its own undo step.
             f.dragAndRelease(f.handle, -10, shift);
-            expectWithinAbsoluteError(f.clip().gainDB, 10.0f, 1e-4f);
+            expectWithinAbsoluteError(f.clip().gainDB, 4.0f, 1e-4f);
             UndoManager::getInstance().undo();
-            expectWithinAbsoluteError(f.clip().gainDB, 5.0f, 1e-4f);
+            expectWithinAbsoluteError(f.clip().gainDB, 2.0f, 1e-4f);
             UndoManager::getInstance().undo();
             expectWithinAbsoluteError(f.clip().gainDB, 0.0f, 1e-4f);
         });

@@ -25,6 +25,7 @@ namespace magda {
  * components of that host, so `makeAutoLaneHeaderButtons` adds them to it.
  */
 struct AutoLaneHeaderButtons {
+    std::unique_ptr<juce::Button> titleBtn;
     AutomationLaneId laneId = INVALID_AUTOMATION_LANE_ID;
     std::unique_ptr<juce::Button> snapEditGridBtn;
     std::unique_ptr<juce::Button> snapValueBtn;
@@ -32,6 +33,8 @@ struct AutoLaneHeaderButtons {
     std::unique_ptr<juce::Button> modeBtn;  // clip lane vs free-drawn curve lane
     std::unique_ptr<juce::Button> deleteBtn;
 };
+
+juce::String automationDestination(const AutomationLaneInfo& lane);
 
 /// Width a host paints over each edge of a lane header, which text and buttons must clear.
 struct AutoLaneHeaderInsets {

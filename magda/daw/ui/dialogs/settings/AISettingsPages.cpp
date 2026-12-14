@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "AISettingsPages.hpp"
+#include "../../../../agents/ascend_code_bridge.hpp"
+#include "ui/utils/AssistantProviders.hpp"
 
 #include <juce_llm/juce_llm.h>
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <ranges>
 #include <utility>
 
@@ -191,7 +194,7 @@ std::vector<juce::String> knownModelsForProvider(const std::string& providerId) 
                 m::GPT_5_1,     m::GPT_5,         m::GPT_5_MINI,   m::GPT_5_NANO,   m::O3_PRO,
                 m::O3,          m::GPT_4_1,       m::GPT_4_1_MINI};
     if (providerId == magda::provider::ANTHROPIC)
-        return {m::CLAUDE_FABLE_5,  m::CLAUDE_OPUS_5_5, m::CLAUDE_OPUS_5,     m::CLAUDE_OPUS_4_8,
+        return {"claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", m::CLAUDE_FABLE_5,  m::CLAUDE_OPUS_5_5, m::CLAUDE_OPUS_5,     m::CLAUDE_OPUS_4_8,
                 m::CLAUDE_OPUS_4_7, m::CLAUDE_SONNET_5, m::CLAUDE_SONNET_4_6, m::CLAUDE_HAIKU};
     if (providerId == magda::provider::GEMINI)
         return {m::GEMINI_3_5_FLASH,      m::GEMINI_3_1_PRO, m::GEMINI_3_1_FLASH,
@@ -1234,7 +1237,7 @@ class AISettingsPages::ConfigPage : public juce::Component {
             {magda::role::CUSTOM, "Custom agents"},
         }};
         advancedHintLabel_.setText("Each agent uses its own provider and model. Providers come "
-                                   "from the Providers and Local models tabs.",
+                                   "from the API keys and Local models tabs.",
                                    juce::dontSendNotification);
         for (size_t i = 0; i < agentRows_.size(); ++i) {
             auto& r = agentRows_[i];
@@ -3195,6 +3198,230 @@ void AISettingsPages::apply(Config& config) {
 namespace {
 
 /** @brief Cloud providers, agent mapping and local models; Apply commits them. */
+class AssistantPage final : public juce::Component {
+  public:
+    AssistantPage() {
+        auto addLabel = [this](juce::Label& label, const juce::String& text, float size = 13.f) {
+            styleLabel(label, size);
+            label.setText(text, juce::dontSendNotification);
+            addAndMakeVisible(label);
+        };
+        addLabel(title_, "Chat and note writing", 16);
+        addLabel(chatLabel_, "Chat messages");
+        addLabel(notesLabel_, "Piano roll");
+        addLabel(hint_, "", 12);
+        addLabel(ascendTitle_, "Ascend Code", 16);
+        addLabel(providerLabel_, "Provider");
+        addLabel(modelLabel_, "Chat model");
+        addLabel(assistLabel_, "Note model");
+        addLabel(projectLabel_, "Project folder");
+        addLabel(cliLabel_, "Launcher");
+        addLabel(status_, "", 12);
+        addLabel(detail_,
+                 "Switching providers or projects starts fresh conversations. Changing a model "
+                 "resets only its conversation.",
+                 12);
+        for (auto* label : {&hint_, &detail_, &status_})
+            label->setColour(juce::Label::textColourId, ActiveTheme::getSecondaryTextColour());
+        for (auto* combo : {&chat_, &notes_, &provider_, &model_, &assist_}) {
+            styleCombo(*combo);
+            addAndMakeVisible(combo);
+        }
+        chat_.addItem("Ascend Code", 1);
+        chat_.addItem("MAGDA agents", 2);
+        chat_.setTooltip("Plain chat messages use this route. Slash commands still run in MAGDA.");
+        notes_.addItem("Auto", 1);
+        int id = 2;
+        for (const auto& choice : assistant::noteChoices())
+            notes_.addItem(
+                juce::String(choice.provider) == "ascend"
+                    ? juce::String("Ascend Code")
+                    : juce::String(choice.label) + "   /   " +
+                          (juce::String(choice.provider) == "anthropic" ? "Anthropic" : "OpenAI"),
+                id++);
+        notes_.setTooltip(
+            "Auto tries Anthropic, then OpenAI, then enabled Ascend Code, then MAGDA.");
+        id = 1;
+        for (const auto& item : assistant::providers())
+            provider_.addItem(item.name, id++);
+        for (auto* combo : {&provider_, &model_, &assist_})
+            combo->setEditableText(true);
+        provider_.setTooltip(
+            "Choose an Ascend Code provider or type a custom provider instance ID.");
+        model_.setTooltip("Choose a suggestion or enter the exact model slug from Ascend Code.");
+        assist_.setTooltip("Model for the separate Ascend Code piano-roll conversation.");
+        styleEditor(project_, "Folder inside your Ascend Code project");
+        styleEditor(cli_, ascend::defaultCli());
+        cli_.setTooltip("Optional launcher path. Leave blank for the Ascend Code default.");
+        addAndMakeVisible(project_);
+        addAndMakeVisible(cli_);
+        addAndMakeVisible(browse_);
+        browse_.onClick = [this] {
+            auto path = project_.getText().trim();
+            chooser_ = std::make_unique<juce::FileChooser>(
+                "Select Ascend Code project",
+                juce::File::isAbsolutePath(path) ? juce::File(path) : juce::File{});
+            chooser_->launchAsync(juce::FileBrowserComponent::openMode |
+                                      juce::FileBrowserComponent::canSelectDirectories,
+                                  [safe = juce::Component::SafePointer<AssistantPage>(this)](
+                                      const juce::FileChooser& fc) {
+                                      if (safe && fc.getResult().isDirectory())
+                                          safe->project_.setText(fc.getResult().getFullPathName());
+                                  });
+        };
+        provider_.onChange = [this] {
+            const auto id = providerId();
+            if (id != lastProvider_) {
+                drafts_[lastProvider_] = {model_.getText(), assist_.getText()};
+                if (auto draft = drafts_.find(id); draft != drafts_.end()) {
+                    populate(id, draft->second.first, draft->second.second);
+                } else {
+                    const auto* item = assistant::find(id);
+                    const auto first = item ? item->models[0] : juce::String{};
+                    populate(id, first, first);
+                }
+            }
+            refresh();
+        };
+        for (auto* combo : {&chat_, &notes_, &model_, &assist_})
+            combo->onChange = [this] { refresh(); };
+        project_.onTextChange = cli_.onTextChange = [this] { refresh(); };
+    }
+
+    void load(Config& config) {
+        const auto& route = config.getAscendCode();
+        chat_.setSelectedId(route.enabled ? 1 : 2, juce::dontSendNotification);
+        provider_.setText(assistant::name(route.provider), juce::dontSendNotification);
+        drafts_.clear();
+        populate(route.provider, route.model, route.assistModel);
+        project_.setText(route.project, false);
+        cli_.setText(route.cli, false);
+        int selected = config.getPianoAssistProvider() == "auto" ? 1 : 0;
+        int id = 2;
+        for (const auto& choice : assistant::noteChoices()) {
+            if (config.getPianoAssistProvider() == choice.provider &&
+                config.getPianoAssistModel() == choice.model)
+                selected = id;
+            ++id;
+        }
+        notes_.setSelectedId(selected, juce::dontSendNotification);
+        notes_.setTextWhenNothingSelected(config.getPianoAssistModel());
+        refresh();
+    }
+
+    void writeTo(Config& config) const {
+        const auto previous = config.getAscendCode();
+        auto route = previous;
+        route.enabled = chat_.getSelectedId() == 1;
+        route.provider = providerId().toStdString();
+        route.model = model_.getText().trim().toStdString();
+        route.assistModel = assist_.getText().trim().toStdString();
+        route.project = project_.getText().trim().toStdString();
+        route.cli = cli_.getText().trim().toStdString();
+        config.setAscendCode(assistant::reconcile(previous, route));
+        const int selection = notes_.getSelectedId();
+        if (selection == 1)
+            config.setPianoAssist("auto", "");
+        else if (selection >= 2) {
+            const auto& choice = assistant::noteChoices().at(static_cast<size_t>(selection - 2));
+            config.setPianoAssist(choice.provider, choice.model);
+        }
+    }
+
+    juce::String issue() const {
+        const auto project = project_.getText().trim();
+        if (!ascend::isSafePath(project) || !juce::File::isAbsolutePath(project))
+            return "Choose an absolute Ascend Code project folder.";
+        if (!ascend::isSafeToken(providerId()) || !ascend::isSafeToken(model_.getText().trim()) ||
+            !ascend::isSafeToken(assist_.getText().trim()))
+            return "Enter a provider ID and both model slugs without spaces.";
+        const auto path = cli_.getText().trim();
+        if (path.isNotEmpty() && !ascend::isSafePath(path))
+            return "Check the Ascend Code launcher path.";
+        return {};
+    }
+
+    bool usesAscend() const {
+        return chat_.getSelectedId() == 1 ||
+               notes_.getSelectedId() == static_cast<int>(assistant::noteChoices().size()) + 1;
+    }
+
+    void resized() override {
+        auto area = getLocalBounds().reduced(4, 6);
+        const auto row = [&](juce::Label& label, juce::Component& field, bool browse = false) {
+            auto line = area.removeFromTop(40).reduced(0, 5);
+            label.setBounds(line.removeFromLeft(126));
+            if (browse) {
+                browse_.setBounds(line.removeFromRight(76));
+                line.removeFromRight(6);
+            }
+            field.setBounds(line);
+        };
+        title_.setBounds(area.removeFromTop(30));
+        row(chatLabel_, chat_);
+        row(notesLabel_, notes_);
+        hint_.setBounds(area.removeFromTop(36));
+        area.removeFromTop(10);
+        ascendTitle_.setBounds(area.removeFromTop(30));
+        row(providerLabel_, provider_);
+        row(modelLabel_, model_);
+        row(assistLabel_, assist_);
+        row(projectLabel_, project_, true);
+        row(cliLabel_, cli_);
+        status_.setBounds(area.removeFromTop(32));
+        detail_.setBounds(area.removeFromTop(42));
+    }
+
+  private:
+    juce::String providerId() const {
+        for (const auto& item : assistant::providers())
+            if (item.name.equalsIgnoreCase(provider_.getText().trim()))
+                return item.id;
+        return provider_.getText().trim();
+    }
+    void populate(const juce::String& id, const juce::String& chat, const juce::String& notes) {
+        lastProvider_ = id;
+        for (auto* combo : {&model_, &assist_}) {
+            combo->clear(juce::dontSendNotification);
+            juce::StringArray models;
+            if (const auto* item = assistant::find(id))
+                models = item->models;
+            if (chat.isNotEmpty())
+                models.addIfNotAlreadyThere(chat);
+            if (notes.isNotEmpty())
+                models.addIfNotAlreadyThere(notes);
+            combo->addItemList(models, 1);
+            combo->setTextWhenNothingSelected("Enter a model slug");
+            combo->setText(combo == &model_ ? chat : notes, juce::dontSendNotification);
+        }
+    }
+    void refresh() {
+        hint_.setText(
+            chat_.getSelectedId() == 1
+                ? "Ascend Code handles chat through its desktop app. MAGDA handles slash commands."
+                : "Configure MAGDA under Agents. Direct cloud models use API keys.",
+            juce::dontSendNotification);
+        const auto problem = issue();
+        status_.setColour(juce::Label::textColourId,
+                          usesAscend() && problem.isNotEmpty()
+                              ? ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION)
+                              : ActiveTheme::getSecondaryTextColour());
+        status_.setText(!usesAscend()          ? "Ascend Code is optional for these selections."
+                        : problem.isNotEmpty() ? problem
+                                               : "Provider ID   " + providerId() +
+                                                     "     /     Keep Ascend Code running.",
+                        juce::dontSendNotification);
+    }
+    juce::Label title_, chatLabel_, notesLabel_, hint_, ascendTitle_, providerLabel_, modelLabel_,
+        assistLabel_, projectLabel_, cliLabel_, status_, detail_;
+    juce::ComboBox chat_, notes_, provider_, model_, assist_;
+    juce::TextEditor project_, cli_;
+    juce::TextButton browse_{"Browse"};
+    std::map<juce::String, std::pair<juce::String, juce::String>> drafts_;
+    juce::String lastProvider_;
+    std::unique_ptr<juce::FileChooser> chooser_;
+};
+
 class AISection : public SettingsSection {
   public:
     AISection() : SettingsSection(SettingsSectionId::AI) {}
@@ -3204,16 +3431,22 @@ class AISection : public SettingsSection {
     }
     // The page changed most comes first.
     std::vector<Tab> getTabs() override {
-        return {{"Assistant", &pages_.configPage(),
+        return {{"Assistant", &assistant_, [](int) { return 480; }, nullptr},
+                {"Agents", &pages_.configPage(),
                  [this](int) { return pages_.configPreferredHeight(); }, &pages_.configToolbar()},
-                {"Providers", &pages_.cloudPage(), {}, &pages_.cloudToolbar()},
+                {"API keys", &pages_.cloudPage(), {}, &pages_.cloudToolbar()},
                 {"Local models", &pages_.modelsPage(), {}, &pages_.modelsToolbar()}};
     }
     void load(Config& config) override {
+        assistant_.load(config);
         pages_.load(config);
     }
     void writeTo(Config& config) override {
         pages_.apply(config);
+        assistant_.writeTo(config);
+    }
+    juce::String validationError() override {
+        return assistant_.usesAscend() && countChanges() > 0 ? assistant_.issue() : juce::String{};
     }
     void tabShown(int tab) override {
         if (tab == kConfigTab)
@@ -3223,7 +3456,7 @@ class AISection : public SettingsSection {
     int findTab(const juce::String& name) override {
         if (name == "Config")
             return kConfigTab;
-        if (name == "Cloud")
+        if (name == "Cloud" || name == "Providers")
             return kProvidersTab;
         if (name == "Models")
             return kModelsTab;
@@ -3231,9 +3464,10 @@ class AISection : public SettingsSection {
     }
 
   private:
-    static constexpr int kConfigTab = 0;
-    static constexpr int kProvidersTab = 1;
-    static constexpr int kModelsTab = 2;
+    AssistantPage assistant_;
+    static constexpr int kConfigTab = 1;
+    static constexpr int kProvidersTab = 2;
+    static constexpr int kModelsTab = 3;
     AISettingsPages pages_;
 };
 

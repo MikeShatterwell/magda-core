@@ -263,6 +263,9 @@ class TrackContentPanel : public juce::Component,
     /// How many usable lanes the selection has travelled for a pointer at @p pointerY.
     int clipDragSlotDelta(int pointerY) const;
 
+    /// Preflight the destination and the intermediate move on the source lane.
+    bool canDropAcrossTracks(ClipId id, TrackId destination, double start, bool copy) const;
+
     /// Lane a clip from @p originalTrackId lands on; -1 when it cannot move.
     int clipDragTargetLane(TrackId originalTrackId, int slotDelta) const;
 
@@ -472,6 +475,10 @@ class TrackContentPanel : public juce::Component,
     void eraseClipAt(int x, int y);
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     bool isErasingSweep_ = false;
+    bool rightErase_ = false;
+    juce::Point<int> eraseFrom_;
+    std::unordered_set<ClipId> touchedClips_;
+    void touchClips(juce::Point<int> point);
 
     // Shift-drag clip drawing
     bool isDrawingClip_ = false;

@@ -106,6 +106,11 @@ enum {
     toggleAutomationLanes = 0x4012,      // A: show/hide every automation lane
     toggleAutomationLanesExpanded = 0x4013,  // Shift+A: fold every lane to its title row
     showPluginBrowser = 0x4014,          // Reveal only; the mixer's empty effect slot uses it
+    showSampleBrowser = 0x4018,         // F12
+    workspaces = 0x4019,
+    editHistory = 0x401A,
+    focusEditor = 0x401B,
+    findCommand = 0x4017,               // Ctrl/Cmd+K
     showAIChat = 0x4016,                 // Reveal only; the piano roll's AI menu uses it
     applyFlStudioWorkflow = 0x4015,      // One-shot: FL-style theme, mixer slots, note editing
 

@@ -29,7 +29,7 @@ juce::String sharpAccidental(int semitone) {
 }  // namespace
 
 QwertyKeyboardPopup::QwertyKeyboardPopup(QwertyMidiKeyboard& keyboard) : keyboard_(keyboard) {
-    setSize(440, 180);
+    setSize(620, 180);
 
     // Opening a CallOutBox normally steals keyboard focus, which would stop
     // the QwertyMidiKeyboard from receiving key events routed through the
@@ -38,13 +38,13 @@ QwertyKeyboardPopup::QwertyKeyboardPopup(QwertyMidiKeyboard& keyboard) : keyboar
     setWantsKeyboardFocus(false);
     addKeyListener(&keyboard_);
 
-    octaveDownButton_.setButtonText("Z");
+    octaveDownButton_.setButtonText("-");
     octaveDownButton_.setTooltip("Shift base octave down");
     octaveDownButton_.setWantsKeyboardFocus(false);
     octaveDownButton_.onClick = [this]() { shiftOctave(-1); };
     addAndMakeVisible(octaveDownButton_);
 
-    octaveUpButton_.setButtonText("X");
+    octaveUpButton_.setButtonText("+");
     octaveUpButton_.setTooltip("Shift base octave up");
     octaveUpButton_.setWantsKeyboardFocus(false);
     octaveUpButton_.onClick = [this]() { shiftOctave(1); };
@@ -55,7 +55,7 @@ QwertyKeyboardPopup::QwertyKeyboardPopup(QwertyMidiKeyboard& keyboard) : keyboar
     octaveLabel_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(octaveLabel_);
 
-    hintLabel_.setText("Modifier combos and space always pass through", juce::dontSendNotification);
+    hintLabel_.setText("Z and Q start each row. Space controls playback.", juce::dontSendNotification);
     hintLabel_.setFont(FontManager::getInstance().getUIFont(10.0f));
     hintLabel_.setColour(juce::Label::textColourId, ActiveTheme::getSecondaryTextColour());
     hintLabel_.setJustificationType(juce::Justification::centred);

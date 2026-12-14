@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "AutomationMenu.hpp"
+#include "core/InsertAutomationEnvelopeCommand.hpp"
+#include "core/SelectionManager.hpp"
+#include "../../state/TimelineController.hpp"
+#include "AutomationLaneHeader.hpp"
 
 #include <functional>
 #include <memory>
@@ -12,10 +16,69 @@
 #include "core/AutomationManager.hpp"
 #include "core/ChainNodePath.hpp"
 #include "core/DeviceInfo.hpp"
+#include "core/ParameterUtils.hpp"
 #include "core/RackInfo.hpp"
 #include "core/TrackManager.hpp"
 
 namespace magda {
+void createTimelineAutomationClip(const ControlTarget& target, std::optional<double> liveValue) {
+    auto* tc = TimelineController::getCurrent();
+    if (!tc || !TrackManager::getInstance().getTrack(target.devicePath.trackId))
+        return;
+    if (target.kind == ControlTarget::Kind::PluginParam &&
+        !TrackManager::getInstance().getDeviceInChainByPath(target.devicePath))
+        return;
+
+    const auto& state = tc->getState();
+    double start = state.editCursorBeats >= 0 ? state.editCursorBeats
+                                              : state.playhead.getCurrentPositionBeats();
+    double length = state.tempo.beatsPerBar();
+    if (state.selection.isVisuallyActive()) {
+        start = state.selection.startBeats;
+        length = state.selection.endBeats - start;
+    } else if (state.loop.enabled && state.loop.isValid()) {
+        start = state.loop.startBeats;
+        length = state.loop.endBeats - start;
+    }
+    start = juce::jmax(0.0, start);
+    if (!(length > 0))
+        return;
+
+    auto& mgr = AutomationManager::getInstance();
+    const auto id = mgr.getLaneForTarget(target);
+    if (const auto* lane = mgr.getLane(id)) {
+        for (auto clipId : lane->clipIds) {
+            const auto* clip = mgr.getClip(clipId);
+            if (clip && clip->startBeats < start + length && start < clip->startBeats + clip->lengthBeats) {
+                mgr.setLaneVisible(id, true);
+                SelectionManager::getInstance().selectAutomationClip(clipId, id);
+                return;
+            }
+        }
+    }
+    // Hosted parameters may not be mirrored in the project until first
+    // addressed. Seed from the same instance-backed list as the rack knobs.
+    auto value = liveValue ? liveValue : mgr.getCurrentTargetValue(target);
+    if (!liveValue && target.kind == ControlTarget::Kind::PluginParam) {
+        const auto* device = TrackManager::getInstance().getDeviceInChainByPath(target.devicePath);
+        if (device && device->format != PluginFormat::Internal) {
+            for (const auto& info : deviceParameterList(*device, target.devicePath)) {
+                if (info.paramIndex != target.paramIndex)
+                    continue;
+                value = ParameterUtils::modelToNormalizedValue({info.currentValue}, info).value;
+                break;
+            }
+        }
+    }
+    UndoManager::getInstance().executeCommand(std::make_unique<InsertAutomationEnvelopeCommand>(
+        target, start, length, juce::jlimit(0.0, 1.0, value.value_or(0.5))));
+}
+
+void addAutomationClipItem(juce::PopupMenu& menu, const ControlTarget& target) {
+    if (!target.devicePath.isPostFx())
+        menu.addItem("Create Automation Clip", [target] { createTimelineAutomationClip(target); });
+}
+
 
 void showAutomationMenu(
     TrackId trackId, juce::Component* relativeTo,
@@ -36,22 +99,28 @@ void showAutomationMenu(
     }
 
     // Add existing lanes first (with toggle indicator)
+    // Keep large plug-in parameter lists separate from actions and existing lanes.
+    constexpr int kLaneBase = 1 << 28;
+    constexpr int kOpenTrack = kLaneBase - 1;
+    constexpr int kHideTrack = kLaneBase - 2;
     bool anyVisibleOnTrack = false;
     if (!existingLanes.empty()) {
         for (auto laneId : existingLanes) {
             const auto* lane = automationManager.getLane(laneId);
             if (lane) {
-                juce::String name = lane->getDisplayName();
+                auto name = automationDestination(*lane);
+                if (lane->name.isNotEmpty() && !name.endsWith(lane->name))
+                    name = lane->name + "  -  " + name;
                 bool isVisible = lane->visible;
                 anyVisibleOnTrack = anyVisibleOnTrack || isVisible;
-                menu.addItem(1000 + laneId, name, true, isVisible);
+                menu.addItem(kLaneBase + laneId, name, true, isVisible);
             }
         }
         // Per-track convenience: hide every lane on THIS track at once. The
         // global show/hide toggle lives on the arrangement toolbar instead.
-        menu.addItem(9998, "Hide All Lanes on This Track", anyVisibleOnTrack, false);
-        if (automationManager.areTrackLanesFolded(trackId))
-            menu.addItem(9997, "Open This Track's Lanes", anyVisibleOnTrack, false);
+        menu.addItem(kHideTrack, "Hide All Lanes on This Track", anyVisibleOnTrack, false);
+        if (!automationManager.areLanesShownFor(trackId) || !anyVisibleOnTrack)
+            menu.addItem(kOpenTrack, "Open This Track's Lanes", true, false);
         menu.addSeparator();
     }
 
@@ -377,12 +446,12 @@ void showAutomationMenu(
 
         auto& automationManager = AutomationManager::getInstance();
 
-        if (result == 9997) {
+        if (result == kOpenTrack) {
             automationManager.setTrackLanesFolded(trackId, false);
             return;
         }
 
-        if (result == 9998) {
+        if (result == kHideTrack) {
             // Hide every lane on THIS track (and the master's edit-scoped lanes).
             auto laneIds = automationManager.getLanesForTrack(trackId);
             if (trackId == MASTER_TRACK_ID) {
@@ -394,9 +463,9 @@ void showAutomationMenu(
             return;
         }
 
-        if (result >= 1000) {
+        if (result >= kLaneBase) {
             // Toggle existing lane visibility
-            AutomationLaneId laneId = result - 1000;
+            AutomationLaneId laneId = result - kLaneBase;
             const auto* lane = automationManager.getLane(laneId);
             if (lane) {
                 bool newVisible = !lane->visible;

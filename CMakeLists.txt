@@ -191,6 +191,8 @@ set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 include(cmake/SubmodulePatches.cmake)
 magda_apply_submodule_patch(${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE
                             ${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-memory-font-no-clone.patch)
+magda_apply_submodule_patch(${CMAKE_CURRENT_SOURCE_DIR}/third_party/JUCE
+                            ${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-vst3-automation.patch)
 add_subdirectory(third_party/JUCE)
 
 # ARA SDK 2.3.0, the release JUCE 9 requires (its BREAKING_CHANGES.md) (#1579). Headers only.

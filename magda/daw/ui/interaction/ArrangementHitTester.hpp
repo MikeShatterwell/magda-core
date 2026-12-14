@@ -166,7 +166,7 @@ constexpr int headerHeightFor(int clipHeight) {
 }
 constexpr int FADE_HANDLE_HIT_WIDTH = 14;
 constexpr float VOLUME_HANDLE_SIZE = 8.0f;
-constexpr float VOLUME_HANDLE_HIT_SIZE = 14.0f;
+constexpr float VOLUME_HANDLE_WIDTH = 24.0f;
 }  // namespace ClipMetrics
 
 enum class ClipZone {
@@ -220,7 +220,7 @@ ClipHit clipHit(int x, int y, const ClipSnapshot& s);
 bool clipFadeInHandleHit(int x, int y, const ClipSnapshot& s);
 bool clipFadeOutHandleHit(int x, int y, const ClipSnapshot& s);
 
-/** @brief The volume handle's drawn square: on the line at the clip's centre, kept inside the
+/** @brief The volume handle's drawn grip: on the line at the clip's centre, kept inside the
  *         waveform area. Empty where the clip has no volume line to grab. Only the handle takes
  *         a volume drag, so a press near the top of the clip still moves it (#3340). */
 juce::Rectangle<float> clipVolumeHandleBounds(const ClipSnapshot& s);

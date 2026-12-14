@@ -1223,25 +1223,17 @@ void PianoRollContent::mouseWheelMove(const juce::MouseEvent& e,
     int leftPanelWidth = sidebarWidth() + ZOOM_STRIP_WIDTH + OCTAVE_LABEL_WIDTH + KEYBOARD_WIDTH;
     const bool overRuler =
         e.y >= rulerTop() && e.y < rulerTop() + RULER_HEIGHT && e.x >= leftPanelWidth;
+    if (overRuler) {
+        timeRuler_->mouseWheelMove(e.getEventRelativeTo(timeRuler_.get()), wheel);
+        return;
+    }
     const auto gesture = magda::GestureRouter::getInstance().resolve(
-        magda::GestureContext::PianoRoll,
-        overRuler ? magda::GestureArea::Ruler : magda::GestureArea::Main, wheel, e.mods,
+        magda::GestureContext::PianoRoll, magda::GestureArea::Main, wheel, e.mods,
         e.getPosition());
 
     // Check if mouse is over the chord row band (below the ruler, when visible)
     if (showChordRow_ && e.y >= chordRowTop() && e.y < chordRowTop() + chordRowHeight() &&
         e.x >= leftPanelWidth) {
-        if (gesture.type == magda::GestureActionType::ScrollHorizontal &&
-            timeRuler_->onScrollRequested) {
-            int scrollAmount = static_cast<int>(-gesture.magnitude);
-            if (scrollAmount != 0)
-                timeRuler_->onScrollRequested(scrollAmount);
-            return;
-        }
-    }
-
-    // Check if mouse is over the time ruler area (very top)
-    if (overRuler) {
         if (gesture.type == magda::GestureActionType::ScrollHorizontal &&
             timeRuler_->onScrollRequested) {
             int scrollAmount = static_cast<int>(-gesture.magnitude);
@@ -1418,6 +1410,8 @@ void PianoRollContent::setRelativeTimeMode(bool relative) {
 
                 // If no selected clips or selected clips are on different track, use just the
                 // primary
+                if (pinnedPattern_ != magda::INVALID_CLIP_ID)
+                    selectedMidiClips = {pinnedPattern_};
                 if (selectedMidiClips.empty()) {
                     selectedMidiClips.push_back(editingClipId_);
                 }
@@ -1468,7 +1462,8 @@ void PianoRollContent::setChordRowVisible(bool visible) {
 void PianoRollContent::onActivated() {
     installMidiNoteMonitor();
 
-    magda::ClipId selectedClip = magda::ClipManager::getInstance().getSelectedClip();
+    magda::ClipId selectedClip = pinnedPattern_ != magda::INVALID_CLIP_ID
+                                    ? pinnedPattern_ : magda::ClipManager::getInstance().getSelectedClip();
     if (selectedClip != magda::INVALID_CLIP_ID) {
         const auto* clip = magda::ClipManager::getInstance().getClip(selectedClip);
         if (clip && clip->isMidi()) {
@@ -1477,7 +1472,7 @@ void PianoRollContent::onActivated() {
 
             // Session clips and looping arrangement clips are locked to relative mode
             bool forceRelative = (clip->view == magda::ClipView::Session) || clip->loopEnabled;
-            if (forceRelative) {
+            if (forceRelative || pinnedPattern_ != magda::INVALID_CLIP_ID) {
                 setRelativeTimeMode(true);
             }
 
@@ -1486,6 +1481,7 @@ void PianoRollContent::onActivated() {
             updateGridSize();
             updateTimeRuler();
             updateVelocityLane();
+            fitPinnedPattern();
             fitViewToNewContent(clip->trackId, clip->view, {selectedClip});
         }
     }
@@ -1525,6 +1521,8 @@ void PianoRollContent::clipsChanged() {
                     selectedMidiClips.push_back(id);
                 }
             }
+            if (pinnedPattern_ != magda::INVALID_CLIP_ID)
+                selectedMidiClips = {pinnedPattern_};
             if (selectedMidiClips.empty()) {
                 selectedMidiClips.push_back(editingClipId_);
             }
@@ -1616,6 +1614,8 @@ void PianoRollContent::clipPropertyChanged(magda::ClipId clipId) {
 }
 
 void PianoRollContent::clipSelectionChanged(magda::ClipId clipId) {
+    if (pinnedPattern_ != magda::INVALID_CLIP_ID)
+        return;
     if (clipId == magda::INVALID_CLIP_ID) {
         // Selection cleared - clear the piano roll
         editingClipId_ = magda::INVALID_CLIP_ID;
@@ -1729,6 +1729,8 @@ void PianoRollContent::selectionTypeChanged(magda::SelectionType /*newType*/) {
 }
 
 void PianoRollContent::multiClipSelectionChanged(const std::unordered_set<magda::ClipId>& clipIds) {
+    if (pinnedPattern_ != magda::INVALID_CLIP_ID)
+        return;
     // Multi-clip selection changed - update piano roll to show selected clips
     if (clipIds.empty()) {
         return;

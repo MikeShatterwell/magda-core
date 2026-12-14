@@ -92,7 +92,10 @@ void GridOverlayComponent::timelineStateChanged(const TimelineState& state, Chan
         needsRepaint = true;
     }
 
-    // Tempo/time-sig don't affect grid pixel positions (ppb zoom) — just store them
+    // A meter change moves the phrase shading and beat accents even at fixed zoom.
+    needsRepaint |= timeSignatureNumerator != state.tempo.timeSignatureNumerator ||
+                    timeSignatureDenominator != state.tempo.timeSignatureDenominator ||
+                    tempoBPM != state.tempo.bpm;
     tempoBPM = state.tempo.bpm;
     timeSignatureNumerator = state.tempo.timeSignatureNumerator;
     timeSignatureDenominator = state.tempo.timeSignatureDenominator;
@@ -246,21 +249,21 @@ void GridOverlayComponent::drawBarsBeatsGrid(juce::Graphics& g, juce::Rectangle<
                 GridConstants::classifyBeatPosition(beat, barLengthBeats, sigBeat);
 
             if (isBarLine) {
-                g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).brighter(0.4f));
+                g.setColour(ActiveTheme::getColour(ActiveTheme::BAR_LINE).withAlpha(0.90f));
                 g.drawLine(static_cast<float>(x), static_cast<float>(area.getY()),
                            static_cast<float>(x), static_cast<float>(area.getBottom()), 1.5f);
             } else if (isBeatLine) {
-                g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).brighter(0.2f));
+                g.setColour(ActiveTheme::getColour(ActiveTheme::BEAT_LINE).withAlpha(0.68f));
                 g.drawLine(static_cast<float>(x), static_cast<float>(area.getY()),
                            static_cast<float>(x), static_cast<float>(area.getBottom()), 1.0f);
             } else {
-                g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).brighter(0.05f));
+                g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).withAlpha(0.48f));
                 g.drawLine(static_cast<float>(x), static_cast<float>(area.getY()),
                            static_cast<float>(x), static_cast<float>(area.getBottom()), 0.5f);
             }
         } else {
             // Grid doesn't align — draw all grid lines as subdivision style
-            g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).brighter(0.05f));
+            g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).withAlpha(0.48f));
             g.drawLine(static_cast<float>(x), static_cast<float>(area.getY()),
                        static_cast<float>(x), static_cast<float>(area.getBottom()), 0.5f);
         }
@@ -277,11 +280,11 @@ void GridOverlayComponent::drawBarsBeatsGrid(juce::Graphics& g, juce::Rectangle<
             bool isBarLine = barRemainder < 0.001;
 
             if (isBarLine) {
-                g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).brighter(0.4f));
+                g.setColour(ActiveTheme::getColour(ActiveTheme::BAR_LINE).withAlpha(0.90f));
                 g.drawLine(static_cast<float>(x), static_cast<float>(area.getY()),
                            static_cast<float>(x), static_cast<float>(area.getBottom()), 1.5f);
             } else {
-                g.setColour(ActiveTheme::getColour(ActiveTheme::GRID_LINE).brighter(0.2f));
+                g.setColour(ActiveTheme::getColour(ActiveTheme::BEAT_LINE).withAlpha(0.68f));
                 g.drawLine(static_cast<float>(x), static_cast<float>(area.getY()),
                            static_cast<float>(x), static_cast<float>(area.getBottom()), 1.0f);
             }

@@ -9,9 +9,7 @@
 
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/Skeuo.hpp"
-#include "../../themes/CursorManager.hpp"
 #include "../../themes/FontManager.hpp"
-#include "Config.hpp"
 #include "LoopStripRenderer.hpp"
 #include "core/GestureRouter.hpp"
 #include "core/TempoUtils.hpp"
@@ -208,13 +206,6 @@ void TimelineComponent::paint(juce::Graphics& g) {
         g.drawLine(rightEdge, 0.0f, rightEdge, static_cast<float>(getHeight()), 1.0f);
     }
 
-    // Show visual feedback when actively zooming
-    if (isZooming) {
-        // Slightly brighten the background when zooming
-        g.setColour(ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND).brighter(0.1f));
-        g.fillRect(g.getClipBounds());
-    }
-
     drawMarkerGuides(g);
 
     // Draw arrangement sections
@@ -396,33 +387,10 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
         return;
     }
 
-    // Store initial mouse position for drag detection
-    mouseDownX = event.x;
-    mouseDownY = event.y;
-    zoomStartValue = pixelsPerBeat;
-    isZooming = false;
-    zoomDragAxis = GestureAxis::Vertical;
-    isPendingPlayheadClick = false;
-    isDraggingTimeSelection = false;
-
-    // Get layout configuration for zone calculations
-    auto& layout = LayoutConfig::getInstance();
-    int chordHeight = layout.chordRowHeight;
-    int arrangementHeight = layout.arrangementBarHeight;
-    int timeRulerHeight = layout.timeRulerHeight;
-    (void)timeRulerHeight;
-    int arrangementBottom = chordHeight + arrangementHeight;
     const auto rows = rulerRows();
-    int timeRulerEnd = getHeight();
-
-    // Zones follow the row layout: the playhead row (bottom) is the time
-    // selection / scrub zone, the loop row drags the loop, everything above is
-    // the zoom/playhead-click area.
-    bool inSectionsArea = event.y >= chordHeight && event.y <= arrangementBottom;
-    bool inTimeRulerArea = event.y > arrangementBottom && event.y < rows.playheadTop;
-    // The strip beneath the loop marker area: dragging here selects a time range
-    // across ALL tracks (all clips) via onRulerTimeSelectionChanged.
-    bool inAllTracksSelectionStrip = event.y >= rows.playheadTop && event.y <= timeRulerEnd;
+    const auto& layout = LayoutConfig::getInstance();
+    const bool inSectionsArea = event.y >= layout.chordRowHeight && event.y < rows.barsTop;
+    const bool inAllTracksSelectionStrip = event.y >= rows.rangeTop && event.y < rows.rangeBottom;
 
     // Check for loop marker dragging — only within the loop row.
     if (event.y >= rows.loopTop && event.y < rows.loopBottom) {
@@ -459,16 +427,10 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
         return;
     }
 
-    // Zone 1b: Upper ruler area - prepare for click (playhead) or drag (zoom)
-    // Don't set playhead yet - wait for mouseUp to distinguish click from drag
-    if (inTimeRulerArea) {
-        // FL habit: pressing the ruler places the playhead, dragging scrubs it.
-        if (Config::getInstance().getFlStyleNoteEditing()) {
-            isScrubbing_ = true;
-            scrubTo(event);
-            return;
-        }
-        isPendingPlayheadClick = true;
+    // Latch the gesture on press so crossing the range lane never changes modes.
+    if (event.y >= rows.barsTop) {
+        isScrubbing_ = true;
+        scrubTo(event);
         return;
     }
 
@@ -492,10 +454,7 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
                 return;
             }
         }
-        // If no section found, fall through to allow zoom
     }
-
-    // Zone 3: Empty area - prepare for zoom dragging
 }
 
 void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
@@ -509,7 +468,7 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
     int loopStripTop = rows.loopTop;
     int tickAreaTop = rows.loopBottom;
 
-    if (event.y >= chordHeight && event.y <= arrangementBottom) {
+    if (event.y >= chordHeight && event.y < arrangementBottom) {
         // In arrangement area - check for section edges if not locked
         if (!arrangementLocked) {
             int sectionIndex = findSectionAtPosition(event.x, event.y);
@@ -532,20 +491,12 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
             }
         }
 
-        // The bottom playhead row is the time-selection zone; everything above it
-        // zooms. Use the SAME boundary as mouseDown (rows.playheadTop) so the
-        // I-beam never appears over an area where a drag actually zooms.
-        if (event.y >= rows.playheadTop) {
-            bool overEndEdge = false;
-            if (hitTimeSelectionEdge(event.x, overEndEdge))
-                setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-            else
-                setMouseCursor(juce::MouseCursor::NormalCursor);
-        } else {
-            setMouseCursor(Config::getInstance().getFlStyleNoteEditing()
-                               ? juce::MouseCursor(juce::MouseCursor::NormalCursor)
-                               : CursorManager::getInstance().getZoomCursor());
-        }
+        const bool range = event.y >= rows.rangeTop && event.y < rows.rangeBottom;
+        bool endEdge = false;
+        setMouseCursor(range && hitTimeSelectionEdge(event.x, endEdge)
+                           ? juce::MouseCursor::LeftRightResizeCursor
+                           : range ? juce::MouseCursor::CrosshairCursor
+                                   : juce::MouseCursor::NormalCursor);
     }
 }
 
@@ -634,86 +585,17 @@ void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
         return;
     }
 
-    const int deltaX = std::abs(event.x - mouseDownX);
-    const int deltaY = std::abs(event.y - mouseDownY);
 
-    if (juce::jmax(deltaX, deltaY) > DRAG_THRESHOLD) {
-        auto dragAxis = isZooming
-                            ? zoomDragAxis
-                            : (deltaX > deltaY ? GestureAxis::Horizontal : GestureAxis::Vertical);
-        auto dragDelta =
-            dragAxis == GestureAxis::Horizontal ? event.x - mouseDownX : mouseDownY - event.y;
-        auto gesture = GestureRouter::getInstance().resolveDrag(
-            GestureContext::Arrangement, GestureArea::Ruler, dragAxis, event.mods,
-            static_cast<float>(dragDelta), {mouseDownX, mouseDownY});
-
-        if (!isZooming && gesture.type != GestureActionType::ZoomHorizontal) {
-            const auto alternateAxis = dragAxis == GestureAxis::Horizontal
-                                           ? GestureAxis::Vertical
-                                           : GestureAxis::Horizontal;
-            const int alternateDelta = alternateAxis == GestureAxis::Horizontal
-                                           ? event.x - mouseDownX
-                                           : mouseDownY - event.y;
-            const auto alternateGesture = GestureRouter::getInstance().resolveDrag(
-                GestureContext::Arrangement, GestureArea::Ruler, alternateAxis, event.mods,
-                static_cast<float>(alternateDelta), {mouseDownX, mouseDownY});
-            if (alternateGesture.type == GestureActionType::ZoomHorizontal) {
-                dragAxis = alternateAxis;
-                dragDelta = alternateDelta;
-                gesture = alternateGesture;
-            }
-        }
-
-        if (gesture.type != GestureActionType::ZoomHorizontal)
-            return;
-
-        // Vertical drag detected - this is a zoom operation
-        if (!isZooming) {
-            isZooming = true;
-            zoomDragAxis = dragAxis;
-            isPendingPlayheadClick = false;  // Cancel any pending playhead click
-            // Capture the beat position under the mouse at zoom start (using initial zoom level)
-            zoomAnchorBeats = pixelToBeats(mouseDownX);
-            zoomAnchorBeats = juce::jlimit(0.0, getTimelineLengthBeats(), zoomAnchorBeats);
-            // Capture the screen X position where the mouse is (relative to this component)
-            zoomAnchorScreenX = mouseDownX;
-            repaint();
-        }
-
-        double newZoom = zoomStartValue * std::pow(2.0, gesture.magnitude);
-
-        // Calculate minimum zoom based on timeline length and viewport width
-        // Allow zooming out to 1/4 of the fit-to-viewport level
-        auto& config = magda::Config::getInstance();
-        const double minZoomLevel = config.getMinZoomLevel();
-        const double maxZoomLevel = config.getMaxZoomLevel();
-        double minZoom = minZoomLevel;
-        if (timelineLength > 0 && viewportWidth > 0) {
-            double availableWidth = viewportWidth - 50.0;
-            minZoom = (availableWidth / timelineLength) * 0.25;
-            minZoom = juce::jmax(minZoom, minZoomLevel);
-        }
-
-        // Apply limits
-        if (std::isnan(newZoom) || newZoom < minZoom) {
-            newZoom = minZoom;
-        } else if (newZoom > maxZoomLevel) {
-            newZoom = maxZoomLevel;
-        }
-
-        // Call the callback with zoom value, anchor beat, and screen position
-        if (onZoomChanged) {
-            onZoomChanged(newZoom, zoomAnchorBeats, zoomAnchorScreenX);
-        }
-    }
 }
 
 void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
     auto& layout = LayoutConfig::getInstance();
     int rulerTop = layout.chordRowHeight + layout.arrangementBarHeight;
 
-    // Check if double-click is in the ruler area (below chord and arrangement)
+    const auto rows = rulerRows();
     if (event.y >= rulerTop) {
+        if (event.y < rows.loopTop || event.y >= rows.loopBottom)
+            return;
         // Double-click in ruler area - zoom to fit loop if enabled
         if (loopInteraction_.isEnabled() && loopInteraction_.getStartPosition() >= 0 &&
             loopInteraction_.getEndPosition() > loopInteraction_.getStartPosition()) {
@@ -775,36 +657,6 @@ void TimelineComponent::mouseUp(const juce::MouseEvent& event) {
     isDraggingEdge = false;
     isDraggingStart = false;
     loopInteraction_.mouseUp(event.x, event.y);
-
-    // End zoom operation
-    if (isZooming && onZoomEnd) {
-        onZoomEnd();
-    }
-
-    // Handle pending playhead click - if we didn't zoom, set the playhead
-    // Skip if this is a double-click (getNumberOfClicks() > 1) to allow zoom-to-fit
-    if (isPendingPlayheadClick && !isZooming && event.getNumberOfClicks() == 1) {
-        // Check if we haven't moved much (it's a click, not a drag)
-        int deltaX = std::abs(event.x - mouseDownX);
-        int deltaY = std::abs(event.y - mouseDownY);
-
-        if (deltaX <= DRAG_THRESHOLD && deltaY <= DRAG_THRESHOLD) {
-            // It was a click - set playhead position
-            double clickBeats = pixelToBeats(mouseDownX);
-            clickBeats = juce::jlimit(0.0, getTimelineLengthBeats(), clickBeats);
-            if (snapEnabled && !event.mods.isAltDown()) {
-                clickBeats = snapBeatsToGrid(clickBeats);
-            }
-            setPlayheadPositionBeats(clickBeats);
-
-            if (onPlayheadPositionBeatsChanged)
-                onPlayheadPositionBeatsChanged(clickBeats, event.mods.isAltDown());
-        }
-    }
-
-    isPendingPlayheadClick = false;
-    isZooming = false;
-    zoomDragAxis = GestureAxis::Vertical;
 
     repaint();
 }
@@ -946,7 +798,7 @@ void TimelineComponent::drawBarNumberLabel(juce::Graphics& g, const juce::String
             const int mx = beatsToPixel(marker.positionBeats) + LayoutConfig::TIMELINE_LEFT_PADDING;
             if (std::abs(mx - x) <= boxW / 2.0f + 1.0f) {
                 auto bg = ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND);
-                g.setColour(isZooming ? bg.brighter(0.1f) : bg);
+                g.setColour(bg);
                 g.fillRoundedRectangle(static_cast<float>(x) - boxW / 2.0f,
                                        static_cast<float>(labelY) - vPad, boxW, boxH, 3.0f);
                 break;
@@ -978,7 +830,9 @@ TimelineComponent::RulerRows TimelineComponent::rulerRows() const {
     // it grows to fill the seconds space when seconds is hidden).
     r.playheadBottom = getHeight();
     r.playheadTop = r.playheadBottom - layout.playheadRowHeight;
-    r.loopBottom = r.playheadTop;
+    r.rangeBottom = r.playheadTop;
+    r.rangeTop = r.rangeBottom - LayoutConfig::rangeRowHeight;
+    r.loopBottom = r.rangeTop;
     r.loopTop = r.loopBottom - LayoutConfig::arrangementLoopRowHeight;
     r.secondsBottom = r.loopTop;
     r.secondsTop = r.secondsBottom - secH;
@@ -1624,8 +1478,20 @@ bool TimelineComponent::hitTimeSelectionEdge(int x, bool& isEndEdge) const {
 }
 
 void TimelineComponent::drawTimeSelection(juce::Graphics& g) {
+    const auto rows = rulerRows();
+    const auto lane = getLocalBounds().withY(rows.rangeTop).withHeight(LayoutConfig::rangeRowHeight);
+    g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND_ALT));
+    g.fillRect(lane);
+    g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
+    g.drawHorizontalLine(rows.rangeTop, 0.f, static_cast<float>(getWidth()));
+    g.drawHorizontalLine(rows.rangeBottom - 1, 0.f, static_cast<float>(getWidth()));
     if (timeSelectionStartBeats < 0 || timeSelectionEndBeats < 0 ||
         timeSelectionEndBeats <= timeSelectionStartBeats) {
+        g.setFont(FontManager::getInstance().getUIFont(11.5f));
+        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+        const int left = juce::jmax(0, -getX());
+        g.drawText("Drag to select range", lane.withX(left + 8).withWidth(140),
+                   juce::Justification::centredLeft, false);
         return;
     }
 
@@ -1635,10 +1501,10 @@ void TimelineComponent::drawTimeSelection(juce::Graphics& g) {
     // Accent-blue strip in the range row (directly beneath the loop). Blue keeps
     // the time selection distinct from the near-white playhead and the green loop
     // above it.
-    const auto rows = rulerRows();
-    const int rowH = rows.playheadBottom - rows.playheadTop;
+
+    const int rowH = rows.rangeBottom - rows.rangeTop;
     const int height = juce::jmax(2, rowH / 2);  // half the row, vertically centered
-    const int top = rows.playheadTop + (rowH - height) / 2;
+    const int top = rows.rangeTop + (rowH - height) / 2;
     auto selectionArea = getVisibleRect(g, getWidth(), startX, endX, top, height);
     if (selectionArea.isEmpty())
         return;
@@ -1650,8 +1516,8 @@ void TimelineComponent::drawTimeSelection(juce::Graphics& g) {
     // Brighter diamond (rhombus) handles at the range edges. These are the
     // endpoint markers and double as the drag handles (see hitTimeSelectionEdge).
     const auto handleColour = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY_SOFT);
-    const float cy = static_cast<float>(rows.playheadTop + rows.playheadBottom) * 0.5f;
-    const auto dh = static_cast<float>(rows.playheadBottom - rows.playheadTop);
+    const float cy = static_cast<float>(rows.rangeTop + rows.rangeBottom) * 0.5f;
+    const auto dh = static_cast<float>(rows.rangeBottom - rows.rangeTop);
     constexpr float dw = 8.0f;
     g.setColour(handleColour);
     const auto diamond = [&](int x) {

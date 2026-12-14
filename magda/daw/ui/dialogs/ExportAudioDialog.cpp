@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/StudioIcons.hpp"
 #include "ExportAudioDialog.hpp"
 
 #include <iterator>
@@ -166,6 +167,44 @@ ExportAudioDialog::ExportAudioDialog() {
     updateStemRows();
 
     // Export button
+    presets_.setTooltip("Set format and output while keeping the current time range");
+    presets_.onClick=[this]{
+        juce::PopupMenu menu;
+        menu.addItem(1,"Mix  /  WAV 24-bit 48 kHz");
+        menu.addItem(2,"Mastering  /  WAV 32-bit float 48 kHz");
+        menu.addItem(3,"Listening copy  /  MP3 320 kbps");
+        menu.addItem(4,"Stems with track effects  /  WAV 24-bit 48 kHz");
+        menu.addItem(5,"Dry stems  /  WAV 24-bit 48 kHz");
+        studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+            using G = studio_icons::Glyph;
+            switch (id) {
+                case 1:
+                    return {G::mixer};
+                case 2:
+                    return {G::meter};
+                case 3:
+                    return {G::audio};
+                default:
+                    return G::stack;
+            }
+        });
+        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&presets_),
+            [safe=juce::Component::SafePointer<ExportAudioDialog>(this)](int id){
+                if(!safe||!id)return;
+                safe->formatComboBox_.setSelectedId(id==3?4:1,juce::dontSendNotification);
+                safe->onFormatChanged();
+                safe->sampleRateComboBox_.setSelectedId(2,juce::dontSendNotification);
+                if(id==3)safe->bitrateComboBox_.setSelectedId(320,juce::dontSendNotification);
+                else safe->bitDepthComboBox_.setSelectedId(id==2?32:24,juce::dontSendNotification);
+                safe->normalizeCheckbox_.setToggleState(false,juce::dontSendNotification);
+                safe->ditherComboBox_.setSelectedId(1,juce::dontSendNotification);
+                (id>=4?safe->exportStemsButton_:safe->exportMixButton_).setToggleState(true,juce::dontSendNotification);
+                safe->stemTrackEffectsCheckbox_.setToggleState(id!=5,juce::dontSendNotification);
+                safe->updateStemRows();
+                safe->updateFormatRows();
+            });
+    };
+    addAndMakeVisible(presets_);
     exportButton_.setButtonText(tr("export_audio.button.export"));
     exportButton_.onClick = [this]() {
         if (onExport) {
@@ -300,6 +339,7 @@ void ExportAudioDialog::resized() {
     const int buttonSpacing = 10;
     auto buttonArea = bounds.removeFromBottom(buttonHeight);
 
+    presets_.setBounds(buttonArea.removeFromLeft(105));
     cancelButton_.setBounds(buttonArea.removeFromRight(buttonWidth));
     buttonArea.removeFromRight(buttonSpacing);
     exportButton_.setBounds(buttonArea.removeFromRight(buttonWidth));

@@ -5,6 +5,7 @@
 
 #include <cmath>
 
+#include "../../components/automation/AutomationLaneHeader.hpp"
 #include "../../components/common/GridDivisionMenu.hpp"
 #include "../../components/waveform/ClipWaveformPainter.hpp"
 #include "../../state/TimelineController.hpp"
@@ -477,7 +478,7 @@ void AutomationClipEditorContent::updateTitle() {
         return;
     juce::String title = clip->name;
     if (const auto* lane = magda::AutomationManager::getInstance().getLane(selection_.laneId))
-        title = magda::getDisplayNameForTarget(lane->target) + "  -  " + clip->name;
+        title = magda::automationDestination(*lane) + "  -  " + clip->name;
     titleLabel_.setText(title, juce::dontSendNotification);
 }
 
