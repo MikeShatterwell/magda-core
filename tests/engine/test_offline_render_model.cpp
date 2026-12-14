@@ -162,6 +162,44 @@ TEST_CASE("A clip filter keeps only the clips it names", "[engine][offline][2555
     CHECK(narrowed.lanes[0].clips[0].id == 2);
 }
 
+TEST_CASE("A clip filter drops the tracks its clips cannot reach", "[engine][offline]") {
+    auto model = project();
+    model.tracks.push_back(track(4));
+    model.lanes.push_back(lane(4, {clip(5, 4)}));
+
+    OfflineRenderRequest request;
+    request.clipIds = {1};
+    const auto narrowed = narrowForRender(model, request);
+
+    CHECK(find(narrowed, 1) != nullptr);
+    CHECK(find(narrowed, 2) != nullptr);
+    CHECK(find(narrowed, 3) != nullptr);
+    CHECK(find(narrowed, 4) == nullptr);
+}
+
+TEST_CASE("A clip filter keeps tracks its clips reach by MIDI or sidechain", "[engine][offline]") {
+    auto model = project();
+    auto layer = track(4);
+    layer.midiInputDevice = "track:1";
+    auto keyed = track(5);
+    auto ducker = device(50, false);
+    ducker.sidechain.type = magda::SidechainConfig::Type::Audio;
+    ducker.sidechain.sourceTrackId = 1;
+    keyed.chain.fxChainElements.emplace_back(ducker);
+    auto pad = track(6);
+    pad.parentId = 4;
+    model.tracks.insert(model.tracks.end(), {layer, keyed, pad, track(7)});
+
+    OfflineRenderRequest request;
+    request.clipIds = {2};
+    const auto narrowed = narrowForRender(model, request);
+
+    CHECK(find(narrowed, 4) != nullptr);
+    CHECK(find(narrowed, 5) != nullptr);
+    CHECK(find(narrowed, 6) != nullptr);
+    CHECK(find(narrowed, 7) == nullptr);
+}
+
 TEST_CASE("Rendering without track effects keeps the chain up to its instrument at unity",
           "[engine][offline][2555]") {
     OfflineRenderRequest request;

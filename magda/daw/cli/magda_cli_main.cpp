@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 #include "api/clip_api.hpp"
@@ -736,6 +737,18 @@ bool prepareOutputFile(const juce::File& file) {
     return true;
 }
 
+/**
+ * @brief Run @p task on a thread of its own and wait for it.
+ *
+ * Off the message thread, where Serum 2 rendered a pass 2.5x slower than on any other thread.
+ * The task is still made on the message thread, which plugin loading needs.
+ */
+magda::OfflineRenderResult runOffMessageThread(magda::OfflineRenderTask& task) {
+    magda::OfflineRenderResult result;
+    std::thread([&] { result = task.run(); }).join();
+    return result;
+}
+
 bool renderProjectAudio(magda::AudioEngine& engine, const RenderOptions& options) {
     if (!engine.hasActiveEdit()) {
         std::cerr << "No edit is loaded for rendering\n";
@@ -772,7 +785,7 @@ bool renderProjectAudio(magda::AudioEngine& engine, const RenderOptions& options
         return false;
     }
 
-    const auto result = task->run();
+    const auto result = runOffMessageThread(*task);
     if (!result.success) {
         std::cerr << "Render failed: " << result.error << "\n";
         return false;
