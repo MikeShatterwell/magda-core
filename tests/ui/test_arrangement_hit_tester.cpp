@@ -225,9 +225,9 @@ TEST_CASE("Clip: resize edges and the lower-half band", "[hit-tester]") {
     REQUIRE(clipCursor(lowerEdge, true, NO_MODS) == CursorKind::LeftRightResize);
     REQUIRE(clipCursor(lowerEdge, true, SHIFT) == CursorKind::UpDownLeftRightResize);
     REQUIRE(clipCursor(lowerEdge, false, NO_MODS) == CursorKind::Normal);
-    // The lower band is an I-beam regardless of selection.
+    // The lower band is an I-beam once selected; unselected, a click selects.
     REQUIRE(clipCursor(lower, true, NO_MODS) == CursorKind::IBeam);
-    REQUIRE(clipCursor(lower, false, NO_MODS) == CursorKind::IBeam);
+    REQUIRE(clipCursor(lower, false, NO_MODS) == CursorKind::Normal);
 }
 
 TEST_CASE("Clip: body is grab-when-selected, inert otherwise", "[hit-tester]") {

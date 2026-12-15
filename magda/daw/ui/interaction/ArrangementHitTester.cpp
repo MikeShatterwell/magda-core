@@ -268,9 +268,10 @@ CursorKind clipCursor(const ClipHit& hit, bool selected, const ModifierSnapshot&
     if (hit.onVolume)
         return CursorKind::UpDownResize;
 
-    // Lower half is a time-selection band regardless of selection state.
+    // Lower half is a time-selection band once selected; on an unselected clip
+    // a click there selects it, so it shows the plain arrow like the body.
     if (hit.lowerHalf)
-        return CursorKind::IBeam;
+        return selected ? CursorKind::IBeam : CursorKind::Normal;
 
     if (selected && (hit.onLeftEdge || hit.onRightEdge))
         return mods.shift ? CursorKind::UpDownLeftRightResize : CursorKind::LeftRightResize;

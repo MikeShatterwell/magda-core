@@ -228,6 +228,9 @@ class ClipComponent : public juce::Component,
     // panel's time-selection machinery runs instead of moving the clip.
     bool hoverLowerZone_ = false;
     bool forwardingToPanel_ = false;
+    // Lower-zone press not yet dragged: release selects, drag starts a time selection.
+    bool pendingLowerZone_ = false;
+    static constexpr int LOWER_ZONE_DRAG_THRESHOLD = 4;
 
     // Fade handle state
     bool hoverFadeIn_ = false;

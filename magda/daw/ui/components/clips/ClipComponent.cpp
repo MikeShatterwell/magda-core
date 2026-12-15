@@ -1621,8 +1621,24 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
                                      !e.mods.isShiftDown() && !e.mods.isPopupMenu();
     if (plainLowerZoneClick) {
         dragMode_ = DragMode::None;
-        forwardingToPanel_ = true;
-        parentPanel_->forwardLowerZoneMouseDown(e.getEventRelativeTo(parentPanel_));
+        const auto pe = e.getEventRelativeTo(parentPanel_);
+        if (parentPanel_->pointInTimeSelection(pe.x, pe.y) ||
+            parentPanel_->pointOnTimeSelectionEdge(pe.x, pe.y)) {
+            forwardingToPanel_ = true;
+            parentPanel_->forwardLowerZoneMouseDown(pe);
+            return;
+        }
+        // A click selects the clip; only a drag past the threshold becomes a
+        // time selection, so a click never drops a stray edit cursor.
+        pendingLowerZone_ = true;
+        if (!(isAlreadySelected && selectionManager.getSelectedClipCount() > 1)) {
+            selectionManager.selectClip(clipId_);
+            if (onClipSelected)
+                onClipSelected(clipId_);
+        }
+        isSelected_ = true;
+        focusEditorTab(clipId_);
+        repaint();
         return;
     }
 
@@ -1990,6 +2006,15 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
+    if (pendingLowerZone_) {
+        if (!parentPanel_ || e.getDistanceFromDragStart() < LOWER_ZONE_DRAG_THRESHOLD)
+            return;
+        pendingLowerZone_ = false;
+        forwardingToPanel_ = true;
+        const auto pe = e.getEventRelativeTo(parentPanel_);
+        parentPanel_->forwardLowerZoneMouseDown(pe.withNewPosition(pe.mouseDownPosition));
+    }
+
     // Lower-zone time-selection gesture: keep driving the panel's selection.
     if (forwardingToPanel_) {
         if (parentPanel_)
@@ -2588,6 +2613,11 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void ClipComponent::mouseUp(const juce::MouseEvent& e) {
+    if (pendingLowerZone_) {
+        pendingLowerZone_ = false;
+        return;
+    }
+
     // Finish a forwarded lower-zone time-selection gesture on the panel.
     if (forwardingToPanel_) {
         forwardingToPanel_ = false;
