@@ -15,6 +15,43 @@
 
 namespace magda {
 
+namespace {
+// OST Maker retains its original render inputs when an editable project is named.
+juce::File recentProjectFile(const juce::String& path) {
+    const juce::File file(path);
+    if (!file.getFileName().equalsIgnoreCase("Revoice.mgd"))
+        return file;
+    const auto folder = file.getParentDirectory();
+    if (folder.getParentDirectory().getParentDirectory().getFileName() != "workspaces")
+        return file;
+    const auto link = folder.getChildFile("ost-edit.json");
+    if (!link.existsAsFile() || link.getSize() > 1024)
+        return file;
+    const auto title = juce::JSON::parse(link).getProperty("title", "").toString();
+    if (title.isEmpty() || title == "." || title == ".." || title.containsAnyOf("/\\:"))
+        return file;
+    const auto edit = folder.getChildFile(title).getChildFile(title + ".mgd");
+    return edit.existsAsFile() ? edit : file;
+}
+
+juce::String recentProjectName(const juce::File& file) {
+    const auto name = file.getFileNameWithoutExtension();
+    const auto parent = file.getParentDirectory();
+    if (name == "Low") {
+        const bool packaged = parent.getFileName() == name;
+        const auto take = packaged ? parent.getParentDirectory() : parent;
+        const auto round = take.getParentDirectory();
+        if (round.getParentDirectory().getFileName() == "rounds")
+            return "R" + round.getFileName() + " - Take " + take.getFileName() +
+                   (packaged ? " - Low (saved)" : " - Low (original)");
+    }
+    if (name == "Revoice" && parent.getParentDirectory().getFileName().startsWith("flash-"))
+        return "ACE - " + parent.getParentDirectory().getFileName().substring(6) + " - " +
+               parent.getFileName();
+    return name;
+}
+}  // namespace
+
 MenuManager& MenuManager::getInstance() {
     static MenuManager instance;
     return instance;
@@ -169,12 +206,16 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
                     recentMenu.addSectionHeader(tr("menu.file.no_recent"));
                 } else {
                     int idx = 0;
+                    juce::StringArray shown;
                     for (const auto& path : recentPaths) {
                         if (idx >= 10)
                             break;
-                        auto name = juce::File(juce::String(path)).getFileNameWithoutExtension();
-                        recentMenu.addItem(RecentProjectBase + idx, name, true, false);
-                        ++idx;
+                        const auto file = recentProjectFile(juce::String(path));
+                        const auto id = RecentProjectBase + idx++;
+                        if (shown.contains(file.getFullPathName(), true))
+                            continue;
+                        shown.add(file.getFullPathName());
+                        recentMenu.addItem(id, recentProjectName(file), file.existsAsFile(), false);
                     }
                     recentMenu.addSeparator();
                     recentMenu.addItem(RecentProjectBase + 10, tr("menu.file.clear_recent"), true,
@@ -1003,7 +1044,8 @@ void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
                 int idx = menuItemID - RecentProjectBase;
                 auto recentPaths = Config::getInstance().getRecentProjects();
                 if (idx < static_cast<int>(recentPaths.size()) && callbacks_.onOpenRecentProject) {
-                    callbacks_.onOpenRecentProject(juce::String(recentPaths[idx]));
+                    callbacks_.onOpenRecentProject(
+                        recentProjectFile(juce::String(recentPaths[idx])).getFullPathName());
                 }
             }
             // Clear Recent Projects (ID 160)
