@@ -777,6 +777,9 @@ void CompiledEqCurveView::mouseDrag(const juce::MouseEvent& e) {
         return;
 
     const auto& band = bands_[draggedBand_];
+    // An off band is skipped by the curve, so moving one turns it on, or its node leaves the curve.
+    if (!band.enabled)
+        setBandEnabled(draggedBand_, true);
     const float newFreq = juce::jlimit(kFreqMinHz, kFreqMaxHz, xToFreq(e.position.x));
     writeBandParam(draggedBand_, Plugin::kBandFreqOffset, newFreq);
 
