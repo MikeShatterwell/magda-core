@@ -185,6 +185,10 @@ void SamplerVoice::startNote(int midiNoteNumber, float velocity, juce::Synthesis
     // on it, so the sample begins at the note's own instant (#2741).
     const auto fraction = synth_ != nullptr ? synth_->eventFraction() : 0.0f;
     const double length = zone_->audio->lengthSeconds();
+    // Sample Start is read once, here: a later change (automation stepping to the next note's
+    // slice) must not move this note, or the frames it is playing fall behind the new first
+    // frame and go silent.
+    noteStartFrame = juce::jlimit(0.0, length, region().start) * zone_->audio->sourceRate;
     sourceSamplePosition = juce::jlimit(0.0, length, region().start) * zone_->audio->sourceRate -
                            fraction * pitchRatio;
 
@@ -237,7 +241,6 @@ void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int s
     const auto frames = [&](double seconds) {
         return juce::jlimit(0.0, length, seconds) * audio.sourceRate;
     };
-    const double sampleStartOffset = frames(markers.start);
     const double sampleEndSample = markers.end > 0.0 ? frames(markers.end) : 0.0;
     const double loopStartSample = frames(markers.loopStart);
     const double loopEndSample = frames(markers.loopEnd);
@@ -264,7 +267,7 @@ void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int s
     float gains[kFilterChunk];
     // Behind the first frame is silence rather than trimmed material, and a note that falls
     // part way into its sample starts there.
-    const int firstFrame = juce::jmax(0, static_cast<int>(sampleStartOffset));
+    const int firstFrame = juce::jmax(0, static_cast<int>(noteStartFrame));
 
     bool ended = false;
     for (int done = 0; done < numSamples && !ended;) {

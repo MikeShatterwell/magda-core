@@ -238,6 +238,8 @@ class SamplerVoice : public juce::SynthesiserVoice {
     float noteVelocity = 1.0f;
     double pitchRatio = 1.0;
     double sourceSamplePosition = 0.0;
+    /// The note's first frame, latched from Sample Start at note-on.
+    double noteStartFrame = 0.0;
     float velocityGain = 0.0f;
     float velAmount = 1.0f;
     float pitchSemitones = 0.0f;

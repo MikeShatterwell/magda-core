@@ -219,6 +219,28 @@ TEST_CASE("A zone of a list plays its own markers", "[devices][sampler][3098]") 
     CHECK(fromParameters.play(60, 1.0f, 8).getSample(0, 0) == Catch::Approx(501.0f));
 }
 
+TEST_CASE("A playing note keeps the Sample Start it began with", "[devices][sampler][monolith]") {
+    auto zone = rampZone(4096);
+    zone.regionFromParameters = true;
+    ZoneSynth synth({zone});
+    synth.voice().setADSR(0.0f, 0.1f, 1.0f, 0.1f);
+    synth.voice().setParameterRegion({.start = 100 / 44100.0});
+    juce::AudioBuffer<float> output(1, 64);
+    output.clear();
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+    synth.synth.renderNextBlock(output, midi, 0, 64);
+    CHECK(output.getSample(0, 0) == Catch::Approx(101.0f));
+
+    // Automation steps on to the next note's slice while this note still sounds: the note
+    // carries on from where it was instead of falling silent behind the new start.
+    synth.voice().setParameterRegion({.start = 2000 / 44100.0});
+    output.clear();
+    juce::MidiBuffer none;
+    synth.synth.renderNextBlock(output, none, 0, 64);
+    CHECK(output.getSample(0, 0) == Catch::Approx(165.0f));
+}
+
 TEST_CASE("Short sampler notes render between their MIDI edges",
           "[devices][sampler][short-notes]") {
     using namespace magda::daw::audio;
