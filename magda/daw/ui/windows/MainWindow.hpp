@@ -145,6 +145,7 @@ class MainWindow : public juce::DocumentWindow,
     juce::Time focusStamp_;
     int focusTicks_ = 0;
     juce::File linkedSong_;
+    juce::File reloadable_;  // Song.mgd or a project OST Maker scoped; it may rewrite either
     juce::Time songRevision_;
     bool songPromptActive_ = false;
 

@@ -667,7 +667,9 @@ void MainWindow::rememberSongRevision() {
         mainComponent->resized();
     }
     linkedSong_ = linked ? file : juce::File{};
-    songRevision_ = linked ? file.getLastModificationTime() : juce::Time{};
+    const bool scoped = file != juce::File{} && file.withFileExtension(".ost-scope.json").existsAsFile();
+    reloadable_ = linked || scoped ? file : juce::File{};
+    songRevision_ = reloadable_ != juce::File{} ? file.getLastModificationTime() : juce::Time{};
 }
 
 void MainWindow::followOSTSelection() {
@@ -698,17 +700,18 @@ void MainWindow::followOSTSelection() {
 }
 
 void MainWindow::checkSongRevision() {
-    if (linkedSong_ == juce::File{} || !linkedSong_.existsAsFile())
+    if (reloadable_ == juce::File{} || !reloadable_.existsAsFile())
         return;
-    const auto revision = linkedSong_.getLastModificationTime();
+    const auto revision = reloadable_.getLastModificationTime();
     if (revision == songRevision_ || juce::Time::getCurrentTime() - revision < juce::RelativeTime::seconds(1))
         return;
     auto& projects = ProjectManager::getInstance();
-    if (projects.getCurrentProjectFile() != linkedSong_)
+    if (projects.getCurrentProjectFile() != reloadable_)
         return;
     songRevision_ = revision;
     if (projects.isDirty()) {
-        daw::ui::Toast::showGlobal("OST Maker changed Song.mgd. Save As to keep your edits before reopening.", 9000);
+        daw::ui::Toast::showGlobal("OST Maker changed " + reloadable_.getFileName() +
+                                       ". Save As to keep your edits before reopening.", 9000);
         return;
     }
     songPromptActive_ = true;
@@ -716,9 +719,9 @@ void MainWindow::checkSongRevision() {
         juce::MessageBoxOptions{}
             .withIconType(juce::MessageBoxIconType::QuestionIcon)
             .withTitle("Samurai OST Maker")
-            .withMessage("Song.mgd changed on disk. Reload the updated arrangement and devices?")
+            .withMessage(reloadable_.getFileName() + " changed on disk. Reload the updated arrangement and devices?")
             .withButton("Reload song", 1).withButton("Keep open", 0).withAssociatedComponent(this),
-        [safe = juce::Component::SafePointer<MainWindow>(this), file = linkedSong_,
+        [safe = juce::Component::SafePointer<MainWindow>(this), file = reloadable_,
          generation = projectOpenGeneration_, revision](int result) {
             if (!safe)
                 return;
@@ -779,6 +782,7 @@ void MainWindow::projectSaved(const ProjectInfo&) {
 
 void MainWindow::projectClosed() {
     linkedSong_ = juce::File{};
+    reloadable_ = juce::File{};
     focusFile_ = juce::File{};
     if (mainComponent && mainComponent->studioBar_) {
         mainComponent->studioBar_->setEditScope({}, {});
