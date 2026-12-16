@@ -132,46 +132,55 @@ bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& in
             return false;
         }
 
-        // Serialize to JSON
-        auto json = serializeProject(info, file);
-
-        // Convert to pretty-printed string
-        juce::String jsonString = juce::JSON::toString(json, true);
-
-        // Use temporary file for atomic/crash-safe writing
-        // Write to temp file first, then atomically replace destination
-        juce::TemporaryFile tempFile(file);
-
-        // Scope the output streams so file handles are closed before the rename.
-        // Windows does not allow moving/renaming a file with an open handle.
-        {
-            juce::FileOutputStream outputStream(tempFile.getFile());
-            if (!outputStream.openedOk()) {
-                lastError_ = "Failed to open temporary file for writing: " +
-                             tempFile.getFile().getFullPathName();
-                return false;
-            }
-
-            juce::GZIPCompressorOutputStream gzipStream(outputStream, 9);  // Max compression
-            // Write plain UTF-8 JSON text (no JUCE binary length prefix)
-            gzipStream.writeText(jsonString, false, false, nullptr);
-            gzipStream.flush();
-            outputStream.flush();
-        }
-
-        // Atomically replace destination with temp file
-        // This ensures the original file is only replaced if write succeeds completely
-        if (!tempFile.overwriteTargetFileWithTemporary()) {
-            lastError_ = "Failed to replace target file with temporary file";
+        juce::String error;
+        if (!writeProjectJson(file, serializeProject(info, file), 9, error)) {
+            lastError_ = error;
             return false;
         }
-
         return true;
     } catch (const std::exception& e) {
         lastError_ = "Exception while saving: " + juce::String(e.what());
         return false;
     } catch (...) {
         lastError_ = "Unknown exception while saving";
+        return false;
+    }
+}
+
+bool ProjectSerializer::writeProjectJson(const juce::File& file, const juce::var& json,
+                                         int compressionLevel, juce::String& error) {
+    try {
+        const auto jsonString = juce::JSON::toString(json, true);
+
+        // Write to a temp file, then atomically replace the destination.
+        juce::TemporaryFile tempFile(file);
+
+        // Windows cannot rename a file with an open handle: close the streams first.
+        {
+            juce::FileOutputStream outputStream(tempFile.getFile());
+            if (!outputStream.openedOk()) {
+                error = "Failed to open temporary file for writing: " +
+                        tempFile.getFile().getFullPathName();
+                return false;
+            }
+
+            juce::GZIPCompressorOutputStream gzipStream(outputStream, compressionLevel);
+            // Plain UTF-8 JSON text, no JUCE binary length prefix.
+            gzipStream.writeText(jsonString, false, false, nullptr);
+            gzipStream.flush();
+            outputStream.flush();
+        }
+
+        if (!tempFile.overwriteTargetFileWithTemporary()) {
+            error = "Failed to replace target file with temporary file";
+            return false;
+        }
+        return true;
+    } catch (const std::exception& e) {
+        error = "Exception while saving: " + juce::String(e.what());
+        return false;
+    } catch (...) {
+        error = "Unknown exception while saving";
         return false;
     }
 }

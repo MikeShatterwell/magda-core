@@ -429,12 +429,19 @@ void ProjectManager::startAutoSaveTimer(int intervalMs) {
     if (autoSaveTimer_ == nullptr)
         autoSaveTimer_ = std::make_unique<juce::TimedCallback>([this] { autoSaveTick(); });
 
+    autoSaveIntervalMs_ = intervalMs;
     autoSaveTimer_->startTimer(intervalMs);
 }
 
 ProjectManager::~ProjectManager() {
     autoSaveTimer_.reset();
     joinBackgroundThread();
+    joinAutosaveThread();
+}
+
+void ProjectManager::joinAutosaveThread() {
+    if (autosaveThread_.joinable())
+        autosaveThread_.join();
 }
 
 void ProjectManager::joinBackgroundThread() {
@@ -1108,6 +1115,7 @@ void ProjectManager::markDirty() {
 }
 
 void ProjectManager::clearDirty() {
+    ++autosaveEpoch_;
     externalDirty_ = false;
     UndoManager::getInstance().markCurrentStateSaved();
     refreshDirtyState();
@@ -1548,8 +1556,112 @@ void ProjectManager::setAutoSaveEnabled(bool enabled, int intervalSeconds) {
     }
 }
 
+// The timer's autosave waits for edits to settle so its plugin-state capture, which
+// still blocks this thread, does not land mid-gesture; it never waits past kAutosaveMaxDeferMs.
+static constexpr int kAutosaveSettleMs = 4000;
+static constexpr int kAutosaveRetryMs = 2000;
+static constexpr int kAutosaveMaxDeferMs = 5 * 60 * 1000;
+
 void ProjectManager::autoSaveTick() {
-    performAutosave();
+    if (autosaveWriting_ || !autoSaveEnabled_ || !isDirty_ || autoSaveTimer_ == nullptr)
+        return;
+    // A project stays dirty until it is saved: with no edit since the last snapshot, skip.
+    if (autosavedGeneration_ == projectGeneration_ && autosavedRevision_ == mutationRevision_)
+        return;
+
+    const auto now = juce::Time::getCurrentTime();
+    if (autosaveDeferredSince_ == juce::Time())
+        autosaveDeferredSince_ = now;
+    if ((now - currentProject_.lastModified).inMilliseconds() < kAutosaveSettleMs &&
+        (now - autosaveDeferredSince_).inMilliseconds() < kAutosaveMaxDeferMs) {
+        autoSaveTimer_->startTimer(kAutosaveRetryMs);
+        return;
+    }
+    autosaveDeferredSince_ = juce::Time();
+    autoSaveTimer_->startTimer(autoSaveIntervalMs_);
+    startBackgroundAutosave();
+}
+
+ProjectInfo ProjectManager::prepareAutosave(RecoveryEntry& entry) {
+    if (onBeforeSave)
+        onBeforeSave();
+
+    ProjectInfo info = currentProject_;
+    info.version = MAGDA_VERSION;
+    info.autosaveMediaDirectory =
+        currentFile_ == juce::File() ? mediaDirectory_.getFullPathName() : juce::String();
+    entry.name = info.name;
+    entry.version = MAGDA_VERSION;
+    entry.originalFile = currentFile_.getFullPathName();
+    entry.mediaDirectory = info.autosaveMediaDirectory;
+    entry.created = info.createdAt;
+    entry.edited = info.lastModified;
+    entry.saved = juce::Time::getCurrentTime();
+    entry.tracks = static_cast<int>(TrackManager::getInstance().getTracks().size());
+    entry.clips = static_cast<int>(ClipManager::getInstance().getClips().size());
+    return info;
+}
+
+/**
+ * @brief Autosave with only the capture on the message thread.
+ *
+ * Measured on a 34-track project with six Kontakt/Serum states (81 MB of JSON): the
+ * synchronous autosave blocked the UI for 11.5 s, 8 s of it encoding, compressing and
+ * writing. That part now runs on autosaveThread_; the snapshot is committed back here.
+ */
+void ProjectManager::startBackgroundAutosave() {
+    auto& session = recoverySession();
+    if (!session.directory().isDirectory())
+        return;
+
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    RecoveryEntry entry;
+    const auto info = prepareAutosave(entry);
+    // Beside the final snapshot, so media paths resolve relative to the same directory.
+    const auto staged =
+        session.directory().getChildFile(juce::Uuid().toString() + ".autosave.part");
+    // A deep copy: the tree can hold vars the live project owns. Strings are shared,
+    // and their reference counts are atomic.
+    auto json = ProjectSerializer::serializeProject(info, staged).clone();
+    const auto captureMs = juce::Time::getMillisecondCounterHiRes() - started;
+
+    const auto revision = mutationRevision_;
+    const auto generation = projectGeneration_;
+    const auto epoch = ++autosaveEpoch_;
+    joinAutosaveThread();
+    autosaveWriting_ = true;
+    autosaveThread_ = std::thread([json = std::move(json), staged, entry, revision, generation,
+                                   epoch, captureMs]() mutable {
+        const auto writeStarted = juce::Time::getMillisecondCounterHiRes();
+        juce::String error;
+        // Level 1: plugin states are base64 of compressed data, which level 9 shrinks no
+        // further (55.7 vs 55.9 MB measured) at 1.6x the time.
+        const bool written = ProjectSerializer::writeProjectJson(staged, json, 1, error);
+        json = juce::var();
+        const auto writeMs = juce::Time::getMillisecondCounterHiRes() - writeStarted;
+
+        juce::MessageManager::callAsync([=] {
+            auto& pm = getInstance();
+            pm.autosaveWriting_ = false;
+            pm.joinAutosaveThread();
+            const bool current = written && pm.autoSaveEnabled_ && pm.recoverySession_ &&
+                                 pm.isDirty_ && pm.projectGeneration_ == generation &&
+                                 pm.autosaveEpoch_ == epoch;
+            if (!current || !pm.recoverySession_->write(entry, [&](const juce::File& file) {
+                    return staged.moveFileTo(file);
+                })) {
+                staged.deleteFile();
+                if (!written)
+                    juce::Logger::writeToLog("[autosave] failed: " + error);
+                return;
+            }
+            pm.autosavedRevision_ = revision;
+            pm.autosavedGeneration_ = generation;
+            juce::Logger::writeToLog("[autosave] " + juce::String(captureMs, 0) +
+                                     " ms on the message thread, " + juce::String(writeMs, 0) +
+                                     " ms writing in the background");
+        });
+    });
 }
 
 RecoverySession& ProjectManager::recoverySession() {
@@ -1579,25 +1691,18 @@ juce::File ProjectManager::getAutosaveFile() {
 bool ProjectManager::performAutosave() {
     if (!autoSaveEnabled_ || !isDirty_)
         return false;
-    if (onBeforeSave)
-        onBeforeSave();
-
-    ProjectInfo info = currentProject_;
-    info.version = MAGDA_VERSION;
-    info.autosaveMediaDirectory =
-        currentFile_ == juce::File() ? mediaDirectory_.getFullPathName() : juce::String();
+    // Supersedes any background snapshot still being written.
+    ++autosaveEpoch_;
     RecoveryEntry entry;
-    entry.name = info.name;
-    entry.version = MAGDA_VERSION;
-    entry.originalFile = currentFile_.getFullPathName();
-    entry.mediaDirectory = info.autosaveMediaDirectory;
-    entry.created = info.createdAt;
-    entry.edited = info.lastModified;
-    entry.saved = juce::Time::getCurrentTime();
-    entry.tracks = static_cast<int>(TrackManager::getInstance().getTracks().size());
-    entry.clips = static_cast<int>(ClipManager::getInstance().getClips().size());
-    return recoverySession().write(
-        entry, [&](const juce::File& file) { return ProjectSerializer::saveToFile(file, info); });
+    const auto info = prepareAutosave(entry);
+    const auto revision = mutationRevision_;
+    if (!recoverySession().write(entry, [&](const juce::File& file) {
+            return ProjectSerializer::saveToFile(file, info);
+        }))
+        return false;
+    autosavedRevision_ = revision;
+    autosavedGeneration_ = projectGeneration_;
+    return true;
 }
 
 void ProjectManager::deleteAutosaveFile() {
@@ -1683,6 +1788,7 @@ void ProjectManager::cleanupRecovery() {
 void ProjectManager::prepareForCleanShutdown(const juce::File& copiedDataDirectory) {
     autoSaveEnabled_ = false;
     autoSaveTimer_.reset();
+    joinAutosaveThread();
     bool retainedSnapshot = false;
     if (recoverySession_) {
         recoverySession_->finish(

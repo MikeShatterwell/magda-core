@@ -40,6 +40,9 @@ class RecoverySession {
     const juce::File& root() const {
         return root_;
     }
+    const juce::File& directory() const {
+        return directory_;
+    }
     juce::File snapshot() const;
     RecoveryEntry startupCandidate() const;
     RecoveryEntry projectCandidate(const juce::File& project, bool includeOffered = false) const;

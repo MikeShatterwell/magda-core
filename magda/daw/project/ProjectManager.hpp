@@ -543,6 +543,18 @@ class ProjectManager {
     /// juce::Timer that lives as long as this singleton outlives the message
     /// system it needs, and JUCE tears the two down in that order.
     std::unique_ptr<juce::TimedCallback> autoSaveTimer_;
+    int autoSaveIntervalMs_ = 60000;
+
+    // The timer's autosave writes its snapshot on this thread; see autoSaveTick().
+    std::thread autosaveThread_;
+    bool autosaveWriting_ = false;
+    std::uint64_t autosavedRevision_ = 0;
+    std::uint64_t autosavedGeneration_ = 0;
+    std::uint64_t autosaveEpoch_ = 0;  // bumped by saves; a stale background snapshot is dropped
+    juce::Time autosaveDeferredSince_;
+    ProjectInfo prepareAutosave(RecoveryEntry& entry);
+    void startBackgroundAutosave();
+    void joinAutosaveThread();
 
     std::vector<ProjectManagerListener*> listeners_;
     juce::String lastError_;

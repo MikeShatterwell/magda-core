@@ -89,6 +89,11 @@ class ProjectSerializer {
      */
     static bool saveToFile(const juce::File& file, const ProjectInfo& info);
 
+    /** Encode serializeProject() output as a gzipped .mgd file. Touches no shared state, so
+        any thread may call it on a tree no other thread can reach. */
+    static bool writeProjectJson(const juce::File& file, const juce::var& json,
+                                 int compressionLevel, juce::String& error);
+
     /**
      * @brief Load entire project from .mgd file
      * @param file Source file path
