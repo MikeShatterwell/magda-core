@@ -1233,6 +1233,13 @@ bool TrackContentPanel::tryBeginTimeSelectionGrab(const juce::MouseEvent& event)
 }
 
 void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown()) {
+        auto* viewport = findParentComponentOfClass<juce::Viewport>();
+        pan_.begin(event.mods, event.getScreenPosition(),
+                   viewport ? viewport->getViewPosition() : juce::Point<int>{});
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
     // Grab keyboard focus so we can receive key events (like 'B' for blade)
     grabKeyboardFocus();
 
@@ -1438,6 +1445,12 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
+    if (pan_.active()) {
+        const auto pos = pan_.position(event.getScreenPosition());
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+            viewport->setViewPosition(pos);
+        return;
+    }
     if (rightErase_) {
         touchClips(event.getPosition());
         return;
@@ -1612,6 +1625,10 @@ void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
+    if (pan_.finish()) {
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        return;
+    }
     if (rightErase_) {
         rightErase_ = false;
         touchClips(event.getPosition());
@@ -1978,6 +1995,8 @@ void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseDoubleClick(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown())
+        return;
     // Double-clicking on an existing time selection creates a clip (only if no clip underneath)
     if (isOnExistingSelection(event.x, event.y) &&
         getClipComponentAt(event.x, event.y) == nullptr) {

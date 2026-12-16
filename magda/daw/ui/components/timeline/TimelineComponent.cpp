@@ -326,6 +326,12 @@ juce::String TimelineComponent::formatTimePosition(double timeInSeconds) const {
 }
 
 void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown()) {
+        const int x = getController() ? getController()->getState().zoom.scrollX : 0;
+        pan_.begin(event.mods, event.getScreenPosition(), {x, 0});
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
     // Give keyboard focus to viewport so shortcuts work after clicking timeline
     // Timeline is inside a viewport, so we need to go up to find a focusable parent
     auto* parent = getParentComponent();
@@ -511,6 +517,12 @@ void TimelineComponent::scrubTo(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
+    if (pan_.active()) {
+        const auto pos = pan_.position(event.getScreenPosition());
+        if (auto* controller = getController())
+            controller->dispatch(SetScrollPositionEvent{juce::jmax(0, pos.x)});
+        return;
+    }
     if (isScrubbing_) {
         scrubTo(event);
         return;
@@ -589,6 +601,8 @@ void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown())
+        return;
     auto& layout = LayoutConfig::getInstance();
     int rulerTop = layout.chordRowHeight + layout.arrangementBarHeight;
 
@@ -625,6 +639,10 @@ void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseUp(const juce::MouseEvent& event) {
+    if (pan_.finish()) {
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        return;
+    }
     if (std::exchange(isScrubbing_, false))
         return;
     // Finalize time selection if we were dragging

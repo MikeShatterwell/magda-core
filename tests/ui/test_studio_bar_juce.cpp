@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "components/mixer/SpectrogramHistory.hpp"
+#include "core/TrackPropertyCommands.hpp"
 #include "components/pianoroll/PianoRollGridComponent.hpp"
 #include "components/pianoroll/NoteComponent.hpp"
+#include "interaction/ArrangementPan.hpp"
 #include "interaction/TouchErase.hpp"
 #include "core/ClipManager.hpp"
 #include "panels/content/ProjectEditPreview.hpp"
@@ -24,6 +26,20 @@ class StudioBarTest final : public juce::UnitTest {
     StudioBarTest() : juce::UnitTest("Studio Bar Tests", "magda") {}
 
     void runTest() override {
+        beginTest("Middle drag owns the full arrangement gesture across moving clips");
+        {
+            magda::interaction::ArrangementPan pan;
+            expect(!pan.begin(juce::ModifierKeys::leftButtonModifier, {}, {}));
+            expect(pan.begin(juce::ModifierKeys::middleButtonModifier | juce::ModifierKeys::altModifier,
+                             {300, 150}, {450, 200}));
+            expect(pan.active());
+            expect(pan.position({220, 125}) == juce::Point<int>(530, 225));
+            expect(pan.position({310, 180}) == juce::Point<int>(440, 170));
+            expect(pan.finish());
+            expect(!pan.active());
+            expect(!pan.finish());
+            expect(!pan.begin(juce::ModifierKeys::rightButtonModifier, {}, {}));
+        }
         beginTest("Routing graph changes outputs, rejects feedback and undoes sends");
         {
             using namespace magda;
@@ -45,6 +61,31 @@ class StudioBarTest final : public juce::UnitTest {
             tm.deleteTrack(a);
             tm.deleteTrack(b);
             tm.deleteTrack(aux);
+        }
+        beginTest("Moving a lane between stems reroutes it and undoes cleanly");
+        {
+            using namespace magda;
+            auto& tm = TrackManager::getInstance();
+            auto& undo = UndoManager::getInstance();
+            const auto a = tm.createTrack("Drums", TrackType::Group);
+            const auto b = tm.createTrack("Band", TrackType::Group);
+            const auto lane = tm.createTrack("Kick", TrackType::Media);
+            const auto target = tm.createTrack("Guitar", TrackType::Media);
+            tm.addTrackToGroup(lane, a);
+            tm.addTrackToGroup(target, b);
+            {
+                undo.executeCommand(std::make_unique<AddTrackToGroupCommand>(
+                    lane, tm.getTrack(target)->parentId));
+                expect(tm.getTrack(a)->childIds.empty());
+                expectEquals(int(tm.getTrack(b)->childIds.size()), 2);
+                expect(tm.getTrack(lane)->parentId == b);
+                expect(tm.getTrack(lane)->audioOutputDevice == "track:" + juce::String(b));
+                expect(undo.undo() && tm.getTrack(lane)->parentId == a);
+                expect(tm.getTrack(lane)->audioOutputDevice == "track:" + juce::String(a));
+            }
+            undo.clearHistory();
+            for (auto id : {lane, target, a, b})
+                tm.deleteTrack(id);
         }
         beginTest("Batch review describes edits without applying them");
         {
@@ -312,10 +353,33 @@ class StudioBarTest final : public juce::UnitTest {
                            button->getTooltip().startsWith("Show " + label));
                 if (label == "Commands" || label == "Layout" || label == "Export")
                     expect(!button->isToggleable());
-                if (label == "Live" || label == "Arrange" || label == "Mixer")
+                if (label == "Live" || label == "Arrange" || label == "Mix" || label == "Master")
                     expect(button->getRadioGroupId() != 0);
             }
         }
+        beginTest("OST section focus moves selection and zoom without looping");
+        {
+            magda::TimelineController timeline;
+            timeline.dispatch(magda::SetTempoEvent{90.0});
+            timeline.dispatch(magda::SetTimelineLengthBeatsEvent{256.0});
+            timeline.dispatch(magda::ViewportResizedEvent{1280, 720});
+            expect(magda::StudioBar::focusSection(timeline, 64., 96.));
+            const auto& state = timeline.getState();
+            expect(state.selection.startBeats == 64. && state.selection.endBeats == 96.);
+            expect(state.playhead.editPositionBeats == 64. && !state.loop.enabled);
+            expect(state.zoom.scrollX > 0);
+            expect(!magda::StudioBar::focusSection(timeline, 40., 2.));
+            expect(magda::StudioBar::focusSection(timeline, 700., 732.));
+            expect(state.selection.endBeats == 732. && !state.loop.enabled);
+        }
+        beginTest("Scoped OST edits reserve a dedicated row without shrinking the commands");
+        bar.setEditScope("SHARED SOUND", "Apply across all sections");
+        expect(bar.barHeight(1280) > magda::StudioBar::preferredHeight(1280));
+        bar.setSize(1280, bar.barHeight(1280));
+        for (auto* child : bar.getChildren())
+            expect(child->getBottom() <= magda::StudioBar::preferredHeight(1280));
+        bar.setEditScope({}, {});
+        expectEquals(bar.barHeight(1280), magda::StudioBar::preferredHeight(1280));
         for (int width : {420, 550, 610, 720, 830, 920, 1000, 1100, 1150, 1180, 1203, 1220, 1280,
                           1440, 1520, 1799, 1800, 1920, 2560}) {
             bar.setSize(width, magda::StudioBar::preferredHeight(width));
@@ -334,8 +398,8 @@ class StudioBarTest final : public juce::UnitTest {
                         expect(bounds.getWidth() >= 80);
                     if (name == "Automation" && width >= 1100)
                         expect(bounds.getWidth() >= 100);
-                    if (name == "Commands" || name == "AI Studio" || name == "Live" ||
-                        name == "Arrange" || name == "Mixer")
+                    if (name == "Commands" || name == "AI Studio" || name == "Master" ||
+                        name == "Arrange" || name == "Mix")
                         ++core;
                 }
             }

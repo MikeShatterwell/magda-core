@@ -26,6 +26,7 @@
 
 namespace magda {
 
+class MasterDesk;
 class StudioBar;
 class TransportPanel;
 class CapturePanel;
@@ -137,6 +138,15 @@ class MainWindow : public juce::DocumentWindow,
     std::string appliedFontFamily_;
     double appliedFontScale_ = 1.0;
     bool permissionPromptActive_ = false;
+    void rememberSongRevision();
+    void checkSongRevision();
+    void followOSTSelection();
+    juce::File focusFile_;
+    juce::Time focusStamp_;
+    int focusTicks_ = 0;
+    juce::File linkedSong_;
+    juce::Time songRevision_;
+    bool songPromptActive_ = false;
 
     // Hot-reload for user JSON themes: armed while a user theme is active,
     // idle for built-ins. activeThemeFile_ is the file currently watched.
@@ -218,6 +228,9 @@ class MainWindow::MainComponent : public juce::Component,
     bool bottomPanelCollapsed = false;
 
     std::unique_ptr<StudioBar> studioBar_;
+    std::unique_ptr<MasterDesk> masterDesk_;
+    std::array<juce::var, 3> productionLayouts_;
+    void openProductionView(int id);
     bool analyzerOpen_ = false;
     void syncStudioBar();
     void toggleAnalyzer();

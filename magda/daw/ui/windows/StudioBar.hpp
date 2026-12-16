@@ -11,6 +11,7 @@
 #include "../components/common/Toast.hpp"
 #include "../panels/content/PatternOps.hpp"
 #include "../themes/ActiveTheme.hpp"
+#include "../state/TimelineController.hpp"
 #include "core/ClipManager.hpp"
 #include "core/SelectionManager.hpp"
 #include "../themes/ControlState.hpp"
@@ -389,9 +390,11 @@ class StudioBar final : public juce::Component,
         }
     };
     juce::ApplicationCommandManager& manager;
-    Tab live, arrange, mix, browser, samples, rack, piano, chain, automation, undo, redo,
+    Tab live, arrange, mix, master, browser, samples, rack, piano, chain, automation, undo, redo,
         layoutButton, find, ai, exportAudio, analyzer;
     juce::Label history;
+    juce::String scopeTitle, scopeDetail;
+    static constexpr int scopeHeight = 23;
     void bind(Tab& tab, juce::String label, int id) {
         addAndMakeVisible(tab);
         tab.setButtonText(label);
@@ -455,6 +458,7 @@ class StudioBar final : public juce::Component,
         live.setToggleState(mode == ViewMode::Live, juce::dontSendNotification);
         arrange.setToggleState(mode == ViewMode::Arrange, juce::dontSendNotification);
         mix.setToggleState(mode == ViewMode::Mix, juce::dontSendNotification);
+        master.setToggleState(mode == ViewMode::Master, juce::dontSendNotification);
     }
     void viewModeChanged(ViewMode mode, const AudioEngineProfile&) override {
         updateView(mode);
@@ -462,7 +466,7 @@ class StudioBar final : public juce::Component,
     void automationLanesChanged() override {
         auto& am = AutomationManager::getInstance();
         const bool shown =
-            ViewModeController::getInstance().getViewMode() == ViewMode::Arrange &&
+            showsTimeline(ViewModeController::getInstance().getViewMode()) &&
             std::ranges::any_of(am.getLanes(), [&](const auto& lane) {
                 return lane.visible && am.areLanesShownFor(lane.target.isEditScoped()
                                                                ? MASTER_TRACK_ID
@@ -486,7 +490,28 @@ class StudioBar final : public juce::Component,
     }
 
   public:
+    static bool focusSection(TimelineController& timeline, double first, double last) {
+        if (!(first >= 0.0 && last > first && last < 10000000.0))
+            return false;
+        if (last > timeline.getState().timelineLengthBeats)
+            timeline.dispatch(SetTimelineLengthBeatsEvent{last + 4.0});
+        timeline.dispatch(SetTimeSelectionBeatsEvent::allTracks(first, last));
+        timeline.dispatch(ZoomToFitBeatsEvent{first, last, 0.12});
+        if (!timeline.getState().playhead.isPlaying)
+            timeline.dispatch(SetEditPositionBeatsEvent{first});
+        return true;
+    }
+    void setEditScope(const juce::String& title, const juce::String& detail) {
+        scopeTitle = title;
+        scopeDetail = detail;
+        resized();
+        repaint();
+    }
+    int barHeight(int width) const {
+        return preferredHeight(width) + (scopeTitle.isEmpty() ? 0 : scopeHeight);
+    }
     std::function<void(TrackId)> onTrackChosen;
+    std::function<void(int)> onWorkspace;
     std::function<void()> onToggleAI;
     std::function<void()> onToggleAnalyzer;
     std::function<void(int)> onHidePanel;
@@ -524,7 +549,7 @@ class StudioBar final : public juce::Component,
         return width >= 1800 ? 44 : 50;
     }
     explicit StudioBar(juce::ApplicationCommandManager& m) : manager(m) {
-        for (auto* tab : {&live, &arrange, &mix}) {
+        for (auto* tab : {&live, &arrange, &mix, &master}) {
             tab->role = Role::view;
             tab->setRadioGroupId(1, juce::dontSendNotification);
         }
@@ -535,7 +560,13 @@ class StudioBar final : public juce::Component,
         layoutButton.role = Role::menu;
         bind(live, "Live", CommandIDs::showLiveView);
         bind(arrange, "Arrange", CommandIDs::showArrangeView);
-        bind(mix, "Mixer", CommandIDs::showMixView);
+        bind(mix, "Mix", CommandIDs::showMixView);
+        addAndMakeVisible(master);
+        master.setButtonText("Master");
+        master.setWantsKeyboardFocus(false);
+        master.setTooltip("Master chain, loudness, reference and export");
+        master.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        master.onClick = [this] { if (onWorkspace) onWorkspace(5); };
         bind(browser, "Plugins", CommandIDs::showPluginBrowser);
         browser.setTooltip("Browse instruments and effects   F8");
         bind(samples, "Samples", CommandIDs::showSampleBrowser);
@@ -590,6 +621,7 @@ class StudioBar final : public juce::Component,
         live.setIcon(G::grid);
         arrange.setIcon(G::arrange);
         mix.setIcon(G::mixer);
+        master.setIcon(G::meter);
         browser.setIcon(G::plugin);
         samples.setIcon(G::audio);
         rack.setIcon(G::beat);
@@ -626,17 +658,18 @@ class StudioBar final : public juce::Component,
         UndoManager::getInstance().removeListener(this);
     }
     void resized() override {
-        auto area = getLocalBounds().reduced(8, 3);
+        auto area = getLocalBounds().withTrimmedBottom(scopeTitle.isEmpty() ? 0 : scopeHeight).reduced(8, 3);
         const int extra = getWidth() >= 1800 ? 24 : 0;
-        const int panelExtra = extra ? extra + 30 : 0;
-        for (auto* tab : {&live, &arrange, &mix, &browser, &samples, &rack, &piano, &chain,
+        const int panelExtra = extra ? (getWidth() >= 1920 ? 54 : 44) : 0;
+        for (auto* tab : {&live, &arrange, &mix, &master, &browser, &samples, &rack, &piano, &chain,
                           &automation, &analyzer, &ai, &find, &layoutButton, &exportAudio})
             tab->wide = extra != 0;
         ai.setBounds(area.removeFromRight(88 + panelExtra));
         find.setBounds(area.removeFromRight(98 + extra));
-        live.setBounds(area.removeFromLeft(54 + extra));
+        live.setBounds(area.removeFromLeft(getWidth() >= 1350 ? 54 + extra : 0));
         arrange.setBounds(area.removeFromLeft(80 + extra));
-        mix.setBounds(area.removeFromLeft(62 + extra));
+        mix.setBounds(area.removeFromLeft(54 + extra));
+        master.setBounds(area.removeFromLeft(70 + extra));
         area.removeFromLeft(15);
         analyzer.setBounds(area.removeFromRight(getWidth() >= 640 ? 91 + panelExtra : 0));
         exportAudio.setBounds(area.removeFromRight(getWidth() >= 1220 ? 68 + extra : 0));
@@ -656,14 +689,27 @@ class StudioBar final : public juce::Component,
     void paint(juce::Graphics& g) override {
         g.fillAll(ActiveTheme::getPanelBackgroundColour());
         g.setColour(ActiveTheme::getTextColour().withAlpha(.06f));
-        g.fillRoundedRectangle(live.getBounds().getUnion(mix.getBounds()).toFloat(), 6);
+        g.fillRoundedRectangle(arrange.getBounds().getUnion(master.getBounds()).toFloat(), 6);
         g.setColour(ActiveTheme::getBorderColour());
         g.fillRect(0, getHeight() - 1, getWidth(), 1);
-        g.fillRect(mix.getRight() + 7, getHeight() / 2 - 11, 1, 22);
+        if (scopeTitle.isNotEmpty()) {
+            auto strip = getLocalBounds().removeFromBottom(scopeHeight);
+            const auto accent = ActiveTheme::getAccentColour();
+            g.setColour(accent.withAlpha(.09f));
+            g.fillRect(strip);
+            strip.reduce(12, 0);
+            g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
+            g.setColour(accent);
+            g.drawText(scopeTitle, strip.removeFromLeft(juce::jmin(185, strip.getWidth()/3)),
+                       juce::Justification::centredLeft, true);
+            g.setColour(ActiveTheme::getTextColour());
+            g.drawText(scopeDetail, strip, juce::Justification::centredLeft, true);
+        }
+        g.fillRect(master.getRight() + 7, master.getBounds().getCentreY() - 11, 1, 22);
         if (browser.getWidth() > 0)
-            g.fillRect(redo.getRight() + 6, getHeight() / 2 - 11, 1, 22);
+            g.fillRect(redo.getRight() + 6, master.getBounds().getCentreY() - 11, 1, 22);
         if (exportAudio.getWidth() > 0)
-            g.fillRect(exportAudio.getX() - 2, getHeight() / 2 - 11, 1, 22);
+            g.fillRect(exportAudio.getX() - 2, master.getBounds().getCentreY() - 11, 1, 22);
     }
 };
 }  // namespace magda

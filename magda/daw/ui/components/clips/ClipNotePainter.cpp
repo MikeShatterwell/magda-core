@@ -3,130 +3,84 @@
 
 #include "ClipNotePainter.hpp"
 
-#include <algorithm>
 #include <cmath>
-#include <ranges>
 
 namespace magda::daw::ui {
 
-void paintClipMidiNotes(juce::Graphics& g, const ClipInfo& clip, juce::Rectangle<int> noteArea,
-                        juce::Colour noteColour, double clipLengthInBeats, double midiOffset) {
-    if (clip.midiNotes.empty() || noteArea.getHeight() <= 5)
+void paintClipMidiNotes(juce::Graphics& g, const ClipInfo& clip, juce::Rectangle<int> area,
+                        juce::Colour ink, double beats, double offset) {
+    if (area.isEmpty() || clip.midiNotes.empty() || !(beats > 0) || !std::isfinite(beats))
+        return;
+    juce::Graphics::ScopedSaveState state(g);
+    if (!g.reduceClipRegion(area))
         return;
 
-    // MIDI loops in clip beats on the container. There is no audio event here
-    // and no source region to consult.
-    double loopLengthBeats = clip.loopLengthBeats > 0.0 ? clip.loopLengthBeats : clipLengthInBeats;
-
-    double loopStart = clip.loopStartBeats;
-    double loopEnd = loopStart + loopLengthBeats;
-
-    auto noteCanDisplay = [&](const MidiNote& note) {
-        const double noteStart = note.startBeat;
-        const double noteEnd = note.startBeat + note.lengthBeats;
-
-        if (clip.loopEnabled && loopLengthBeats > 0.0)
-            return noteEnd > loopStart && noteStart < loopEnd;
-
-        const double displayStart = note.startBeat - midiOffset;
-        const double displayEnd = displayStart + note.lengthBeats;
-        return displayEnd > 0.0 && displayStart < clipLengthInBeats;
-    };
-
-    bool hasVisibleNote = false;
-    for (const auto& note : clip.midiNotes) {
-        if (!noteCanDisplay(note))
-            continue;
-
-        hasVisibleNote = true;
-        break;
-    }
-
-    if (!hasVisibleNote)
-        return;
-
-    // The clip's own pitch span, at least an octave, so a few notes still spread out.
-    const auto [lowest, highest] = std::ranges::minmax(
-        clip.midiNotes | std::views::transform([](const MidiNote& n) { return n.noteNumber; }));
-    const int span = juce::jmax(12, highest - lowest);
-    const int minNote = lowest - (span - (highest - lowest)) / 2;
-    const int maxNote = minNote + span;
-    const int noteRange = span;
-    double beatRange = juce::jmax(1.0, clipLengthInBeats);
-    // Brightness follows velocity.
-    auto setNoteColour = [&g, noteColour](const MidiNote& note) {
-        const float v = static_cast<float>(juce::jlimit(1, 127, note.velocity)) / 127.0f;
-        g.setColour(noteColour.withMultipliedAlpha(0.35f + 0.65f * v));
-    };
-
-    if (clip.loopEnabled && loopLengthBeats > 0.0) {
-        int numRepetitions = static_cast<int>(std::ceil(clipLengthInBeats / loopLengthBeats));
-
-        for (int rep = 0; rep < numRepetitions; ++rep) {
-            for (const auto& note : clip.midiNotes) {
-                double sourceStart = juce::jmax(note.startBeat, loopStart);
-                double sourceEnd = juce::jmin(note.startBeat + note.lengthBeats, loopEnd);
-                double sourceLength = sourceEnd - sourceStart;
-                if (sourceLength <= 0.0)
-                    continue;
-
-                double noteBeat =
-                    loopStart + wrapPhase(sourceStart - midiOffset - loopStart, loopLengthBeats);
-
-                if (noteBeat < loopStart || noteBeat >= loopEnd)
-                    continue;
-
-                double displayStart = (noteBeat - loopStart) + rep * loopLengthBeats;
-                double displayEnd = displayStart + sourceLength;
-
-                double repEnd = (rep + 1) * loopLengthBeats;
-                displayEnd = juce::jmin(displayEnd, repEnd);
-
-                if (displayEnd <= 0.0 || displayStart >= clipLengthInBeats)
-                    continue;
-
-                double visibleStart = juce::jmax(0.0, displayStart);
-                double visibleEnd = juce::jmin(clipLengthInBeats, displayEnd);
-                double visibleLength = visibleEnd - visibleStart;
-
-                float noteY = noteArea.getY() + static_cast<float>(maxNote - note.noteNumber) /
-                                                    (noteRange + 1) * noteArea.getHeight();
-                float noteHeight =
-                    juce::jmax(2.0f, static_cast<float>(noteArea.getHeight()) / (noteRange + 1));
-                float noteX = noteArea.getX() +
-                              static_cast<float>(visibleStart / beatRange) * noteArea.getWidth();
-                float noteWidth = juce::jmax(2.0f, static_cast<float>(visibleLength / beatRange) *
-                                                       noteArea.getWidth());
-
-                setNoteColour(note);
-                g.fillRoundedRectangle(noteX, noteY, noteWidth, noteHeight, 1.0f);
+    // Use the same source window for fitting and painting. Never fit to the dirty rectangle.
+    const auto period = clip.loopLengthBeats > 0 ? clip.loopLengthBeats : beats;
+    auto visit = [&](auto emit) {
+        for (const auto& n : clip.midiNotes) {
+            double start = n.startBeat, end = start + n.lengthBeats;
+            if (clip.loopEnabled) {
+                start = juce::jmax(start, clip.loopStartBeats);
+                end = juce::jmin(end, clip.loopStartBeats + period);
+            }
+            if (end <= start)
+                continue;
+            const auto length = end - start;
+            start -= offset;
+            if (clip.loopEnabled) {
+                start = wrapPhase(start - clip.loopStartBeats, period);
+                if (start + length > period)
+                    start -= period; // A sustained note crosses the left trim.
+            }
+            while (start < beats) {
+                if (start + length > 0)
+                    emit(n, juce::jmax(0., start), juce::jmin(beats, start + length));
+                if (!clip.loopEnabled || start + period <= start)
+                    break;
+                start += period;
             }
         }
-    } else {
-        for (const auto& note : clip.midiNotes) {
-            double displayStart = note.startBeat - midiOffset;
-            double displayEnd = displayStart + note.lengthBeats;
+    };
+    int low = 128, high = -1, lowBody = 128, highSwitch = -1;
+    visit([&](const MidiNote& n, double, double) {
+        low = juce::jmin(low, int(n.noteNumber));
+        high = juce::jmax(high, int(n.noteNumber));
+        if (n.noteNumber < 12)
+            highSwitch = juce::jmax(highSwitch, int(n.noteNumber));
+        else
+            lowBody = juce::jmin(lowBody, int(n.noteNumber));
+    });
+    if (low > high)
+        return;
 
-            if (displayEnd <= 0 || displayStart >= clipLengthInBeats)
-                continue;
-
-            double visibleStart = juce::jmax(0.0, displayStart);
-            double visibleEnd = juce::jmin(clipLengthInBeats, displayEnd);
-            double visibleLength = visibleEnd - visibleStart;
-
-            float noteY = noteArea.getY() + static_cast<float>(maxNote - note.noteNumber) /
-                                                (noteRange + 1) * noteArea.getHeight();
-            float noteHeight =
-                juce::jmax(2.0f, static_cast<float>(noteArea.getHeight()) / (noteRange + 1));
-            float noteX = noteArea.getX() +
-                          static_cast<float>(visibleStart / beatRange) * noteArea.getWidth();
-            float noteWidth = juce::jmax(2.0f, static_cast<float>(visibleLength / beatRange) *
-                                                   noteArea.getWidth());
-
-            setNoteColour(note);
-            g.fillRoundedRectangle(noteX, noteY, noteWidth, noteHeight, 1.0f);
+    // Keep a detached bottom octave visible without compressing the played register.
+    const bool rail = highSwitch >= 0 && lowBody <= high && lowBody - highSwitch >= 12 &&
+                      area.getHeight() >= 16;
+    if (rail)
+        low = lowBody;
+    const int w = area.getWidth(), h = area.getHeight() - (rail ? 6 : 0);
+    const int span = juce::jmax(6, high - low);
+    const int height = juce::jmin(h, juce::jlimit(3, 8, h / (span + 1)));
+    const double scale = w / beats;
+    visit([&](const MidiNote& n, double start, double end) {
+        const double row = .5 + (.5 * (high + low) - n.noteNumber) / span;
+        const int y = area.getY() + juce::roundToInt(row * (h - height));
+        const int x = juce::jmin(w - juce::jmin(3, w), juce::roundToInt(start * scale));
+        const int width = juce::jmax(3, juce::roundToInt(end * scale) - x - 1);
+        const float v = juce::jlimit(1, 127, int(n.velocity)) / 127.f;
+        const juce::Rectangle<int> bar(area.getX() + x, y, width, height);
+        if (rail && n.noteNumber < 12) {
+            g.setColour(ink.interpolatedWith(juce::Colour(0xffffb571), .8f)
+                            .withAlpha(ink.getFloatAlpha()));
+            g.fillRect(bar.getX(), area.getBottom() - 3, width, 3);
+            return;
         }
-    }
+        g.setColour(juce::Colours::black.withAlpha(.38f * ink.getFloatAlpha()));
+        g.fillRect(bar.translated(0, 1));
+        g.setColour(ink.withMultipliedAlpha(.68f + .32f * v));
+        g.fillRect(bar);
+    });
 }
 
 }  // namespace magda::daw::ui

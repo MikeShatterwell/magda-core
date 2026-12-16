@@ -1284,7 +1284,8 @@ void TrackHeadersPanel::refreshAvailability(TrackHeader& header) {
     header.enabled = tracks.isTrackEnabled(header.trackId);
     header.unavailable = unavailableDevicesText(tracks.getUnavailableDeviceNames(header.trackId));
     if (header.nameLabel != nullptr)
-        header.nameLabel->setTooltip(header.unavailable);
+        header.nameLabel->setTooltip(header.unavailable.isNotEmpty() ? header.unavailable :
+            "Drag onto a group or one of its lanes to move. Click the colour rail to choose a group.");
 }
 
 /// Over the controls, so the whole head reads as off; the band says why (#3101).
@@ -2271,6 +2272,17 @@ namespace {
 void paintIOFlowTag(juce::Graphics& g, juce::Rectangle<int> slot, bool input);
 }
 
+// The free space in the second row sits between automation and mute/solo.
+// Use the controls' actual bounds so mirrored headers and narrow widths agree with hit testing.
+static juce::Rectangle<int> stemBadgeBounds(const auto& header) {
+    const auto& lanes = *header.laneDisclosure;
+    const auto& mute = *header.muteButton;
+    if (!lanes.isVisible() || !mute.isVisible() || lanes.getY() != mute.getY() ||
+        lanes.getY() <= header.nameLabel->getY() || mute.getX() - lanes.getRight() < 45)
+        return {};
+    return {lanes.getRight() + 3, lanes.getY(), mute.getX() - lanes.getRight() - 6, lanes.getHeight()};
+}
+
 void TrackHeadersPanel::paintTrackHeader(juce::Graphics& g, const TrackHeader& header,
                                          juce::Rectangle<int> area, bool isSelected) {
     if (header.isSeparator) {
@@ -2308,6 +2320,20 @@ void TrackHeadersPanel::paintTrackHeader(juce::Graphics& g, const TrackHeader& h
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRect(bgArea, 1);
 
+    // Carry the bus colour across every member without replacing its own clip colour.
+    const auto& manager = TrackManager::getInstance();
+    const auto* lane = manager.getTrack(header.trackId);
+    const auto* bus = lane;
+    while (bus && !bus->isGroup() && bus->hasParent())
+        bus = manager.getTrack(bus->parentId);
+    if (bus && bus->isGroup() && !fullBar) {
+        auto ink = bus->colour.withBrightness(juce::jmax(0.65f, bus->colour.getBrightness()));
+        g.setColour(ink.withAlpha(header.isGroupTrack ? 0.28f : 0.085f));
+        g.fillRect(bgArea.reduced(1));
+        g.setColour(ink.withAlpha(header.isGroupTrack ? 0.95f : 0.48f));
+        g.drawRoundedRectangle(bgArea.toFloat().reduced(1.f), 4.f, header.isGroupTrack ? 2.f : 1.f);
+    }
+
     // A compact track is its name row alone, centred, so its band fills it (#3428).
     const bool compact = area.getHeight() < COMPACT_TRACK_HEIGHT;
     const int nameBandHeight = compact ? bgArea.getHeight() : TH_NAME_STRIP_H;
@@ -2331,6 +2357,48 @@ void TrackHeadersPanel::paintTrackHeader(juce::Graphics& g, const TrackHeader& h
             g.fillRect(headersOnRight_ ? bgArea.getRight() - spineW : bgArea.getX(), bgArea.getY(),
                        spineW, bgArea.getHeight());
         }
+    }
+
+    if (simpleHeaders() && lane && (lane->isGroup() || lane->canJoinGroup())) {
+        const auto badge = stemBadgeBounds(header);
+        if (!badge.isEmpty()) {
+            const auto ink = bus && bus->isGroup()
+                ? bus->colour.withBrightness(juce::jmax(0.85f, bus->colour.getBrightness()))
+                : ActiveTheme::getSecondaryTextColour();
+            const auto caption = lane->isGroup() ? juce::String(int(lane->childIds.size())) + " lanes"
+                               : bus && bus->isGroup() ? bus->name : juce::String("Group");
+            g.setColour(ink.withAlpha(0.17f));
+            g.fillRoundedRectangle(badge.toFloat(), 4.f);
+            g.setColour(ink);
+            g.setFont(FontManager::getInstance().getUIFont(11.f));
+            g.drawText(caption, badge.reduced(3, 0).withTrimmedRight(lane->isGroup() ? 0 : 10),
+                       juce::Justification::centred, true);
+            if (!lane->isGroup()) {
+                const float x = float(badge.getRight() - 8);
+                const float y = float(badge.getCentreY());
+                g.drawLine(x - 3, y - 1, x, y + 2, 1.4f);
+                g.drawLine(x, y + 2, x + 3, y - 1, 1.4f);
+            }
+        }
+    }
+
+    if (simpleHeaders() && !header.isMaster && area.getHeight() >= 82) {
+        const auto* instrument = TrackManager::getInstance().getPrimaryInstrument(header.trackId);
+        const auto* track = TrackManager::getInstance().getTrack(header.trackId);
+        juce::String detail;
+        if (instrument)
+            detail = instrument->presetName.isNotEmpty() ? instrument->presetName : instrument->name;
+        else if (header.isGroup && track)
+            detail = juce::String(int(track->childIds.size())) + " tracks";
+        if (track && !track->chain.fxChainElements.empty()) {
+            const int inserts = int(track->chain.fxChainElements.size()) - (instrument ? 1 : 0);
+            if (inserts > 0)
+                detail += (detail.isEmpty() ? "" : "   /   ") + juce::String(inserts) + " FX";
+        }
+        g.setFont(FontManager::getInstance().getUIFont(12.f));
+        g.setColour(ActiveTheme::getSecondaryTextColour());
+        g.drawText(detail, bgArea.reduced(16, 0).withTrimmedRight(14).withTrimmedTop(54).withHeight(19),
+                   juce::Justification::centredLeft, true);
     }
 
     // Frozen overlay — dim the track header
@@ -2364,20 +2432,25 @@ void TrackHeadersPanel::paintGroupStrips(juce::Graphics& g, int trackIndex) {
         const int x =
             headersOnRight_ ? getWidth() - (level + 1) * INDENT_WIDTH : level * INDENT_WIDTH;
 
-        // One gradient from the group's row to the end of its last track, whichever row this is.
-        const int groupRow = getVisibleHeaderIndex(group.id);
-        const int lastRow = lastRowOfGroup(groupRow);
-        const float startY = static_cast<float>(getTrackYPosition(groupRow));
-        const float endY =
-            static_cast<float>(getTrackYPosition(lastRow) + getTrackTotalHeight(lastRow));
-
-        if (group.colour != juce::Colour(0xFF444444))
-            g.setGradientFill(groupWrapperGradient(
-                deriveShadedTrackSwatch(group.colour, shadeOf(trackShades_, group.id)),
-                {static_cast<float>(x), startY}, {static_cast<float>(x), endY}));
-        else
-            g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.5f));
+        // A continuous rail with one branch per direct member. End at the last
+        // visible descendant, including when the group is folded or nested.
+        const auto ink = group.colour.withBrightness(juce::jmax(0.72f, group.colour.getBrightness()));
+        const int mid = getTrackHeaderArea(trackIndex).getCentreY();
+        const bool own = group.id == header.trackId;
+        const bool last = trackIndex + 1 == static_cast<int>(trackHeaders.size()) ||
+                          trackHeaders[trackIndex + 1]->depth <= level;
+        const int rail = headersOnRight_ ? x + INDENT_WIDTH - 5 : x + 2;
+        g.setColour(ink.withAlpha(0.16f));
         g.fillRect(x, top, INDENT_WIDTH, rowEnd - top);
+        g.setColour(ink);
+        const int start = own ? rowTop + 2 : top;
+        const int end = last ? mid + 2 : rowEnd;
+        if (end > start)
+            g.fillRect(rail, start, 3, end - start);
+        if (own || last || level == header.depth - 1) {
+            g.fillRect(headersOnRight_ ? x : rail, mid - 1, INDENT_WIDTH - 2, 3);
+            g.fillEllipse(float(rail - 1), float(mid - 2), 5.f, 5.f);
+        }
     };
 
     // A group's strip starts beside its own row.
@@ -2825,7 +2898,7 @@ void TrackHeadersPanel::updateTrackHeaderLayout() {
             const auto ioArea = ioColumnShown() ? outer.removeFrom(fullArea, IO_COLUMN_WIDTH)
                                                : juce::Rectangle<int>();
             layoutMeterColumn(header, fullArea, outer);
-            auto workArea = fullArea.reduced(4);
+            auto workArea = fullArea.reduced(4, simpleHeaders() && trackHeight >= 39 ? 1 : 4);
 
             // Apply indentation on nesting side based on depth
             int indent = headerIndent(header);
@@ -2835,7 +2908,7 @@ void TrackHeadersPanel::updateTrackHeaderLayout() {
             auto topArea = compact ? tcpArea : tcpArea.removeFromTop(nameRowHeight - 4);
             {
                 const int nameRowH = 18;
-                auto nameRow = compact ? topArea.withSizeKeepingCentre(topArea.getWidth(), nameRowH)
+                auto nameRow = compact && !(simpleHeaders() && workArea.getHeight() >= 37) ? topArea.withSizeKeepingCentre(topArea.getWidth(), nameRowH)
                                        : topArea.removeFromTop(nameRowH);
                 // Header bar (right side): MIDI activity dot, with the back-to-
                 // arrangement button just to its left. The session button is always
@@ -2904,19 +2977,25 @@ void TrackHeadersPanel::updateTrackHeaderLayout() {
                     button.setBounds(nameRow.removeFromLeft(22));
                     nameRow.removeFromLeft(3);
                 }
+                // Keep the full track name on its own line when a second row fits.
+                const bool twoRows = simpleRow && workArea.getHeight() >= 37;
+
+                const auto title = nameRow;
+                if (twoRows)
+                    nameRow = tcpArea.withTrimmedLeft(12).withHeight(18).withY(workArea.getY() + 19);
                 if (simpleRow) {
                     hideControlAreaComponents(header);
                     layoutSimpleControls(header, nameRow);
                 }
                 const bool populated = header.laneDisclosure->getButtonText().isNotEmpty();
                 const int width = nameRow.getWidth() >= 122 ? (populated ? 60 : 46) : 32;
-                const bool show = !header.isChordTrack && nameRow.getWidth() >= width + 12;
+                const bool show = !header.isChordTrack && nameRow.getWidth() >= width + (twoRows ? 0 : 12);
                 header.laneDisclosure->setVisible(show);
                 if (show) {
-                    header.laneDisclosure->setBounds(nameRow.removeFromRight(width));
+                    header.laneDisclosure->setBounds(twoRows ? nameRow.removeFromLeft(width) : nameRow.removeFromRight(width));
                     nameRow.removeFromRight(3);
                 }
-                auto nameArea = nameRow;
+                auto nameArea = twoRows ? title : nameRow;
                 header.nameLabel->setBounds(nameArea);
                 header.nameLabel->setVisible(true);
                 header.nameLabel->setJustificationType(juce::Justification::centredLeft);
@@ -3019,6 +3098,55 @@ void TrackHeadersPanel::mouseDown(const juce::MouseEvent& event) {
                 hitTrack = true;
                 TrackId trackId = trackHeaders[i]->trackId;
 
+                // The bracket is also a direct, undoable bus assignment control.
+                const int edge = headersOnRight_ ? getWidth() - 1 - pos.x : pos.x;
+                auto& tracks = TrackManager::getInstance();
+                const auto* lane = tracks.getTrack(trackId);
+                if (event.originalComponent == this && localEvent.mods.isLeftButtonDown() &&
+                    !localEvent.mods.isAnyModifierKeyDown() && lane && lane->canJoinGroup() &&
+                    !lane->isGroup() && (edge < headerIndent(*trackHeaders[i]) + 6 ||
+                                         (simpleHeaders() && stemBadgeBounds(*trackHeaders[i]).contains(pos)))) {
+                    juce::PopupMenu menu;
+                    menu.addSectionHeader("Move " + lane->name + " to");
+                    menu.addItem(1, "Outside groups", lane->hasParent(), !lane->hasParent());
+                    std::vector<TrackId> groups;
+                    for (const auto& group : tracks.getTracks()) {
+                        if (!group.isGroup())
+                            continue;
+                        groups.push_back(group.id);
+                        const bool current = group.id == lane->parentId;
+                        menu.addItem(1 + static_cast<int>(groups.size()), group.name + "  (" +
+                                     juce::String(int(group.childIds.size())) + ")", !current, current);
+                    }
+                    menu.addSeparator();
+                    menu.addItem(2 + static_cast<int>(groups.size()), "New stem group");
+                    {
+                        menu.showMenuAsync(juce::PopupMenu::Options(), [trackId, groups](int result) {
+                            auto& tm = TrackManager::getInstance();
+                            const auto* source = tm.getTrack(trackId);
+                            if (!source || !source->canJoinGroup() || result <= 0)
+                                return;
+                            auto& undo = UndoManager::getInstance();
+                            if (result == 2 + static_cast<int>(groups.size())) {
+                                CompoundOperationScope scope("Move lane to new stem");
+                                auto create = std::make_unique<CreateTrackCommand>(TrackType::Group);
+                                auto* created = create.get();
+                                undo.executeCommand(std::move(create));
+                                const auto id = created->getCreatedTrackId();
+                                if (id != INVALID_TRACK_ID)
+                                    undo.executeCommand(std::make_unique<AddTrackToGroupCommand>(trackId, id));
+                            } else if (result == 1 && source->hasParent())
+                                undo.executeCommand(std::make_unique<RemoveTrackFromGroupCommand>(trackId));
+                            else if (result >= 2 && result - 2 < static_cast<int>(groups.size())) {
+                                auto target = groups[static_cast<size_t>(result - 2)];
+                                if (tm.getTrack(target) && tm.getTrack(target)->isGroup())
+                                    undo.executeCommand(std::make_unique<AddTrackToGroupCommand>(trackId, target));
+                            }
+                        });
+                        return;
+                    }
+                }
+
                 // Clicks bubbled up from child components (mute / solo /
                 // automation button, name label, selectors, etc.) skip the
                 // PLAIN selection branch — those controls have their own
@@ -3084,7 +3212,7 @@ void TrackHeadersPanel::mouseDown(const juce::MouseEvent& event) {
                     }
                 }
 
-                if (event.originalComponent == this && !event.mods.isCommandDown() &&
+                if ((event.originalComponent == this || fromNameLabel) && !event.mods.isCommandDown() &&
                     !event.mods.isShiftDown()) {
                     // Record potential drag start (plain clicks or clicks on multi-selected track)
                     draggedTrackIndex_ = i;
@@ -3134,8 +3262,9 @@ void TrackHeadersPanel::mouseDrag(const juce::MouseEvent& event) {
 
     // Handle drag-to-reorder
     if (draggedTrackIndex_ >= 0) {
-        int deltaX = std::abs(event.x - dragStartX_);
-        int deltaY = std::abs(event.y - dragStartY_);
+        const auto point = event.getEventRelativeTo(this).getPosition();
+        int deltaX = std::abs(point.x - dragStartX_);
+        int deltaY = std::abs(point.y - dragStartY_);
 
         // Check if we've exceeded the drag threshold
         if (!isDraggingToReorder_ && (deltaX > DRAG_THRESHOLD || deltaY > DRAG_THRESHOLD)) {
@@ -3144,8 +3273,8 @@ void TrackHeadersPanel::mouseDrag(const juce::MouseEvent& event) {
         }
 
         if (isDraggingToReorder_) {
-            currentDragY_ = event.y;
-            calculateDropTarget(event.x, event.y);
+            currentDragY_ = point.y;
+            calculateDropTarget(point.x, point.y);
 
             // Update cursor based on drop target type
             if (dropTargetType_ == DropTargetType::OntoGroup) {
@@ -3760,10 +3889,24 @@ void TrackHeadersPanel::calculateDropTarget(int /*mouseX*/, int mouseY) {
                 return;
             }
             // Middle half = drop onto group (if it is a group)
-            else if (trackHeaders[i]->isGroup && canDropIntoGroup(draggedTrackIndex_, i)) {
+            else if (trackHeaders[i]->isGroupTrack && canDropIntoGroup(draggedTrackIndex_, i)) {
                 dropTargetType_ = DropTargetType::OntoGroup;
                 dropTargetIndex_ = i;
                 return;
+            } else if (trackHeaders[i]->depth > 0 && i != draggedTrackIndex_) {
+                auto& tm = TrackManager::getInstance();
+                const auto* dest = tm.getTrack(trackHeaders[i]->trackId);
+                const auto* src = tm.getTrack(trackHeaders[draggedTrackIndex_]->trackId);
+                while (dest && !dest->isGroup() && dest->hasParent())
+                    dest = tm.getTrack(dest->parentId);
+                if (dest && dest->isGroup() && src && src->parentId != dest->id) {
+                    const int row = getVisibleHeaderIndex(dest->id);
+                    if (canDropIntoGroup(draggedTrackIndex_, row)) {
+                        dropTargetType_ = DropTargetType::OntoGroup;
+                        dropTargetIndex_ = row;
+                        return;
+                    }
+                }
             }
         }
     }
@@ -4024,7 +4167,9 @@ void TrackHeadersPanel::paintDropTargetGroupHighlight(juce::Graphics& g) {
 
     auto targetArea = getTrackHeaderArea(dropTargetIndex_);
 
-    // Draw orange border around the group
+    const int last = lastRowOfGroup(dropTargetIndex_);
+    targetArea.setBottom(getTrackHeaderArea(last).getBottom());
+    // Highlight the full destination, including its visible children.
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION));
     g.drawRect(targetArea, 3);
 

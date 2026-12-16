@@ -106,7 +106,7 @@ void MainWindow::MainComponent::restoreWorkspace(const juce::var& data) {
     for (int i = 0; i < 3; ++i)
         floatPanel(i, false);
     const auto view = static_cast<ViewMode>(static_cast<int>(data["view"]));
-    if (view == ViewMode::Arrange || view == ViewMode::Live || view == ViewMode::Mix)
+    if (view == ViewMode::Arrange || view == ViewMode::Live || view == ViewMode::Mix || view == ViewMode::Master)
         ViewModeController::getInstance().setViewMode(view);
     if (static_cast<bool>(data["analyzer"]) != mixerView->masterAnalyzer().isVisible())
         toggleAnalyzer();
@@ -136,6 +136,25 @@ void MainWindow::MainComponent::restoreWorkspace(const juce::var& data) {
     if (static_cast<bool>(data["focus"]) && !detached_[2])
         toggleEditorFullscreen();
     resized();
+}
+
+void MainWindow::MainComponent::openProductionView(int id) {
+    const int current = currentViewMode == ViewMode::Arrange ? 3 :
+                        currentViewMode == ViewMode::Mix ? 4 :
+                        currentViewMode == ViewMode::Master ? 5 : 0;
+    if (current == id)
+        return;
+    if (current)
+        productionLayouts_[size_t(current - 3)] = captureWorkspace();
+    auto layout = productionLayouts_[size_t(id - 3)];
+    if (layout.isObject()) {
+        previousWorkspace_ = captureWorkspace();
+        restoreWorkspace(layout);
+    } else {
+        switchWorkspace(id);
+    }
+    if (id == 5)
+        SelectionManager::getInstance().selectTrack(MASTER_TRACK_ID);
 }
 
 void MainWindow::MainComponent::switchWorkspace(int id) {
@@ -192,15 +211,30 @@ void MainWindow::MainComponent::switchWorkspace(int id) {
         toggleEditorFullscreen();
     for (int i = 0; i < 3; ++i)
         floatPanel(i, false);
+    const bool samurai = id == 7;
+    if (samurai) {
+        auto& config = Config::getInstance();
+        config.setTheme("samurai-studio");
+        config.setSimpleTrackHeaders(true);
+        config.setMixerShowFxChain(true);
+        config.setFlStyleNoteEditing(true);
+        config.save();
+        EditToolState::midiEditor().setTool(EditTool::Pencil);
+        productionLayouts_ = {};
+    }
     const bool compose = id == 1, sound = id == 2, mix = id == 4, master = id == 5;
-    ViewModeController::getInstance().setViewMode(mix || master ? ViewMode::Mix
+    ViewModeController::getInstance().setViewMode(master ? ViewMode::Master : mix ? ViewMode::Mix
                                                                 : ViewMode::Arrange);
     if (master != mixerView->masterAnalyzer().isVisible())
         toggleAnalyzer();
     auto& panels = PanelController::getInstance();
     leftPanelVisible = rightPanelVisible = bottomPanelVisible = true;
     panels.setCollapsed(PanelLocation::Right, !compose);
-    panels.setCollapsed(PanelLocation::Left, !sound);
+    panels.setCollapsed(PanelLocation::Left, !sound && !samurai);
+    if (samurai) {
+        panels.setActiveTabByType(PanelLocation::Left, PanelContentType::PluginBrowser);
+        mainView->setAllTrackHeights(112);
+    }
     if (compose)
         panels.setActiveTabByType(PanelLocation::Right, PanelContentType::AIChatConsole);
     if (sound)
@@ -209,9 +243,9 @@ void MainWindow::MainComponent::switchWorkspace(int id) {
     rightPanelWidth = juce::jlimit(300, 480, getWidth() / 4);
     if (master)
         SelectionManager::getInstance().selectTrack(MASTER_TRACK_ID);
-    if (compose || sound || master) {
-        bottomPanelHeight = getHeight() * (compose ? 42 : 33) / 100;
-        showBottomPanelContent(compose ? PanelContentType::PianoRoll
+    if (compose || sound || master || samurai || mix) {
+        bottomPanelHeight = getHeight() * (compose || samurai ? 42 : 33) / 100;
+        showBottomPanelContent(compose || samurai ? PanelContentType::PianoRoll
                                : sound ? PanelContentType::ChannelRack
                                        : PanelContentType::TrackChain);
         if (compose)
@@ -224,6 +258,7 @@ void MainWindow::MainComponent::switchWorkspace(int id) {
 void MainWindow::MainComponent::showWorkspaceMenu() {
     juce::PopupMenu menu, save, recall, windows;
     menu.addSectionHeader("Workspace");
+    menu.addItem(7, "Samurai OST Maker\tPlaylist + piano roll + instruments");
     menu.addItem(1, "Compose\tPiano roll + AI");
     menu.addItem(2, "Beat making\tSamples + rack");
     menu.addItem(3, "Arrange\tPlaylist");

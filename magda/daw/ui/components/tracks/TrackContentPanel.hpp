@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../../interaction/ArrangementHitTester.hpp"
+#include "../../interaction/ArrangementPan.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../state/TimelineController.hpp"
 #include "core/AutomationManager.hpp"
@@ -389,6 +390,7 @@ class TrackContentPanel : public juce::Component,
 
     // Mouse interaction constants and state
     static constexpr int DRAG_THRESHOLD = 3;  // Pixels of movement to distinguish click from drag
+    interaction::ArrangementPan pan_;
     int mouseDownX = 0;
     int mouseDownY = 0;
 

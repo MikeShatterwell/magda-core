@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../../../utils/ScopedListener.hpp"
+#include "../../interaction/ArrangementPan.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../state/TimelineController.hpp"
 #include "LoopMarkerInteraction.hpp"
@@ -179,6 +180,7 @@ class TimelineComponent : public juce::Component, public juce::TooltipClient, pu
 
   private:
     // RAII listener guard — destroyed before cached state below
+    interaction::ArrangementPan pan_;
     ScopedListener<TimelineController, TimelineStateListener> timelineListener_{this};
 
     // Layout: use LayoutConfig::TIMELINE_LEFT_PADDING directly

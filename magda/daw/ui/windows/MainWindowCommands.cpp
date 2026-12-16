@@ -2314,11 +2314,12 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
 
         case toggleAutomationLanes: {
             auto& automation = AutomationManager::getInstance();
-            const bool shown = ViewModeController::getInstance().getViewMode() == ViewMode::Arrange &&
+            const bool shown = showsTimeline(currentViewMode) &&
                 std::ranges::any_of(automation.getLanes(), [&](const auto& lane) {
                     return lane.visible && automation.areLanesShownFor(lane.target.isEditScoped() ? MASTER_TRACK_ID : lane.target.devicePath.trackId);
                 });
-            ViewModeController::getInstance().setViewMode(ViewMode::Arrange);
+            if (!showsTimeline(currentViewMode))
+                openProductionView(3);
             if (shown)
                 automation.setGlobalLaneVisibility(false);
             else if (!automation.getLanes().empty())
@@ -2348,10 +2349,10 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         case showLiveView:
         case showArrangeView:
         case showMixView:
-            ViewModeController::getInstance().setViewMode(
-                info.commandID == showLiveView      ? ViewMode::Live
-                : info.commandID == showArrangeView ? ViewMode::Arrange
-                                                    : ViewMode::Mix);
+            if (info.commandID == showLiveView)
+                ViewModeController::getInstance().setViewMode(ViewMode::Live);
+            else
+                openProductionView(info.commandID == showArrangeView ? 3 : 4);
             return true;
 
         case quantizeSelection: {

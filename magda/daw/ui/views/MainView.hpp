@@ -145,6 +145,7 @@ class MainView : public juce::Component,
     bool keyPressed(const juce::KeyPress& key) override;
     /** @brief Opens the edit tools at the mouse; false while the arrangement is not showing. */
     bool showToolPalette();
+    void setAllTrackHeights(int height);
 
     // Mouse handling for zoom
     void mouseDown(const juce::MouseEvent& event) override;
@@ -341,7 +342,6 @@ class MainView : public juce::Component,
     void setupCallbacks();
     void resetZoomToFitTimeline();
     void zoomToSelection();
-    void setAllTrackHeights(int height);
     void syncStateFromController();
 
     // Resize handle helper methods

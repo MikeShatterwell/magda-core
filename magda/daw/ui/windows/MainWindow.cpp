@@ -53,6 +53,7 @@
 #include "RoutingGraph.hpp"
 #include "core/AppPaths.hpp"
 #include "StudioBar.hpp"
+#include "MasterDesk.hpp"
 #include "audio/MidiBridge.hpp"
 #include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "audio/plugins/engine/EngineExternalDevice.hpp"
@@ -323,7 +324,7 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
 
     // Start modulation engine at 60 FPS (updates LFO values in background)
     magda::ModulatorEngine::getInstance().startTimer(16);
-    startTimer(500);
+    startTimer(125);
 }
 
 MainWindow::~MainWindow() {
@@ -368,9 +369,17 @@ void MainWindow::minimisationStateChanged(bool isNowMinimised) {
 }
 
 void MainWindow::timerCallback() {
+    if (!permissionPromptActive_ && !songPromptActive_)
+        followOSTSelection();
+    if (++focusTicks_ % 4 != 0)
+        return;
+    focusTicks_ = 0;
     if (mainComponent)
         mainComponent->syncStudioBar();
-    if (permissionPromptActive_)
+    if (permissionPromptActive_ || songPromptActive_)
+        return;
+    checkSongRevision();
+    if (songPromptActive_)
         return;
     auto* host = remote::activeHost();
     if (host == nullptr)
@@ -641,7 +650,102 @@ void collapseEmptyChildRows() {
 }
 }  // namespace
 
+void MainWindow::rememberSongRevision() {
+    const auto file = ProjectManager::getInstance().getCurrentProjectFile();
+    const bool linked = file.getFileName().equalsIgnoreCase("Song.mgd") &&
+                        file.getParentDirectory().getFileName().equalsIgnoreCase("master");
+    if (mainComponent && mainComponent->studioBar_ && (!linked || linkedSong_ != file)) {
+        const auto scope = file == juce::File{} ? juce::var{} :
+            juce::JSON::parse(file.withFileExtension(".ost-scope.json"));
+        auto title = scope.getProperty("title", "").toString();
+        auto detail = scope.getProperty("detail", "").toString();
+        if (linked) {
+            title = "SONG  /  GLOBAL";
+            detail = "Instrument, FX and mixer: all sections on this track     |     MIDI: clip     |     Automation: lane range     |     Master: entire song";
+        }
+        mainComponent->studioBar_->setEditScope(title, detail);
+        mainComponent->resized();
+    }
+    linkedSong_ = linked ? file : juce::File{};
+    songRevision_ = linked ? file.getLastModificationTime() : juce::Time{};
+}
+
+void MainWindow::followOSTSelection() {
+    if (focusFile_ == juce::File{} || !mainComponent || !mainComponent->mainView)
+        return;
+    const auto stamp = focusFile_.getLastModificationTime();
+    if (stamp == focusStamp_ || stamp == juce::Time{})
+        return;
+    const auto current = ProjectManager::getInstance().getCurrentProjectFile();
+    if (current == juce::File{} || current.withFileExtension(".ost-focus.json") != focusFile_)
+        return;
+    auto& timeline = mainComponent->mainView->getTimelineController();
+    if (mainComponent->mainView->getWidth() <= 0)
+        return;
+    focusStamp_ = stamp;
+    if (focusFile_.getSize() > 4096)
+        return;
+    const auto focus = juce::JSON::parse(focusFile_);
+    const double first = focus.getProperty("first", -1.0);
+    const double last = focus.getProperty("last", -1.0);
+    if (!StudioBar::focusSection(timeline, first, last))
+        return;
+    if (linkedSong_ != juce::File{}) {
+        const auto label = focus.getProperty("section", "").toString().substring(0, 45);
+        mainComponent->studioBar_->setEditScope("SONG  /  " + label,
+            "ALL SECTIONS   Instrument, FX and track mix       |       LOCAL   Clip notes and automation range       |       GLOBAL   Master");
+    }
+}
+
+void MainWindow::checkSongRevision() {
+    if (linkedSong_ == juce::File{} || !linkedSong_.existsAsFile())
+        return;
+    const auto revision = linkedSong_.getLastModificationTime();
+    if (revision == songRevision_ || juce::Time::getCurrentTime() - revision < juce::RelativeTime::seconds(1))
+        return;
+    auto& projects = ProjectManager::getInstance();
+    if (projects.getCurrentProjectFile() != linkedSong_)
+        return;
+    songRevision_ = revision;
+    if (projects.isDirty()) {
+        daw::ui::Toast::showGlobal("OST Maker changed Song.mgd. Save As to keep your edits before reopening.", 9000);
+        return;
+    }
+    songPromptActive_ = true;
+    juce::AlertWindow::showAsync(
+        juce::MessageBoxOptions{}
+            .withIconType(juce::MessageBoxIconType::QuestionIcon)
+            .withTitle("Samurai OST Maker")
+            .withMessage("Song.mgd changed on disk. Reload the updated arrangement and devices?")
+            .withButton("Reload song", 1).withButton("Keep open", 0).withAssociatedComponent(this),
+        [safe = juce::Component::SafePointer<MainWindow>(this), file = linkedSong_,
+         generation = projectOpenGeneration_, revision](int result) {
+            if (!safe)
+                return;
+            safe->songPromptActive_ = false;
+            auto& pm = ProjectManager::getInstance();
+            if (result == 1 && safe->projectOpenGeneration_ == generation &&
+                pm.getCurrentProjectFile() == file && !pm.isDirty() &&
+                file.getLastModificationTime() == revision)
+                safe->openProjectFile(file);
+        });
+}
+
 void MainWindow::projectOpened(const ProjectInfo&) {
+    rememberSongRevision();
+    const auto opened = ProjectManager::getInstance().getCurrentProjectFile();
+    focusStamp_ = juce::Time{};
+    focusFile_ = juce::File{};
+    if (opened != juce::File{} && mainComponent && mainComponent->studioBar_) {
+        if (linkedSong_ != juce::File{} || opened.withFileExtension(".ost-scope.json").existsAsFile())
+            focusFile_ = opened.withFileExtension(".ost-focus.json");
+        const auto scope = juce::JSON::parse(opened.withFileExtension(".ost-scope.json"));
+        const auto id = static_cast<int>(scope.getProperty("track", -1));
+        if (id >= 0 && TrackManager::getInstance().getTrack(id)) {
+            mainComponent->studioBar_->onTrackChosen(id);
+            mainComponent->getCommandManager().invokeDirectly(CommandIDs::showTrackChain, true);
+        }
+    }
     updateWindowTitle();
     if (Config::getInstance().getSimpleTrackHeaders())
         collapseEmptyChildRows();
@@ -669,10 +773,17 @@ void MainWindow::projectOpened(const ProjectInfo&) {
 }
 
 void MainWindow::projectSaved(const ProjectInfo&) {
+    rememberSongRevision();
     updateWindowTitle();
 }
 
 void MainWindow::projectClosed() {
+    linkedSong_ = juce::File{};
+    focusFile_ = juce::File{};
+    if (mainComponent && mainComponent->studioBar_) {
+        mainComponent->studioBar_->setEditScope({}, {});
+        mainComponent->resized();
+    }
     ++projectOpenGeneration_;
     updateWindowTitle();
 }
@@ -796,11 +907,12 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     transportPanel = std::make_unique<TransportPanel>();
     addAndMakeVisible(*transportPanel);
     studioBar_ = std::make_unique<StudioBar>(commandManager);
+    studioBar_->onWorkspace = [this](int id) { openProductionView(id); };
     studioBar_->onTrackChosen = [this](TrackId id) {
         SelectionManager::getInstance().selectTrack(id);
         if (currentViewMode == ViewMode::Mix) {
             mixerView->revealChannel(id);
-        } else if (currentViewMode == ViewMode::Arrange) {
+        } else if (showsTimeline(currentViewMode)) {
             const auto& ids = mainView->getTrackContentPanel()->getVisibleTrackIds();
             const auto it = std::ranges::find(ids,id);
             if (it != ids.end())
@@ -909,6 +1021,12 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     juce::Logger::writeToLog("[MainComponent] Creating MixerView...");
     mixerView = std::make_unique<MixerView>(externalEngine);
     addChildComponent(*mixerView);
+    masterDesk_ = std::make_unique<MasterDesk>();
+    masterDesk_->connect([this] {
+        SelectionManager::getInstance().selectTrack(MASTER_TRACK_ID);
+        showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
+    }, [this] { commandManager.invokeDirectly(CommandIDs::exportAudio, true); });
+    addChildComponent(*masterDesk_);
     addChildComponent(mixerView->masterAnalyzer());
     mixerView->onAnalyzerChanged = [this] { resized(); };
     juce::Logger::writeToLog("[MainComponent] MixerView created");
@@ -1685,6 +1803,7 @@ MainWindow::MainComponent::~MainComponent() {
     sessionView.reset();
 
     DBG("    [5l] Destroying mixerView...");
+    masterDesk_.reset();
     mixerView.reset();
 
     DBG("    [5m] Destroying panels...");
@@ -1785,7 +1904,7 @@ void MainWindow::MainComponent::toggleCapturePanel() {
 void MainWindow::MainComponent::layoutTransportArea(juce::Rectangle<int>& bounds) {
     auto& layout = LayoutConfig::getInstance();
 
-    studioBar_->setBounds(bounds.removeFromTop(getHeight() < 610 || editorFullscreen_ ? 0 : StudioBar::preferredHeight(getWidth())));
+    studioBar_->setBounds(bounds.removeFromTop(getHeight() < 610 || editorFullscreen_ ? 0 : studioBar_->barHeight(getWidth())));
     const int captions = getHeight() >= 740 && !editorFullscreen_ ? 16 : 0;
     transportPanel->setBounds(bounds.removeFromTop(layout.transportHeight + TransportPanel::switchSpace + captions));
     if (capturePanel != nullptr && capturePanel->isVisible())
@@ -1929,7 +2048,7 @@ void MainWindow::MainComponent::syncStudioBar() {
         panels.getPanelState(PanelLocation::Left).getActiveContentType() == PanelContentType::PluginBrowser,
         bottom == PanelContentType::ChannelRack, bottom == PanelContentType::PianoRoll,
         bottom == PanelContentType::TrackChain,
-        currentViewMode == ViewMode::Arrange && lanesShown,
+        showsTimeline(currentViewMode) && lanesShown,
         mixerView->masterAnalyzer().isVisible(),
         rightPanel->isVisible() && !rightPanelCollapsed &&
         panels.getPanelState(PanelLocation::Left).getActiveContentType() == PanelContentType::MediaExplorer);
@@ -1990,6 +2109,8 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
 }
 
 void MainWindow::MainComponent::layoutContentArea(juce::Rectangle<int>& bounds) {
+    if (masterDesk_ && masterDesk_->isVisible())
+        masterDesk_->setBounds(bounds.removeFromTop(juce::jmin(230, juce::jmax(165, bounds.getHeight() / 2))));
     mainView->setBounds(bounds);
     sessionView->setBounds(bounds);
     mixerView->setBounds(bounds);
@@ -2051,6 +2172,7 @@ void MainWindow::MainComponent::trackPropertyChanged(int /*trackId*/) {
 }
 
 void MainWindow::MainComponent::switchToView(ViewMode mode) {
+    masterDesk_->setVisible(mode == ViewMode::Master);
     // Hide all views first
     mainView->setVisible(false);
     sessionView->setVisible(false);

@@ -1093,12 +1093,20 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             paintStatusGlyph(g, headerArea.removeFromRight(markW).toFloat(), mark);
     }
 
+    if (!compact && clip.isMidi() && !isChordClip(clip) && headerArea.getWidth() >= 190) {
+        const auto count = juce::String(int(clip.midiNotes.size())) + " notes";
+        g.setFont(FontManager::getInstance().getUIFont(11.5f));
+        g.setColour(headerForeground.withMultipliedAlpha(.88f));
+        g.drawText(count, headerArea.removeFromRight(76).reduced(5, 0),
+                   juce::Justification::centredRight);
+    }
+
     // Clip name (italic for ghost clips, with the instance index appended —
     // group members share their name, the #index tells them apart)
     if (bounds.getWidth() > MIN_WIDTH_FOR_NAME) {
         auto nameArea = headerArea.withWidth(juce::jmin(headerArea.getWidth(), 300)).reduced(4, 0);
         if (nameArea.intersects(g.getClipBounds())) {
-            auto nameFont = FontManager::getInstance().getUIFont(10.5f);
+            auto nameFont = FontManager::getInstance().getUIFont(compact ? 10.5f : 12.f);
             g.setFont(ghosted ? nameFont.italicised() : nameFont);
             auto displayName = clip.name;
             if (ghosted) {
@@ -1533,6 +1541,15 @@ void ClipComponent::captureMultiResizeSnapshots() {
 }
 
 void ClipComponent::mouseDown(const juce::MouseEvent& e) {
+    if (e.mods.isMiddleButtonDown()) {
+        pendingLowerZone_ = false;
+        dragMode_ = DragMode::None;
+        forwardingToPanel_ = true;
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        if (parentPanel_)
+            parentPanel_->forwardLowerZoneMouseDown(e.getEventRelativeTo(parentPanel_));
+        return;
+    }
     const auto* clip = getClipInfo();
     if (!clip) {
         return;
@@ -3235,7 +3252,9 @@ void ClipComponent::refreshHoverFromMouse() {
     repaint();
 }
 
-void ClipComponent::mouseDoubleClick(const juce::MouseEvent& /*e*/) {
+void ClipComponent::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (e.mods.isMiddleButtonDown())
+        return;
     if (onClipDoubleClicked) {
         onClipDoubleClicked(clipId_);
     }

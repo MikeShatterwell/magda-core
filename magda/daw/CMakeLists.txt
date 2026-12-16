@@ -302,6 +302,7 @@ juce_add_binary_data(MagdaAssets
     ../../assets/themes/concrete_warehouse.json
     ../../assets/themes/neon_cyberpunk.json
     ../../assets/themes/slate_studio.json
+    ../../assets/themes/samurai_studio.json
 )
 
 # =============================================================================

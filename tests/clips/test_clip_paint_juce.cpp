@@ -4,6 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "AudioClipTestHelpers.hpp"
+#include "magda/daw/ui/components/clips/ClipNotePainter.hpp"
 #include "JuceTestStateGuard.hpp"
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/SelectionManager.hpp"
@@ -90,6 +91,71 @@ class ClipPaintTests : public juce::UnitTest {
     ClipPaintTests() : juce::UnitTest("Clip painting", "magda") {}
 
     void runTest() override {
+        beginTest("MIDI preview shows every bar and fits only audible notes");
+        {
+            ClipInfo clip;
+            for (int i = 0; i < 9; ++i) {
+                MidiNote note;
+                note.startBeat = i * 4.;
+                note.lengthBeats = .05;
+                note.noteNumber = i == 8 ? 127 : 28 + i % 2;
+                note.velocity = 1;
+                clip.midiNotes.push_back(note);
+            }
+            auto render = [&](double length, double offset, int left) {
+                juce::Image image(juce::Image::ARGB, 320, 48, true);
+                juce::Graphics g(image);
+                g.reduceClipRegion(left, 0, 320, 48);
+                daw::ui::paintClipMidiNotes(g, clip, image.getBounds(), juce::Colours::white,
+                                             length, offset);
+                return image;
+            };
+            clip.loopEnabled = false;
+            auto full = render(32, 0, 0);
+            auto partial = render(32, 0, 160);
+            for (int i = 0; i < 8; ++i) {
+                const int y = i % 2 ? 18 : 25;
+                expect(full.getPixelAt(i * 40, y).getAlpha() > 140);
+                if (i >= 4)
+                    expectEquals(int(partial.getPixelAt(i * 40, y).getAlpha()),
+                                 int(full.getPixelAt(i * 40, y).getAlpha()));
+            }
+            auto ks = clip.midiNotes.front();
+            ks.noteNumber = 1;
+            clip.midiNotes.push_back(ks);
+            auto withSwitch = render(32, 0, 0);
+            expect(withSwitch.getPixelAt(0, 46).getAlpha() > 140);
+            expect(withSwitch.getPixelAt(0, 22).getAlpha() > 140);
+            clip.midiNotes.resize(1);
+            clip.midiNotes.front().startBeat = .25;
+            expect(render(.5, 0, 0).getPixelAt(160, 24).getAlpha() > 140);
+            clip.loopEnabled = true;
+            clip.loopLengthBeats = 1;
+            auto loop = render(2, .27, 0);
+            for (int x : {0, 157, 317})
+                expect(loop.getPixelAt(x, 24).getAlpha() > 140);
+        }
+
+        beginTest("Eight bars remain visible in the arrangement component with low switches");
+        {
+            PaintFixture fixture;
+            auto& cm = ClipManager::getInstance();
+            const auto id = cm.createMidiClipBeats(testTrackId, 0., 32., ClipView::Arrangement);
+            auto* clip = cm.getClip(id);
+            const auto empty = renderClip(id, fixture.panel);
+            for (int bar = 0; bar < 8; ++bar) {
+                clip->midiNotes.push_back(MidiNote{bar % 2, 100, bar * 4., .025});
+                clip->midiNotes.push_back(MidiNote{28, 96, bar * 4. + .025, .2});
+                clip->midiNotes.push_back(MidiNote{bar == 4 ? 40 : 31, 74, bar * 4. + 2., .5});
+            }
+            const auto filled = renderClip(id, fixture.panel);
+            for (int bar = 0; bar < 8; ++bar) {
+                const juce::Rectangle<int> body(bar * 50, 25, 50, 47);
+                expect(pixelsDiffering(empty.getClippedImage(body), filled.getClippedImage(body)) >= 10,
+                       "Missing note preview in bar " + juce::String(bar + 1));
+            }
+        }
+
         beginTest("A plain MIDI clip paints");
         {
             PaintFixture fixture;
