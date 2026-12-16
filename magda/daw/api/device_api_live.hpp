@@ -26,6 +26,8 @@ class DeviceApiLive : public DeviceApi {
 
     DeviceId addDevice(const ChainNodePath& parentPath, const juce::String& catalogId,
                        int index) override;
+    DeviceId addSampler(const ChainNodePath& parentPath, const juce::String& samplePath,
+                        int rootNote, int index) override;
     bool removeDevice(const ChainNodePath& devicePath) override;
     bool moveDevice(const ChainNodePath& devicePath, int toIndex) override;
     ChainId createPad(const ChainNodePath& gridPath, int padIndex) override;
@@ -62,6 +64,10 @@ class DeviceApiLive : public DeviceApi {
                          float amount, bool bipolar) override;
     bool unlinkDeviceMacro(const ChainNodePath& devicePath, int macroIndex,
                            int parameterIndex) override;
+
+  private:
+    DeviceId addDeviceInfo(const ChainNodePath& requestedPath, const DeviceInfo& device,
+                           int index);
 };
 
 }  // namespace magda

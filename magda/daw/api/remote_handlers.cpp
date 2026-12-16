@@ -3398,6 +3398,43 @@ HandlerResult devicesAdd(MagdaApi& api, const juce::var& input, const RequestCon
     return HandlerResult::ok(juce::var(object));
 }
 
+HandlerResult devicesAddSampler(MagdaApi& api, const juce::var& input, const RequestContext&) {
+    ChainNodePath parent;
+    if (const auto& parentPath = input["parentPath"]; parentPath.isObject()) {
+        const auto resolved = toChainNodePath(devicePathFromJson(parentPath));
+        if (!resolved)
+            return HandlerResult::fail(ErrorCode::ValidationFailed, "parentPath does not resolve");
+        parent = *resolved;
+    } else if (has(input, "trackId")) {
+        const auto trackId = static_cast<TrackId>(static_cast<int>(input["trackId"]));
+        if (api.tracks().getTrack(trackId) == nullptr)
+            return notFound("track", trackId);
+        parent = ChainNodePath::trackLevel(trackId);
+    } else {
+        return HandlerResult::fail(ErrorCode::ValidationFailed,
+                                   "provide trackId (main FX chain) or parentPath (a chain)");
+    }
+
+    const auto samplePath = input["samplePath"].toString();
+    if (!juce::File::isAbsolutePath(samplePath) || !juce::File(samplePath).existsAsFile())
+        return HandlerResult::fail(ErrorCode::ValidationFailed,
+                                   "samplePath must be an absolute path to an audio file on the "
+                                   "MAGDA host");
+
+    const auto id = api.devices().addSampler(parent, samplePath, readInt(input, "rootNote", 60),
+                                             readInt(input, "index", -1));
+    if (id == INVALID_DEVICE_ID)
+        return HandlerResult::fail(ErrorCode::Conflict, "sampler could not be added");
+
+    const auto devicePath = parent.getType() == ChainNodeType::Track
+                                ? ChainNodePath::topLevelDevice(parent.trackId, id)
+                                : parent.withDevice(id);
+    auto* object = new juce::DynamicObject();
+    object->setProperty("id", id);
+    object->setProperty("devicePath", toJson(makeDevicePathDto(devicePath)));
+    return HandlerResult::ok(juce::var(object));
+}
+
 HandlerResult devicesRemove(MagdaApi& api, const juce::var& input, const RequestContext&) {
     const auto path = toChainNodePath(devicePathFromJson(input["devicePath"]));
     if (!path)

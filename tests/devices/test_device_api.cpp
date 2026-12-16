@@ -1449,6 +1449,39 @@ TEST_CASE("Drum Grid facade edits pads and their device chains as undoable steps
     tm.clearAllTracks();
 }
 
+TEST_CASE("addSampler loads a file into a chromatic Sampler on the track's chain",
+          "[device-api][sampler]") {
+    auto& tm = TrackManager::getInstance();
+    const auto trackId = freshTrack("Monolith");
+    DeviceApiLive devices;
+
+    const auto sampleFile = juce::File::createTempFile(".wav");
+    REQUIRE(sampleFile.create().wasOk());
+    const unsigned char wav[] = {'R', 'I', 'F', 'F', 38,  0,  0, 0, 'W', 'A', 'V', 'E',
+                                 'f', 'm', 't', ' ', 16,  0,  0, 0, 1,   0,   1,   0,
+                                 68,  172, 0,   0,   136, 88, 1, 0, 2,   0,   16,  0,
+                                 'd', 'a', 't', 'a', 2,   0,  0, 0, 0,   0};
+    REQUIRE(sampleFile.appendData(wav, sizeof(wav)));
+
+    const auto trackPath = ChainNodePath::trackLevel(trackId);
+    const auto id = devices.addSampler(trackPath, sampleFile.getFullPathName(), 36, -1);
+    REQUIRE(id != INVALID_DEVICE_ID);
+    const auto* device = devices.getDevice(ChainNodePath::topLevelDevice(trackId, id));
+    REQUIRE(device != nullptr);
+    REQUIRE(device->pluginId == "magdasampler");
+    REQUIRE(device->isInstrument);
+    UndoManager::getInstance().undo();
+    REQUIRE(devices.getDevice(ChainNodePath::topLevelDevice(trackId, id)) == nullptr);
+
+    REQUIRE(devices.addSampler(trackPath, sampleFile.getFullPathName(), 128, -1) ==
+            INVALID_DEVICE_ID);
+    REQUIRE(sampleFile.deleteFile());
+    REQUIRE(devices.addSampler(trackPath, sampleFile.getFullPathName(), 36, -1) ==
+            INVALID_DEVICE_ID);
+
+    tm.clearAllTracks();
+}
+
 TEST_CASE("A device added fresh opens with its default preset; a copy keeps its own state",
           "[device-api][presets][default][3311]") {
     PresetDirectoryScope scope;

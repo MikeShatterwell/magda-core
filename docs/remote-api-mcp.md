@@ -122,6 +122,14 @@ buses on nested Drum Grids are rejected before any edit is applied. The
 `devices` subscription includes pad slots so these changes appear in its
 revisions.
 
+`devices.addSampler` adds a chromatic Sampler playing an audio file, as dropping
+the file onto a chain does. Like `pads.setSample`, it takes an absolute
+`samplePath` on the MAGDA host as write input only. `rootNote` (default 60) is
+the note that plays the file at its own pitch. Give `trackId` for the main FX
+chain or `parentPath` for a chain inside a rack. A note keeps the Sample Start it
+began with, so stepping that parameter's automation between notes picks a
+different region per note.
+
 Changes apply to the client's next request — there is nothing to restart and no
 need to reconnect. The same page shows what each client has been doing, so a
 refusal and the checkbox that fixes it are on one screen, and lets you disconnect

@@ -803,6 +803,26 @@ DeviceId DeviceApiLive::addDevice(const ChainNodePath& requestedPath, const juce
     const auto device = deviceFromCatalogId(catalogId);
     if (!device.has_value())
         return INVALID_DEVICE_ID;
+    return addDeviceInfo(requestedPath, *device, index);
+}
+
+DeviceId DeviceApiLive::addSampler(const ChainNodePath& requestedPath,
+                                   const juce::String& samplePath, int rootNote, int index) {
+    const juce::File file(samplePath);
+    if (!juce::File::isAbsolutePath(samplePath) || !file.existsAsFile() || rootNote < 0 ||
+        rootNote > 127)
+        return INVALID_DEVICE_ID;
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+    if (!reader || reader->lengthInSamples <= 0)
+        return INVALID_DEVICE_ID;
+    return addDeviceInfo(requestedPath, padSamplerDevice(file.getFullPathName(), rootNote), index);
+}
+
+DeviceId DeviceApiLive::addDeviceInfo(const ChainNodePath& requestedPath,
+                                      const DeviceInfo& deviceInfo, int index) {
+    const auto* device = &deviceInfo;
 
     // A pad channel's chain is its pad's (#3144).
     auto parentPath = requestedPath;

@@ -4077,6 +4077,29 @@ OperationRegistry::OperationRegistry() {
         "parentPath", devicePathSchema());
     operations_.back().outputSchema["properties"].getDynamicObject()->setProperty(
         "devicePath", devicePathSchema());
+    add("devices.addSampler",
+        "Add a chromatic Sampler playing a host-local audio file, as a file drop onto the chain "
+        "does",
+        OperationAccess::Write, &handlers::devicesAddSampler, operationInputSchema(R"json({
+            "type":"object",
+            "properties":{
+                "trackId":{"type":"integer","minimum":0},
+                "parentPath":{},
+                "samplePath":{"type":"string","minLength":1,"maxLength":4096},
+                "rootNote":{"type":"integer","minimum":0,"maximum":127},
+                "index":{"type":"integer","minimum":-1}
+            },
+            "required":["samplePath"],"additionalProperties":false
+        })json"),
+        parseSchema(R"json({
+            "type":"object",
+            "properties":{"id":{"type":"integer","minimum":0},"devicePath":{}},
+            "required":["id","devicePath"],"additionalProperties":false
+        })json"));
+    operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
+        "parentPath", devicePathSchema());
+    operations_.back().outputSchema["properties"].getDynamicObject()->setProperty(
+        "devicePath", devicePathSchema());
     add("devices.remove", "Remove a device", OperationAccess::Write, &handlers::devicesRemove,
         operationInputSchema(R"json({
             "type":"object","properties":{"devicePath":{}},
@@ -5030,6 +5053,7 @@ OperationRegistry::OperationRegistry() {
         {"chains.remove", Scope::Edit},
         {"chains.update", Scope::Edit},
         {"devices.add", Scope::Edit},
+        {"devices.addSampler", Scope::Edit},
         {"devices.applyPreset", Scope::Edit},
         {"devices.replace", Scope::Edit},
         {"pads.create", Scope::Edit},
