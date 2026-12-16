@@ -1626,8 +1626,6 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             using daw::ui::FocusRegion;
             const auto region =
                 focusTracker_ ? focusTracker_->getActiveRegion() : FocusRegion::None;
-            if (region == FocusRegion::Left || region == FocusRegion::Right)
-                return true;
             // Ruler, keyboard, velocity lane and toolbar focus bypass the note grid.
             // The open editor owns Select All even before the first note selection.
             auto* editor =
@@ -1637,8 +1635,19 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             if (!editor && bottomPanel && bottomPanel->isShowing())
                 if (auto* rack = dynamic_cast<daw::ui::ChannelRackContent*>(bottomPanel->getActiveContent()))
                     editor = dynamic_cast<daw::ui::MidiEditorContent*>(rack->patternEditor());
+            // The mouse pointer inside the open editor wins over the focused panel:
+            // hovering the piano roll and pressing Cmd+A selects its notes.
+            const bool mouseInEditor = [editor] {
+                if (!editor || !editor->isShowing())
+                    return false;
+                auto* under =
+                    juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+                return under && (under == editor || editor->isParentOf(under));
+            }();
+            if (!mouseInEditor && (region == FocusRegion::Left || region == FocusRegion::Right))
+                return true;
             const bool inEditor =
-                region == FocusRegion::Bottom ||
+                mouseInEditor || region == FocusRegion::Bottom ||
                 (region == FocusRegion::None && editor && editor->hasKeyboardFocus(true));
             if (inEditor || (region == FocusRegion::None && selectionManager.hasNoteSelection())) {
                 if (inEditor && !editor)
