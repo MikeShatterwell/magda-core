@@ -378,6 +378,8 @@ set(TEST_SOURCES
     ui/test_menu_manager.cpp
     # MenuManager builds into magda_daw_app, so magda_tests needs its implementation directly.
     ../magda/daw/ui/windows/MenuManager.cpp
+    # ...and its Samurai panel calls MainWindow::openProjectFile, which the tests stub.
+    support/main_window_stub.cpp
     # MIDI device identifier matcher tests (issue #1050)
     controllers/test_midi_device_match.cpp
     # MIDI Learn session tests (issue #924)
