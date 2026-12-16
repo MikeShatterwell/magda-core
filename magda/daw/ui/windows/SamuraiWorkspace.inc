@@ -51,8 +51,7 @@
     bool basic=false;
     Key *basicTab=nullptr,*advancedTab=nullptr;
     juce::File modeFile()const{
-        return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-            .getChildFile("MAGDA-Samurai").getChildFile("workspace-mode.txt");
+        return paths::dataDir().getChildFile("workspace-mode.txt");
     }
     Str guideChapter()const{
         if(page==4){

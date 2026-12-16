@@ -3,6 +3,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "MainWindow.hpp"
+#include "core/AppPaths.hpp"
 #include "project/ProjectManager.hpp"
 #include "project/serialization/ProjectSerializer.hpp"
 #include "../themes/StudioIcons.hpp"

@@ -612,8 +612,6 @@ juce::ApplicationCommandManager& MainWindow::getCommandManager() {
 void MainWindow::updateWindowTitle() {
     auto& pm = ProjectManager::getInstance();
     juce::String title = extensions::currentEdition().productName;
-    if (juce::JUCEApplicationBase::getInstance()->getApplicationName() == "MAGDA-Samurai")
-        title += " - Samurai";
     if (pm.hasOpenProject()) {
         auto name = pm.getProjectName();
         if (name.isNotEmpty())
