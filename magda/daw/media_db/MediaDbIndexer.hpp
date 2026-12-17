@@ -90,6 +90,7 @@ class MediaDbIndexer {
         ForceAll,
     };
 
+    // A provider must keep the model it returns alive for as long as it exists.
     using TextEncoderProvider = std::function<ClapTextEncoder*()>;
     using TokenizerProvider = std::function<RobertaTokenizer*()>;
 
