@@ -28,6 +28,8 @@ namespace magda {
 
 class MasterDesk;
 class StudioBar;
+class PluginGalleryWindow;
+class AnalyzerWidgetWindow;
 class TransportPanel;
 class CapturePanel;
 class ThemeFileWatcher;
@@ -232,9 +234,13 @@ class MainWindow::MainComponent : public juce::Component,
     std::unique_ptr<MasterDesk> masterDesk_;
     std::array<juce::var, 3> productionLayouts_;
     void openProductionView(int id);
-    bool analyzerOpen_ = false;
     void syncStudioBar();
     void toggleAnalyzer();
+    /// The big plugin gallery window, and the analyzer when it floats as a widget.
+    std::unique_ptr<PluginGalleryWindow> pluginGallery_;
+    std::unique_ptr<AnalyzerWidgetWindow> analyzerWidget_;
+    bool analyzerWidgetPending_ = false;
+    void showPluginGallery(bool show);
     void showWorkspaceMenu();
     void switchWorkspace(int id);
     void floatPanel(int index, bool detach);

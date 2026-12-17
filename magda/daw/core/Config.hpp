@@ -1475,6 +1475,32 @@ class Config {
     void setMixerShowAnalyzer(bool v) {
         mixerShowAnalyzer_ = v;
     }
+    /** @brief Whether the master analyzer floats as its own widget rather than docking. */
+    bool getAnalyzerFloating() const {
+        return analyzerFloating_;
+    }
+    void setAnalyzerFloating(bool v) {
+        analyzerFloating_ = v;
+    }
+    /** @brief Bit per analyzer section: spectrum, spectrogram, stereo field, levels. */
+    int getAnalyzerSections() const {
+        return analyzerSections_;
+    }
+    void setAnalyzerSections(int v) {
+        analyzerSections_ = v;
+    }
+    const std::string& getAnalyzerWindowState() const {
+        return analyzerWindowState_;
+    }
+    void setAnalyzerWindowState(const std::string& v) {
+        analyzerWindowState_ = v;
+    }
+    const std::string& getPluginGalleryWindowState() const {
+        return pluginGalleryWindowState_;
+    }
+    void setPluginGalleryWindowState(const std::string& v) {
+        pluginGalleryWindowState_ = v;
+    }
     /** @brief Piano-roll note assist backend: "auto", "ascend", or an LLM provider id. */
     const std::string& getPianoAssistProvider() const {
         return pianoAssistProvider_;
@@ -1806,6 +1832,10 @@ class Config {
     bool mixerShowOscilloscope_ = false;
     bool mixerShowSpectrum_ = false;
     bool mixerShowAnalyzer_ = true;  // master spectrum + stereo panel
+    bool analyzerFloating_ = true;
+    int analyzerSections_ = 15;
+    std::string analyzerWindowState_;
+    std::string pluginGalleryWindowState_;
     bool mixerShowWaveform_ = true;  // per-strip level history
     std::string pianoAssistProvider_ = "auto";
     std::string pianoAssistModel_;

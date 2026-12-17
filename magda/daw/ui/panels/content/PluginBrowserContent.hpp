@@ -18,6 +18,9 @@ namespace magda {}  // namespace magda
 
 namespace magda::daw::ui {
 
+class PluginGalleryView;
+struct PluginGalleryItem;
+
 /**
  * @brief Plugin info for browser display
  * Wraps either a real PluginDescription or mock data
@@ -63,8 +66,12 @@ class PluginBrowserContent : public PanelContent,
                              public magda::PluginPreferences::Listener,
                              public magda::PresetManager::Listener {
   public:
-    PluginBrowserContent();
+    /// @p gallery shows the list as a wall of cards for a large window, not the side-panel tree.
+    explicit PluginBrowserContent(bool gallery = false);
     ~PluginBrowserContent() override;
+
+    /// Brings up the selected track's device chain; set by the main window.
+    static inline std::function<void()> onShowTrackChain;
 
     // ChangeListener — auto-refresh when KnownPluginList changes (e.g. after scan)
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
@@ -131,6 +138,11 @@ class PluginBrowserContent : public PanelContent,
     static std::string viewModeId(ViewMode mode);
     static ViewMode viewModeFromId(const std::string& id);
     void saveViewMode() const;
+
+    std::unique_ptr<PluginGalleryView> gallery_;
+    /// Every live browser, so a favourite or a load in one shows in the others.
+    static inline std::vector<PluginBrowserContent*> instances_;
+    static void openProjectDevice(const PluginGalleryItem& item);
 
     // Plugin data
     std::vector<PluginBrowserInfo> plugins_;

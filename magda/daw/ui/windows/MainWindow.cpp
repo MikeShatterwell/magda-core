@@ -3,6 +3,10 @@
 
 #include "MainWindow.hpp"
 
+#include "AnalyzerWidgetWindow.hpp"
+#include "PluginGalleryWindow.hpp"
+#include "PluginThumbnails.hpp"
+
 #include <BinaryData.h>
 
 #include <utility>
@@ -838,8 +842,13 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     EditorAutomation::onCreate = [](const ChainNodePath& path, int slot, float value) {
         createTimelineAutomationClip(ControlTarget::pluginParam(path, slot), value);
     };
-    daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(&floatOverMainWindow,
-                                                                             &releaseToMainWindow);
+    // Each plugin editor is also photographed for its card in the plugin gallery.
+    daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(
+        +[](juce::Component& window) {
+            floatOverMainWindow(window);
+            plugin_thumbs::captureLater(window, window.getName());
+        },
+        &releaseToMainWindow);
 
     // Use external engine if provided, otherwise create our own
     if (externalEngine) {
@@ -933,7 +942,9 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     };
     studioBar_->onToggleAnalyzer = [this] { toggleAnalyzer(); };
     studioBar_->onHidePanel = [this](int id) {
-        if (id == CommandIDs::showPluginBrowser || id == CommandIDs::showSampleBrowser)
+        if (id == CommandIDs::showPluginBrowser)
+            showPluginGallery(false);
+        else if (id == CommandIDs::showSampleBrowser)
             daw::ui::PanelController::getInstance().setCollapsed(daw::ui::PanelLocation::Left, true);
         else
             setBottomPanelCollapsed(true);
@@ -1031,6 +1042,15 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     addChildComponent(*masterDesk_);
     addChildComponent(mixerView->masterAnalyzer());
     mixerView->onAnalyzerChanged = [this] { resized(); };
+    mixerView->masterAnalyzer().onToggleFloating = [this] {
+        auto& config = Config::getInstance();
+        config.setAnalyzerFloating(!config.getAnalyzerFloating());
+        config.save();
+        resized();
+    };
+    daw::ui::PluginBrowserContent::onShowTrackChain = [this] {
+        showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
+    };
     juce::Logger::writeToLog("[MainComponent] MixerView created");
 
     SettingsWindow::setContext(&commandManager, getAudioEngine());
@@ -1712,6 +1732,9 @@ void MainWindow::MainComponent::applySyncSource() {
 }
 
 MainWindow::MainComponent::~MainComponent() {
+    daw::ui::PluginBrowserContent::onShowTrackChain = nullptr;
+    pluginGallery_.reset();
+    analyzerWidget_.reset();
     for (auto& window : detached_) if(window){
         window->removeKeyListener(commandManager.getKeyMappings());
         window->clearContentComponent();
@@ -2026,12 +2049,20 @@ void MainWindow::MainComponent::toggleEditorFullscreen() {
 #include "StudioWorkspaces.inc"
 
 void MainWindow::MainComponent::toggleAnalyzer() {
-    if (currentViewMode == ViewMode::Mix)
-        mixerView->toggleAnalyzer();
-    else {
-        analyzerOpen_ = !analyzerOpen_;
-        resized();
+    mixerView->toggleAnalyzer();
+}
+
+void MainWindow::MainComponent::showPluginGallery(bool show) {
+    if (show && pluginGallery_ == nullptr) {
+        pluginGallery_ = std::make_unique<PluginGalleryWindow>(*this);
+        pluginGallery_->onVisibilityChanged = [this] { syncStudioBar(); };
     }
+    if (pluginGallery_ == nullptr)
+        return;
+    if (show)
+        pluginGallery_->open();
+    else if (pluginGallery_->isVisible())
+        pluginGallery_->close();
 }
 
 void MainWindow::MainComponent::syncStudioBar() {
@@ -2048,8 +2079,7 @@ void MainWindow::MainComponent::syncStudioBar() {
     const bool lanesShown = std::ranges::any_of(automation.getLanes(), [&](const auto& lane) {
         return lane.visible && automation.areLanesShownFor(lane.target.isEditScoped() ? MASTER_TRACK_ID : lane.target.devicePath.trackId);
     });
-    studioBar_->setPanels(rightPanel->isVisible() && !rightPanelCollapsed &&
-        panels.getPanelState(PanelLocation::Left).getActiveContentType() == PanelContentType::PluginBrowser,
+    studioBar_->setPanels(pluginGallery_ != nullptr && pluginGallery_->isVisible(),
         bottom == PanelContentType::ChannelRack, bottom == PanelContentType::PianoRoll,
         bottom == PanelContentType::TrackChain,
         showsTimeline(currentViewMode) && lanesShown,
@@ -2079,22 +2109,57 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
         leftResizer->setVisible(false);
     }
 
-    // The analyzer replaces the browser without changing its selected tab or width.
+    // The analyzer is the same in every view: a floating widget, or a column of its own at the
+    // right edge. Either way it leaves the browser panel alone.
     auto& analyzer = mixerView->masterAnalyzer();
-    const bool analyzing = currentViewMode == ViewMode::Mix
-        ? Config::getInstance().getMixerShowAnalyzer() : analyzerOpen_;
-    if (analyzing && !analyzer.isVisible()) {
-        MasterAnalyzerPanel::ensureDevices();
-        analyzer.refreshSources();
+    auto& config = Config::getInstance();
+    const bool analyzing = config.getMixerShowAnalyzer();
+    bool floating = analyzing && config.getAnalyzerFloating();
+    if (floating && analyzerWidget_ == nullptr && !isShowing()) {
+        // No main window on screen yet to place the widget over: come back once there is.
+        floating = false;
+        if (!analyzerWidgetPending_) {
+            analyzerWidgetPending_ = true;
+            juce::Timer::callAfterDelay(
+                300, [safe = juce::Component::SafePointer<MainComponent>(this)] {
+                    if (safe != nullptr) {
+                        safe->analyzerWidgetPending_ = false;
+                        safe->resized();
+                    }
+                });
+        }
+        analyzer.setVisible(false);
+    } else {
+        if (analyzing && !analyzer.isVisible()) {
+            MasterAnalyzerPanel::ensureDevices();
+            analyzer.refreshSources();
+        }
+        analyzer.setFloating(floating);
+        if (floating) {
+            if (analyzerWidget_ == nullptr) {
+                removeChildComponent(&analyzer);
+                analyzerWidget_ = std::make_unique<AnalyzerWidgetWindow>(
+                    analyzer, *this, [safe = juce::Component::SafePointer<MainComponent>(this)] {
+                        if (safe != nullptr)
+                            safe->toggleAnalyzer();
+                    });
+            }
+            analyzer.setVisible(true);
+            analyzerWidget_->setVisible(true);
+        } else {
+            if (analyzerWidget_ != nullptr) {
+                analyzerWidget_.reset();
+                config.save();
+                addChildComponent(analyzer);
+            }
+            analyzer.setVisible(analyzing);
+            if (analyzing)
+                analyzer.setBounds(bounds.removeFromRight(
+                    juce::jlimit(MasterAnalyzerPanel::kWidth, 380, getWidth() / 6)));
+        }
     }
-    analyzer.setVisible(analyzing);
-    if(detached_[1]){rightResizer->setVisible(false);detached_[1]->setVisible(rightPanelVisible&&!rightPanelCollapsed);}
-    if (analyzing) {
-        const int dockWidth = juce::jlimit(MasterAnalyzerPanel::kWidth, 380, getWidth() / 6);
-        analyzer.setBounds(bounds.removeFromRight(dockWidth));
-        if(!detached_[1]) rightPanel->setVisible(false);
-        rightResizer->setVisible(false);
-    } else if(detached_[1]) return; else if(rightPanelVisible) {
+    if(detached_[1]){rightResizer->setVisible(false);detached_[1]->setVisible(rightPanelVisible&&!rightPanelCollapsed);return;}
+    if(rightPanelVisible) {
         int effectiveWidth = rightPanelCollapsed ? layout.collapsedPanelSize : rightPanelWidth;
         rightPanel->setBounds(bounds.removeFromRight(effectiveWidth));
         rightPanel->setCollapsed(rightPanelCollapsed);

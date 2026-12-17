@@ -2252,19 +2252,19 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             return true;
         }
 
-        case showSampleBrowser:
-        case showPluginBrowser: {
+        case showPluginBrowser:
+            showPluginGallery(true);
+            return true;
+
+        case showSampleBrowser: {
             // Give first-time sample browsing enough room for file names and waveform controls.
-            if (info.commandID == showSampleBrowser && rightPanelWidth <= 210 && getWidth() >= 1000)
+            if (rightPanelWidth <= 210 && getWidth() >= 1000)
                 rightPanelWidth = 316;
-            if (mixerView->masterAnalyzer().isVisible())
-                toggleAnalyzer();
             auto& panels = daw::ui::PanelController::getInstance();
             rightPanelVisible = true;
             panels.setCollapsed(daw::ui::PanelLocation::Left, false);
             panels.setActiveTabByType(daw::ui::PanelLocation::Left,
-                info.commandID == showSampleBrowser ? daw::ui::PanelContentType::MediaExplorer
-                                                    : daw::ui::PanelContentType::PluginBrowser);
+                                      daw::ui::PanelContentType::MediaExplorer);
             resized();
             if (auto* content = rightPanel->getActiveContent(); content && content->isShowing())
                 content->onPanelExpanded();
@@ -2294,11 +2294,7 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             return true;
 
         case togglePluginBrowser: {
-            if (mixerView->masterAnalyzer().isVisible()) {
-                getCommandManager().invokeDirectly(showPluginBrowser, false);
-                return true;
-            }
-            // The browser's panel is the one PanelLocation calls Left.
+            // The compact list in the side panel, the one PanelLocation calls Left.
             auto& panels = daw::ui::PanelController::getInstance();
             const auto& state = panels.getPanelState(daw::ui::PanelLocation::Left);
             const bool showing =
@@ -2307,11 +2303,11 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                 state.activeTabIndex < static_cast<int>(state.tabs.size()) &&
                 state.tabs[static_cast<size_t>(state.activeTabIndex)] ==
                     daw::ui::PanelContentType::PluginBrowser;
-            if (showing) {
-                panels.setCollapsed(daw::ui::PanelLocation::Left, true);
-            } else {
-                getCommandManager().invokeDirectly(showPluginBrowser, false);
-            }
+            rightPanelVisible = true;
+            panels.setCollapsed(daw::ui::PanelLocation::Left, showing);
+            if (!showing)
+                panels.setActiveTabByType(daw::ui::PanelLocation::Left,
+                                          daw::ui::PanelContentType::PluginBrowser);
             resized();
             return true;
         }

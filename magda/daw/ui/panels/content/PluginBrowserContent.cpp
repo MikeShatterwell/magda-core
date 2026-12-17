@@ -20,6 +20,7 @@
 #include "../../themes/FontManager.hpp"
 #include "../../themes/SmallComboBoxLookAndFeel.hpp"
 #include "PluginBrowserMetadataMerge.hpp"
+#include "PluginGalleryView.hpp"
 #include "PluginBrowserOrder.hpp"
 #include "SoundSearch.hpp"
 #include "audio/plugins/ArpeggiatorPlugin.hpp"
@@ -40,9 +41,11 @@
 #include "core/PluginPreferences.hpp"
 #include "core/PresetManager.hpp"
 #include "core/RackDevices.hpp"
+#include "core/SelectionManager.hpp"
 #include "core/TrackCommands.hpp"
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
+#include "engine/AudioEngine.hpp"
 #include "engine/PluginMetadataStore.hpp"
 #include "engine/PluginService.hpp"
 #include "ui/components/common/MagdaAlertWindow.hpp"
@@ -126,6 +129,26 @@ magda::DeviceInfo deviceForPlugin(const PluginBrowserInfo& plugin) {
         device.format = magda::PluginFormat::Internal;
     }
     return device;
+}
+
+/// What a drop target reads to load @p plugin; see deviceInfoFromPluginDrag.
+juce::var dragDescriptionFor(const PluginBrowserInfo& plugin) {
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty("type", "plugin");
+    obj->setProperty("name", plugin.name);
+    obj->setProperty("manufacturer", plugin.manufacturer);
+    obj->setProperty("category", effectiveCategoryForPlugin(plugin));
+    obj->setProperty("rawCategory", plugin.category);
+    obj->setProperty("format", plugin.format);
+    obj->setProperty("subcategory", effectiveSubcategoryForPlugin(plugin));
+    obj->setProperty("rawSubcategory", plugin.subcategory);
+    obj->setProperty("categoryOverride", plugin.categoryOverride);
+    obj->setProperty("isInstrument", plugin.category == "Instrument");
+    obj->setProperty("browserIsInstrument", effectiveIsInstrument(plugin));
+    obj->setProperty("isExternal", plugin.isExternal);
+    obj->setProperty("uniqueId", plugin.uniqueId);
+    obj->setProperty("fileOrIdentifier", plugin.fileOrIdentifier);
+    return {obj};
 }
 
 bool isRackEntry(const PluginBrowserInfo& plugin) {
@@ -320,24 +343,7 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
 
     // Enable drag-and-drop from plugin browser
     juce::var getDragSourceDescription() override {
-        // Encode plugin info as a DynamicObject for drop targets
-        auto* obj = new juce::DynamicObject();
-        obj->setProperty("type", "plugin");
-        obj->setProperty("name", plugin_.name);
-        obj->setProperty("manufacturer", plugin_.manufacturer);
-        obj->setProperty("category", effectiveCategoryForPlugin(plugin_));
-        obj->setProperty("rawCategory", plugin_.category);
-        obj->setProperty("format", plugin_.format);
-        obj->setProperty("subcategory", effectiveSubcategoryForPlugin(plugin_));
-        obj->setProperty("rawSubcategory", plugin_.subcategory);
-        obj->setProperty("categoryOverride", plugin_.categoryOverride);
-        obj->setProperty("isInstrument", plugin_.category == "Instrument");
-        obj->setProperty("browserIsInstrument", effectiveIsInstrument(plugin_));
-        obj->setProperty("isExternal", plugin_.isExternal);
-        // External plugin identification
-        obj->setProperty("uniqueId", plugin_.uniqueId);
-        obj->setProperty("fileOrIdentifier", plugin_.fileOrIdentifier);
-        return {obj};
+        return dragDescriptionFor(plugin_);
     }
 
     bool isInterestedInDragSource(const juce::DragAndDropTarget::SourceDetails&) override {
@@ -491,8 +497,21 @@ void PluginBrowserContent::saveViewMode() const {
     }
 }
 
-PluginBrowserContent::PluginBrowserContent() {
+PluginBrowserContent::PluginBrowserContent(bool gallery) {
     setName("Plugin Browser");
+    instances_.push_back(this);
+    if (gallery) {
+        gallery_ = std::make_unique<PluginGalleryView>(PluginGalleryView::Host{
+            [](const PluginBrowserInfo& plugin, bool newTrack) {
+                addToSelectedTrack(plugin, newTrack);
+            },
+            [this](const PluginBrowserInfo& plugin) { toggleFavorite(plugin); },
+            [this](const PluginBrowserInfo& plugin, juce::Point<int> position) {
+                showPluginContextMenu(plugin, position);
+            },
+            &dragDescriptionFor, &openProjectDevice});
+        addAndMakeVisible(*gallery_);
+    }
 
     // Setup search box
     searchBox_.setTooltip(
@@ -528,6 +547,11 @@ PluginBrowserContent::PluginBrowserContent() {
     empty_.setInterceptsMouseClicks(false, false);
     addChildComponent(empty_);
     addAndMakeVisible(searchBox_);
+    if (gallery_ != nullptr)
+        for (auto* child : std::initializer_list<juce::Component*>{
+                 &all_, &instruments_, &effects_, &stars_, &searchBox_, &viewModeSelector_,
+                 &pluginTree_})
+            child->setVisible(false);
 
     // Setup view mode selector, opening on the grouping the user last chose
     viewModeSelector_.addItem("By Category", 1);
@@ -561,6 +585,21 @@ PluginBrowserContent::PluginBrowserContent() {
     std::ranges::stable_sort(plugins_, browserEntryBefore);
     loadFolders();
     rebuildTree();
+    if (gallery_ != nullptr) {
+        viewModeSelector_.setVisible(false);
+        pluginTree_.setVisible(false);
+    }
+}
+
+void PluginBrowserContent::openProjectDevice(const PluginGalleryItem& item) {
+    auto& tracks = magda::TrackManager::getInstance();
+    magda::SelectionManager::getInstance().selectTrack(item.trackId);
+    auto* engine = tracks.getAudioEngine();
+    if (item.plugin.isExternal && engine != nullptr &&
+        engine->showDeviceEditor(tracks.findDevicePath(item.deviceId)))
+        return;
+    if (onShowTrackChain)
+        onShowTrackChain();
 }
 
 void PluginBrowserContent::applyThemeColours() {
@@ -620,6 +659,10 @@ void PluginBrowserContent::paint(juce::Graphics& g) {
 }
 
 void PluginBrowserContent::resized() {
+    if (gallery_ != nullptr) {
+        gallery_->setBounds(getLocalBounds());
+        return;
+    }
     auto bounds = getLocalBounds().reduced(8);
 
     auto row = bounds.removeFromTop(26);
@@ -673,6 +716,8 @@ void PluginBrowserContent::onDeactivated() {
 }
 
 void PluginBrowserContent::onPanelExpanded() {
+    if (gallery_ != nullptr)
+        return gallery_->focusSearch();
     searchBox_.grabKeyboardFocus();
     searchBox_.selectAll();
 }
@@ -751,6 +796,7 @@ void PluginBrowserContent::loadExternalPlugins() {
 }
 
 PluginBrowserContent::~PluginBrowserContent() {
+    std::erase(instances_, this);
     magda::PluginPreferences::getInstance().removeListener(this);
     magda::PresetManager::getInstance().removeListener(this);
     if (listening_)
@@ -790,6 +836,11 @@ void PluginBrowserContent::refreshPluginList() {
 
 static juce::File recentSoundFile(){return paths::dataDir().getChildFile("RecentSounds.txt");}
 void PluginBrowserContent::rebuildTree() {
+    if (gallery_ != nullptr) {
+        gallery_->setPlugins(plugins_,
+                             juce::StringArray::fromLines(recentSoundFile().loadFileAsString()));
+        return;
+    }
     for (auto* button : {&all_, &instruments_, &effects_, &stars_})
         button->setToggleState(filter_ == button, juce::dontSendNotification);
     const auto term = searchBox_.getText().trim();
@@ -978,6 +1029,8 @@ void PluginBrowserContent::addToSelectedTrack(PluginBrowserInfo plugin, bool new
         while(recent.size()>12)recent.remove(recent.size()-1);
         recentSoundFile().replaceWithText(recent.joinIntoString("\n"));
     }
+    for (auto* browser : instances_)
+        browser->rebuildTree();
 }
 
 void PluginBrowserContent::showPluginContextMenu(const PluginBrowserInfo& plugin,
@@ -1215,6 +1268,9 @@ void PluginBrowserContent::toggleFavorite(const PluginBrowserInfo& plugin) {
     }
 
     saveFavorites();
+    for (auto* browser : instances_)
+        if (browser != this)
+            browser->refreshPluginList();
     rebuildTree();
 }
 

@@ -568,7 +568,7 @@ class StudioBar final : public juce::Component,
         master.setMouseCursor(juce::MouseCursor::PointingHandCursor);
         master.onClick = [this] { if (onWorkspace) onWorkspace(5); };
         bind(browser, "Plugins", CommandIDs::showPluginBrowser);
-        browser.setTooltip("Browse instruments and effects   F8");
+        browser.setTooltip("Browse instruments and effects in the plugin gallery   F8");
         bind(samples, "Samples", CommandIDs::showSampleBrowser);
         bind(rack, "Channel rack", CommandIDs::showChannelRack);
         bind(piano, "Piano roll", CommandIDs::showPianoRoll);
@@ -579,7 +579,7 @@ class StudioBar final : public juce::Component,
         bind(redo, "Redo", CommandIDs::redo);
         addAndMakeVisible(analyzer);
         analyzer.setButtonText("Analyzers");
-        analyzer.setTooltip("Spectrum, spectrogram, stereo field and phase correlation");
+        analyzer.setTooltip("Spectrum, spectrogram, stereo field and loudness, as a widget that stays up");
         analyzer.setWantsKeyboardFocus(false);
         analyzer.setMouseCursor(juce::MouseCursor::PointingHandCursor);
         analyzer.onClick = [this] {

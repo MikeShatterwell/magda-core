@@ -15,6 +15,7 @@
 #include "components/chain/custom_ui/DeviceTelemetrySources.hpp"
 #include "components/chain/custom_ui/SpectrumAnalyzerUI.hpp"
 #include "core/ChainNodePath.hpp"
+#include "core/Config.hpp"
 #include "core/DeviceStateCommands.hpp"
 #include "core/TrackManager.hpp"
 
@@ -26,7 +27,11 @@ constexpr const char* kSpectrumId = "spectrumanalyzer";
 constexpr const char* kStereoId = daw::audio::StereoScopePlugin::xmlTypeName;
 constexpr int kScopeFrames = 1024;
 constexpr int kTitleHeight = 25;
-constexpr int kCorrelationHeight = 88;
+constexpr const char* kLevelsId = "levels";
+constexpr int kCorrelationHeight = 42;
+constexpr int kLevelsHeight = 118;
+constexpr int kHeaderHeight = 24;
+constexpr int kWideWidth = 560;
 
 /// The device the engine renders for one of the master's mixer-analysis slots.
 std::shared_ptr<daw::audio::MagdaDevice> renderedMasterDevice(const char* pluginId) {
@@ -63,6 +68,47 @@ MasterAnalyzerPanel::MasterAnalyzerPanel() {
     clear_.setTooltip("Clear spectrogram history");
     clear_.onClick = [this] { history_->clear(); repaint(); };
 
+    sections_ = Config::getInstance().getAnalyzerSections() & 15;
+    if (sections_ == 0)
+        sections_ = 15;
+    const char* names[] = {"Spectrum", "History", "Stereo", "Levels"};
+    const char* tips[] = {"Show the master spectrum", "Show the spectrogram history",
+                          "Show the stereo field and phase correlation",
+                          "Show peak, RMS and loudness (LUFS)"};
+    for (int i = 0; i < kSectionCount; ++i) {
+        auto& button = sectionButtons_[static_cast<size_t>(i)];
+        button.setButtonText(names[i]);
+        button.setTooltip(tips[i]);
+        button.setClickingTogglesState(true);
+        button.setToggleState(shows(i), juce::dontSendNotification);
+        button.setWantsKeyboardFocus(false);
+        button.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        button.onClick = [this, i] {
+            auto& clicked = sectionButtons_[static_cast<size_t>(i)];
+            const int next = sections_ ^ (1 << i);
+            if (next == 0) {  // one section always stays
+                clicked.setToggleState(true, juce::dontSendNotification);
+                return;
+            }
+            sections_ = next;
+            auto& config = Config::getInstance();
+            config.setAnalyzerSections(sections_);
+            config.save();
+            resized();
+            repaint();
+        };
+        addAndMakeVisible(button);
+    }
+    float_.setWantsKeyboardFocus(false);
+    float_.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    float_.onClick = [this] {
+        if (onToggleFloating)
+            onToggleFloating();
+    };
+    addAndMakeVisible(float_);
+    setFloating(false);
+    lookAndFeelChanged();
+
     spectrum_ = std::make_unique<daw::ui::SpectrumAnalyzerUI>();
     spectrum_->setCompact(true);
     spectrum_->setTrackId(MASTER_TRACK_ID);
@@ -97,12 +143,35 @@ void MasterAnalyzerPanel::ensureDevices() {
     };
     ensure(kSpectrumId, "Spectrum Analyzer");
     ensure(kStereoId, "Stereo Scope");
+    ensure(kLevelsId, "Levels");
+}
+
+void MasterAnalyzerPanel::setFloating(bool floating) {
+    float_.setButtonText(floating ? "Dock" : "Float");
+    float_.setTooltip(floating ? "Dock the analyzer at the right edge of the window"
+                               : "Float the analyzer as a widget that stays up over every view");
+}
+
+void MasterAnalyzerPanel::lookAndFeelChanged() {
+    for (auto& button : sectionButtons_) {
+        button.setColour(juce::TextButton::buttonColourId,
+                         ActiveTheme::getColour(ActiveTheme::SURFACE));
+        button.setColour(juce::TextButton::buttonOnColourId,
+                         ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+        button.setColour(juce::TextButton::textColourOnId, juce::Colours::black);
+        button.setColour(juce::TextButton::textColourOffId, ActiveTheme::getSecondaryTextColour());
+    }
+    float_.setColour(juce::TextButton::buttonColourId, ActiveTheme::getColour(ActiveTheme::SURFACE));
+    float_.setColour(juce::TextButton::textColourOffId, ActiveTheme::getTextColour());
 }
 
 void MasterAnalyzerPanel::refreshSources() {
     if (spectrumSource_ == nullptr)
         spectrumSource_ = std::make_shared<daw::ui::DeviceSpectrumTelemetry>(
             [] { return renderedMasterDevice(kSpectrumId); });
+    if (levels_ == nullptr)
+        levels_ = std::make_shared<daw::ui::DeviceLevelsTelemetry>(
+            [] { return renderedMasterDevice(kLevelsId); });
     spectrum_->setTelemetrySource(spectrumSource_);
     spectrum_->refreshSettingsFromSource();
 }
@@ -113,50 +182,115 @@ void MasterAnalyzerPanel::visibilityChanged() {
         startTimerHz(30);
     else
         stopTimer();
+    if (levels_ != nullptr)
+        levels_->setActive(isVisible() && shows(kLevels));
 }
 
 void MasterAnalyzerPanel::resized() {
     auto area = getLocalBounds().reduced(7, 4);
-    const int available = juce::jmax(0, area.getHeight() - 3 * kTitleHeight - kCorrelationHeight - 28);
-    const int side = juce::jmin(area.getWidth(), available / 3);
-    const int spectrumHeight = juce::jmin(available / 2,
-        juce::jmin(220, available / 3) + spectrum_->compactExtraHeight());
-    spectrumTitle_ = area.removeFromTop(kTitleHeight);
-    spectrum_->setBounds(area.removeFromTop(spectrumHeight));
-    area.removeFromTop(4);
-    historyTitle_ = area.removeFromTop(kTitleHeight);
-    clear_.setBounds(historyTitle_.removeFromRight(45).reduced(1, 2));
-    hold_.setBounds(historyTitle_.removeFromRight(70).reduced(1, 2));
-    correlationArea_ = area.removeFromBottom(kCorrelationHeight);
-    area.removeFromBottom(4);
-    scopeArea_ = area.removeFromBottom(side).withSizeKeepingCentre(side, side);
-    scopeTitle_ = area.removeFromBottom(kTitleHeight);
-    legend_ = area.removeFromBottom(20);
-    plot_ = area.withTrimmedLeft(31);
+    auto header = area.removeFromTop(kHeaderHeight);
+    float_.setBounds(header.removeFromRight(46).reduced(1, 2));
+    const int chip = header.getWidth() / kSectionCount;
+    for (auto& button : sectionButtons_)
+        button.setBounds(header.removeFromLeft(chip).reduced(1, 2));
+    area.removeFromTop(3);
+
+    const bool spectrum = shows(kSpectrum), history = shows(kHistory), stereo = shows(kStereo),
+               levels = shows(kLevels);
+    spectrumTitle_ = historyTitle_ = plot_ = legend_ = scopeTitle_ = scopeArea_ =
+        correlationArea_ = levelsTitle_ = levelsArea_ = spectrumZone_ = historyZone_ =
+            stereoZone_ = levelsZone_ = {};
+    spectrum_->setVisible(spectrum);
+    hold_.setVisible(history);
+    clear_.setVisible(history);
+    if (levels_ != nullptr)
+        levels_->setActive(isVisible() && levels);
     trail_ = {};
+
+    const int stereoFixed = stereo ? kTitleHeight + kCorrelationHeight + 4 : 0;
+    const int levelsFixed = levels ? kTitleHeight + kLevelsHeight : 0;
+    const bool frequency = spectrum || history;
+    const bool wide = area.getWidth() >= kWideWidth && frequency && (stereo || levels);
+
+    auto meters = area;
+    if (wide) {
+        meters = area.removeFromRight(juce::jlimit(250, 400, area.getWidth() * 2 / 5));
+        area.removeFromRight(10);
+    } else if (frequency) {
+        // The scope is square, so it takes a share of the height only up to the width.
+        const int flexible = area.getHeight() - stereoFixed - levelsFixed;
+        const int side = stereo ? juce::jlimit(0, area.getWidth(), flexible * 3 / 10) : 0;
+        meters = area.removeFromBottom(stereoFixed + levelsFixed + side);
+    } else {
+        area = {};
+    }
+
+    if (spectrum) {
+        spectrumZone_ = area;
+        spectrumTitle_ = area.removeFromTop(kTitleHeight);
+        const int height = history ? juce::jmin(area.getHeight() - 70,
+                                                area.getHeight() * 9 / 20 +
+                                                    spectrum_->compactExtraHeight())
+                                   : area.getHeight();
+        spectrum_->setBounds(area.removeFromTop(juce::jmax(0, height)));
+        area.removeFromTop(4);
+        spectrumZone_.setBottom(area.getY());
+    }
+    if (history) {
+        historyZone_ = area;
+        historyTitle_ = area.removeFromTop(kTitleHeight);
+        clear_.setBounds(historyTitle_.removeFromRight(45).reduced(1, 2));
+        hold_.setBounds(historyTitle_.removeFromRight(70).reduced(1, 2));
+        legend_ = area.removeFromBottom(20);
+        plot_ = area.withTrimmedLeft(31);
+    }
+    if (levels) {
+        levelsZone_ = meters.removeFromBottom(levelsFixed);
+        levelsTitle_ = levelsZone_.withHeight(kTitleHeight);
+        levelsArea_ = levelsZone_.withTrimmedTop(kTitleHeight);
+    }
+    if (stereo) {
+        stereoZone_ = meters;
+        scopeTitle_ = meters.removeFromTop(kTitleHeight);
+        correlationArea_ = meters.removeFromBottom(kCorrelationHeight);
+        meters.removeFromBottom(4);
+        const int side = juce::jmax(0, juce::jmin(meters.getWidth(), meters.getHeight()));
+        scopeArea_ = meters.withSizeKeepingCentre(side, side);
+    }
 }
 
 juce::String MasterAnalyzerPanel::getTooltip() {
     const auto pos = getMouseXYRelative();
-    if (pos.y < historyTitle_.getY())
+    if (spectrumZone_.contains(pos))
         return "Master spectrum. Right-click for resolution, slope and peak settings.";
-    if (pos.y < scopeTitle_.getY())
+    if (historyZone_.contains(pos))
         return "New audio enters on the right. Hover for Hz, dBFS and age. Right-click for history settings.";
-    if (correlationArea_.contains(pos))
-        return "Sample peaks and stereo RMS in dBFS, crest in dB. MAX holds the highest observed peak. Double-click to reset.";
-    return "Vertical means mono. Horizontal indicates opposite polarity. Right-click for scale and trails.";
+    if (levelsZone_.contains(pos))
+        return "Sample peaks and stereo RMS in dBFS, crest in dB, loudness in LUFS: momentary, short-term and integrated. Double-click to reset the held figures.";
+    if (stereoZone_.contains(pos))
+        return "Vertical means mono. Horizontal indicates opposite polarity. Right-click for scale and trails.";
+    return {};
 }
 
 void MasterAnalyzerPanel::mouseDown(const juce::MouseEvent& e) {
-    if(e.getNumberOfClicks()==2 && correlationArea_.contains(e.getPosition())){maxPeak_=0;repaint();return;}
+    if (e.getNumberOfClicks() == 2 && levelsZone_.contains(e.getPosition())) {
+        maxPeak_ = 0;
+        if (levels_ != nullptr)
+            levels_->requestReset();
+        repaint();
+        return;
+    }
     if (!e.mods.isPopupMenu())
         return;
-    if (e.y < historyTitle_.getY()) {
+    if (spectrumZone_.contains(e.getPosition())) {
         spectrum_->mouseDown(e.getEventRelativeTo(spectrum_.get()));
         return;
     }
+    if (!historyZone_.contains(e.getPosition()) && !stereoZone_.contains(e.getPosition()) &&
+        !levelsZone_.contains(e.getPosition()))
+        return;
     juce::PopupMenu menu;
-    if (e.y < scopeTitle_.getY()) {
+    if (historyZone_.contains(e.getPosition())) {
         menu.addSectionHeader("Spectrogram");
         menu.addItem(1, "Hold history",true,hold_.getToggleState());
         menu.addItem(2, "Clear history");
@@ -214,7 +348,11 @@ void MasterAnalyzerPanel::mouseDown(const juce::MouseEvent& e) {
                     safe->scale_ = 1.f;
                     safe->trail_ = {};
                     break;
-                case 36: safe->maxPeak_=0;break;
+                case 36:
+                    safe->maxPeak_ = 0;
+                    if (safe->levels_ != nullptr)
+                        safe->levels_->requestReset();
+                    break;
                 case 32:
                     safe->maxPeak_=safe->peakL_=safe->peakR_=safe->rms_=safe->crest_=0;
                     safe->trail_ = {};
@@ -297,7 +435,8 @@ void MasterAnalyzerPanel::timerCallback() {
     if (++ticksSinceCheck_ >= 30) {
         ticksSinceCheck_ = 0;
         auto& tracks = TrackManager::getInstance();
-        if (tracks.findMixerAnalysisDevice(MASTER_TRACK_ID, kStereoId) == INVALID_DEVICE_ID ||
+        if (tracks.findMixerAnalysisDevice(MASTER_TRACK_ID, kLevelsId) == INVALID_DEVICE_ID ||
+            tracks.findMixerAnalysisDevice(MASTER_TRACK_ID, kStereoId) == INVALID_DEVICE_ID ||
             tracks.findMixerAnalysisDevice(MASTER_TRACK_ID, kSpectrumId) == INVALID_DEVICE_ID) {
             ensureDevices();
             refreshSources();
@@ -319,6 +458,10 @@ void MasterAnalyzerPanel::timerCallback() {
     if (fresh && spectrumSource_ && !hold_.getToggleState() &&
         history_->update(frames_.data(), written / 2, spectrumSource_->sampleRate()))
         repaint(plot_.getUnion(legend_));
+    if (levels_ != nullptr && shows(kLevels)) {
+        levels_->setActive(true);
+        loudness_ = levels_->snapshot();
+    }
     if (holdStereo_)
         return;
     const auto* recent = frames_.data() + 2 * (SpectrogramHistory::frames - kScopeFrames);
@@ -340,6 +483,8 @@ void MasterAnalyzerPanel::timerCallback() {
     }
 
     maxPeak_=std::max(peak,maxPeak_);
+    meterL_ = std::max(peakL_, meterL_ * 0.86f);
+    meterR_ = std::max(peakR_, meterR_ * 0.86f);
     rms_=static_cast<float>(std::sqrt((sumLL+sumRR)/(2.0*kScopeFrames)));
     crest_=rms_>1e-7f?juce::Decibels::gainToDecibels(peak/rms_):0.f;
     hasSignal_ = fresh && sumLL + sumRR > 1.0e-7;
@@ -353,6 +498,7 @@ void MasterAnalyzerPanel::timerCallback() {
     if (hasSignal_ && autoScale_)
         scale_ += (juce::jlimit(0.08f, 1.0f, peak) - scale_) * 0.15f;
 
+    repaint(levelsZone_);
     if (scopeArea_.isEmpty())
         return;
     if (trail_.isNull())
@@ -406,21 +552,6 @@ void MasterAnalyzerPanel::paintScope(juce::Graphics& g) {
 
 void MasterAnalyzerPanel::paintCorrelation(juce::Graphics& g) {
     auto area = correlationArea_;
-    auto meters=area.removeFromBottom(46);
-    g.setFont(12.f);
-    auto field=[&](juce::Rectangle<int> cell,juce::String title,float value,bool db=true){
-        g.setColour(ActiveTheme::getSecondaryTextColour());
-        g.drawText(title,cell.removeFromTop(19),juce::Justification::centred);
-        g.setColour(db&&value>=1.f?ActiveTheme::getColour(ActiveTheme::LEVEL_METER_RED):ActiveTheme::getTextColour());
-        auto text=value>1e-7f?juce::String(db?juce::Decibels::gainToDecibels(value):value,1):juce::String("--");
-        g.drawText(text,cell,juce::Justification::centred);
-    };
-    int cell=meters.getWidth()/5;
-    field(meters.removeFromLeft(cell),"L",peakL_);
-    field(meters.removeFromLeft(cell),"R",peakR_);
-    field(meters.removeFromLeft(cell),"RMS",rms_);
-    field(meters.removeFromLeft(cell),"CREST",crest_,false);
-    field(meters,"MAX",maxPeak_);
     auto captions = area.removeFromBottom(12);
     auto header = area.removeFromTop(12);
     const auto bar = area.toFloat().reduced(0.0f, 1.0f);
@@ -454,18 +585,110 @@ void MasterAnalyzerPanel::paintCorrelation(juce::Graphics& g) {
                juce::Justification::centredRight, false);
 }
 
+void MasterAnalyzerPanel::paintLevels(juce::Graphics& g) {
+    auto area = levelsArea_;
+    const auto textColour = ActiveTheme::getTextColour();
+    const auto dim = ActiveTheme::getSecondaryTextColour();
+    const auto red = ActiveTheme::getColour(ActiveTheme::LEVEL_METER_RED);
+    auto& fonts = FontManager::getInstance();
+
+    // Peak bars over -60..0 dBFS, with the held maximum as a tick.
+    constexpr float kFloorDb = -60.0f;
+    const auto position = [](float gain) {
+        return juce::jlimit(0.0f, 1.0f, 1.0f - juce::Decibels::gainToDecibels(gain, kFloorDb) / kFloorDb);
+    };
+    auto bars = area.removeFromTop(30);
+    const float levels[] = {meterL_, meterR_};
+    const char* names[] = {"L", "R"};
+    for (int i = 0; i < 2; ++i) {
+        auto row = bars.removeFromTop(13);
+        bars.removeFromTop(3);
+        g.setFont(fonts.getUIFont(11.0f));
+        g.setColour(dim);
+        g.drawText(names[i], row.removeFromLeft(14), juce::Justification::centredLeft, false);
+        const auto bar = row.toFloat();
+        daw::ui::skeuo::fillInset(g, bar, juce::Colour(0xFF10161A), 2.0f);
+        const auto inner = bar.reduced(1.5f);
+        const float fill = position(levels[i]);
+        if (fill > 0.0f) {
+            g.setGradientFill(juce::ColourGradient::horizontal(
+                ActiveTheme::getColour(ActiveTheme::LEVEL_METER_GREEN), inner.getX(),
+                ActiveTheme::getColour(ActiveTheme::LEVEL_METER_YELLOW), inner.getRight()));
+            g.fillRect(inner.withWidth(inner.getWidth() * fill));
+        }
+        if (levels[i] >= 1.0f) {
+            g.setColour(red);
+            g.fillRect(inner.withLeft(inner.getRight() - 4.0f));
+        }
+        if (maxPeak_ > 1.0e-4f) {
+            g.setColour(maxPeak_ >= 1.0f ? red : juce::Colours::white);
+            g.fillRect(inner.getX() + inner.getWidth() * position(maxPeak_) - 1.0f, inner.getY(),
+                       2.0f, inner.getHeight());
+        }
+    }
+    area.removeFromTop(4);
+
+    const auto field = [&](juce::Rectangle<int> cell, const char* title, const juce::String& text,
+                           bool alarm) {
+        g.setFont(fonts.getUIFont(10.5f));
+        g.setColour(dim);
+        g.drawText(title, cell.removeFromTop(16), juce::Justification::centred, false);
+        g.setFont(fonts.getUIFontBold(13.0f));
+        g.setColour(alarm ? red : textColour);
+        g.drawText(text, cell, juce::Justification::centred, false);
+    };
+    const auto db = [](float gain) {
+        return gain > 1.0e-7f ? juce::String(juce::Decibels::gainToDecibels(gain), 1)
+                              : juce::String("--");
+    };
+    const auto lufs = [this](float value) {
+        return loudness_.valid && value > sdk::kSilenceLufs + 1.0f ? juce::String(value, 1)
+                                                                    : juce::String("--");
+    };
+
+    auto peaks = area.removeFromTop(40);
+    int cell = peaks.getWidth() / 5;
+    field(peaks.removeFromLeft(cell), "L", db(peakL_), peakL_ >= 1.0f);
+    field(peaks.removeFromLeft(cell), "R", db(peakR_), peakR_ >= 1.0f);
+    field(peaks.removeFromLeft(cell), "RMS", db(rms_), false);
+    field(peaks.removeFromLeft(cell), "CREST",
+          crest_ > 1.0e-7f ? juce::String(crest_, 1) : juce::String("--"), false);
+    field(peaks, "MAX", db(maxPeak_), maxPeak_ >= 1.0f);
+
+    auto loud = area.removeFromTop(40);
+    cell = loud.getWidth() / 4;
+    const bool truePeak = loudness_.valid && loudness_.truePeakValid;
+    const float peakDb = truePeak ? loudness_.truePeakDb : loudness_.samplePeakDb;
+    field(loud.removeFromLeft(cell), "LUFS M", lufs(loudness_.momentaryLufs), false);
+    field(loud.removeFromLeft(cell), "LUFS S", lufs(loudness_.shortTermLufs), false);
+    field(loud.removeFromLeft(cell), "LUFS I", lufs(loudness_.integratedLufs), false);
+    field(loud, truePeak ? "TRUE PK" : "PEAK",
+          loudness_.valid && peakDb > sdk::kSilenceDb + 1.0f ? juce::String(peakDb, 1)
+                                                             : juce::String("--"),
+          loudness_.valid && peakDb >= 0.0f);
+}
+
 void MasterAnalyzerPanel::paint(juce::Graphics& g) {
     const auto bounds = getLocalBounds().toFloat();
     daw::ui::skeuo::fillRaised(g, bounds, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.fillRect(0, 0, 1, getHeight());
 
-    paintTitle(g, spectrumTitle_, "Master spectrum");
-    paintTitle(g, historyTitle_, "Spectrogram");
-    paintHistory(g);
-    paintTitle(g, scopeTitle_, holdStereo_ ? "Stereo field    HOLD" : "Stereo field");
-    paintScope(g);
-    paintCorrelation(g);
+    if (shows(kSpectrum))
+        paintTitle(g, spectrumTitle_, "Master spectrum");
+    if (shows(kHistory)) {
+        paintTitle(g, historyTitle_, "Spectrogram");
+        paintHistory(g);
+    }
+    if (shows(kStereo)) {
+        paintTitle(g, scopeTitle_, holdStereo_ ? "Stereo field    HOLD" : "Stereo field");
+        paintScope(g);
+        paintCorrelation(g);
+    }
+    if (shows(kLevels)) {
+        paintTitle(g, levelsTitle_, "Levels and loudness");
+        paintLevels(g);
+    }
 }
 
 }  // namespace magda

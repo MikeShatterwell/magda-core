@@ -976,6 +976,11 @@ target_sources(magda_juce_tests PRIVATE
     # magda_tests, which asserts the same layout as pure arithmetic.
     ui/test_transport_layout_juce.cpp
     ui/test_studio_bar_juce.cpp
+    # The plugin gallery's sections, keyboard loading and painting
+    ui/test_plugin_gallery_juce.cpp
+    ../magda/daw/ui/panels/content/PluginGalleryView.cpp
+    ../magda/daw/ui/panels/content/SearchTextEditor.cpp
+    ../magda/daw/ui/windows/PluginThumbnails.cpp
     # Exercise keyboard selection and right-button strokes on the production note grid.
     ../magda/daw/ui/components/pianoroll/PianoRollGridComponent.cpp
     ../magda/daw/ui/components/pianoroll/NoteComponent.cpp

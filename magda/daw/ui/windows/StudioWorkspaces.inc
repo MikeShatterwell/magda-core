@@ -76,7 +76,6 @@ juce::var MainWindow::MainComponent::captureWorkspace() const {
     auto* out = data.getDynamicObject();
     out->setProperty("version", 1);
     out->setProperty("view", static_cast<int>(currentViewMode));
-    out->setProperty("analyzer", mixerView->masterAnalyzer().isVisible());
     out->setProperty("focus", editorFullscreen_);
     out->setProperty("sizes", juce::Array<juce::var>{leftPanelWidth, rightPanelWidth,
                                                      editorFullscreen_ ? prevBottomPanelHeight_
@@ -108,8 +107,6 @@ void MainWindow::MainComponent::restoreWorkspace(const juce::var& data) {
     const auto view = static_cast<ViewMode>(static_cast<int>(data["view"]));
     if (view == ViewMode::Arrange || view == ViewMode::Live || view == ViewMode::Mix || view == ViewMode::Master)
         ViewModeController::getInstance().setViewMode(view);
-    if (static_cast<bool>(data["analyzer"]) != mixerView->masterAnalyzer().isVisible())
-        toggleAnalyzer();
     auto& panels = PanelController::getInstance();
     int index = 0;
     for (auto loc : {PanelLocation::Right, PanelLocation::Left, PanelLocation::Bottom}) {
@@ -225,7 +222,8 @@ void MainWindow::MainComponent::switchWorkspace(int id) {
     const bool compose = id == 1, sound = id == 2, mix = id == 4, master = id == 5;
     ViewModeController::getInstance().setViewMode(master ? ViewMode::Master : mix ? ViewMode::Mix
                                                                 : ViewMode::Arrange);
-    if (master != mixerView->masterAnalyzer().isVisible())
+    // Mastering wants the meters; no other workspace takes the analyzer away.
+    if (master && !Config::getInstance().getMixerShowAnalyzer())
         toggleAnalyzer();
     auto& panels = PanelController::getInstance();
     leftPanelVisible = rightPanelVisible = bottomPanelVisible = true;

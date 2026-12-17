@@ -244,6 +244,10 @@ juce::var Config::toVar() const {
     root->setProperty("mixerShowOscilloscope", mixerShowOscilloscope_);
     root->setProperty("mixerShowSpectrum", mixerShowSpectrum_);
     root->setProperty("mixerShowAnalyzer", mixerShowAnalyzer_);
+    root->setProperty("analyzerFloating", analyzerFloating_);
+    root->setProperty("analyzerSections", analyzerSections_);
+    root->setProperty("analyzerWindowState", toJuceString(analyzerWindowState_));
+    root->setProperty("pluginGalleryWindowState", toJuceString(pluginGalleryWindowState_));
     root->setProperty("mixerShowWaveform", mixerShowWaveform_);
     root->setProperty("pianoAssistProvider", toJuceString(pianoAssistProvider_));
     root->setProperty("pianoAssistModel", toJuceString(pianoAssistModel_));
@@ -740,6 +744,10 @@ void Config::fromVar(const juce::var& parsed) {
     mixerShowOscilloscope_ = getBool("mixerShowOscilloscope", mixerShowOscilloscope_);
     mixerShowSpectrum_ = getBool("mixerShowSpectrum", mixerShowSpectrum_);
     mixerShowAnalyzer_ = getBool("mixerShowAnalyzer", mixerShowAnalyzer_);
+    analyzerFloating_ = getBool("analyzerFloating", analyzerFloating_);
+    analyzerSections_ = getInt("analyzerSections", analyzerSections_);
+    analyzerWindowState_ = getString("analyzerWindowState", analyzerWindowState_);
+    pluginGalleryWindowState_ = getString("pluginGalleryWindowState", pluginGalleryWindowState_);
     mixerShowWaveform_ = getBool("mixerShowWaveform", mixerShowWaveform_);
     mixerShowFxChain_ = getBool("mixerShowFxChain", mixerShowFxChain_);
     flStyleNoteEditing_ = getBool("flStyleNoteEditing", flStyleNoteEditing_);

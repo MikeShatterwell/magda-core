@@ -4,8 +4,11 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <magda/sdk/telemetry/Telemetry.hpp>
 #include "../../themes/ControlState.hpp"
 
+#include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -17,10 +20,14 @@ namespace daw::audio { class MagdaDevice; }
 namespace daw::ui {
 class SpectrumAnalyzerUI;
 class SpectrumTelemetrySource;
+class LevelsTelemetrySource;
 }  // namespace daw::ui
 
 /**
- * @brief Master-bus spectrum, goniometer and phase-correlation meter beside the master strip.
+ * @brief Master-bus spectrum, spectrogram, goniometer, phase correlation and loudness.
+ *
+ * Lays itself out for whatever it is given: one column in the narrow dock, two in a wide
+ * floating widget. Each section can be switched off from the strip along the top.
  */
 class MasterAnalyzerPanel : public juce::Component, public juce::TooltipClient, private juce::Timer {
   public:
@@ -35,9 +42,14 @@ class MasterAnalyzerPanel : public juce::Component, public juce::TooltipClient, 
     /** @brief Point the spectrum at whichever device the engine renders now. */
     void refreshSources();
 
+    /// Asked to move between the floating widget and the dock.
+    std::function<void()> onToggleFloating;
+    void setFloating(bool floating);
+
     void paint(juce::Graphics& g) override;
     void resized() override;
     void visibilityChanged() override;
+    void lookAndFeelChanged() override;
     juce::String getTooltip() override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseMove(const juce::MouseEvent&) override;
@@ -54,6 +66,20 @@ class MasterAnalyzerPanel : public juce::Component, public juce::TooltipClient, 
     std::weak_ptr<daw::audio::MagdaDevice> lastDevice_;
     void paintScope(juce::Graphics& g);
     void paintCorrelation(juce::Graphics& g);
+    void paintLevels(juce::Graphics& g);
+    bool shows(int section) const {
+        return (sections_ & (1 << section)) != 0;
+    }
+
+    enum { kSpectrum, kHistory, kStereo, kLevels, kSectionCount };
+    std::array<juce::TextButton, kSectionCount> sectionButtons_;
+    juce::TextButton float_;
+    int sections_ = 15;
+    juce::Rectangle<int> spectrumZone_, historyZone_, stereoZone_, levelsZone_, levelsTitle_,
+        levelsArea_;
+    std::shared_ptr<daw::ui::LevelsTelemetrySource> levels_;
+    sdk::LevelsSnapshot loudness_;
+    float meterL_ = 0, meterR_ = 0;
 
     std::unique_ptr<daw::ui::SpectrumAnalyzerUI> spectrum_;
     std::shared_ptr<daw::ui::SpectrumTelemetrySource> spectrumSource_;
