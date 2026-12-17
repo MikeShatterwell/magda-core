@@ -146,6 +146,16 @@ class ProjectManager {
      */
     bool saveProject();
 
+    /**
+     * Save to the current file, writing it on a background thread so the UI keeps running.
+     * Falls back to saveProject() when the save also moves media. onDone runs on the
+     * message thread with the outcome; edits made during the write stay unsaved.
+     */
+    void saveProjectInBackground(std::function<void(bool saved, const juce::String& error)> onDone);
+
+    /// Wait for a background save and apply its result. Lifecycle calls do this themselves.
+    void finishPendingSave();
+
     /// A v0 project must be saved into a separate v1 project folder.
     bool requiresV1ProjectCopy() const;
 
@@ -555,6 +565,12 @@ class ProjectManager {
     ProjectInfo prepareAutosave(RecoveryEntry& entry);
     void startBackgroundAutosave();
     void joinAutosaveThread();
+
+    // Interactive Save writes on this thread; see saveProjectInBackground().
+    struct BackgroundSave;
+    std::shared_ptr<BackgroundSave> pendingSave_;
+    std::thread saveThread_;
+    void applyBackgroundSave(const std::shared_ptr<BackgroundSave>& save);
 
     std::vector<ProjectManagerListener*> listeners_;
     juce::String lastError_;

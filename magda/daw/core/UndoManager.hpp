@@ -157,6 +157,8 @@ class UndoManager {
      * Record the current history state as matching the project on disk.
      */
     void markCurrentStateSaved();
+    /** Record an earlier history state as the one on disk (a save that captured it finished later). */
+    void markStateSaved(std::uint64_t id);
 
     /**
      * Begin a compound operation (groups multiple commands as one undo step).

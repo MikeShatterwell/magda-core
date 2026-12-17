@@ -220,3 +220,43 @@ TEST_CASE("Opening a project drops the previous project's undo history", "[proje
     saveToCleanState(tempProject.file());
     undoManager.clearHistory();
 }
+
+TEST_CASE("A background save keeps edits made during the write unsaved", "[project][undo]") {
+    auto& projectManager = magda::ProjectManager::getInstance();
+    auto& undoManager = magda::UndoManager::getInstance();
+    TempProject tempProject;
+
+    const auto file = saveToCleanState(tempProject.file());
+    undoManager.clearHistory();
+    undoManager.executeCommand(std::make_unique<NoOpCommand>());
+    REQUIRE(projectManager.isDirty());
+    const auto before = file.getLastModificationTime();
+
+    int calls = 0;
+    bool saved = false;
+    projectManager.saveProjectInBackground([&](bool ok, const juce::String&) {
+        ++calls;
+        saved = ok;
+    });
+    CHECK(calls == 0);  // a plain re-save is written off the message thread
+
+    SECTION("no edits during the write leaves the project clean") {
+        projectManager.finishPendingSave();
+        CHECK(calls == 1);
+        CHECK(saved);
+        CHECK_FALSE(projectManager.isDirty());
+        CHECK(file.getLastModificationTime() >= before);
+    }
+
+    SECTION("an edit during the write stays dirty, and undoing it returns to the saved state") {
+        undoManager.executeCommand(std::make_unique<NoOpCommand>());
+        projectManager.finishPendingSave();
+        CHECK(calls == 1);
+        CHECK(saved);
+        CHECK(projectManager.isDirty());
+        REQUIRE(undoManager.undo());
+        CHECK_FALSE(projectManager.isDirty());
+    }
+
+    saveToCleanState(file);
+}

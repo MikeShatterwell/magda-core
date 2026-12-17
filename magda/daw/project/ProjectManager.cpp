@@ -435,6 +435,7 @@ void ProjectManager::startAutoSaveTimer(int intervalMs) {
 
 ProjectManager::~ProjectManager() {
     autoSaveTimer_.reset();
+    finishPendingSave();
     joinBackgroundThread();
     joinAutosaveThread();
 }
@@ -454,6 +455,7 @@ void ProjectManager::joinBackgroundThread() {
 // ============================================================================
 
 bool ProjectManager::newProject(UnsavedChangesPolicy policy) {
+    finishPendingSave();
     if (isDirty_ && (policy == UnsavedChangesPolicy::Refuse ||
                      (policy == UnsavedChangesPolicy::AskUser && !showUnsavedChangesDialog()))) {
         return false;
@@ -521,6 +523,7 @@ bool ProjectManager::saveProject() {
 }
 
 bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfer) {
+    finishPendingSave();
     // Ensure the .mgd file lives inside a wrapper folder named after the project.
     // If the user picked /path/to/MyProject.mgd, wrap it as /path/to/MyProject/MyProject.mgd.
     // If it's already inside a matching folder, use it as-is.
@@ -608,6 +611,110 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     return true;
 }
 
+struct ProjectManager::BackgroundSave {
+    juce::File file;
+    ProjectInfo info;
+    std::uint64_t revision = 0;
+    std::uint64_t generation = 0;
+    std::uint64_t undoState = 0;
+    std::function<void(bool, const juce::String&)> onDone;
+    bool written = false;
+    juce::String error;
+    double captureMs = 0, writeMs = 0;
+};
+
+void ProjectManager::saveProjectInBackground(
+    std::function<void(bool saved, const juce::String& error)> onDone) {
+    finishPendingSave();
+    const auto file = currentFile_;
+    const auto mediaDir =
+        file.getParentDirectory().getChildFile(file.getFileNameWithoutExtension() + "_Media");
+    // Only a plain re-save is moved off the thread: media migration and v1 copies stay synchronous.
+    if (!isProjectOpen_ || requiresV1ProjectCopy() || file.getFullPathName().isEmpty() ||
+        !file.getParentDirectory().isDirectory() || saveTargetFor(file) != file ||
+        mediaDirectory_ != mediaDir) {
+        const bool saved = saveProject();
+        if (onDone)
+            onDone(saved, saved ? juce::String() : lastError_);
+        return;
+    }
+
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    ensureMediaSubdirectories(mediaDir);
+    if (onBeforeSave)
+        onBeforeSave();
+
+    auto save = std::make_shared<BackgroundSave>();
+    save->file = file;
+    save->info = currentProject_;
+    save->info.filePath = file.getFullPathName();
+    save->info.name = file.getFileNameWithoutExtension();
+    save->info.autosaveMediaDirectory.clear();
+    save->info.savedWithEngine = "magda";  // #2437, as in saveProjectAs
+    save->info.version = MAGDA_VERSION;
+    save->revision = mutationRevision_;
+    save->generation = projectGeneration_;
+    save->undoState = UndoManager::getInstance().currentState();
+    save->onDone = std::move(onDone);
+    // Deep copy, as for autosave: the tree can hold vars the live project owns.
+    auto json = ProjectSerializer::serializeProject(save->info, file).clone();
+    save->captureMs = juce::Time::getMillisecondCounterHiRes() - started;
+
+    pendingSave_ = save;
+    saveThread_ = std::thread([save, json = std::move(json)]() mutable {
+        const auto writeStarted = juce::Time::getMillisecondCounterHiRes();
+        save->written = ProjectSerializer::writeProjectJson(save->file, json, 9, save->error);
+        json = juce::var();
+        save->writeMs = juce::Time::getMillisecondCounterHiRes() - writeStarted;
+        juce::MessageManager::callAsync([save] {
+            auto& pm = getInstance();
+            if (pm.pendingSave_ == save)
+                pm.applyBackgroundSave(save);
+        });
+    });
+}
+
+void ProjectManager::finishPendingSave() {
+    if (auto save = pendingSave_)
+        applyBackgroundSave(save);
+}
+
+void ProjectManager::applyBackgroundSave(const std::shared_ptr<BackgroundSave>& save) {
+    if (saveThread_.joinable())
+        saveThread_.join();
+    pendingSave_.reset();
+
+    if (!save->written) {
+        lastError_ = "The project could not be saved. Please check disk space and file permissions.";
+        juce::Logger::writeToLog("[save] failed: " + save->error);
+        if (save->onDone)
+            save->onDone(false, lastError_);
+        return;
+    }
+    juce::Logger::writeToLog("[save] " + juce::String(save->captureMs, 0) +
+                             " ms on the message thread, " + juce::String(save->writeMs, 0) +
+                             " ms writing in the background");
+
+    if (projectGeneration_ == save->generation && currentFile_ == save->file) {
+        currentProject_.filePath = save->info.filePath;
+        currentProject_.name = save->info.name;
+        currentProject_.autosaveMediaDirectory.clear();
+        currentProject_.savedWithEngine = save->info.savedWithEngine;
+        currentProject_.version = save->info.version;
+        if (mutationRevision_ == save->revision) {
+            clearDirty();
+            deleteAutosaveFile();
+        } else {
+            // Edited during the write: the file holds the captured state, not the current one.
+            UndoManager::getInstance().markStateSaved(save->undoState);
+            refreshDirtyState();
+        }
+        notifyProjectSaved();
+    }
+    if (save->onDone)
+        save->onDone(true, {});
+}
+
 juce::File ProjectManager::saveTargetFor(const juce::File& file) {
     const auto projectName = file.getFileNameWithoutExtension();
     const auto parent = file.getParentDirectory();
@@ -619,6 +726,7 @@ juce::File ProjectManager::saveTargetFor(const juce::File& file) {
 bool ProjectManager::loadProject(const juce::File& file,
                                  const std::function<void(const ProjectInfo&)>& onBeforeCommit) {
     // Check for unsaved changes in current project
+    finishPendingSave();
     if (isDirty_ && !showUnsavedChangesDialog()) {
         return false;
     }
@@ -725,6 +833,7 @@ void ProjectManager::importDawProjectAsync(
     const juce::File& file, const std::function<void(const ProjectInfo&)>& onBeforeCommit,
     const std::function<void(bool, const juce::String&)>& onComplete) {
     // Pre-flight checks on the message thread.
+    finishPendingSave();
     if (isDirty_ && !showUnsavedChangesDialog()) {
         if (onComplete)
             onComplete(false, {});  // empty error = user cancelled
@@ -812,6 +921,7 @@ void ProjectManager::loadProjectAsync(
     const juce::File& file, const std::function<void(const ProjectInfo&)>& onBeforeCommit,
     const std::function<void(bool, const juce::String&)>& onComplete) {
     // Pre-flight checks on the message thread
+    finishPendingSave();
     if (isDirty_ && !showUnsavedChangesDialog()) {
         if (onComplete)
             onComplete(false, {});  // empty error = user cancelled, not a failure
@@ -903,6 +1013,7 @@ void ProjectManager::loadProjectAsyncControlled(
         finish({ControlledLoadStatus::Cancelled, false, {}});
         return;
     }
+    finishPendingSave();
     if (isDirty_ && options.unsavedChanges != UnsavedChangesPolicy::Discard) {
         finish({ControlledLoadStatus::Conflict, false, {}});
         return;
@@ -988,6 +1099,7 @@ void ProjectManager::loadProjectAsyncControlled(
 }
 
 bool ProjectManager::closeProject(UnsavedChangesPolicy policy) {
+    finishPendingSave();
     if (isDirty_ && (policy == UnsavedChangesPolicy::Refuse ||
                      (policy == UnsavedChangesPolicy::AskUser && !showUnsavedChangesDialog()))) {
         return false;
@@ -1563,7 +1675,8 @@ static constexpr int kAutosaveRetryMs = 2000;
 static constexpr int kAutosaveMaxDeferMs = 5 * 60 * 1000;
 
 void ProjectManager::autoSaveTick() {
-    if (autosaveWriting_ || !autoSaveEnabled_ || !isDirty_ || autoSaveTimer_ == nullptr)
+    if (autosaveWriting_ || pendingSave_ || !autoSaveEnabled_ || !isDirty_ ||
+        autoSaveTimer_ == nullptr)
         return;
     // A project stays dirty until it is saved: with no edit since the last snapshot, skip.
     if (autosavedGeneration_ == projectGeneration_ && autosavedRevision_ == mutationRevision_)
@@ -1689,6 +1802,7 @@ juce::File ProjectManager::getAutosaveFile() {
 }
 
 bool ProjectManager::performAutosave() {
+    finishPendingSave();
     if (!autoSaveEnabled_ || !isDirty_)
         return false;
     // Supersedes any background snapshot still being written.
@@ -1777,15 +1891,17 @@ bool ProjectManager::discardRecovery(const RecoveryEntry& entry) {
 }
 
 void ProjectManager::cleanupRecovery() {
+    // Empty sessions first, so the listing below reads only sessions with snapshots.
+    recoverySession().pruneEmptySessions();
     const auto cutoff =
         juce::Time::getCurrentTime() - juce::RelativeTime::days(kRecoveryRetentionDays);
     for (const auto& entry : getRecoveryEntries())
         if (entry.saved < cutoff)
             discardRecovery(entry);
-    recoverySession().pruneEmptySessions(cutoff);
 }
 
 void ProjectManager::prepareForCleanShutdown(const juce::File& copiedDataDirectory) {
+    finishPendingSave();
     autoSaveEnabled_ = false;
     autoSaveTimer_.reset();
     joinAutosaveThread();
@@ -1839,6 +1955,7 @@ bool ProjectManager::recoverProject(const RecoveryEntry& entry,
         lastError_ = "The autosave could not be recovered. It has been kept so you can try again.";
         return false;
     }
+    finishPendingSave();
     if (isDirty_ && (policy == UnsavedChangesPolicy::Refuse ||
                      (policy == UnsavedChangesPolicy::AskUser && !showUnsavedChangesDialog())))
         return false;
@@ -1898,6 +2015,9 @@ bool ProjectManager::commitRecovery(const RecoveryEntry& entry, StagedProjectDat
 }
 
 bool ProjectManager::showUnsavedChangesDialog() {
+    finishPendingSave();
+    if (!isDirty_)
+        return true;
     // Modal dialog: returns 1 for "Save", 2 for "Don't Save", 0 for "Cancel"
     const auto title = juce::String(juce::CharPointer_UTF8("Save changes to \xe2\x80\x9c")) +
                        getProjectName() + juce::String(juce::CharPointer_UTF8("\xe2\x80\x9d?"));

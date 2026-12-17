@@ -735,12 +735,13 @@ void MainWindow::setupMenuCallbacks() {
             return;
         }
 
-        // File path exists, just save
-        if (!projectManager.saveProject()) {
-            juce::AlertWindow::showMessageBoxAsync(
-                juce::AlertWindow::WarningIcon, tr("dialogs.save_project"),
-                tr("dialogs.error.save_failed") + " " + projectManager.getLastError());
-        }
+        // File path exists: write it in the background so a large project doesn't freeze the UI.
+        projectManager.saveProjectInBackground([](bool saved, const juce::String& error) {
+            if (!saved)
+                juce::AlertWindow::showMessageBoxAsync(
+                    juce::AlertWindow::WarningIcon, tr("dialogs.save_project"),
+                    tr("dialogs.error.save_failed") + " " + error);
+        });
     };
 
     callbacks.onSaveProjectAs = [this]() {

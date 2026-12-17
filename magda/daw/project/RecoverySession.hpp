@@ -54,7 +54,7 @@ class RecoverySession {
     bool discard(const RecoveryEntry& entry);
     void clear();
     void finish(const juce::File& copiedRoot = {});
-    void pruneEmptySessions(juce::Time cutoff);
+    void pruneEmptySessions();
 
   private:
     static RecoveryEntry read(const juce::File& directory);

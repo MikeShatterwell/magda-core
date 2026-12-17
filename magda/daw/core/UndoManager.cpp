@@ -187,7 +187,11 @@ void UndoManager::clearHistory() {
 }
 
 void UndoManager::markCurrentStateSaved() {
-    savedStateId_ = currentStateId_;
+    markStateSaved(currentStateId_);
+}
+
+void UndoManager::markStateSaved(std::uint64_t id) {
+    savedStateId_ = id;
     updateProjectDirtyState();
 }
 
