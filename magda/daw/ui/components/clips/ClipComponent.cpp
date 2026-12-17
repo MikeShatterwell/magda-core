@@ -607,12 +607,19 @@ void ClipComponent::timerCallback() {
     if (mouseIsOver_) {
         const auto mods = juce::ModifierKeys::currentModifiers;
         updateCursor(mods);
+        // Polled because modifierKeysChanged misses keys pressed while another window has focus.
+        if (const auto keys = mods.withoutMouseButtons(); keys != lastHoverMods_) {
+            lastHoverMods_ = keys;
+            // Shift also relabels the volume line's dB readout, which lies outside the handle.
+            if (hoverVolumeHandle_)
+                repaint();
+            else
+                repaintVolumeHandle();
+        }
         startTimer(50);
     } else {
         stopTimer();
     }
-
-    repaint();
 }
 
 void ClipComponent::paintAudioClipDirect(juce::Graphics& g, const ClipInfo& clip,
@@ -3207,6 +3214,7 @@ void ClipComponent::mouseMove(const juce::MouseEvent& e) {
 
 void ClipComponent::mouseEnter(const juce::MouseEvent& e) {
     mouseIsOver_ = true;
+    lastHoverMods_ = e.mods.withoutMouseButtons();
     startTimer(50);
     updateCursor(e.mods);
     repaintVolumeHandle();  // entering with Shift held shows the plus

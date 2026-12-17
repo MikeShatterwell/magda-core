@@ -299,6 +299,12 @@ void TrackContentPanel::tracksChanged() {
         addTrackRecursive(trackId, 0);
     }
 
+    paintedTrackStates_.clear();
+    for (const auto& track : trackManager.getTracks())
+        paintedTrackStates_[track.id] = paintedStateOf(track);
+    if (const auto* master = trackManager.getTrack(MASTER_TRACK_ID))
+        paintedTrackStates_[MASTER_TRACK_ID] = paintedStateOf(*master);
+
     resized();
     // The visible-track set just changed (track add/remove/reorder, group
     // collapse/expand). rebuildClipComponents only creates components for clips
@@ -418,7 +424,7 @@ void TrackContentPanel::timelineStateChanged(const TimelineState& state, ChangeF
     }
 
     if (needsRepaint) {
-        updateClipComponentPositions();
+        updateClipComponentPositions(false);
         resized();
         repaintVisible();
     }
@@ -481,18 +487,22 @@ void TrackContentPanel::paint(juce::Graphics& g) {
     }
 }
 
-juce::RectangleList<int> TrackContentPanel::getVisibleClipBounds() const {
+juce::RectangleList<int> TrackContentPanel::getVisibleClipBounds(
+    juce::Rectangle<int> within) const {
     juce::RectangleList<int> bounds;
     // Each clip clears its whole lane height, so no grid stubs show in the lane's margins.
     for (const auto& clip : clipComponents_) {
         if (clip == nullptr || !clip->isVisible())
             continue;
         auto area = clip->getBounds();
+        if (area.getRight() <= within.getX() || area.getX() >= within.getRight())
+            continue;
         if (const int lane = getTrackIndexAtY(area.getCentreY()); lane >= 0) {
             const auto laneArea = getTrackLaneArea(lane);
             area = area.withTop(laneArea.getY()).withBottom(laneArea.getBottom());
         }
-        bounds.add(area);
+        if (area.intersects(within))
+            bounds.add(area);
     }
     return bounds;
 }
@@ -655,10 +665,44 @@ void TrackContentPanel::trackSelectionChanged(TrackId trackId) {
         repaintVisiblePortion(getTrackLaneArea(selectedTrackIndex));
 }
 
-void TrackContentPanel::trackPropertyChanged(int /*trackId*/) {
-    // Repaint when track properties change (e.g. playback mode switching
-    // between Arrangement and Session) to update visual overlays.
-    repaintVisible();
+TrackContentPanel::PaintedTrackState TrackContentPanel::paintedStateOf(const TrackInfo& track) {
+    PaintedTrackState state{track.type,   track.name,         track.colour,
+                            track.frozen, track.playbackMode, track.isSeparator(),
+                            track.hasInstrument(), {}};
+    for (const auto& send : track.sends)
+        state.sendRoutes.emplace_back(send.busIndex, send.destTrackId);
+    return state;
+}
+
+void TrackContentPanel::trackPropertyChanged(int trackId) {
+    // The lanes and their automation headers draw only PaintedTrackState; not volume, pan, mute,
+    // solo or send levels.
+    const auto* track = TrackManager::getInstance().getTrack(trackId);
+    if (track == nullptr) {
+        paintedTrackStates_.erase(trackId);
+        repaintVisible();
+        return;
+    }
+
+    const auto state = paintedStateOf(*track);
+    const auto known = paintedTrackStates_.find(trackId);
+    if (known != paintedTrackStates_.end() && known->second == state)
+        return;
+
+    // Chord clips take the chord track's colour, and automation headers show track and send
+    // destination names.
+    const bool wholeView = known == paintedTrackStates_.end() || known->second.name != state.name ||
+                           known->second.sendRoutes != state.sendRoutes ||
+                           known->second.type == TrackType::Chord ||
+                           state.type == TrackType::Chord;
+    paintedTrackStates_[trackId] = state;
+
+    const auto lane = std::ranges::find(visibleTrackIds_, trackId);
+    if (wholeView || lane == visibleTrackIds_.end())
+        repaintVisible();
+    else
+        repaintVisiblePortion(
+            getTrackLaneArea(static_cast<int>(std::distance(visibleTrackIds_.begin(), lane))));
 }
 
 void TrackContentPanel::selectionTypeChanged(SelectionType /*newType*/) {
@@ -686,7 +730,7 @@ void TrackContentPanel::setTrackHeight(int trackIndex, int height) {
             return;
         trackLanes[trackIndex]->height = height;
 
-        updateClipComponentPositions();
+        updateClipComponentPositions(false);
         updateAutomationLanePositions();
         resized();
         repaintVisible();
@@ -709,7 +753,7 @@ void TrackContentPanel::setZoom(double zoom) {
     if (std::abs(zoom - currentZoom) < 0.001)
         return;
     currentZoom = zoom;
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     updateAutomationLanePositions();
     resized();
     repaintVisible();
@@ -720,7 +764,7 @@ void TrackContentPanel::setVerticalZoom(double zoom) {
     if (std::abs(zoom - verticalZoom) < 0.001)
         return;
     verticalZoom = zoom;
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     updateAutomationLanePositions();
     resized();
     repaintVisible();
@@ -888,7 +932,7 @@ void TrackContentPanel::paintRecordingPreviews(juce::Graphics& g) {
 
         // Use the same colour the final clip will get (based on current clip count)
         juce::Colour baseColour = juce::Colour(projectDefaults.colourForIndex(
-            static_cast<int>(ClipManager::getInstance().getArrangementClips().size())));
+            static_cast<int>(ClipManager::getInstance().getArrangementClipCount())));
 
         // Background fill, in the tint and ink the finished clip will have
         g.setColour(deriveClipTint(baseColour));
@@ -2660,7 +2704,7 @@ void TrackContentPanel::clipPropertyChanged(ClipId clipId) {
             }
             // Update all clip positions (updateClipComponentPositions already
             // skips dragging clips internally)
-            updateClipComponentPositions();
+            updateClipComponentPositions(true);
             restackClipComponents();
 
             // What one clip draws depends on the clips it overlaps: AUTO-XFADE
@@ -2877,10 +2921,10 @@ void TrackContentPanel::rebuildClipComponents() {
         clipComponents_.push_back(std::move(clipComp));
     }
 
-    updateClipComponentPositions();
+    updateClipComponentPositions(true);
 }
 
-void TrackContentPanel::updateClipComponentPositions() {
+void TrackContentPanel::updateClipComponentPositions(bool refreshOverlaps) {
     // Get visible horizontal range from parent viewport for culling
     int visibleLeft = 0;
     int visibleRight = getWidth();
@@ -2892,11 +2936,13 @@ void TrackContentPanel::updateClipComponentPositions() {
     // Which stretch of each clip has another clip playing with it (#2003). It
     // takes a whole lane to work out, so it is resolved here once per track
     // rather than per clip at paint time, and only for lanes that actually hold
-    // more than one clip.
+    // more than one clip. Scroll and zoom keep the ranges from the last refresh.
     std::unordered_map<TrackId, std::vector<ClipInfo>> laneClips;
-    for (auto& clipComp : clipComponents_) {
-        if (const auto* clip = ClipManager::getInstance().getClip(clipComp->getClipId()))
-            laneClips[clip->trackId].push_back(*clip);
+    if (refreshOverlaps) {
+        for (auto& clipComp : clipComponents_) {
+            if (const auto* clip = ClipManager::getInstance().getClip(clipComp->getClipId()))
+                laneClips[clip->trackId].push_back(*clip);
+        }
     }
 
     for (auto& clipComp : clipComponents_) {
@@ -2905,12 +2951,14 @@ void TrackContentPanel::updateClipComponentPositions() {
             continue;
         }
 
-        const auto& lane = laneClips[clip->trackId];
-        const bool stacked = lane.size() > 1;
-        clipComp->setBothPlayRanges(stacked ? computeBothPlayRanges(lane, clip->id)
-                                            : std::vector<BeatRange>{});
-        clipComp->setShowThroughRanges(stacked ? computeShowThroughRanges(lane, clip->id)
-                                               : std::vector<BeatRange>{});
+        if (refreshOverlaps) {
+            const auto& lane = laneClips[clip->trackId];
+            const bool stacked = lane.size() > 1;
+            clipComp->setBothPlayRanges(stacked ? computeBothPlayRanges(lane, clip->id)
+                                                : std::vector<BeatRange>{});
+            clipComp->setShowThroughRanges(stacked ? computeShowThroughRanges(lane, clip->id)
+                                                   : std::vector<BeatRange>{});
+        }
 
         // Skip clips that are being dragged - they manage their own position
         if (clipComp->isCurrentlyDragging()) {
@@ -3351,7 +3399,7 @@ void TrackContentPanel::syncAutomationLaneVisibility() {
 void TrackContentPanel::automationLanesChanged() {
     syncAutomationLaneVisibility();
     rebuildAutomationLaneComponents();
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     resized();
     repaintVisible();
 }
@@ -3371,7 +3419,7 @@ void TrackContentPanel::automationLanePropertyChanged(AutomationLaneId /*laneId*
         updateAutomationLanePositions();
     }
 
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     resized();
     repaintVisible();
 }
@@ -3514,7 +3562,7 @@ void TrackContentPanel::rebuildAutomationLaneComponents() {
 
             entry.component->onHeightChanged = [this](AutomationLaneId, int) {
                 updateAutomationLanePositions();
-                updateClipComponentPositions();
+                updateClipComponentPositions(false);
                 resized();
                 repaintVisible();
             };

@@ -742,6 +742,9 @@ class ClipManager {
      */
     std::vector<ClipInfo> getArrangementClips() const;
 
+    /** @brief The number of arrangement clips, without copying them. */
+    size_t getArrangementClipCount() const;
+
     /**
      * @brief Get all session clips (scene-based)
      */

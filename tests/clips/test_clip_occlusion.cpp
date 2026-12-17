@@ -4,6 +4,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/ClipOcclusion.hpp"
 
 /**
@@ -11,7 +12,7 @@
  *
  * Clips are never cut to make room for one another: the clip on top owns the
  * span it covers and the one underneath plays what is left, derived from the
- * placements every time. These are pure — no ClipManager, no engine.
+ * placements every time. These are pure — no engine, and no ClipManager except the count.
  */
 
 using namespace magda;
@@ -355,4 +356,20 @@ TEST_CASE("occlusion - a clip that swallows another shows it through",
 
         CHECK(computeShowThroughRanges(unflagged, 2).empty());
     }
+}
+
+// The arrangement paint reads the count without copying every clip.
+TEST_CASE("occlusion - the arrangement clip count skips session clips", "[clip][occlusion]") {
+    auto& cm = ClipManager::getInstance();
+    cm.clearAllClips();
+    CHECK(cm.getArrangementClipCount() == 0);
+
+    cm.createMidiClipBeats(1, 0.0, 4.0, ClipView::Arrangement);
+    cm.createMidiClipBeats(1, 8.0, 4.0, ClipView::Arrangement);
+    cm.createMidiClip(1, 0.0, 4.0, ClipView::Session);
+    cm.createMidiClipBeats(2, 0.0, 4.0, ClipView::Arrangement);
+
+    CHECK(cm.getArrangementClipCount() == 3);
+    CHECK(cm.getArrangementClipCount() == cm.getArrangementClips().size());
+    cm.clearAllClips();
 }

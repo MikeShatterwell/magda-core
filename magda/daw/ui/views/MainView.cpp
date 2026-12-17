@@ -264,9 +264,10 @@ void MainView::setupComponents() {
     // Create grid overlay component (vertical time grid lines - below selection and playhead)
     gridOverlay = std::make_unique<GridOverlayComponent>();
     gridOverlay->setController(timelineController.get());
-    gridOverlay->getOccludedAreas = [this]() {
+    gridOverlay->getOccludedAreas = [this](juce::Rectangle<int> dirty) {
         juce::RectangleList<int> areas;
-        for (const auto& clip : trackContentPanel->getVisibleClipBounds())
+        const auto within = trackContentPanel->getLocalArea(gridOverlay.get(), dirty);
+        for (const auto& clip : trackContentPanel->getVisibleClipBounds(within))
             areas.add(gridOverlay->getLocalArea(trackContentPanel.get(), clip));
         return areas;
     };
@@ -2666,7 +2667,7 @@ void MainView::SelectionOverlayComponent::drawRecordingRegion(juce::Graphics& g)
         if (drawHeight > 0) {
             // Use the same style as a MIDI clip: darker fill of the default clip color
             auto clipColour = juce::Colour(projectDefaults.colourForIndex(
-                static_cast<int>(ClipManager::getInstance().getArrangementClips().size())));
+                static_cast<int>(ClipManager::getInstance().getArrangementClipCount())));
             g.setColour(clipColour.darker(0.3f));
             g.fillRoundedRectangle(startX, drawY, endX - startX, drawHeight, 3.0f);
 

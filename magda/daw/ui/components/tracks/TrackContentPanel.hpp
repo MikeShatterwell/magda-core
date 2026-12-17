@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 #include <unordered_map>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 
@@ -60,8 +61,8 @@ class TrackContentPanel : public juce::Component,
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
 
-    /** The visible clips' bounds in this panel's coordinates. */
-    juce::RectangleList<int> getVisibleClipBounds() const;
+    /** The visible clips' bounds that intersect `within`, in this panel's coordinates. */
+    juce::RectangleList<int> getVisibleClipBounds(juce::Rectangle<int> within) const;
     void resized() final;
 
     // Keyboard handling
@@ -352,6 +353,24 @@ class TrackContentPanel : public juce::Component,
 
     std::vector<std::unique_ptr<TrackLane>> trackLanes;
     std::vector<TrackId> visibleTrackIds_;  // Track IDs in display order
+
+    /** @brief The track fields the lanes, clips and automation headers draw. */
+    struct PaintedTrackState {
+        TrackType type = TrackType::Media;
+        juce::String name;
+        juce::Colour colour;
+        bool frozen = false;
+        TrackPlaybackMode playbackMode = TrackPlaybackMode::Arrangement;
+        bool separator = false;
+        bool hasInstrument = false;
+        /// (bus, destination) per send: send automation headers name the destination.
+        std::vector<std::pair<int, TrackId>> sendRoutes;
+
+        bool operator==(const PaintedTrackState&) const = default;
+    };
+    static PaintedTrackState paintedStateOf(const TrackInfo& track);
+    /// Last painted state per track, so volume and pan changes skip the repaint.
+    std::unordered_map<TrackId, PaintedTrackState> paintedTrackStates_;
     int selectedTrackIndex = -1;
     double currentZoom = 1.0;     // horizontal zoom in pixels per beat
     double verticalZoom = 1.0;    // track height multiplier
@@ -462,7 +481,8 @@ class TrackContentPanel : public juce::Component,
     // Clip management
     std::vector<std::unique_ptr<ClipComponent>> clipComponents_;
     void rebuildClipComponents();
-    void updateClipComponentPositions();
+    /** @brief Place the clip components; `refreshOverlaps` also recomputes overlap ranges. */
+    void updateClipComponentPositions(bool refreshOverlaps = true);
     /** @brief Match child z-order to the lane stacking order (#2003) without a rebuild. */
     void restackClipComponents();
     void createClipFromTimeSelection();  // Called on double-click with selection

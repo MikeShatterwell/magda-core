@@ -352,6 +352,7 @@ class ClipComponent : public juce::Component,
     size_t cachedClipHash_ = 0;
     bool waveformCacheDirty_ = true;
     bool mouseIsOver_ = false;
+    juce::ModifierKeys lastHoverMods_;  // keyboard modifiers the hover timer last saw
 
     static size_t computeWaveformHash(const ClipInfo& clip);
     void paintAudioClipDirect(juce::Graphics& g, const ClipInfo& clip,
