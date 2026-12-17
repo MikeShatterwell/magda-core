@@ -8,7 +8,11 @@
 #include "project/serialization/ProjectSerializer.hpp"
 #include "../themes/StudioIcons.hpp"
 #include <array>
+#include <atomic>
+#include <cstring>
+#include <map>
 #include <set>
+#include <thread>
 
 namespace magda {
 class SamuraiPanel final : public juce::Component, private juce::Timer {
@@ -718,7 +722,22 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             origin=at-(at-origin)*(z/zoom);
             zoom=z; repaint();
         }
+        // Rebuilds read only these two fields; lanes.json is mostly `rows` (27 KB of 28 KB measured).
+        struct LaneSummary { juce::Time mtime; juce::int64 size=-1; juce::var overview; bool custom=false; };
+        std::map<Str,LaneSummary> laneCache;
+        const LaneSummary& lanesOf(const juce::File& file,std::set<Str>& seen){
+            auto& entry=laneCache[file.getFullPathName()];
+            seen.insert(file.getFullPathName());
+            auto mtime=file.getLastModificationTime();
+            auto size=file.getSize();
+            if(mtime!=entry.mtime || size!=entry.size){
+                auto lanes=juce::JSON::parse(file);
+                entry={mtime,size,lanes["overview"],bool(lanes["custom"])};
+            }
+            return entry;
+        }
         void rebuild(juce::var data) {
+            std::set<Str> seen;
             nodes.clear();
             hasPast=data["past"].size()>0;
             bool changed=lastRound!=panel.round;
@@ -777,9 +796,9 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                 if(auto* options=key.value["options"].getDynamicObject())n.count=juce::jlimit(1,maxTakes,options->getProperties().size());
                 for(int i=0;i<n.count;++i) {
                     auto f=panel.root.getChildFile("rounds").getChildFile(n.id).getChildFile(Str::charToString('A'+i));
-                    auto lanes=juce::JSON::parse(f.getChildFile("lanes.json"));
-                    n.waves[i]=lanes["overview"];
-                    n.custom[i]=bool(lanes["custom"]);
+                    auto& lanes=lanesOf(f.getChildFile("lanes.json"),seen);
+                    n.waves[i]=lanes.overview;
+                    n.custom[i]=lanes.custom;
                 }
                 auto parent=key.value["parent"].toString();
                 n.section=key.value["section"].toString();
@@ -799,11 +818,12 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                 n.subtitle=n.approved?"APPROVED":"DRAFT";
                 n.parent=v["round"].toString();
                 n.port=juce::jmax(0,Str("ABCDEFGHIJKL").indexOf(v["letter"].toString()));
-                auto lanes=juce::JSON::parse(panel.root.getChildFile("library").getChildFile(n.id).getChildFile("lanes.json"));
-                n.waves[0]=lanes["overview"];
-                n.custom[0]=bool(lanes["custom"]);
+                auto& lanes=lanesOf(panel.root.getChildFile("library").getChildFile(n.id).getChildFile("lanes.json"),seen);
+                n.waves[0]=lanes.overview;
+                n.custom[0]=lanes.custom;
                 nodes.push_back(n);
             }
+            for(auto it=laneCache.begin();it!=laneCache.end();)it=seen.count(it->first)?std::next(it):laneCache.erase(it);
             for(int i=refs.size();--i>=0;)if(!obj->hasProperty(refs[i].upToFirstOccurrenceOf(":",false,false)))refs.remove(i);
             mapTemplate(data);
             arrangeNodes(nodes,spanX,spanY);
@@ -1657,12 +1677,12 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         send("Seek "+sourceTake.getText()+" "+Str(juce::jlimit(0.f,.999f,float(dx)/mixWaveWidth()),6));
     }
 
-    void refreshLibrary() {
+    bool refreshLibrary() {
         auto file=root.getChildFile("state.json");
         auto stamp=file.getLastModificationTime();
-        if (stamp==modified) return;
+        if (stamp==modified) return false;
         auto data=juce::JSON::parse(file);
-        if (!data.isObject()) return;
+        if (!data.isObject()) return false;
         modified=stamp;
         bool switched=round!=data["current"].toString();
         round=data["current"].toString();
@@ -1751,6 +1771,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         if(idx<0 || last.startsWith("Canon "))idx=ids.indexOf(old);
         variation.setSelectedItemIndex(idx<0 ? ids.size()-1 : idx,juce::dontSendNotification);
         if(!last.startsWith("Canon "))variationName.clear();
+        return true;
     }
     Key* scopeTabs[3]{};
     int scopeMode=0,audioScope=0,heatCount=0;
@@ -1956,23 +1977,65 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             if(ours && tree.picked.isEmpty() && !active() && !lastEditorPath.isEmpty() && page<=1)
                 sourceTake.setSelectedId(int(directory.getFileName().getLastCharacter())-'A'+1,juce::dontSendNotification);
         }
-        if(revision==publishedRevision || (!force && revision.isNotEmpty() && now-changedAt<380))return;
-        Str payload;
-        if(revision.isNotEmpty()) {
-            // Serialize the same live device state as Save, without touching the clean flag,
-            // undo history, recovery snapshots, or the user's project file.
-            if(pm.onBeforeSave)pm.onBeforeSave();
-            auto snap=mailbox.getChildFile("preview-"+Str(++snapshotIndex)+".mgd");
-            if(!ProjectSerializer::saveToFile(snap,pm.getCurrentProjectInfo())) {
-                status.setText("Live preview failed. Save the project to retry.",juce::dontSendNotification);
-                changedAt=now;
-                return;
-            }
-            payload=round+"/"+directory.getFileName()+"/"+snap.getFileName();
+        // About a second of quiet, so a preview does not capture every plugin mid-gesture.
+        if(revision==publishedRevision || (!force && revision.isNotEmpty() && now-changedAt<1000))return;
+        if(revision.isEmpty()){
+            if(publishSource({}))publishedRevision=revision;
+            return;
         }
+        // A forced preview precedes a command that plays it, so it is written before returning.
+        if(force){joinPreviewThread();previewWriting_=false;}
+        // Realtime asks the OS, so it also sees a button held in a plugin's own window.
+        else if(previewWriting_ || juce::ModifierKeys::getCurrentModifiersRealtime().isAnyMouseButtonDown())return;
+        // Serialize the same live device state as Save, without touching the clean flag,
+        // undo history, recovery snapshots, or the user's project file.
+        if(pm.onBeforeSave)pm.onBeforeSave();
+        const int index=++snapshotIndex;
+        auto snap=mailbox.getChildFile("preview-"+Str(index)+".mgd");
+        auto payload=round+"/"+directory.getFileName()+"/"+snap.getFileName();
+        juce::var json;
+        try{json=ProjectSerializer::serializeProject(pm.getCurrentProjectInfo(),snap);}catch(...){}
+        if(force || !json.isObject()){
+            Str error;
+            finishPreview(json.isObject() && ProjectSerializer::writeProjectJson(snap,json,1,error),index,revision,payload,snap);
+            return;
+        }
+        // Only the capture stays on the message thread; encoding and writing go to the worker.
+        joinPreviewThread();
+        previewWriting_=true;
+        previewThread_=std::thread([json=json.clone(),snap,index,revision,payload,
+                                    safe=juce::Component::SafePointer<SamuraiPanel>(this)]() mutable {
+            Str error;
+            const bool written=ProjectSerializer::writeProjectJson(snap,json,1,error);
+            json=juce::var();
+            juce::MessageManager::callAsync([=]{
+                if(safe)safe->finishPreview(written,index,revision,payload,snap);
+            });
+        });
+    }
+    std::thread previewThread_;
+    std::atomic<bool> previewWriting_{false};
+    void joinPreviewThread(){
+        if(previewThread_.joinable())previewThread_.join();
+    }
+    bool publishSource(const Str& payload){
         auto tmp=mailbox.getChildFile("source.next");
-        if(tmp.replaceWithText(payload.isEmpty()?Str("saved"):payload)
-            && tmp.moveFileTo(mailbox.getChildFile("source")))publishedRevision=revision;
+        return tmp.replaceWithText(payload.isEmpty()?Str("saved"):payload) && tmp.moveFileTo(mailbox.getChildFile("source"));
+    }
+    // Publishes a written preview unless a newer edit, preview or project has replaced it.
+    void finishPreview(bool written,int index,const Str& revision,const Str& payload,const juce::File& snap){
+        if(index!=snapshotIndex){snap.deleteFile();return;}
+        previewWriting_=false;
+        joinPreviewThread();
+        if(written && revision!=lastRevision){snap.deleteFile();return;}
+        // Old previews are left to player.py, which spares the live one and anything under 20 s old.
+        if(!written || !publishSource(payload)){
+            snap.deleteFile();
+            status.setText("Live preview failed. Save the project to retry.",juce::dontSendNotification);
+            changedAt=juce::Time::getMillisecondCounter();
+            return;
+        }
+        publishedRevision=revision;
     }
     void timerCallback() override {
         updateHelp();
@@ -1980,10 +2043,14 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         if (raw && raw->getTotalLength() == sizeof(meters))
             raw->read(meters.data(), static_cast<int>(sizeof(meters)));
         updateSpectrum();
-        if (++poll%6==0) {
+        if (++poll%(timerHz/5)==0) {
             loadTrack();
             studio.poll();
-            refreshLibrary();
+            // Cleared before reading, so a later touch from the player waits for the next poll.
+            auto updated=mailbox.getChildFile("updated");
+            const bool flagged=updated.existsAsFile();
+            if(flagged)updated.deleteFile();
+            const bool rebuilt=refreshLibrary();
             if(lab.isVisible())lab.update();
             if(song.isVisible())song.update();
             if(tree.isVisible()){
@@ -2002,23 +2069,20 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                 }
                 exported.deleteFile();
             }
-            if(mailbox.getChildFile("updated").existsAsFile()) {
-                tree.rebuild(juce::JSON::parse(root.getChildFile("state.json")));
-                mailbox.getChildFile("updated").deleteFile();
-            }
+            if(flagged && !rebuilt)tree.rebuild(juce::JSON::parse(root.getChildFile("state.json")));
             busy=mailbox.getChildFile("busy").existsAsFile();
             auto job=mailbox.getChildFile("incoming.data");
             tree.incoming=job.existsAsFile()?juce::JSON::parse(job):juce::var();
             syncWorkspace();
             soundtrack.setEnabled(!busy);
-        }
-        const auto statusText = mailbox.getChildFile("status").loadFileAsString();
-        if (statusText != lastStatus) {
-            lastStatus = statusText;
-            auto lines = juce::StringArray::fromLines(statusText);
-            focus.setText(lines[0].upToFirstOccurrenceOf("    /    Round",false,false),
-                          juce::dontSendNotification);
-            status.setText(lines[1], juce::dontSendNotification);
+            const auto statusText = mailbox.getChildFile("status").loadFileAsString();
+            if (statusText != lastStatus) {
+                lastStatus = statusText;
+                auto lines = juce::StringArray::fromLines(statusText);
+                focus.setText(lines[0].upToFirstOccurrenceOf("    /    Round",false,false),
+                              juce::dontSendNotification);
+                status.setText(lines[1], juce::dontSendNotification);
+            }
         }
         transport->setSymbol(playing() ? G::pause : G::play, playing()?Str("Pause"):active()?Str("Resume"):page==4?Str("Listen"):page==5?Str("Play song"):page==2?Str("Run"):page==3?Str("Play mix"):tree.picked.isNotEmpty()?Str("Preview"):"Play "+sourceTake.getText());
         transport->tint = playing()?accent(2):C(0xffe2eaf1);
@@ -2036,10 +2100,47 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         }
         if (!player.isRunning()) {
             stopTimer();
-            status.setText("Player stopped. " + player.readAllProcessOutput().getLastCharacters(160),
-                           juce::dontSendNotification);
+            auto log = mailbox.getChildFile("player.log").loadFileAsString().getLastCharacters(2048).trim();
+            status.setText("Player stopped. " + log.getLastCharacters(160), juce::dontSendNotification);
+        } else if (const int hz = active() ? 30 : 10; hz != timerHz) {
+            timerHz = hz;
+            startTimerHz(hz);
         }
-        repaint();
+        // Tree::paint sets hit-test and hover-preview state, so any mouse change still repaints.
+        auto look = lookSignature();
+        // meters[1577] is the analyzer's frame counter: it ticks on silence too and paint() never reads it.
+        constexpr size_t frame = 1577;
+        const bool metersMoved = std::memcmp(meters.data(), paintedMeters.data(), frame * sizeof(float)) != 0
+            || std::memcmp(meters.data() + frame + 1, paintedMeters.data() + frame + 1, (meters.size() - frame - 1) * sizeof(float)) != 0;
+        if (metersMoved || look != paintedLook || playing() || tree.incoming.isObject()
+            || ++idleTicks >= timerHz) {
+            paintedMeters = meters;
+            paintedLook = look;
+            idleTicks = 0;
+            repaint();
+        }
+    }
+    int timerHz = 30, idleTicks = 0;
+    std::array<float,1600> paintedMeters{};
+    Str paintedLook;
+    // Everything timerCallback and the 5 Hz poll change that paint() or a Key draws.
+    Str lookSignature() {
+        auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+        bool tip = hovered.body.isNotEmpty() && juce::Time::getMillisecondCounter() - helpSince >= 440;
+        Str s;
+        s << page << '|' << scopeMode << '|' << int(basic) << '|' << int(busy) << '|' << round << '|' << takeCount
+          << '|' << expanded << '|' << trackId << '|' << tempoText << '|' << modified.toMilliseconds() << '|' << studio.stamp.toMilliseconds()
+          << '|' << sourceTake.getSelectedId() << '|' << heat.getValue() << '|' << depthB.getValue()
+          << '|' << depthC.getValue() << '|' << axis.getSelectedId() << '|' << howMany.getSelectedId()
+          << '|' << variation.getSelectedItemIndex() << '|' << lab.selected << '|' << song.selected
+          << '|' << lastStatus << '|' << tree.picked << '|' << int(tree.incoming.isObject())
+          << '|' << int(tree.advice.isObject()) << '|' << hovered.title << hovered.kind << hovered.body.hashCode64()
+          << int(tip) << '|' << getMouseXYRelative().toString()
+          << '|' << (juce::int64) (juce::pointer_sized_int) mouse.getComponentUnderMouse()
+          << '|' << mouse.getLastMouseDownTime().toMilliseconds() << int(mouse.isDragging());
+        for (auto* k : keys)
+            s << '|' << k->caption << int(k->lit) << (juce::int64) k->tint.getARGB() << int(k->glyph);
+        return s;
     }
   public:
     void paint(juce::Graphics& g) override {
@@ -2506,13 +2607,15 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         showPage(0);
         if(!realtime)return;
         mailbox.createDirectory();
+        // No pipes: nothing drains them while the player runs. It logs to <mailbox>/player.log.
         if (player.start(juce::StringArray{"python",home.getChildFile("player.py").getFullPathName(),
-                                           mailbox.getFullPathName(),trackId}))
-            startTimerHz(30);
+                                           mailbox.getFullPathName(),trackId}, 0))
+            startTimerHz(timerHz);
         else status.setText("Cannot start Python player",juce::dontSendNotification);
     }
     ~SamuraiPanel() override {
         stopTimer();
+        joinPreviewThread();
         setLookAndFeel(nullptr);
         if(player.isRunning()) send("Quit");
     }
