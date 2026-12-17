@@ -10,6 +10,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -39,7 +40,13 @@
 
 namespace magda {
 
+namespace detail {
+juce::String pluginPresetId(const DeviceInfo& device, const juce::File& file);
+}
+
 namespace {
+
+using detail::pluginPresetId;
 
 std::vector<BoundControlReference> boundControlReferences();
 
@@ -334,14 +341,36 @@ std::optional<ChainNodePath> owningGridPath(const ChainNodePath& padPath) {
     return result;
 }
 
-juce::String pluginPresetId(const DeviceInfo& device, const juce::File& file) {
+/** @brief SHA-256 of @p file's bytes, reused while its size and modification time hold. */
+juce::String presetContentHash(const juce::File& file) {
+    struct Memo {
+        juce::int64 size = 0;
+        juce::Time modified;
+        juce::String hash;
+    };
+    static std::mutex mutex;
+    static std::unordered_map<std::string, Memo> memo;
+
+    const auto key = file.getFullPathName().toStdString();
+    const auto size = file.getSize();
+    const auto modified = file.getLastModificationTime();
+    {
+        const std::scoped_lock lock(mutex);
+        if (const auto it = memo.find(key);
+            it != memo.end() && it->second.size == size && it->second.modified == modified)
+            return it->second.hash;
+    }
+
     auto stream = file.createInputStream();
     if (stream == nullptr)
         return {};
-    const auto contentHash = juce::SHA256(*stream).toHexString();
-    const auto identity = device.getFormatString() + "|" + device.manufacturer + "|" + device.name +
-                          "|" + device.pluginId + "|" + contentHash;
-    return "plugin-preset:" + juce::SHA256(identity.toUTF8()).toHexString();
+    auto hash = juce::SHA256(*stream).toHexString();
+
+    const std::scoped_lock lock(mutex);
+    if (memo.size() > 20000)
+        memo.clear();
+    memo[key] = {size, modified, hash};
+    return hash;
 }
 
 void appendPluginPresets(const DeviceInfo& device,
@@ -369,7 +398,8 @@ std::optional<juce::File> findPluginPresetFile(
         if (entry.isFolder) {
             if (auto found = findPluginPresetFile(device, entry.children, presetId))
                 return found;
-        } else if (pluginPresetId(device, entry.file) == presetId) {
+        } else if (const auto id = pluginPresetId(device, entry.file);
+                   id.isNotEmpty() && id == presetId) {
             return entry.file;
         }
     }
@@ -577,6 +607,15 @@ bool samePresetState(const DeviceInfo& left, const DeviceInfo& right) {
 
 }  // namespace
 
+juce::String detail::pluginPresetId(const DeviceInfo& device, const juce::File& file) {
+    const auto contentHash = presetContentHash(file);
+    if (contentHash.isEmpty())
+        return {};
+    const auto identity = device.getFormatString() + "|" + device.manufacturer + "|" + device.name +
+                          "|" + device.pluginId + "|" + contentHash;
+    return "plugin-preset:" + juce::SHA256(identity.toUTF8()).toHexString();
+}
+
 std::vector<DeviceCatalogEntry> DeviceApiLive::getCatalog() const {
     std::vector<DeviceCatalogEntry> catalog;
 
@@ -672,14 +711,22 @@ ApplyDevicePresetResult DeviceApiLive::applyPreset(const ChainNodePath& devicePa
     if (live == nullptr)
         return {ApplyDevicePresetStatus::DeviceNotFound, {}};
 
-    const auto listed = getDevicePresets(devicePath);
-    const auto entry = std::ranges::find(listed, presetId, &DevicePresetEntry::id);
-    if (entry == listed.end())
-        return {ApplyDevicePresetStatus::PresetNotFound, {}};
+    // Same precedence as getDevicePresets(): MAGDA presets first, then one walk of the plugin tree.
+    const auto magdaPresets = PresetManager::getInstance().getDevicePresetMetadata(live->name);
+    const bool isMagdaPreset =
+        std::ranges::find(magdaPresets, presetId, &PresetManager::DevicePresetMetadata::id) !=
+        magdaPresets.end();
+    std::optional<juce::File> file;
+    if (!isMagdaPreset) {
+        const auto& roots = PluginPresetScanner::getInstance().getPresets(*live).roots;
+        file = findPluginPresetFile(*live, roots, presetId);
+        if (!file)
+            return {ApplyDevicePresetStatus::PresetNotFound, {}};
+    }
 
     const auto before = *live;
     DeviceInfo prepared;
-    if (entry->source == "magda") {
+    if (isMagdaPreset) {
         DeviceInfo preset;
         if (!PresetManager::getInstance().loadDevicePresetById(live->name, presetId, preset))
             return {ApplyDevicePresetStatus::LoadFailed, {}};
@@ -689,11 +736,9 @@ ApplyDevicePresetResult DeviceApiLive::applyPreset(const ChainNodePath& devicePa
         if (!staged)
             return {ApplyDevicePresetStatus::Incompatible, {}};
         prepared = *staged;
-    } else if (entry->source == "plugin") {
-        const auto& roots = PluginPresetScanner::getInstance().getPresets(*live).roots;
-        const auto file = findPluginPresetFile(*live, roots, presetId);
+    } else {
         auto* engine = tracks.getAudioEngine();
-        if (!file || engine == nullptr)
+        if (engine == nullptr)
             return {ApplyDevicePresetStatus::LoadFailed, {}};
 
         // A hosted preset can only be decoded by its plugin. Stage it on the
@@ -713,8 +758,6 @@ ApplyDevicePresetResult DeviceApiLive::applyPreset(const ChainNodePath& devicePa
         prepared.presetName = file->getFileNameWithoutExtension();
         if (!tracks.applyDevicePreset(devicePath, before))
             return {ApplyDevicePresetStatus::LoadFailed, {}};
-    } else {
-        return {ApplyDevicePresetStatus::PresetNotFound, {}};
     }
 
     auto preflight = preflightPresetReferences(devicePath, prepared);
@@ -749,17 +792,12 @@ ReplaceDeviceResult DeviceApiLive::replaceDevice(const ChainNodePath& devicePath
     std::optional<DeviceInfo> presetState;
     std::optional<juce::File> pluginPresetFile;
     if (presetId && presetId->isNotEmpty()) {
-        std::vector<DevicePresetEntry> listed;
-        for (const auto& preset :
-             PresetManager::getInstance().getDevicePresetMetadata(replacement->name))
-            listed.push_back({preset.id, preset.name, preset.category, "magda"});
-        const auto& pluginPresets = PluginPresetScanner::getInstance().getPresets(*replacement);
-        appendPluginPresets(*replacement, pluginPresets.roots, {}, listed);
-
-        const auto entry = std::ranges::find(listed, *presetId, &DevicePresetEntry::id);
-        if (entry == listed.end())
-            return {ReplaceDeviceStatus::PresetNotFound, {}, {}};
-        if (entry->source == "magda") {
+        const auto magdaPresets =
+            PresetManager::getInstance().getDevicePresetMetadata(replacement->name);
+        const bool isMagdaPreset =
+            std::ranges::find(magdaPresets, *presetId, &PresetManager::DevicePresetMetadata::id) !=
+            magdaPresets.end();
+        if (isMagdaPreset) {
             DeviceInfo loaded;
             if (!PresetManager::getInstance().loadDevicePresetById(replacement->name, *presetId,
                                                                    loaded))
@@ -768,12 +806,11 @@ ReplaceDeviceResult DeviceApiLive::replaceDevice(const ChainNodePath& devicePath
                 return {ReplaceDeviceStatus::Incompatible, {}, {}};
             replacement->parameters = loaded.parameters;
             presetState = std::move(loaded);
-        } else if (entry->source == "plugin") {
-            pluginPresetFile = findPluginPresetFile(*replacement, pluginPresets.roots, *presetId);
-            if (!pluginPresetFile)
-                return {ReplaceDeviceStatus::LoadFailed, {}, {}};
         } else {
-            return {ReplaceDeviceStatus::PresetNotFound, {}, {}};
+            const auto& roots = PluginPresetScanner::getInstance().getPresets(*replacement).roots;
+            pluginPresetFile = findPluginPresetFile(*replacement, roots, *presetId);
+            if (!pluginPresetFile)
+                return {ReplaceDeviceStatus::PresetNotFound, {}, {}};
         }
     }
 

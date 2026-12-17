@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <juce_cryptography/juce_cryptography.h>
 #include <limits>
 #include <memory>
 #include <set>
@@ -18,6 +19,10 @@
 #include "magda/daw/core/TrackCommands.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/core/UndoManager.hpp"
+
+namespace magda::detail {
+juce::String pluginPresetId(const DeviceInfo& device, const juce::File& file);
+}
 
 using namespace magda;
 
@@ -1517,4 +1522,36 @@ TEST_CASE("A device added fresh opens with its default preset; a copy keeps its 
     CHECK(kept->pluginState == "its-own-patch");
 
     tracks.clearAllTracks();
+}
+
+TEST_CASE("A plugin preset id is a content hash that follows edits to the file",
+          "[device-api][presets]") {
+    DeviceInfo device;
+    device.format = PluginFormat::VST3;
+    device.manufacturer = "Vendor";
+    device.name = "Synth";
+    device.pluginId = "VST3-Synth";
+
+    const auto expectedId = [&](const juce::String& content) {
+        const auto identity = device.getFormatString() + "|" + device.manufacturer + "|" +
+                              device.name + "|" + device.pluginId + "|" +
+                              juce::SHA256(content.toUTF8()).toHexString();
+        return "plugin-preset:" + juce::SHA256(identity.toUTF8()).toHexString();
+    };
+
+    const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                          .getNonexistentChildFile("magda-preset-id", ".vstpreset");
+    REQUIRE(file.replaceWithText("first patch", false, false, nullptr));
+
+    const auto first = detail::pluginPresetId(device, file);
+    CHECK(first == expectedId("first patch"));
+    CHECK(detail::pluginPresetId(device, file) == first);
+
+    REQUIRE(file.replaceWithText("a longer second patch", false, false, nullptr));
+    const auto second = detail::pluginPresetId(device, file);
+    CHECK(second != first);
+    CHECK(second == expectedId("a longer second patch"));
+
+    REQUIRE(file.deleteFile());
+    CHECK(detail::pluginPresetId(device, file).isEmpty());
 }
