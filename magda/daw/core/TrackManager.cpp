@@ -636,30 +636,31 @@ void TrackManager::deleteTrack(TrackId trackId) {
     DBG("TrackManager::deleteTrack clip cleanup complete trackId="
         << trackId << " remainingClipIds=" << formatClipIds(clipManager.getClipsOnTrack(trackId)));
 
+    // Copied out: deactivating a multi-out pair erases from tracks_, which moves or frees `track`.
+    const auto childIds = track->childIds;
+    const auto parentId = track->hasParent() ? track->parentId : INVALID_TRACK_ID;
+    std::vector<DeviceId> multiOutDeviceIds;
+    for (const auto& element : track->chain.fxChainElements)
+        if (isDevice(element) && magda::getDevice(element).multiOut.isMultiOut)
+            multiOutDeviceIds.push_back(magda::getDevice(element).id);
+
     // If this track has a parent, remove it from parent's children
-    if (track->hasParent()) {
-        if (auto* parent = getTrack(track->parentId)) {
+    if (parentId != INVALID_TRACK_ID) {
+        if (auto* parent = getTrack(parentId)) {
             std::erase(parent->childIds, trackId);
         }
     }
 
     // Clean up multi-out pairs for any instruments on this track
-    for (const auto& element : track->chain.fxChainElements) {
-        if (isDevice(element)) {
-            const auto& device = magda::getDevice(element);
-            if (device.multiOut.isMultiOut) {
-                deactivateAllMultiOutPairs(trackId, device.id);
-            }
-        }
-    }
+    for (const auto deviceId : multiOutDeviceIds)
+        deactivateAllMultiOutPairs(trackId, deviceId);
+
+    if (getTrack(trackId) == nullptr)
+        return;
 
     // If this is a group or instrument with children, recursively delete all children
-    if (track->hasChildren()) {
-        auto childrenCopy = track->childIds;
-        for (auto childId : childrenCopy) {
-            deleteTrack(childId);
-        }
-    }
+    for (auto childId : childIds)
+        deleteTrack(childId);
 
     // Remove sends targeting this track from all other tracks
     for (auto& t : tracks_)
@@ -1595,6 +1596,7 @@ void TrackManager::setTrackRecordArmed(TrackId trackId, bool armed) {
         if (!track->takesExternalInput())
             return;
         track->recordArmed = armed;
+        MidiBridge::getInstance().setTrackArmed(trackId, armed);
         notifyTrackPropertyChanged(trackId);
     }
 }
@@ -3686,7 +3688,20 @@ void TrackManager::refreshIdCountersFromTracks() {
 // Private Helpers
 // ============================================================================
 
+namespace {
+void publishArmedTracks(const std::vector<TrackInfo>& tracks) {
+    std::unordered_set<TrackId> armedTracks;
+    for (const auto& t : tracks)
+        if (t.recordArmed)
+            armedTracks.insert(t.id);
+    MidiBridge::getInstance().setArmedTracks(std::move(armedTracks));
+}
+}  // namespace
+
 void TrackManager::notifyTracksChanged() {
+    // Outside the batch check: load, undo and restore assign tracks_ wholesale, arm state included.
+    publishArmedTracks(tracks_);
+
     // While a batch is open, coalesce: record the change and fire once when the
     // outermost scope closes. A multi-track fan-out (group/mute/fx across N
     // tracks) would otherwise rebuild every track/mixer panel N times.
@@ -3694,7 +3709,9 @@ void TrackManager::notifyTracksChanged() {
         tracksChangedPending_ = true;
         return;
     }
-    reconcilePadChannels();
+    // A pad sync can retype (disarm) or erase an armed track.
+    if (reconcilePadChannels())
+        publishArmedTracks(tracks_);
     ScopedNotifyGuard guard(*this);
     for (size_t i = 0; i < listeners_.size(); ++i) {
         if (listeners_[i])
@@ -3785,6 +3802,9 @@ void TrackManager::notifyTrackSelectionChanged(TrackId trackId) {
 
 void TrackManager::notifyTrackDevicesChanged(TrackId trackId) {
     const auto padChannelsChanged = reconcilePadChannels();
+    // applyPreparedTrackPreset assigns a whole TrackInfo, arm flag included.
+    if (const auto* track = getTrack(trackId))
+        MidiBridge::getInstance().setTrackArmed(trackId, track->recordArmed);
     {
         ScopedNotifyGuard guard(*this);
         for (size_t i = 0; i < listeners_.size(); ++i) {

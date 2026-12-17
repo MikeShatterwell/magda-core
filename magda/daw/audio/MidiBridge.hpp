@@ -16,6 +16,7 @@
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "../core/MidiTypes.hpp"
@@ -280,19 +281,29 @@ class MidiBridge : public juce::MidiInputCallback {
     // MIDI Monitoring (for visualization)
     // =========================================================================
 
-    /**
-     * @brief Callback when MIDI note event received on a track
-     * Parameters: (trackId, noteEvent)
-     * Called from audio thread - keep handlers lightweight!
-     */
-    std::function<void(TrackId, const MidiNoteEvent&)> onNoteEvent;
+    using NoteCallback = std::function<void(TrackId, const MidiNoteEvent&)>;
+    using CCCallback = std::function<void(TrackId, const MidiCCEvent&)>;
 
     /**
-     * @brief Callback when MIDI CC event received on a track
-     * Parameters: (trackId, ccEvent)
-     * Called from audio thread - keep handlers lightweight!
+     * @brief Hear note events on monitored tracks, keyed by owner; a second add replaces the first.
+     * Called from the MIDI thread under the routing lock: keep handlers lightweight.
      */
-    std::function<void(TrackId, const MidiCCEvent&)> onCCEvent;
+    void addNoteEventListener(const void* owner, NoteCallback callback);
+
+    /** @brief Drop the owner's note listener; others stay. */
+    void removeNoteEventListener(const void* owner);
+
+    /**
+     * @brief Hear CC events on monitored tracks; empty clears it.
+     * Called from the MIDI thread under the routing lock: keep handlers lightweight.
+     */
+    void setCCEventCallback(CCCallback callback);
+
+    /** @brief Mirror one track's record arm, so the MIDI thread never reads TrackManager. */
+    void setTrackArmed(TrackId trackId, bool armed);
+
+    /** @brief Replace the whole armed-track mirror. */
+    void setArmedTracks(std::unordered_set<TrackId> armedTracks);
 
     /**
      * @brief Start monitoring MIDI events for a track
@@ -383,8 +394,8 @@ class MidiBridge : public juce::MidiInputCallback {
                                    const juce::MidiMessage& message) override;
 
     // Shared note-event fan-out for both real MIDI (handleIncomingMidiMessage)
-    // and synthesized QWERTY notes (broadcastSynthesizedNote): fires onNoteEvent
-    // only when the track is being monitored. Caller must hold routingLock_.
+    // and synthesized QWERTY notes (broadcastSynthesizedNote): fires the note
+    // listeners only when the track is being monitored. Caller must hold routingLock_.
     void notifyNoteEventIfMonitored(TrackId trackId, int noteNumber, int velocity, bool isNoteOn);
 
     // Whoever attached, and what they offer beside the system's inputs (#2759).
@@ -411,6 +422,12 @@ class MidiBridge : public juce::MidiInputCallback {
 
     // Tracks being monitored for MIDI activity
     std::unordered_set<TrackId> monitoredTracks_;
+
+    // Record-armed tracks mirrored from TrackManager; these and the callbacks need routingLock_.
+    std::unordered_set<TrackId> armedTracks_;
+    using NoteListener = std::pair<const void*, NoteCallback>;
+    std::vector<NoteListener> noteListeners_;
+    CCCallback ccCallback_;
 
     // Active MIDI input listeners (deviceId → MidiInput)
     std::unordered_map<juce::String, std::unique_ptr<juce::MidiInput>> activeMidiInputs_;

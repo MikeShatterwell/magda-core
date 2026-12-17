@@ -289,6 +289,86 @@ TEST_CASE("Removing the child track ends the assignment", "[multi_out][lifecycle
     CHECK(tm.multiOutChildTrack(trackId, deviceId, 1) == reopened);
 }
 
+TEST_CASE("Deleting a source below its output tracks leaves the next track's children alone",
+          "[multi_out][lifecycle][routing]") {
+    // Erasing an output track that sits above its source shifts the source in
+    // tracks_, so a TrackInfo* held across the erase lands on the next track.
+    MultiOutTestFixture fixture;
+    auto& tm = fixture.tm();
+
+    auto [trackId, deviceId] = fixture.createMultiOutTrack();
+    const auto out1 = tm.activateMultiOutPair(trackId, deviceId, 1);
+    const auto out2 = tm.activateMultiOutPair(trackId, deviceId, 2);
+    REQUIRE(out1 != INVALID_TRACK_ID);
+    REQUIRE(out2 != INVALID_TRACK_ID);
+
+    const auto groupId = tm.createGroupTrack("Group");
+    const auto childA = tm.createTrack("A", TrackType::Media);
+    const auto childB = tm.createTrack("B", TrackType::Media);
+    tm.addTrackToGroup(childA, groupId);
+    tm.addTrackToGroup(childB, groupId);
+    tm.moveTrack(out1, 0);
+    REQUIRE(tm.getTrackIndex(out1) < tm.getTrackIndex(trackId));
+
+    tm.deleteTrack(trackId);
+
+    CHECK(tm.getTrack(trackId) == nullptr);
+    CHECK(tm.getTrack(out1) == nullptr);
+    CHECK(tm.getTrack(out2) == nullptr);
+    const auto* group = tm.getTrack(groupId);
+    REQUIRE(group != nullptr);
+    CHECK(group->childIds == std::vector<TrackId>{childA, childB});
+    CHECK(tm.getTrack(childA) != nullptr);
+    CHECK(tm.getTrack(childB) != nullptr);
+}
+
+TEST_CASE("Deleting a group with a multi-out device removes its children and output tracks",
+          "[multi_out][lifecycle][routing]") {
+    MultiOutTestFixture fixture;
+    auto& tm = fixture.tm();
+
+    // Enough tracks ahead of the group that erasing shifts it.
+    for (int i = 0; i < 6; ++i)
+        tm.createTrack("Filler " + juce::String(i), TrackType::Media);
+
+    const auto groupId = tm.createGroupTrack("Group");
+    DeviceInfo splitter;
+    splitter.name = "MultiOutSplitter";
+    splitter.format = PluginFormat::Internal;
+    splitter.pluginId = "multisplitter";
+    splitter.multiOut.isMultiOut = true;
+    splitter.multiOut.totalOutputChannels = 6;
+    splitter.multiOut.outputPairs = {
+        {0, "Main 1-2", 1, 2},
+        {1, "Out 3-4", 3, 2},
+        {2, "Out 5-6", 5, 2},
+    };
+    const auto deviceId = tm.addDeviceToTrack(groupId, splitter);
+    REQUIRE(deviceId != INVALID_DEVICE_ID);
+
+    const auto childA = tm.createTrack("A", TrackType::Media);
+    const auto childB = tm.createTrack("B", TrackType::Media);
+    tm.addTrackToGroup(childA, groupId);
+    tm.addTrackToGroup(childB, groupId);
+
+    const auto out1 = tm.activateMultiOutPair(groupId, deviceId, 1);
+    const auto out2 = tm.activateMultiOutPair(groupId, deviceId, 2);
+    REQUIRE(out1 != INVALID_TRACK_ID);
+    REQUIRE(out2 != INVALID_TRACK_ID);
+    tm.moveTrack(out1, 0);
+    tm.moveTrack(out2, 1);
+
+    const auto tracksBefore = tm.getTracks().size();
+    tm.deleteTrack(groupId);
+
+    CHECK(tm.getTrack(groupId) == nullptr);
+    CHECK(tm.getTrack(out1) == nullptr);
+    CHECK(tm.getTrack(out2) == nullptr);
+    CHECK(tm.getTrack(childA) == nullptr);
+    CHECK(tm.getTrack(childB) == nullptr);
+    CHECK(tm.getTracks().size() == tracksBefore - 5);
+}
+
 TEST_CASE("Two pairs of one device own two different tracks", "[multi_out][lifecycle][ownership]") {
     MultiOutTestFixture fixture;
     auto& tm = fixture.tm();
