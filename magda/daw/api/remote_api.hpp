@@ -730,6 +730,10 @@ struct RequestContext {
     // Async completions use the live shared counter for their terminal
     // revision and optimistic-concurrency check.
     std::shared_ptr<std::atomic<Revision>> revisionOwner;
+    // Like revision, but selection-only changes leave it alone. Installed by
+    // RemoteApiService for jobs whose output does not depend on the selection.
+    Revision contentRevision = INITIAL_REVISION;
+    std::shared_ptr<std::atomic<Revision>> contentRevisionOwner;
     /**
      * The transport's own handle for the caller — `ws:3:7`, `mcp:sess-…`.
      *

@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
+#include <utility>
 
 #include "MockMagdaApi.hpp"
 #include "magda/daw/api/remote_engine_jobs.hpp"
@@ -479,6 +480,89 @@ TEST_CASE("A changed project invalidates a late render and removes its artifact"
     CHECK(terminal.result["error"]["code"].toString() == "conflict");
     CHECK(terminal.result["artifacts"].size() == 0);
     CHECK_FALSE(output.existsAsFile());
+}
+
+TEST_CASE("A selection change does not invalidate a running render",
+          "[remote][engine-jobs][selection]") {
+    const ScopedMessageThreadAssertionDisabler relaxation;
+    Fixture fixture;
+    fixture.engineJobs->deferRender = true;
+    const auto output = destination(".wav");
+    const auto accepted =
+        run(fixture.service, "engine.renderRange", renderInput(Fixture::path(output)));
+    REQUIRE(accepted.ok);
+    const auto jobId = accepted.result["id"].toString();
+    const auto revisionBefore = fixture.service.currentRevision();
+
+    // One from the UI, one from a client; both still move the client-facing revision.
+    fixture.service.noteModelChanged(Topic::Selection);
+    auto nothing = object({{"trackId", juce::var()},
+                           {"clipId", juce::var()},
+                           {"clipIds", juce::Array<juce::var>{}},
+                           {"automationLaneId", juce::var()},
+                           {"automationClipId", juce::var()},
+                           {"noteClipId", juce::var()},
+                           {"noteIndices", juce::Array<juce::var>{}}});
+    REQUIRE(run(fixture.service, "selection.set", nothing).ok);
+    CHECK(fixture.service.currentRevision() == revisionBefore + 2);
+
+    REQUIRE(fixture.engineJobs->pendingRender != nullptr);
+    fixture.engineJobs->pendingRender({EngineJobResultStatus::Succeeded});
+    const auto terminal = run(fixture.service, "jobs.get", object({{"jobId", jobId}}));
+    REQUIRE(terminal.ok);
+    CHECK(terminal.result["state"].toString() == "completed");
+    CHECK(terminal.result["artifacts"].size() == 1);
+    CHECK(output.loadFileAsString() == "rendered audio");
+    output.deleteFile();
+}
+
+TEST_CASE("A content change fails a replacing render without touching the old file",
+          "[remote][engine-jobs][selection]") {
+    const ScopedMessageThreadAssertionDisabler relaxation;
+    Fixture fixture;
+    fixture.engineJobs->deferRender = true;
+    const auto output = destination(".wav");
+    REQUIRE(output.replaceWithText("previous render"));
+    auto input = renderInput(Fixture::path(output));
+    input.getDynamicObject()->setProperty("overwritePolicy", "replace");
+    const auto accepted = run(fixture.service, "engine.renderRange", input);
+    REQUIRE(accepted.ok);
+    const auto jobId = accepted.result["id"].toString();
+
+    REQUIRE(run(fixture.service, "project.setTempo", object({{"tempo", 90.0}})).ok);
+
+    // Released after the call so the staged temporary file is cleaned up.
+    auto finish = std::exchange(fixture.engineJobs->pendingRender, nullptr);
+    REQUIRE(finish != nullptr);
+    finish({EngineJobResultStatus::Succeeded});
+    finish = nullptr;
+    const auto terminal = run(fixture.service, "jobs.get", object({{"jobId", jobId}}));
+    REQUIRE(terminal.ok);
+    CHECK(terminal.result["state"].toString() == "failed");
+    CHECK(terminal.result["error"]["code"].toString() == "conflict");
+    CHECK(terminal.result["artifacts"].size() == 0);
+    CHECK(output.loadFileAsString() == "previous render");
+    CHECK_FALSE(fixture.engineJobs->lastRender.destination.existsAsFile());
+    output.deleteFile();
+}
+
+TEST_CASE("A cancelled replacing render leaves the old file in place",
+          "[remote][engine-jobs][2846]") {
+    Fixture fixture;
+    fixture.engineJobs->deferRender = true;
+    const auto output = destination(".wav");
+    REQUIRE(output.replaceWithText("previous render"));
+    auto input = renderInput(Fixture::path(output));
+    input.getDynamicObject()->setProperty("overwritePolicy", "replace");
+    const auto accepted = run(fixture.service, "engine.renderRange", input);
+    REQUIRE(accepted.ok);
+    const auto jobId = accepted.result["id"].toString();
+
+    REQUIRE(run(fixture.service, "jobs.cancel", object({{"jobId", jobId}})).ok);
+    REQUIRE(fixture.engineJobs->pendingRender != nullptr);
+    fixture.engineJobs->pendingRender({EngineJobResultStatus::Succeeded});
+    CHECK(output.loadFileAsString() == "previous render");
+    output.deleteFile();
 }
 
 TEST_CASE("Master capture is an owned long-running job with explicit capability",

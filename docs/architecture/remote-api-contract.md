@@ -191,11 +191,13 @@ to its owning connection.
 Both forms use the shared asynchronous job contract. Output is staged and
 published to the resolved destination only after successful completion. Missing
 destination directories are created before the job is accepted. A cancelled or
-failed operation, or a render whose project revision changed while it ran, has
-no artifact and cannot replace the destination. A capture records the output
-while the project is played and edited, so its revision is checked only at
-start. An existing target is replaceable
-only when the request says `replace`.
+failed operation, or a render whose project content changed while it ran, has
+no artifact and never replaces or deletes an existing destination. A render
+reports `check_at_start_only` and checks project content itself, so a
+selection-only change does not conflict it; any other edit, from a client or
+the UI, fails it with `conflict`. A capture records the output while the
+project is played and edited, so its revision is checked only at start. An
+existing target is replaceable only when the request says `replace`.
 
 `tracks.freeze` renders a track offline as a job, without the progress window
 the track menu shows, and on completion the track plays the render in place of

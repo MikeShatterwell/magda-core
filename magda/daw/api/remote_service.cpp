@@ -91,6 +91,13 @@ std::vector<Topic> topicsFor(const juce::String& operationName, const juce::var&
     return topics;
 }
 
+/// A selection change does not alter what the project renders.
+template <typename Topics>
+bool selectionOnly(const Topics& topics) {
+    return !std::ranges::empty(topics) &&
+           std::ranges::all_of(topics, [](Topic topic) { return topic == Topic::Selection; });
+}
+
 bool deadlinePassed(const RequestContext& context) {
     return context.deadline && std::chrono::steady_clock::now() > *context.deadline;
 }
@@ -424,6 +431,8 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
     handlerContext.engineJobsOwner = engineJobs_;
     handlerContext.revision = revision;
     handlerContext.revisionOwner = revision_;
+    handlerContext.contentRevision = contentRevision_->load(std::memory_order_acquire);
+    handlerContext.contentRevisionOwner = contentRevision_;
     HandlerResult result;
     {
         // Model listeners fire synchronously from inside the handler's own
@@ -454,7 +463,10 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
     const bool committed = isWrite && result.mutated && !isProjectLifecycle;
     if (committed) {
         revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
-        for (const auto topic : topicsFor(operation.name, input))
+        const auto topics = topicsFor(operation.name, input);
+        if (!selectionOnly(topics))
+            contentRevision_->fetch_add(1, std::memory_order_acq_rel);
+        for (const auto topic : topics)
             changes_.markChanged(topic, revision);
     }
     if (isProjectLifecycle)
@@ -548,6 +560,7 @@ void RemoteApiService::projectReplaced() {
     // continuous topics are excluded because nothing marks them — a meter
     // reading is sampled, not invalidated.
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
+    contentRevision_->fetch_add(1, std::memory_order_acq_rel);
     changes_.discardPending();
     for (std::size_t index = 0; index < TOPIC_COUNT; ++index) {
         const auto topic = static_cast<Topic>(index);
@@ -594,6 +607,8 @@ void RemoteApiService::noteModelChanged(std::initializer_list<Topic> topics) {
     }
 
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (!selectionOnly(topics))
+        contentRevision_->fetch_add(1, std::memory_order_acq_rel);
     for (const auto topic : topics)
         changes_.markChanged(topic, revision);
 }

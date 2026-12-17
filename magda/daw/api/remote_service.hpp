@@ -276,6 +276,10 @@ class RemoteApiService {
     std::shared_ptr<class RemoteSessionRecordings> sessionRecordings_;
     std::shared_ptr<std::atomic<Revision>> revision_ =
         std::make_shared<std::atomic<Revision>>(INITIAL_REVISION);
+    /// Moves with revision_ except on selection-only changes, so a render that
+    /// does not depend on the selection survives a click in the UI.
+    std::shared_ptr<std::atomic<Revision>> contentRevision_ =
+        std::make_shared<std::atomic<Revision>>(INITIAL_REVISION);
     std::atomic<bool> shutdown_{false};
     std::atomic<bool> projectReplacementInProgress_{false};
 

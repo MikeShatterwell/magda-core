@@ -970,7 +970,7 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
                               .ownerClientId = context.clientId,
                               .requiredScope = Scope::Edit,
                               .acceptedRevision = context.revision,
-                              .revisionPolicy = JobRevisionPolicy::StableUntilCompletion,
+                              .revisionPolicy = JobRevisionPolicy::CheckAtStartOnly,
                               .projectBound = true,
                               .cancellable = true},
                              [cancelled] { cancelled->store(true, std::memory_order_release); });
@@ -998,6 +998,8 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
 
     auto jobs = context.jobsOwner;
     auto revision = context.revisionOwner;
+    auto content = context.contentRevisionOwner;
+    const auto acceptedContent = context.contentRevision;
     const auto owner = context.clientId;
     const auto started = context.engineJobs->renderRange(
         std::move(request), cancelled,
@@ -1005,7 +1007,7 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
             if (jobs)
                 jobs->reportProgress(jobId, std::clamp(progress, 0.0, 1.0));
         },
-        [jobs, revision, temporary, jobId, owner, format,
+        [jobs, revision, content, acceptedContent, temporary, jobId, owner, format,
          overwriteExisting](EngineJobResult result) {
             if (!jobs)
                 return;
@@ -1021,6 +1023,20 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
                            currentRevision);
                 return;
             }
+            // Checked before the destination is touched; the temporary deletes itself.
+            // A cancel or content change between here and complete() still publishes.
+            Error stateError;
+            const auto running = jobs->get(jobId, owner, allScopes(), stateError);
+            if (!running || isTerminal(running->state))
+                return;
+            if (content && content->load(std::memory_order_acquire) != acceptedContent) {
+                jobs->fail(jobId,
+                           {ErrorCode::Conflict,
+                            "project content changed while the render was running",
+                            {}},
+                           currentRevision);
+                return;
+            }
             if (temporary->getTargetFile().existsAsFile() && !overwriteExisting) {
                 jobs->fail(jobId, {ErrorCode::Conflict, "render destination now exists", {}},
                            currentRevision);
@@ -1033,9 +1049,10 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
             }
             jobs->complete(jobId, engineArtifactResult("render_range", format), currentRevision,
                            {{.kind = "audio", .mediaType = mediaType(format)}});
+            // A replaced destination is kept: deleting it would lose the old and new audio.
             Error lookupError;
             const auto completed = jobs->get(jobId, owner, allScopes(), lookupError);
-            if (!completed || completed->state != RemoteJobState::Completed)
+            if (!overwriteExisting && (!completed || completed->state != RemoteJobState::Completed))
                 temporary->getTargetFile().deleteFile();
         });
 
@@ -4823,7 +4840,8 @@ HandlerResult automationSetPoints(MagdaApi& api, const juce::var& input, const R
         point.curveType = *curve;
         points.push_back(point);
     }
-    std::ranges::sort(points, {}, &AutomationPoint::beatPosition);
+    // Stable, so two points at one beat (a vertical step) keep the caller's order.
+    std::ranges::stable_sort(points, {}, &AutomationPoint::beatPosition);
 
     const auto samePoint = [](const AutomationPoint& current, const AutomationPoint& requested) {
         return current.beatPosition == requested.beatPosition && current.value == requested.value &&
