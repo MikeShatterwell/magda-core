@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <limits>
 #include <numeric>
 #include <ranges>
 
@@ -21,6 +22,7 @@
 #include "../../core/UIScale.hpp"
 #include "../../core/UndoManager.hpp"
 #include "../components/chain/ChainNodeDeletion.hpp"
+#include "../interaction/ArrangementPaste.hpp"
 #include "../panels/BottomPanel.hpp"
 #include "../panels/PanelFocusTracker.hpp"
 #include "../panels/TransportPanel.hpp"
@@ -763,9 +765,15 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         std::vector<ClipId> newClips;
         const double tempo = mainView ? mainView->getTimelineController().getState().tempo.bpm
                                       : ProjectManager::getInstance().getCurrentProjectInfo().tempo;
-        auto commands = createArrangementBlockDuplicateCommands(selectedClips, tempo, asGhost);
+        auto commands =
+            createArrangementBlockDuplicateCommands(selectedClips, tempo, asGhost, true);
         if (commands.empty())
             return false;
+        double sourceEndBeat = 0.0;
+        for (const auto id : selectedClips)
+            if (const auto* clip = clipManager.getClip(id))
+                sourceEndBeat =
+                    std::max(sourceEndBeat, clip->placement.startBeat + clip->placement.lengthBeats);
 
         const bool compoundOperation = commands.size() > 1 || includeAutomation;
         if (compoundOperation) {
@@ -810,6 +818,12 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         if (!newClips.empty()) {
             std::unordered_set<ClipId> newSelection(newClips.begin(), newClips.end());
             selectionManager.selectClips(newSelection);
+            placeEditCursorAfterClips(newSelection);
+            double landedBeat = std::numeric_limits<double>::max();
+            for (const auto id : newClips)
+                if (const auto* clip = clipManager.getClip(id))
+                    landedBeat = std::min(landedBeat, clip->placement.startBeat);
+            reportMovedToFreeSpace(sourceEndBeat, landedBeat, "Duplicated");
         }
         return true;
     };
@@ -869,6 +883,9 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             }
             if (!selectedClips.empty()) {
                 clipManager.copyToClipboard(selectedClips);
+                // Ctrl+C then Ctrl+V lays the copy right after the original.
+                if (ViewModeController::getInstance().getViewMode() != ViewMode::Live)
+                    placeEditCursorAfterClips(selectedClips);
             }
             return true;
         }
@@ -957,7 +974,8 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                         selectionManager.selectClips(newSelection);
                     }
                 } else {
-                    // Arrangement view: paste at edit cursor position
+                    // Arrangement view: paste at the edit cursor, which a copy
+                    // leaves at the end of what it copied.
                     double pasteTime = 0.0;
                     if (mainView) {
                         const auto& state = mainView->getTimelineController().getState();
@@ -978,19 +996,21 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                     if (!target.ok) {
                         return true;
                     }
-                    const TrackId targetTrack = target.trackId;
+                    TrackId targetTrack = target.trackId;
 
-                    auto cmd = std::make_unique<PasteClipCommand>(
-                        BeatPosition{pasteTime * bpm / 60.0}, targetTrack, ClipView::Arrangement);
-                    auto* cmdPtr = cmd.get();
-                    UndoManager::getInstance().executeCommand(std::move(cmd));
-
-                    const auto& pastedClips = cmdPtr->getPastedClipIds();
-                    if (!pastedClips.empty()) {
-                        std::unordered_set<ClipId> newSelection(pastedClips.begin(),
-                                                                pastedClips.end());
-                        selectionManager.selectClips(newSelection);
+                    // A block copied across several tracks goes back onto those
+                    // tracks unless one track is selected to take it all.
+                    if (selectionManager.getSelectedTrack() == INVALID_TRACK_ID &&
+                        !clipManager.clipboardRequiresTargetTrack()) {
+                        std::unordered_set<TrackId> sourceTracks;
+                        for (const auto& span :
+                             clipManager.getClipboardArrangementSpans(INVALID_TRACK_ID))
+                            sourceTracks.insert(span.trackId);
+                        if (sourceTracks.size() > 1)
+                            targetTrack = INVALID_TRACK_ID;
                     }
+
+                    pasteClipsIntoArrangement(pasteTime * bpm / 60.0, targetTrack);
                 }
             }
             return true;

@@ -125,9 +125,69 @@ class ClipDragTargetsJuceTest final : public juce::UnitTest {
         testDragPinsWhenNoLaneAccepts();
         testFrozenLanesAreSteppedOver();
         testAnAutomationLaneBelongsToItsOwnTrack();
+#if !JUCE_MAC
+        testCtrlClickTogglesAndCtrlDragCopies();
+#endif
     }
 
   private:
+    static ClipComponent* componentFor(DragFixture& f, ClipId id) {
+        for (auto* child : f.panel.getChildren())
+            if (auto* clip = dynamic_cast<ClipComponent*>(child); clip && clip->getClipId() == id)
+                return clip;
+        return nullptr;
+    }
+
+    // Ctrl is the Windows copy modifier: a click still toggles the selection,
+    // a drag leaves the original where it is and drops a copy.
+    void testCtrlClickTogglesAndCtrlDragCopies() {
+        beginTest("Ctrl+click toggles a clip, Ctrl+drag copies it");
+        magda::test::runWithCleanJuceState([this] {
+            DragFixture f;
+            const auto a = f.addClip(f.topTrack, 0.0);
+            const auto b = f.addClip(f.topTrack, 8.0);
+            auto* component = componentFor(f, b);
+            expect(component != nullptr);
+            if (component == nullptr)
+                return;
+            auto& selection = SelectionManager::getInstance();
+            selection.selectClip(a);
+
+            const auto mods = juce::ModifierKeys(juce::ModifierKeys::commandModifier |
+                                                 juce::ModifierKeys::leftButtonModifier);
+            const juce::Point<float> down{static_cast<float>(component->getWidth()) / 2.0f, 8.0f};
+            auto event = [&](juce::Point<float> p) {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p, mods,
+                                        0, 0, 0, 0, 0, component, component,
+                                        juce::Time::getCurrentTime(), down,
+                                        juce::Time::getCurrentTime(), 1, p != down);
+            };
+
+            component->mouseDown(event(down));
+            component->mouseUp(event(down));
+            expect(selection.isClipSelected(a) && selection.isClipSelected(b),
+                   "Ctrl+click adds the clip to the selection");
+
+            component->mouseDown(event(down));
+            component->mouseUp(event(down));
+            expect(selection.isClipSelected(a) && !selection.isClipSelected(b),
+                   "a second Ctrl+click takes it out again");
+
+            auto& clips = ClipManager::getInstance();
+            const auto before = clips.getArrangementClips().size();
+            selection.selectClip(b);
+            component = componentFor(f, b);
+            const juce::Point<float> up = down + juce::Point<float>{100.0f, 0.0f};
+            component->mouseDown(event(down));
+            component->mouseDrag(event(up));
+            component->mouseUp(event(up));
+            expectEquals(static_cast<int>(clips.getArrangementClips().size()),
+                         static_cast<int>(before) + 1, "Ctrl+drag makes one copy");
+            expectWithinAbsoluteError(clips.getClip(b)->placement.startBeat, 8.0, 1.0e-9,
+                                      "the original stays put");
+        });
+    }
+
     // The ghost the drag is showing, expressed as the lane it sits on, which is
     // the thing the user is reading off the screen.
     int ghostLane(const DragFixture& f, ClipId clipId) {

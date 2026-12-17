@@ -238,7 +238,8 @@ class TrackContentPanel : public juce::Component,
     std::function<double()>
         getGridSpacingBeats;  // Returns current grid spacing in beats (for line stamp tool)
     // Multi-clip drag methods (public for ClipComponent access)
-    void startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos);
+    void startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos,
+                            bool forceCopy = false);
     void updateMultiClipDrag(const juce::Point<int>& currentPos);
     void finishMultiClipDrag();
 

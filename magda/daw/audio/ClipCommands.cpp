@@ -829,7 +829,7 @@ void MakeClipUniqueCommand::undo() {
 }
 
 std::vector<std::unique_ptr<DuplicateClipCommand>> createArrangementBlockDuplicateCommands(
-    const std::unordered_set<ClipId>& clipIds, double tempo, bool asGhost) {
+    const std::unordered_set<ClipId>& clipIds, double tempo, bool asGhost, bool findFreeSpace) {
     auto& clipManager = ClipManager::getInstance();
     const double bpm = resolveTimelineBpm(tempo);
 
@@ -862,6 +862,31 @@ std::vector<std::unique_ptr<DuplicateClipCommand>> createArrangementBlockDuplica
 
     std::vector<std::unique_ptr<DuplicateClipCommand>> commands;
     commands.reserve(arrangementClipIds.size());
+
+    if (findFreeSpace) {
+        double blockStart = std::numeric_limits<double>::max();
+        double blockEnd = std::numeric_limits<double>::lowest();
+        std::vector<ClipManager::ArrangementSpan> spans;
+        for (ClipId clipId : arrangementClipIds) {
+            if (const auto* clip = clipManager.getClip(clipId)) {
+                const double start = clip->placement.startBeat;
+                const double end = start + clip->placement.lengthBeats;
+                spans.push_back({clip->trackId, start, end});
+                blockStart = std::min(blockStart, start);
+                blockEnd = std::max(blockEnd, end);
+            }
+        }
+        if (spans.empty() || blockEnd <= blockStart)
+            return commands;
+        const double offset = clipManager.findFreeArrangementOffset(spans, blockEnd - blockStart);
+        for (ClipId clipId : arrangementClipIds) {
+            if (const auto* clip = clipManager.getClip(clipId))
+                commands.push_back(std::make_unique<DuplicateClipCommand>(
+                    clipId, BeatPosition{clip->placement.startBeat + offset}, INVALID_TRACK_ID,
+                    tempo, -1, asGhost));
+        }
+        return commands;
+    }
 
     if (arrangementClipIds.size() == 1) {
         commands.push_back(
@@ -903,7 +928,8 @@ std::vector<std::unique_ptr<DuplicateClipCommand>> createArrangementBlockDuplica
 
 PasteClipCommand::PasteClipCommand(BeatPosition pasteBeat, TrackId targetTrackId,
                                    ClipView targetView, int targetSceneIndex, double tempo)
-    : pasteBeat_(pasteBeat.value),
+    : requestedBeat_(pasteBeat.value),
+      pasteBeat_(pasteBeat.value),
       targetTrackId_(targetTrackId),
       targetView_(targetView),
       targetSceneIndex_(targetSceneIndex),
@@ -922,11 +948,23 @@ void PasteClipCommand::execute() {
     if (!executed_) {
         arrangementSnapshot_ = clipManager.getArrangementClips();
         sessionSnapshot_ = clipManager.getSessionClips();
+        // Decided once, so a redo lands where the first paste did.
+        if (findFreeSpace_ && targetView_ == ClipView::Arrangement)
+            pasteBeat_ = clipManager.findFreeArrangementOffset(
+                clipManager.getClipboardArrangementSpans(targetTrackId_), requestedBeat_);
     }
 
     pastedClipIds_ = clipManager.pasteFromClipboardBeats(pasteBeat_, targetTrackId_, targetView_,
                                                          targetSceneIndex_);
     executed_ = true;
+}
+
+double PasteClipCommand::getPastedEndBeat() const {
+    double end = pasteBeat_;
+    for (const auto id : pastedClipIds_)
+        if (const auto* clip = ClipManager::getInstance().getClip(id))
+            end = std::max(end, clip->placement.startBeat + clip->placement.lengthBeats);
+    return end;
 }
 
 void PasteClipCommand::undo() {

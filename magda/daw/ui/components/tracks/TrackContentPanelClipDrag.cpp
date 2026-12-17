@@ -8,6 +8,7 @@
 #include <limits>
 #include <ranges>
 
+#include "../../interaction/ArrangementPaste.hpp"
 #include "../../interaction/ClipDragTargets.hpp"
 #include "../../interaction/ClipNudge.hpp"
 #include "../../themes/ActiveTheme.hpp"
@@ -324,7 +325,8 @@ TrackId TrackContentPanel::clipDragTargetTrackId(TrackId originalTrackId, int sl
 // Multi-Clip Drag
 // ============================================================================
 
-void TrackContentPanel::startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos) {
+void TrackContentPanel::startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos,
+                                           bool forceCopy) {
     auto& selectionManager = SelectionManager::getInstance();
     const auto& selectedClips = selectionManager.getSelectedClips();
 
@@ -342,7 +344,7 @@ void TrackContentPanel::startMultiClipDrag(ClipId anchorClipId, const juce::Poin
     // link groups and mirror content.
     isMultiClipGhosting_ = GestureRouter::getInstance().isDuplicateAsGhostOnDrag(
         GestureContext::Arrangement, juce::ModifierKeys::getCurrentModifiers());
-    if (isMultiClipGhosting_)
+    if (isMultiClipGhosting_ || forceCopy)
         isMultiClipDuplicating_ = true;
     anchorClipId_ = anchorClipId;
     multiClipDragStartPos_ = startPos;
@@ -510,6 +512,10 @@ void TrackContentPanel::finishMultiClipDrag() {
     }
     bool isCompound = multiClipDragInfos_.size() > 1 || hasTrackChange;
     std::unordered_set<ClipId> duplicatedClipIds;
+    std::vector<ClipId> movedClipIds;
+    for (const auto& info : multiClipDragInfos_)
+        movedClipIds.push_back(info.clipId);
+    const size_t hiddenBefore = isMultiClipDuplicating_ ? 0 : countClipsHiddenBeneath(movedClipIds);
 
     if (isMultiClipDuplicating_) {
         // Copy-on-drag: create duplicates at final positions through undo system
@@ -576,6 +582,11 @@ void TrackContentPanel::finishMultiClipDrag() {
             UndoManager::getInstance().endCompoundOperation();
         }
     }
+
+    if (isMultiClipDuplicating_)
+        reportNewlyHiddenClips({duplicatedClipIds.begin(), duplicatedClipIds.end()}, 0);
+    else
+        reportNewlyHiddenClips(movedClipIds, hiddenBefore);
 
     // Clean up
     isMovingMultipleClips_ = false;

@@ -3,6 +3,9 @@
 
 #include "PasteTargetResolver.hpp"
 
+#include <unordered_set>
+
+#include "ClipManager.hpp"
 #include "SelectionManager.hpp"
 #include "TrackManager.hpp"
 
@@ -30,11 +33,25 @@ PasteTarget resolvePasteTarget(ViewMode mode, PasteTrackMode trackMode,
         return {.trackId = INVALID_TRACK_ID, .ok = false};
     }
 
-    // Selection-based: the selected track, else the first visible track in this
-    // view, else the first visible track in the arrangement.
-    const auto selectedTrack = SelectionManager::getInstance().getSelectedTrack();
+    // Selection-based: the selected track, else the track of the selected clips,
+    // else the first visible track in this view, else the first in the arrangement.
+    auto& selection = SelectionManager::getInstance();
+    const auto selectedTrack = selection.getSelectedTrack();
     if (selectedTrack != INVALID_TRACK_ID && trackManager.getTrack(selectedTrack) != nullptr)
         return {.trackId = selectedTrack, .ok = true};
+
+    // Selecting a clip clears the track selection, and the first track is
+    // rarely where a copy of that clip belongs.
+    auto& clipManager = ClipManager::getInstance();
+    std::unordered_set<TrackId> clipTracks;
+    for (const auto clipId : selection.getSelectedClips())
+        if (const auto* clip = clipManager.getClip(clipId))
+            clipTracks.insert(clip->trackId);
+    if (!clipTracks.empty()) {
+        for (const auto trackId : trackManager.getVisibleTracks(mode))
+            if (clipTracks.contains(trackId))
+                return {.trackId = trackId, .ok = true};
+    }
 
     // The first that takes anything: the chord track leads the list and only
     // takes progressions (#3228).

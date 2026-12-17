@@ -11,6 +11,7 @@
 #include <numeric>
 #include <ranges>
 #include <unordered_set>
+#include <utility>
 
 #include "../../dialogs/settings/SettingsLink.hpp"
 #include "../../panels/state/PanelController.hpp"
@@ -19,6 +20,7 @@
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/Skeuo.hpp"
 #include "../../themes/CursorManager.hpp"
+#include "../../interaction/ArrangementPaste.hpp"
 #include "../../interaction/TouchErase.hpp"
 #include "../../themes/FontManager.hpp"
 #include "../../utils/SelectionPolicy.hpp"
@@ -1075,6 +1077,22 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
         }
     }
 
+    // Clips this one hides completely are still on the lane: say how many, so
+    // a paste or drop over them never reads as a delete.
+    if (const auto hidden = ClipManager::getInstance().getClipsHiddenBeneath(clipId_).size();
+        hidden > 0 && headerArea.getWidth() > 2 * HEADER_HEIGHT + 4) {
+        const auto chipArea = headerArea.removeFromLeft(HEADER_HEIGHT + 8).reduced(2, 3);
+        if (chipArea.intersects(g.getClipBounds())) {
+            g.setColour(juce::Colours::black.withAlpha(0.35f));
+            g.fillRoundedRectangle(chipArea.toFloat(), 2.0f);
+            g.setColour(headerForeground);
+            g.drawRoundedRectangle(chipArea.toFloat().reduced(0.5f), 2.0f, 1.0f);
+            g.setFont(FontManager::getInstance().getUIFont(9.5f).boldened());
+            g.drawText("+" + juce::String(static_cast<int>(hidden)), chipArea,
+                       juce::Justification::centred, false);
+        }
+    }
+
     // Status marks at the right, outermost first: reverse, warp, beat mode.
     std::vector<StatusGlyph> marks;
     if (clip.isAudio() && audioEventRef(clip).reversed)
@@ -1694,8 +1712,19 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+    // Ctrl on the body copies when dragged and toggles the selection when
+    // clicked, the Windows convention; macOS keeps Cmd for toggling alone.
+    pendingToggleClick_ = false;
+    copyDragForced_ = false;
+#if !JUCE_MAC
+    const bool onBody = !onVolumeHandle && !isOnLeftEdge(e.x) && !isOnRightEdge(e.x) &&
+                        !(isAlreadySelected && (isOnFadeInHandle(e.x, e.y) ||
+                                                isOnFadeOutHandle(e.x, e.y)));
+    pendingToggleClick_ = isModifiedSelectionClick && onBody;
+#endif
+
     // Cmd-click toggles clip selection without starting a drag.
-    if (isModifiedSelectionClick) {
+    if (isModifiedSelectionClick && !pendingToggleClick_) {
         selectionManager.toggleClipSelection(clipId_);
         isSelected_ = selectionManager.isClipSelected(clipId_);
 
@@ -1737,6 +1766,8 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         // resolve later, so the selection stays untouched for now.
         pendingCopyDragAction_ = true;
     }
+    if (pendingToggleClick_)
+        pendingCopyDragAction_ = true;
 
     // Handle Cmd+Alt+click for blade/split (click-only gesture, no drag)
     if (isBladeClick) {
@@ -2075,6 +2106,14 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
             return;  // still a click
         pendingCopyDragAction_ = false;
         auto& sm = SelectionManager::getInstance();
+        if (std::exchange(pendingToggleClick_, false)) {
+            // Ctrl+drag copies the selection with this clip added to it.
+            copyDragForced_ = true;
+            if (!sm.isClipSelected(clipId_)) {
+                sm.addClipToSelection(clipId_);
+                isSelected_ = true;
+            }
+        }
         const bool partOfMultiSelection =
             sm.getSelectedClipCount() > 1 && sm.isClipSelected(clipId_);
         if (dragMode_ == DragMode::Move && !partOfMultiSelection) {
@@ -2099,8 +2138,8 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
         // Delegate to parent for coordinated multi-clip movement
         if (!isDragging_) {
             // First drag event - start multi-clip drag
-            parentPanel_->startMultiClipDrag(clipId_,
-                                             e.getEventRelativeTo(parentPanel_).getPosition());
+            parentPanel_->startMultiClipDrag(
+                clipId_, e.getEventRelativeTo(parentPanel_).getPosition(), copyDragForced_);
             isDragging_ = true;
         } else {
             // Continue multi-clip drag
@@ -2662,6 +2701,14 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
     if (pendingCopyDragAction_) {
         pendingCopyDragAction_ = false;
         pendingCopyDragIsGhost_ = false;
+        if (std::exchange(pendingToggleClick_, false) && !isDragging_) {
+            auto& sm = SelectionManager::getInstance();
+            sm.toggleClipSelection(clipId_);
+            isSelected_ = sm.isClipSelected(clipId_);
+            dragMode_ = DragMode::None;
+            repaint();
+            return;
+        }
         if (!isDragging_) {
             if (parentPanel_) {
                 auto parentPos = e.getEventRelativeTo(parentPanel_).getPosition();
@@ -2743,6 +2790,9 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
                     break;
                 }
 
+                const ClipId movedClipId = clipId_;
+                const size_t hiddenBefore =
+                    isDuplicating_ ? 0 : countClipsHiddenBeneath({movedClipId});
                 if (isDuplicating_) {
                     // Clear the ghost before creating the duplicate
                     if (parentPanel_) {
@@ -2762,6 +2812,7 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
                     ClipId newClipId = cmdPtr->getDuplicatedClipId();
                     if (newClipId != INVALID_CLIP_ID) {
                         SelectionManager::getInstance().selectClip(newClipId);
+                        reportNewlyHiddenClips({newClipId}, 0);
                     }
                     if (safeThis == nullptr)
                         return;
@@ -2778,12 +2829,15 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
                     // Normal move: update original clip position
                     if (onClipMoved) {
                         onClipMoved(clipId_, finalStartTime);
-                        if (safeThis == nullptr)
+                        if (safeThis == nullptr) {
+                            reportNewlyHiddenClips({movedClipId}, hiddenBefore);
                             return;
+                        }
                     }
                     if (targetTrackId != dragStartTrackId_ && onClipMovedToTrack) {
                         onClipMovedToTrack(clipId_, targetTrackId);
                     }
+                    reportNewlyHiddenClips({movedClipId}, hiddenBefore);
                 }
                 break;
             }
@@ -3970,6 +4024,7 @@ void ClipComponent::showContextMenu() {
                 auto selectedClips = selectionManager.getSelectedClips();
                 if (!selectedClips.empty()) {
                     clipManager.copyToClipboard(selectedClips);
+                    placeEditCursorAfterClips(selectedClips);
                 }
                 break;
             }
@@ -4015,15 +4070,7 @@ void ClipComponent::showContextMenu() {
                                            PasteInvocation::fromContextTrack(contextTrackId));
                     if (!target.ok)
                         break;
-                    auto cmd = std::make_unique<PasteClipCommand>(
-                        BeatPosition{pasteTime * bpm / 60.0}, target.trackId);
-                    auto* cmdPtr = cmd.get();
-                    UndoManager::getInstance().executeCommand(std::move(cmd));
-                    const auto& pastedIds = cmdPtr->getPastedClipIds();
-                    if (!pastedIds.empty()) {
-                        std::unordered_set<ClipId> newSelection(pastedIds.begin(), pastedIds.end());
-                        selectionManager.selectClips(newSelection);
-                    }
+                    pasteClipsIntoArrangement(pasteTime * bpm / 60.0, target.trackId);
                 }
                 break;
             }

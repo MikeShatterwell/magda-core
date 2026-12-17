@@ -153,6 +153,7 @@ set(TEST_SOURCES
     clips/test_clip_batch_edit.cpp
     clips/test_slice_to_drum_grid.cpp
     clips/test_clip_commands.cpp
+    clips/test_clip_free_space.cpp
     clips/test_warp_marker_commands.cpp
     clips/test_clip_gain_envelope.cpp
     clips/test_clip_crossfades.cpp
@@ -1068,6 +1069,7 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/common/Toast.cpp
     ../magda/daw/ui/dialogs/settings/SettingsLink.cpp
     ../magda/daw/ui/interaction/ArrangementCursorMap.cpp
+    ../magda/daw/ui/interaction/ArrangementPaste.cpp
     ../magda/daw/ui/panels/state/PanelController.cpp
     # PanelController persists its tab layout by content-type id, which lives here
     ../magda/daw/ui/panels/content/PanelContent.cpp

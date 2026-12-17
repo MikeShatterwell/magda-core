@@ -189,6 +189,9 @@ class ClipComponent : public juce::Component,
     bool pendingCopyDragAction_ =
         false;  // copy-drag modifier: copy on drag, edit cursor on release
     bool pendingCopyDragIsGhost_ = false;  // the pending copy is a ghost copy
+    // Ctrl on the body (Windows/Linux): toggle selection on click, copy on drag.
+    bool pendingToggleClick_ = false;
+    bool copyDragForced_ = false;  // the copy came from Ctrl, which the gesture router doesn't bind
 
     // Audio clip drag state
     double dragStartSpeedRatio_ = 1.0;

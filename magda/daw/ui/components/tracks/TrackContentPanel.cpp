@@ -12,9 +12,11 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <tuple>
 
 #include "../../interaction/ArrangementHitTester.hpp"
+#include "../../interaction/ArrangementPaste.hpp"
 #include "../../panels/content/PatternOps.hpp"
 #include "../../panels/state/PanelController.hpp"
 #include "../../state/TimelineEvents.hpp"
@@ -2276,16 +2278,7 @@ void TrackContentPanel::showEmptySpaceContextMenu(const juce::MouseEvent& event)
                     PasteTrackMode::PinToResolvedTrack, PasteInvocation::fromContextTrack(trackId));
                 if (!target.ok)
                     break;
-                auto cmd = std::make_unique<PasteClipCommand>(BeatPosition{startTime * bpm / 60.0},
-                                                              target.trackId);
-                auto* cmdPtr = cmd.get();
-                UndoManager::getInstance().executeCommand(std::move(cmd));
-
-                const auto& pastedClips = cmdPtr->getPastedClipIds();
-                if (!pastedClips.empty()) {
-                    std::unordered_set<ClipId> newSelection(pastedClips.begin(), pastedClips.end());
-                    SelectionManager::getInstance().selectClips(newSelection);
-                }
+                pasteClipsIntoArrangement(startTime * bpm / 60.0, target.trackId);
                 break;
             }
             case 3: {  // Select All
@@ -2403,9 +2396,14 @@ bool TrackContentPanel::duplicateSelectedArrangementClips(bool includeAutomation
     if (selectedClips.empty())
         return false;
 
-    auto commands = createArrangementBlockDuplicateCommands(selectedClips, tempoBPM, asGhost);
+    auto commands = createArrangementBlockDuplicateCommands(selectedClips, tempoBPM, asGhost, true);
     if (commands.empty())
         return false;
+    double sourceEndBeat = 0.0;
+    for (const auto id : selectedClips)
+        if (const auto* clip = clipManager.getClip(id))
+            sourceEndBeat =
+                std::max(sourceEndBeat, clip->placement.startBeat + clip->placement.lengthBeats);
 
     const bool compoundOperation = commands.size() > 1 || includeAutomation;
     if (compoundOperation) {
@@ -2444,8 +2442,15 @@ bool TrackContentPanel::duplicateSelectedArrangementClips(bool includeAutomation
     if (compoundOperation)
         UndoManager::getInstance().endCompoundOperation();
 
-    if (!newClipIds.empty())
+    if (!newClipIds.empty()) {
         selectionManager.selectClips(newClipIds);
+        placeEditCursorAfterClips(newClipIds);
+        double landedBeat = std::numeric_limits<double>::max();
+        for (const auto id : newClipIds)
+            if (const auto* clip = clipManager.getClip(id))
+                landedBeat = std::min(landedBeat, clip->placement.startBeat);
+        reportMovedToFreeSpace(sourceEndBeat, landedBeat, "Duplicated");
+    }
 
     return true;
 }
