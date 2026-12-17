@@ -1279,6 +1279,270 @@ TEST_CASE("A panic on the port reaches the plugin as MIDI", "[engine][external][
         CHECK(!event.getMessage().isAllNotesOff());
 }
 
+TEST_CASE("A release in a block skipped during a state read reaches the plugin next block",
+          "[engine][external][state]") {
+    // A save suspends the plugin across several blocks; a note-off lost there hangs the note.
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), false);
+    const auto context = contextFor();
+    device.prepare(context);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+
+    juce::MidiBuffer in;
+    juce::MidiBuffer out;
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+    deviceBlock.midiIn = &in;
+    deviceBlock.midiOut = &out;
+
+    in.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0);
+    device.process(deviceBlock);
+    REQUIRE(raw->midiSeen.getNumEvents() == 1);
+
+    raw->suspendProcessing(true);
+    raw->midiSeen.clear();
+    in.clear();
+    in.addEvent(juce::MidiMessage::noteOn(1, 64, 0.8f), 4);
+    in.addEvent(juce::MidiMessage::noteOff(1, 60), 20);
+    in.addEvent(juce::MidiMessage::controllerEvent(1, 1, 90), 30);
+    device.process(deviceBlock);
+    CHECK(raw->midiSeen.isEmpty());
+    raw->suspendProcessing(false);
+
+    // Only the release, at the block's start; the late note-on and controller are dropped.
+    in.clear();
+    device.process(deviceBlock);
+    REQUIRE(raw->midiSeen.getNumEvents() == 1);
+    for (const auto event : raw->midiSeen) {
+        const auto message = event.getMessage();
+        CHECK(message.isNoteOff());
+        CHECK(message.getNoteNumber() == 60);
+        CHECK(event.samplePosition == 0);
+    }
+
+    device.process(deviceBlock);
+    CHECK(raw->midiSeen.isEmpty());
+}
+
+TEST_CASE("A held release goes ahead of a new note on its key", "[engine][external][state]") {
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), false);
+    const auto context = contextFor();
+    device.prepare(context);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+
+    juce::MidiBuffer in;
+    juce::MidiBuffer out;
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+    deviceBlock.midiIn = &in;
+    deviceBlock.midiOut = &out;
+
+    raw->suspendProcessing(true);
+    in.addEvent(juce::MidiMessage::noteOff(1, 60), 40);
+    in.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 41);
+    device.process(deviceBlock);
+    raw->suspendProcessing(false);
+
+    in.clear();
+    in.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0);
+    device.process(deviceBlock);
+
+    std::vector<juce::MidiMessage> seen;
+    for (const auto event : raw->midiSeen)
+        seen.push_back(event.getMessage());
+
+    REQUIRE(seen.size() == 3);
+    CHECK(seen[0].isNoteOff());
+    CHECK(seen[1].isSustainPedalOff());
+    CHECK(seen[2].isNoteOn());
+    CHECK(seen[2].getNoteNumber() == 60);
+}
+
+TEST_CASE("Releases past what a skipped block can hold become a panic",
+          "[engine][external][state]") {
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), false);
+    device.setMidiInputBoundBytes(0);
+    const auto context = contextFor();
+    device.prepare(context);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+
+    juce::MidiBuffer in;
+    juce::MidiBuffer out;
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+    deviceBlock.midiIn = &in;
+    deviceBlock.midiOut = &out;
+
+    // More note-offs than the kMaxMidiBytesPerPort the pending buffer is sized for.
+    for (int i = 0; i < 300; ++i)
+        in.addEvent(juce::MidiMessage::noteOff(1 + i % 16, i % 128), i % context.maxBlockSize);
+
+    raw->suspendProcessing(true);
+    device.process(deviceBlock);
+    device.process(deviceBlock);
+    raw->suspendProcessing(false);
+
+    in.clear();
+    device.process(deviceBlock);
+
+    auto panics = 0;
+    auto noteOffs = 0;
+    for (const auto event : raw->midiSeen) {
+        const auto message = event.getMessage();
+        panics += message.isAllNotesOff() ? 1 : 0;
+        noteOffs += message.isNoteOff() ? 1 : 0;
+    }
+
+    CHECK(panics == 16);
+    CHECK(noteOffs == 0);
+}
+
+TEST_CASE("A panic in a skipped block replaces the releases held before it",
+          "[engine][external][state]") {
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), false);
+    const auto context = contextFor();
+    device.prepare(context);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+
+    juce::MidiBuffer in;
+    juce::MidiBuffer out;
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+    deviceBlock.midiIn = &in;
+    deviceBlock.midiOut = &out;
+
+    raw->suspendProcessing(true);
+    in.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+    device.process(deviceBlock);
+
+    deviceBlock.midiInAllNotesOff = true;
+    device.process(deviceBlock);
+    raw->suspendProcessing(false);
+
+    in.clear();
+    deviceBlock.midiInAllNotesOff = false;
+    device.process(deviceBlock);
+
+    auto panics = 0;
+    auto noteOffs = 0;
+    for (const auto event : raw->midiSeen) {
+        const auto message = event.getMessage();
+        panics += message.isAllNotesOff() ? 1 : 0;
+        noteOffs += message.isNoteOff() ? 1 : 0;
+    }
+
+    CHECK(panics == 16);
+    CHECK(noteOffs == 0);
+
+    device.process(deviceBlock);
+    CHECK(raw->midiSeen.isEmpty());
+}
+
+TEST_CASE("A sustain release held through an overflow follows the panic",
+          "[engine][external][state]") {
+    // CC123 leaves notes the pedal holds sounding, so the pedal's release must survive.
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), false);
+    device.setMidiInputBoundBytes(0);
+    const auto context = contextFor();
+    device.prepare(context);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+
+    juce::MidiBuffer in;
+    juce::MidiBuffer out;
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+    deviceBlock.midiIn = &in;
+    deviceBlock.midiOut = &out;
+
+    in.addEvent(juce::MidiMessage::controllerEvent(1, 64, 0), 0);
+    for (int i = 0; i < 300; ++i)
+        in.addEvent(juce::MidiMessage::noteOff(1 + i % 16, i % 128), i % context.maxBlockSize);
+
+    raw->suspendProcessing(true);
+    device.process(deviceBlock);
+    device.process(deviceBlock);
+    raw->suspendProcessing(false);
+
+    in.clear();
+    device.process(deviceBlock);
+
+    std::vector<juce::MidiMessage> seen;
+    for (const auto event : raw->midiSeen)
+        seen.push_back(event.getMessage());
+
+    REQUIRE(seen.size() == 17);
+    for (std::size_t i = 0; i < 16; ++i)
+        CHECK(seen[i].isAllNotesOff());
+    CHECK(seen[16].isSustainPedalOff());
+    CHECK(seen[16].getChannel() == 1);
+}
+
+TEST_CASE("A pedal lifted and pressed again in skipped blocks ends down",
+          "[engine][external][state]") {
+    // Only the lift would leave the plugin's pedal up while the player holds it down.
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), false);
+    const auto context = contextFor();
+    device.prepare(context);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+
+    juce::MidiBuffer in;
+    juce::MidiBuffer out;
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+    deviceBlock.midiIn = &in;
+    deviceBlock.midiOut = &out;
+
+    raw->suspendProcessing(true);
+    in.addEvent(juce::MidiMessage::noteOff(2, 60), 10);
+    in.addEvent(juce::MidiMessage::controllerEvent(2, 64, 0), 20);
+    device.process(deviceBlock);
+
+    in.clear();
+    in.addEvent(juce::MidiMessage::controllerEvent(2, 64, 100), 5);
+    device.process(deviceBlock);
+    raw->suspendProcessing(false);
+
+    in.clear();
+    device.process(deviceBlock);
+
+    std::vector<juce::MidiMessage> seen;
+    for (const auto event : raw->midiSeen)
+        seen.push_back(event.getMessage());
+
+    REQUIRE(seen.size() == 3);
+    CHECK(seen[0].isNoteOff());
+    CHECK(seen[1].isSustainPedalOff());
+    CHECK(seen[2].isSustainPedalOn());
+    CHECK(seen[2].getControllerValue() == 100);
+    CHECK(seen[2].getChannel() == 2);
+
+    device.process(deviceBlock);
+    CHECK(raw->midiSeen.isEmpty());
+}
+
 TEST_CASE("A plugin with no MIDI of its own hands none back", "[engine][external][2348]") {
     // JUCE's AU path only clears the shared buffer under wantsMidiMessages, so
     // a plugin that neither accepts nor produces MIDI leaves the input sitting

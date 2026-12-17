@@ -28,6 +28,28 @@ namespace {
 constexpr int kMidiEventOverheadBytes =
     magda::engine::kMidiShortMessageBytes - 3;  // a short message is three bytes of data
 
+/// A panic's sixteen all-notes-off, plus a release and a press of the held pedal per channel.
+constexpr int kPanicBytes = 48 * magda::engine::kMidiShortMessageBytes;
+
+/** @brief Whether @p event ends sound: a note-off, CC120 or CC123. */
+bool releasesSound(const juce::MidiMessageMetadata& event) {
+    if (event.numBytes != 3)
+        return false;
+
+    const auto status = event.data[0] & 0xF0;
+    if (status == 0x80)
+        return true;
+    if (status == 0x90)
+        return event.data[2] == 0;
+
+    return status == 0xB0 && (event.data[1] == 120 || event.data[1] == 123);
+}
+
+/** @brief Whether @p event moves the sustain pedal. */
+bool isPedal(const juce::MidiMessageMetadata& event) {
+    return event.numBytes == 3 && (event.data[0] & 0xF0) == 0xB0 && event.data[1] == 64;
+}
+
 /// Below this the dry level is off and the mix is skipped.
 constexpr float kDryLevelFloor = 0.00004f;
 
@@ -706,6 +728,7 @@ void EngineExternalDevice::prepare(const magda::engine::RenderContext& context) 
         context.maxBlockSize != preparedBlockSize_) {
         instance_->prepareToPlay(context.sampleRate, context.maxBlockSize);
         instance_->setRateAndBufferSizeDetails(context.sampleRate, context.maxBlockSize);
+        dropPending_.store(true, std::memory_order_release);
     }
 
     prepared_ = true;
@@ -736,13 +759,22 @@ void EngineExternalDevice::prepare(const magda::engine::RenderContext& context) 
     dryScratch_.setSize(std::max(processChannels_, context.numChannels), context.maxBlockSize,
                         false, true, false);
 
+    reserveMidi();
+}
+
+void EngineExternalDevice::reserveMidi() {
     // What comes in, plus room for a plugin that answers with more.
-    midi_.ensureSize(static_cast<std::size_t>(midiInputBoundBytes_) +
-                     magda::engine::kMaxMidiBytesPerPort);
+    const auto bound = midiInputBoundBytes_ + magda::engine::kMaxMidiBytesPerPort;
+
+    // Held releases are merged ahead of a block's own, or a panic in their place.
+    pendingReleases_.ensureSize(static_cast<std::size_t>(bound));
+    midi_.ensureSize(static_cast<std::size_t>(2 * bound + kPanicBytes));
+    pendingReleaseCapacity_.store(bound, std::memory_order_release);
 }
 
 void EngineExternalDevice::reset() {
     instance_->reset();
+    dropPending_.store(true, std::memory_order_release);
 }
 
 void EngineExternalDevice::setOfflineRender(bool offline) {
@@ -753,8 +785,7 @@ void EngineExternalDevice::setMidiInputBoundBytes(int bytes) {
     midiInputBoundBytes_ = bytes;
 
     if (prepared_)
-        midi_.ensureSize(static_cast<std::size_t>(midiInputBoundBytes_) +
-                         magda::engine::kMaxMidiBytesPerPort);
+        reserveMidi();
 }
 
 void EngineExternalDevice::setMidiOutputBoundBytes(int bytes) {
@@ -824,16 +855,89 @@ void EngineExternalDevice::writeParameters(const magda::engine::DeviceParams& pa
     }
 }
 
-void EngineExternalDevice::readMidiIn(const juce::MidiBuffer& in, bool allNotesOff) {
+void EngineExternalDevice::holdReleases(const magda::engine::DeviceBlock& block) {
+    if (block.midiInAllNotesOff) {
+        pendingReleases_.clear();
+        pendingReleaseBytes_ = 0;
+        pendingAllNotesOff_ = true;
+    }
+
+    if (block.midiIn == nullptr)
+        return;
+
+    const auto capacity = pendingReleaseCapacity_.load(std::memory_order_acquire);
+
+    // Only what ends sound, and the pedal as state: a note-on or a controller
+    // played late is a wrong note. A panic stands in for the note-offs.
+    for (const auto event : *block.midiIn) {
+        if (isPedal(event)) {
+            const auto channel = event.data[0] & 0x0F;
+            heldPedal_[static_cast<std::size_t>(channel)] = event.data[2];
+            if (event.data[2] < 64)
+                heldPedalReleased_ |= static_cast<std::uint16_t>(1u << channel);
+            continue;
+        }
+
+        if (pendingAllNotesOff_ || !releasesSound(event))
+            continue;
+
+        const auto cost = kMidiEventOverheadBytes + event.numBytes;
+        if (pendingReleaseBytes_ + cost > capacity) {
+            pendingReleases_.clear();
+            pendingReleaseBytes_ = 0;
+            pendingAllNotesOff_ = true;
+            continue;
+        }
+
+        pendingReleases_.addEvent(event.data, event.numBytes, 0);
+        pendingReleaseBytes_ += cost;
+    }
+}
+
+void EngineExternalDevice::forgetHeld() {
+    pendingReleases_.clear();
+    pendingReleaseBytes_ = 0;
+    pendingAllNotesOff_ = false;
+    heldPedal_.fill(-1);
+    heldPedalReleased_ = 0;
+}
+
+void EngineExternalDevice::readMidiIn(const juce::MidiBuffer* in, bool allNotesOff) {
     midi_.clear();
 
     // The panic travels beside the buffer (#2418); every channel, ahead of
-    // the block's own events.
-    if (allNotesOff)
+    // the block's own events. It also stands in for releases that did not fit.
+    if ((in != nullptr && allNotesOff) || pendingAllNotesOff_) {
         for (int channel = 1; channel <= 16; ++channel)
             midi_.addEvent(juce::MidiMessage::allNotesOff(channel), 0);
+    } else {
+        // Ahead of the block's own events, so a release never follows a new note on its key.
+        for (const auto metadata : pendingReleases_)
+            midi_.addEvent(metadata.data, metadata.numBytes, 0);
+    }
 
-    for (const auto metadata : in)
+    // The pedal after the notes it held; CC123 does not release what it sustains.
+    for (int channel = 0; channel < 16; ++channel) {
+        const auto value = heldPedal_[static_cast<std::size_t>(channel)];
+        if (value < 0)
+            continue;
+
+        const auto status = static_cast<juce::uint8>(0xB0 | channel);
+        if (value >= 64 && (heldPedalReleased_ & (1u << channel)) != 0) {
+            const juce::uint8 up[] = {status, 64, 0};
+            midi_.addEvent(up, 3, 0);
+        }
+
+        const juce::uint8 last[] = {status, 64, static_cast<juce::uint8>(value)};
+        midi_.addEvent(last, 3, 0);
+    }
+
+    forgetHeld();
+
+    if (in == nullptr)
+        return;
+
+    for (const auto metadata : *in)
         midi_.addEvent(metadata.data, metadata.numBytes, metadata.samplePosition);
 }
 
@@ -975,13 +1079,20 @@ void EngineExternalDevice::processThroughScratch(magda::engine::DeviceBlock& blo
 }
 
 void EngineExternalDevice::process(magda::engine::DeviceBlock& block) {
+    if (dropPending_.load(std::memory_order_acquire) &&
+        dropPending_.exchange(false, std::memory_order_acq_rel))
+        forgetHeld();
+
     // A state read or write holds the callback lock and sets suspended
     // (ExternalPluginState.hpp). Tried, not waited on: a block that arrives
-    // mid-transaction passes through. Parameter writes are inside the gate so
-    // a capture's chunk and parameter values agree.
+    // mid-transaction passes through, its releases kept for the next block.
+    // Parameter writes are inside the gate so a capture's chunk and parameter
+    // values agree.
     const juce::ScopedTryLock guard(instance_->getCallbackLock());
-    if (!guard.isLocked() || instance_->isSuspended())
+    if (!guard.isLocked() || instance_->isSuspended()) {
+        holdReleases(block);
         return;
+    }
 
     // One-off edits before the table, so a slot both carry ends on the table's value.
     const auto editsApplied = applyParameterEdits();
@@ -992,10 +1103,7 @@ void EngineExternalDevice::process(magda::engine::DeviceBlock& block) {
 
     playHead_->setBlock(block.block, sampleRate_);
 
-    if (block.midiIn != nullptr)
-        readMidiIn(*block.midiIn, block.midiInAllNotesOff);
-    else
-        midi_.clear();
+    readMidiIn(block.midiIn, block.midiInAllNotesOff);
 
     if (destChannels == processChannels_ && sidechainInputChannels_ == 0 &&
         outputChannels_ >= destChannels && block.extraOutputs.empty()) {
@@ -1115,6 +1223,9 @@ void EngineExternalDevice::whileUnprepared(const std::function<void()>& change) 
     change();
     if (prepared_)
         instance_->prepareToPlay(sampleRate_, preparedBlockSize_);
+
+    // Released and prepared again, the plugin holds no notes to end.
+    dropPending_.store(true, std::memory_order_release);
 }
 
 void EngineExternalDevice::hideEditor() {
