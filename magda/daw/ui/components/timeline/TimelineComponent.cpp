@@ -400,6 +400,7 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
 
     // Check for loop marker dragging — only within the loop row.
     if (event.y >= rows.loopTop && event.y < rows.loopBottom) {
+        loopBypassSnap_ = event.mods.isAltDown();
         if (loopInteraction_.mouseDown(event.x, event.y))
             return;
     }
@@ -553,6 +554,7 @@ void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
     }
 
     // Handle loop marker dragging
+    loopBypassSnap_ = event.mods.isAltDown();
     if (loopInteraction_.mouseDrag(event.x, event.y))
         return;
 
@@ -674,7 +676,10 @@ void TimelineComponent::mouseUp(const juce::MouseEvent& event) {
     isDraggingSection = false;
     isDraggingEdge = false;
     isDraggingStart = false;
-    loopInteraction_.mouseUp(event.x, event.y);
+    // A click in the loop row that drew nothing moves the playhead, as it did before drawing.
+    const bool loopRowPress = loopInteraction_.isDrawing();
+    if (!loopInteraction_.mouseUp(event.x, event.y) && loopRowPress)
+        scrubTo(event);
 
     repaint();
 }
@@ -1342,7 +1347,7 @@ void TimelineComponent::setLoopRegionBeats(double startBeats, double endBeats) {
     loopInteraction_.setLoopRange(s, e, valid);
 
     if (onLoopRegionBeatsChanged) {
-        onLoopRegionBeatsChanged(s, e);
+        onLoopRegionBeatsChanged(s, e, false);
     }
 
     repaint();
@@ -1352,7 +1357,7 @@ void TimelineComponent::clearLoopRegion() {
     loopInteraction_.setLoopRange(-1.0, -1.0, false);
 
     if (onLoopRegionBeatsChanged) {
-        onLoopRegionBeatsChanged(-1.0, -1.0);
+        onLoopRegionBeatsChanged(-1.0, -1.0, false);
     }
 
     repaint();
@@ -1393,13 +1398,17 @@ void TimelineComponent::initLoopInteraction() {
         return beatsToPixel(beats) + LayoutConfig::TIMELINE_LEFT_PADDING;
     };
     host.snapPosition = [this](double beats) -> double {
-        if (snapEnabled)
+        if (snapEnabled && !loopBypassSnap_)
             return snapBeatsToGrid(beats);
         return beats;
     };
     host.onLoopChanged = [this](double start, double end) {
         if (onLoopRegionBeatsChanged)
-            onLoopRegionBeatsChanged(start, end);
+            onLoopRegionBeatsChanged(start, end, false);
+    };
+    host.onLoopDrawn = [this](double start, double end) {
+        if (onLoopRegionBeatsChanged)
+            onLoopRegionBeatsChanged(start, end, true);
     };
     host.onRepaint = [this]() { repaint(); };
     host.maxPosition = getTimelineLengthBeats();

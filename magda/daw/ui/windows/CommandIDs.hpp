@@ -32,8 +32,8 @@ enum {
     joinClips = 0x1009,    // Cmd+J: join two adjacent clips into one
     renderClip = 0x100A,   // Cmd+B: render selected clips
     renderTimeSelection = 0x100B,  // Cmd+Shift+B: consolidate time selection to audio
-    setLoopFromClip = 0x100C,      // Cmd+Shift+L: set loop region to selected clip bounds
-    toggleClipLoop = 0x100D,       // Cmd+L: toggle loop on/off for selected clip
+    setLoopFromClip = 0x100C,      // Cmd+L: loop the time selection, or else the selected clip
+    toggleClipLoop = 0x100D,       // Cmd+Alt+L: toggle loop on/off for selected clip
     duplicateClipWithAutomation = 0x100E,
     duplicateClipWithoutAutomation = 0x100F,
     escapeAction = 0x1010,        // Esc: exit link mode / clear edit cursor

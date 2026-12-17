@@ -372,15 +372,17 @@ void MainWindow::MainComponent::getCommandInfo(juce::CommandID commandID,
             break;
 
         case setLoopFromClip:
-            result.setInfo("Set Loop from Clip", "Set transport loop to selected clip bounds",
+            result.setInfo("Loop Selection",
+                           "Set the transport loop to the time selection, or else the selected "
+                           "clip, and turn it on",
                            "Edit", 0);
-            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier |
-                                               juce::ModifierKeys::shiftModifier);
+            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier);
             break;
 
         case toggleClipLoop:
             result.setInfo("Toggle Clip Loop", "Toggle loop on/off for selected clip", "Edit", 0);
-            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier);
+            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier |
+                                               juce::ModifierKeys::altModifier);
             break;
 
         case toggleClipEnabled:
@@ -1882,15 +1884,8 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         }
 
         case setLoopFromClip: {
-            ClipId selectedClipId = selectionManager.getSelectedClip();
-            if (selectedClipId != INVALID_CLIP_ID) {
-                const auto* clip = clipManager.getClip(selectedClipId);
-                if (clip && mainView) {
-                    double tempo = mainView->getTimelineController().getState().tempo.bpm;
-                    mainView->getTimelineController().dispatch(SetLoopRegionEvent{
-                        timelineStartSeconds(*clip, tempo), timelineEndSeconds(*clip, tempo)});
-                }
-            }
+            if (mainView)
+                mainView->loopToSelectionOrClip();
             return true;
         }
 

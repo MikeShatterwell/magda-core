@@ -336,8 +336,18 @@ TimelineController::ChangeFlags TimelineController::handleEvent(const StartPlayb
     state.playhead.playbackPosition = state.playhead.editPosition;
     state.playhead.playbackPositionBeats = state.playhead.editPositionBeats;
 
+    // With looping on, a playhead outside the loop starts at the loop start. The edit
+    // position stays put, so Stop still returns there.
+    const auto& loop = state.loop;
+    if (loop.enabled && loop.isValid() &&
+        (state.playhead.editPositionBeats < loop.startBeats ||
+         state.playhead.editPositionBeats >= loop.endBeats)) {
+        state.playhead.playbackPosition = loop.startTime;
+        state.playhead.playbackPositionBeats = loop.startBeats;
+    }
+
     for (auto* listener : audioEngineListeners) {
-        listener->onTransportPlay(state.playhead.editPosition);
+        listener->onTransportPlay(state.playhead.playbackPosition);
     }
 
     return ChangeFlags::Playhead;
@@ -625,6 +635,8 @@ TimelineController::ChangeFlags TimelineController::handleEvent(const ClearLoopR
 
     state.loop.clear();
     ProjectManager::getInstance().setLoopSettings(false, 0.0, 0.0);
+    for (auto* listener : audioEngineListeners)
+        listener->onLoopEnabledChanged(false);
     return ChangeFlags::Loop;
 }
 
@@ -693,6 +705,9 @@ TimelineController::ChangeFlags TimelineController::handleEvent(const MoveLoopRe
 
     ProjectManager::getInstance().setLoopSettings(state.loop.enabled, state.loop.startBeats,
                                                   state.loop.endBeats);
+    for (auto* listener : audioEngineListeners)
+        listener->onLoopRegionChanged(state.loop.startTime, state.loop.endTime,
+                                      state.loop.enabled);
 
     return ChangeFlags::Loop;
 }

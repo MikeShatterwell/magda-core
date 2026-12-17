@@ -1547,14 +1547,32 @@ bool MainView::isArrangementLocked() const {
 }
 
 void MainView::setLoopEnabled(bool enabled) {
-    // If enabling loop and there's an active time selection, create loop from it
-    if (enabled && timelineController->getState().selection.isActive()) {
-        timelineController->dispatch(CreateLoopFromSelectionEvent{});
+    // Turning the loop on keeps the loop there is. Only with none does it take the time
+    // selection, then the selected clip, then (in the controller) one bar at the playhead.
+    if (enabled && !timelineController->getState().loop.isValid() && loopToSelectionOrClip())
         return;
-    }
-
-    // Dispatch to controller
     timelineController->dispatch(SetLoopEnabledEvent{enabled});
+}
+
+void MainView::toggleLoop() {
+    setLoopEnabled(!timelineController->getState().loop.enabled);
+}
+
+bool MainView::loopToSelectionOrClip() {
+    if (timelineController->getState().selection.isActive()) {
+        timelineController->dispatch(CreateLoopFromSelectionEvent{});
+        return true;
+    }
+    const auto selectedClipId = SelectionManager::getInstance().getSelectedClip();
+    const auto* clip = selectedClipId != INVALID_CLIP_ID
+                           ? ClipManager::getInstance().getClip(selectedClipId)
+                           : nullptr;
+    if (clip == nullptr)
+        return false;
+    const double bpm = timelineController->getState().tempo.bpm;
+    timelineController->dispatch(
+        SetLoopRegionEvent{timelineStartSeconds(*clip, bpm), timelineEndSeconds(*clip, bpm)});
+    return true;
 }
 
 void MainView::syncSnapState() {
@@ -1593,23 +1611,10 @@ bool MainView::keyPressed(const juce::KeyPress& key) {
         return true;
     }
 
-    // Check for 'L' to create loop from time selection or selected clip
+    // L turns the transport loop on or off; Ctrl+L (a command) sets it to the selection.
     if ((key == juce::KeyPress('l') || key == juce::KeyPress('L')) &&
         !QwertyMidiKeyboard::claimsKey(key)) {
-        if (timelineController->getState().selection.isActive()) {
-            timelineController->dispatch(CreateLoopFromSelectionEvent{});
-        } else {
-            // Set loop from selected clip bounds
-            ClipId selectedClipId = SelectionManager::getInstance().getSelectedClip();
-            if (selectedClipId != INVALID_CLIP_ID) {
-                const auto* clip = ClipManager::getInstance().getClip(selectedClipId);
-                if (clip) {
-                    const double bpm = timelineController->getState().tempo.bpm;
-                    timelineController->dispatch(SetLoopRegionEvent{
-                        timelineStartSeconds(*clip, bpm), timelineEndSeconds(*clip, bpm)});
-                }
-            }
-        }
+        toggleLoop();
         return true;
     }
 
@@ -2285,16 +2290,6 @@ void MainView::clearTimeSelection() {
     timelineController->dispatch(ClearTimeSelectionEvent{});
 }
 
-void MainView::createLoopFromSelection() {
-    // Dispatch to controller - it handles clearing selection after creating loop
-    timelineController->dispatch(CreateLoopFromSelectionEvent{});
-
-    const auto& state = timelineController->getState();
-    if (state.loop.isValid()) {
-        DBG("LOOP CREATED: " << state.loop.startTime << "s - " << state.loop.endTime << "s");
-    }
-}
-
 void MainView::setupSelectionCallbacks() {
     // Set up snap to grid callback for track content panel
     // This uses the controller's state for snapping
@@ -2429,7 +2424,7 @@ void MainView::setupSelectionCallbacks() {
     };
 
     // Set up loop region callback from timeline
-    timeline->onLoopRegionBeatsChanged = [this](double startBeats, double endBeats) {
+    timeline->onLoopRegionBeatsChanged = [this](double startBeats, double endBeats, bool enable) {
         // Prevent recursive updates - only dispatch if user changed it, not programmatic update
         if (isUpdatingLoopRegion) {
             return;
@@ -2438,7 +2433,7 @@ void MainView::setupSelectionCallbacks() {
         if (startBeats < 0 || endBeats < 0) {
             timelineController->dispatch(ClearLoopRegionEvent{});
         } else {
-            timelineController->dispatch(SetLoopRegionBeatsEvent{startBeats, endBeats});
+            timelineController->dispatch(SetLoopRegionBeatsEvent{startBeats, endBeats, enable});
         }
     };
 }

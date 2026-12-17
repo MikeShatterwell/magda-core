@@ -72,6 +72,9 @@ class MainView : public juce::Component,
 
     // Loop controls
     void setLoopEnabled(bool enabled);
+    void toggleLoop();
+    /** Loop the time selection, or else the selected clip; false if there is neither. */
+    bool loopToSelectionOrClip();
 
     // Snap controls
     void syncSnapState();
@@ -353,7 +356,6 @@ class MainView : public juce::Component,
     // Selection and loop helper methods
     void setupSelectionCallbacks();
     void clearTimeSelection();
-    void createLoopFromSelection();
 
     // Zoom scroll bar synchronization
     void updateHorizontalZoomScrollBar();

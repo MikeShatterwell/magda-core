@@ -163,8 +163,9 @@ class TimelineComponent : public juce::Component, public juce::TooltipClient, pu
     std::function<void(double, bool)> onPlayheadPositionBeatsChanged;
     std::function<void(int, const ArrangementSection&)> onSectionChanged;
     std::function<void(const juce::String&, double, double)> onSectionAddedBeats;
-    std::function<void(double, double)>
-        onLoopRegionBeatsChanged;  // Callback when loop region changes
+    // Start, end, and whether the change turns the loop on: drawing a new loop does,
+    // editing an existing one keeps its on/off state.
+    std::function<void(double, double, bool)> onLoopRegionBeatsChanged;
     std::function<void(const ResolvedGesture&)>
         onArrangementGesture;  // Wheel gesture resolved via GestureRouter (#21/#26)
     // Fires when the user drags the ruler strip beneath the loop marker area to
@@ -227,6 +228,7 @@ class TimelineComponent : public juce::Component, public juce::TooltipClient, pu
 
     // Mouse interaction state
     bool isScrubbing_ = false;
+    bool loopBypassSnap_ = false;  // Alt held during a loop-row gesture
     void scrubTo(const juce::MouseEvent& event);
 
     // Helper methods — beats are the native domain

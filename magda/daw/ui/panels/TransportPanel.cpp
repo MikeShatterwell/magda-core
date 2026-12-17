@@ -882,7 +882,7 @@ void TransportPanel::setupTransportButtons() {
         if (onLoop)
             onLoop(isLooping);
     };
-    loopButton->setTooltip("Repeat the loop region");
+    loopButton->setTooltip("Repeat the loop region (L). Drag in the loop row of the ruler to draw a loop.");
     addAndMakeVisible(*loopButton);
 
     backToArrangementButton = std::make_unique<SvgButton>(

@@ -1528,8 +1528,10 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
     };
 
     transportPanel->onLoop = [this](bool enabled) {
-        mainView->getTimelineController().dispatch(SetLoopEnabledEvent{enabled});
         mainView->setLoopEnabled(enabled);
+        // The button flipped itself first; show what the loop really is now.
+        const auto& loop = mainView->getTimelineController().getState().loop;
+        transportPanel->setLoopRegion(loop.startTime, loop.endTime, loop.enabled);
     };
 
     transportPanel->onBackToArrangement = [this]() {

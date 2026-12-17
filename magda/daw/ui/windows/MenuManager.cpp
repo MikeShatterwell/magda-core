@@ -436,7 +436,8 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
                          true, false);
             menu.addItem(Stop, tr("menu.transport.stop"), true, false);
             menu.addItem(Record, tr("menu.transport.record"), true, isRecording_);
-            menu.addItem(ToggleLoop, tr("menu.transport.loop"), true, isLooping_);
+            // L is handled by the arrangement view, not a command, so its hint is spelled out.
+            menu.addItem(ToggleLoop, tr("menu.transport.loop") + "\tL", true, isLooping_);
             menu.addSectionHeader("Navigation");
             menu.addItem(GoToStart, tr("menu.transport.go_to_start"), true, false);
             menu.addItem(GoToEnd, tr("menu.transport.go_to_end"), true, false);

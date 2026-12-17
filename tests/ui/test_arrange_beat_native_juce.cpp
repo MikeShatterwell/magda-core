@@ -57,12 +57,44 @@ class ArrangeBeatNativeTest final : public juce::UnitTest {
         expect(std::abs(changedStart - 108.0) < 1.0e-9);
         expect(std::abs(changedEnd - 128.0) < 1.0e-9);
 
+        beginTest("A drag off the loop draws a new one, a click draws nothing");
+
+        double drawnStart = -1.0;
+        double drawnEnd = -1.0;
+        auto drawHost = host;
+        drawHost.onLoopDrawn = [&](double start, double end) {
+            drawnStart = start;
+            drawnEnd = end;
+        };
+        magda::LoopMarkerInteraction drawing;
+        drawing.setHost(drawHost);
+        drawing.setLoopRange(-1.0, -1.0, false);
+
+        expect(drawing.mouseDown(320, 0));
+        expect(drawing.isDrawing());
+        expect(drawing.mouseDrag(158, 0));  // backwards, snapped to 16
+        expect(drawing.mouseUp(158, 0));
+        expect(!drawing.isDrawing());
+        expect(std::abs(drawnStart - 16.0) < 1.0e-9);
+        expect(std::abs(drawnEnd - 32.0) < 1.0e-9);
+        expect(drawing.isEnabled());
+
+        drawnStart = -1.0;
+        expect(drawing.mouseDown(800, 0));  // off the 16-32 loop
+        expect(!drawing.mouseUp(800, 0));   // unhandled: the host treats it as a click
+        expectEquals(drawnStart, -1.0);
+
+        // Without onLoopDrawn (the clip editors) a press off the loop is left to the host.
+        interaction.setLoopRange(100.0, 120.0, true);
+        expect(!interaction.mouseDown(300, 0));
+        expect(!interaction.isDrawing());
+
         beginTest("Timeline loop API reports beats");
 
         magda::TimelineComponent timeline;
         double callbackStart = -1.0;
         double callbackEnd = -1.0;
-        timeline.onLoopRegionBeatsChanged = [&](double startBeats, double endBeats) {
+        timeline.onLoopRegionBeatsChanged = [&](double startBeats, double endBeats, bool) {
             callbackStart = startBeats;
             callbackEnd = endBeats;
         };
