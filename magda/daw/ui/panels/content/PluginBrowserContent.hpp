@@ -142,6 +142,7 @@ class PluginBrowserContent : public PanelContent,
     std::unique_ptr<PluginGalleryView> gallery_;
     /// Every live browser, so a favourite or a load in one shows in the others.
     static inline std::vector<PluginBrowserContent*> instances_;
+    void captureScreenshots();
     static void openProjectDevice(const PluginGalleryItem& item);
 
     // Plugin data

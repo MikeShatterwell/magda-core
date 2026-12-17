@@ -344,15 +344,20 @@ class PluginGalleryView::Canvas final : public juce::Component, public juce::Too
             top.addRoundedRectangle(art.getX(), art.getY(), art.getWidth(), art.getHeight(), 8.0f,
                                     8.0f, true, true, false, false);
             g.reduceClipRegion(top);
-            const auto picture =
-                plugin.isExternal ? plugin_thumbs::get(plugin.name) : juce::Image();
+            const auto picture = plugin_thumbs::get(pictureName(plugin));
             if (picture.isValid()) {
                 g.setColour(juce::Colours::black);
                 g.fillRect(art);
                 g.setOpacity(1.0f);
+                // A wide strip, like a built-in device, is shown whole; an editor fills the card.
+                const float shape = static_cast<float>(picture.getWidth()) /
+                                    static_cast<float>(picture.getHeight()) * art.getHeight() /
+                                    art.getWidth();
                 g.drawImage(picture, art,
-                            juce::RectanglePlacement::centred |
-                                juce::RectanglePlacement::fillDestination);
+                            shape > 1.5f || shape < 0.6f
+                                ? juce::RectanglePlacement::centred
+                                : juce::RectanglePlacement::centred |
+                                      juce::RectanglePlacement::fillDestination);
             } else {
                 paintGeneratedArt(g, art, plugin);
             }
@@ -444,6 +449,15 @@ PluginGalleryView::PluginGalleryView(Host host) : host_(std::move(host)) {
                keyPressed(key);
     };
     addAndMakeVisible(search_);
+
+    capture_.setTooltip("Open every plugin once and photograph its interface for its card. "
+                        "Takes a few minutes; click again to stop.");
+    capture_.onClick = [this] {
+        if (host_.captureScreenshots)
+            host_.captureScreenshots();
+    };
+    addAndMakeVisible(capture_);
+    refreshCaptureButton();
 
     sort_.addItem("Sort by name", 1);
     sort_.addItem("Sort by maker", 2);
@@ -573,6 +587,14 @@ void PluginGalleryView::timerCallback() {
 
 void PluginGalleryView::changeListenerCallback(juce::ChangeBroadcaster*) {
     canvas_->repaint();
+    refreshCaptureButton();
+}
+
+void PluginGalleryView::refreshCaptureButton() {
+    const auto& run = plugin_thumbs::progress();
+    capture_.setButtonText(run.running ? "Stop  " + juce::String(run.done) + " / " +
+                                             juce::String(run.total)
+                                       : juce::String("Take screenshots"));
 }
 
 void PluginGalleryView::refreshProjectItems() {
@@ -922,6 +944,9 @@ void PluginGalleryView::resized() {
     if (roomy)
         size_.setBounds(top.removeFromRight(110).reduced(4, 6));
     sort_.setBounds(top.removeFromRight(juce::jmin(150, top.getWidth() / 3)).reduced(4, 1));
+    capture_.setVisible(roomy && host_.captureScreenshots != nullptr);
+    if (capture_.isVisible())
+        capture_.setBounds(top.removeFromRight(140).reduced(4, 3));
     search_.setBounds(top.withSizeKeepingCentre(top.getWidth(), SearchTextEditor::kHeight));
 
     auto bottom = detail_.reduced(12, 13);

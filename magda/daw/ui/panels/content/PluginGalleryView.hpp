@@ -42,12 +42,18 @@ class PluginGalleryView : public juce::Component,
                           private juce::ChangeListener,
                           private juce::Timer {
   public:
+    /// The name a plugin's picture is stored under; built-in devices are kept apart from plugins.
+    static juce::String pictureName(const PluginBrowserInfo& plugin) {
+        return plugin.isExternal ? plugin.name : "magda " + plugin.name;
+    }
+
     struct Host {
         std::function<void(const PluginBrowserInfo&, bool newTrack)> load;
         std::function<void(const PluginBrowserInfo&)> toggleFavorite;
         std::function<void(const PluginBrowserInfo&, juce::Point<int> screenPosition)> contextMenu;
         std::function<juce::var(const PluginBrowserInfo&)> dragDescription;
         std::function<void(const PluginGalleryItem&)> openDevice;
+        std::function<void()> captureScreenshots;  ///< starts or stops photographing every plugin
     };
 
     enum class Section {
@@ -100,6 +106,7 @@ class PluginGalleryView : public juce::Component,
     void rebuildRail();
     void refilter();
     void refreshDetail();
+    void refreshCaptureButton();
     void refreshProjectItems();
     bool matchesSection(const PluginBrowserInfo& plugin) const;
     const PluginGalleryItem* selectedItem() const;
@@ -126,7 +133,7 @@ class PluginGalleryView : public juce::Component,
     juce::ListBox railList_;
     juce::Viewport viewport_;
     std::unique_ptr<Canvas> canvas_;
-    juce::TextButton add_{"Add to track"}, addNew_{"New track"}, favorite_;
+    juce::TextButton add_{"Add to track"}, addNew_{"New track"}, favorite_, capture_;
     juce::Rectangle<int> header_, detail_, detailText_;
     juce::String detailTitle_, detailMeta_;
     std::map<studio_icons::Glyph, std::unique_ptr<juce::Drawable>> glyphs_;

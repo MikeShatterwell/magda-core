@@ -33,7 +33,8 @@ juce::String keyFor(const juce::String& pluginName) {
 
 #if JUCE_WINDOWS
 /// The whole window as Windows composes it, which includes a plugin's own child windows.
-juce::Image grabWindow(juce::Component& window) {
+/// @p fromScreen copies what is on the monitor, for editors PrintWindow returns empty.
+juce::Image grabWindow(juce::Component& window, bool fromScreen) {
     auto* peer = window.getPeer();
     if (peer == nullptr)
         return {};
@@ -60,7 +61,10 @@ juce::Image grabWindow(juce::Component& window) {
     if (HBITMAP bitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0)) {
         auto* previous = SelectObject(memory, bitmap);
         constexpr UINT kRenderFullContent = 2;  // PW_RENDERFULLCONTENT: GPU-drawn editors too
-        if (PrintWindow(hwnd, memory, kRenderFullContent) && bits != nullptr) {
+        const bool drawn =
+            fromScreen ? BitBlt(memory, 0, 0, width, height, screen, rect.left, rect.top, SRCCOPY)
+                       : PrintWindow(hwnd, memory, kRenderFullContent);
+        if (drawn && bits != nullptr) {
             GdiFlush();
             image = juce::Image(juce::Image::RGB, width, height, false, juce::SoftwareImageType{});
             juce::Image::BitmapData out(image, juce::Image::BitmapData::writeOnly);
@@ -94,43 +98,9 @@ bool looksBlank(const juce::Image& image) {
     return true;
 }
 
-void capture(juce::Component& window, const juce::String& pluginName) {
-#if JUCE_WINDOWS
-    auto* top = dynamic_cast<juce::ResizableWindow*>(&window);
-    auto* content = top != nullptr ? top->getContentComponent() : nullptr;
-    if (content == nullptr || !window.isShowing() || window.getWidth() <= 0)
-        return;
-    auto image = grabWindow(window);
-    if (image.isNull())
-        return;
-    const double scale = static_cast<double>(image.getWidth()) / window.getWidth();
-    const auto area = (window.getLocalArea(content, content->getLocalBounds()).toDouble() * scale)
-                          .getSmallestIntegerContainer()
-                          .getIntersection(image.getBounds());
-    if (area.getWidth() < 32 || area.getHeight() < 32)
-        return;
-    image = image.getClippedImage(area);
-    if (looksBlank(image))
-        return;
-    if (image.getWidth() > kMaxWidth)
-        image = image.rescaled(kMaxWidth, image.getHeight() * kMaxWidth / image.getWidth(),
-                               juce::Graphics::highResamplingQuality);
-
-    const auto file = fileFor(pluginName);
-    file.getParentDirectory().createDirectory();
-    juce::TemporaryFile temp(file);
-    {
-        juce::FileOutputStream out(temp.getFile());
-        if (!out.openedOk() || !juce::PNGImageFormat().writeImageToStream(image, out))
-            return;
-    }
-    if (temp.overwriteTargetFileWithTemporary()) {
-        cache()[keyFor(pluginName)] = image;
-        changes().sendChangeMessage();
-    }
-#else
-    juce::ignoreUnused(window, pluginName, looksBlank);
-#endif
+juce::Component::SafePointer<juce::Component>& editor() {
+    static juce::Component::SafePointer<juce::Component> window;
+    return window;
 }
 
 }  // namespace
@@ -149,6 +119,75 @@ juce::Image get(const juce::String& pluginName) {
                                              : juce::Image();
 }
 
+bool has(const juce::String& pluginName) {
+    return get(pluginName).isValid();
+}
+
+bool store(const juce::String& pluginName, juce::Image image) {
+    if (image.getWidth() < 32 || image.getHeight() < 32 || looksBlank(image))
+        return false;
+    if (image.getWidth() > kMaxWidth)
+        image = image.rescaled(kMaxWidth, image.getHeight() * kMaxWidth / image.getWidth(),
+                               juce::Graphics::highResamplingQuality);
+    const auto file = fileFor(pluginName);
+    file.getParentDirectory().createDirectory();
+    juce::TemporaryFile temp(file);
+    {
+        juce::FileOutputStream out(temp.getFile());
+        if (!out.openedOk() || !juce::PNGImageFormat().writeImageToStream(image, out))
+            return false;
+    }
+    if (!temp.overwriteTargetFileWithTemporary())
+        return false;
+    cache()[keyFor(pluginName)] = image;
+    changes().sendChangeMessage();
+    return true;
+}
+
+bool captureNow(juce::Component& window, const juce::String& pluginName) {
+#if JUCE_WINDOWS
+    auto* top = dynamic_cast<juce::ResizableWindow*>(&window);
+    auto* content = top != nullptr ? top->getContentComponent() : nullptr;
+    if (content == nullptr || !window.isShowing() || window.getWidth() <= 0)
+        return false;
+    for (const bool fromScreen : {false, true}) {
+        auto image = grabWindow(window, fromScreen);
+        if (image.isNull())
+            continue;
+        const double scale = static_cast<double>(image.getWidth()) / window.getWidth();
+        const auto area =
+            (window.getLocalArea(content, content->getLocalBounds()).toDouble() * scale)
+                .getSmallestIntegerContainer()
+                .getIntersection(image.getBounds());
+        if (store(pluginName, image.getClippedImage(area)))
+            return true;
+    }
+    return false;
+#else
+    juce::ignoreUnused(window, pluginName);
+    return false;
+#endif
+}
+
+void editorOpened(juce::Component& window) {
+    editor() = &window;
+    if (!progress().running)
+        captureLater(window, window.getName());
+}
+
+juce::Component* lastEditor() {
+    return editor().getComponent();
+}
+
+void forgetLastEditor() {
+    editor() = nullptr;
+}
+
+Progress& progress() {
+    static Progress state;
+    return state;
+}
+
 void captureLater(juce::Component& window, const juce::String& pluginName) {
     if (pluginName.trim().isEmpty())
         return;
@@ -156,7 +195,7 @@ void captureLater(juce::Component& window, const juce::String& pluginName) {
         kCaptureDelayMs, [safe = juce::Component::SafePointer<juce::Component>(&window),
                           pluginName] {
             if (safe != nullptr)
-                capture(*safe, pluginName);
+                captureNow(*safe, pluginName);
         });
 }
 

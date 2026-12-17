@@ -21,6 +21,8 @@
 #include "../../themes/SmallComboBoxLookAndFeel.hpp"
 #include "PluginBrowserMetadataMerge.hpp"
 #include "PluginGalleryView.hpp"
+#include "ui/windows/PluginThumbnailBatch.hpp"
+#include "ui/windows/PluginThumbnails.hpp"
 #include "PluginBrowserOrder.hpp"
 #include "SoundSearch.hpp"
 #include "audio/plugins/ArpeggiatorPlugin.hpp"
@@ -509,7 +511,7 @@ PluginBrowserContent::PluginBrowserContent(bool gallery) {
             [this](const PluginBrowserInfo& plugin, juce::Point<int> position) {
                 showPluginContextMenu(plugin, position);
             },
-            &dragDescriptionFor, &openProjectDevice});
+            &dragDescriptionFor, &openProjectDevice, [this] { captureScreenshots(); }});
         addAndMakeVisible(*gallery_);
     }
 
@@ -589,6 +591,17 @@ PluginBrowserContent::PluginBrowserContent(bool gallery) {
         viewModeSelector_.setVisible(false);
         pluginTree_.setVisible(false);
     }
+}
+
+void PluginBrowserContent::captureScreenshots() {
+    if (magda::plugin_thumbs::progress().running)
+        return magda::plugin_thumbs::stopBatch();
+    std::vector<magda::plugin_thumbs::BatchJob> jobs;
+    for (const auto& plugin : plugins_)
+        if (!isRackEntry(plugin) && plugin.parentId.isEmpty())
+            jobs.push_back({PluginGalleryView::pictureName(plugin), deviceForPlugin(plugin),
+                            plugin.isExternal});
+    magda::plugin_thumbs::startBatch(std::move(jobs), onShowTrackChain);
 }
 
 void PluginBrowserContent::openProjectDevice(const PluginGalleryItem& item) {

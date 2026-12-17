@@ -6,10 +6,12 @@ target_sources(magda_daw_app PRIVATE
     MenuManager.cpp
     FloatingWindows.cpp
     PluginThumbnails.cpp
+    PluginThumbnailBatch.cpp
     CpuLoadWindow.cpp
     AppShortcuts.hpp
     FloatingWindows.hpp
     PluginThumbnails.hpp
+    PluginThumbnailBatch.hpp
     PluginGalleryWindow.hpp
     AnalyzerWidgetWindow.hpp
     CpuLoadWindow.hpp

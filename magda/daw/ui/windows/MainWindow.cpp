@@ -5,6 +5,7 @@
 
 #include "AnalyzerWidgetWindow.hpp"
 #include "PluginGalleryWindow.hpp"
+#include "PluginThumbnailBatch.hpp"
 #include "PluginThumbnails.hpp"
 
 #include <BinaryData.h>
@@ -846,7 +847,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(
         +[](juce::Component& window) {
             floatOverMainWindow(window);
-            plugin_thumbs::captureLater(window, window.getName());
+            plugin_thumbs::editorOpened(window);
         },
         &releaseToMainWindow);
 
@@ -1732,6 +1733,7 @@ void MainWindow::MainComponent::applySyncSource() {
 }
 
 MainWindow::MainComponent::~MainComponent() {
+    plugin_thumbs::stopBatch();
     daw::ui::PluginBrowserContent::onShowTrackChain = nullptr;
     pluginGallery_.reset();
     analyzerWidget_.reset();
