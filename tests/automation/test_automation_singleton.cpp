@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include "magda/daw/core/AutomationCommands.hpp"
 #include "magda/daw/core/AutomationManager.hpp"
@@ -444,6 +447,89 @@ TEST_CASE("AutomationManager::BatchScope destructor survives a throwing listener
 
     mgr.removeListener(&listener);
     REQUIRE(listener.called);
+}
+
+namespace {
+struct RecordingListener : AutomationManagerListener {
+    enum class Kind { Lanes, LaneProperty, Clips, Points };
+    std::vector<std::pair<Kind, AutomationLaneId>> events;
+
+    RecordingListener() { AutomationManager::getInstance().addListener(this); }
+    ~RecordingListener() override { AutomationManager::getInstance().removeListener(this); }
+
+    void automationLanesChanged() override {
+        events.emplace_back(Kind::Lanes, INVALID_AUTOMATION_LANE_ID);
+    }
+    void automationLanePropertyChanged(AutomationLaneId laneId) override {
+        events.emplace_back(Kind::LaneProperty, laneId);
+    }
+    void automationClipsChanged(AutomationLaneId laneId) override {
+        events.emplace_back(Kind::Clips, laneId);
+    }
+    void automationPointsChanged(AutomationLaneId laneId) override {
+        events.emplace_back(Kind::Points, laneId);
+    }
+    size_t count(Kind kind) const {
+        return static_cast<size_t>(
+            std::ranges::count_if(events, [kind](const auto& e) { return e.first == kind; }));
+    }
+};
+}  // namespace
+
+TEST_CASE("AutomationManager::BatchScope coalesces lane, property and clip notifications",
+          "[automation][batch]") {
+    using Kind = RecordingListener::Kind;
+    resetState();
+    auto& mgr = AutomationManager::getInstance();
+    std::vector<TrackId> trackIds{makeTrack("A"), makeTrack("B"), makeTrack("C")};
+    auto clipTrack = makeTrack("Clips");
+
+    RecordingListener listener;  // unregisters itself if a REQUIRE throws
+
+    std::vector<AutomationLaneId> laneIds;
+    AutomationLaneId clipLane = INVALID_AUTOMATION_LANE_ID;
+    {
+        AutomationManager::BatchScope batch;
+        for (auto trackId : trackIds) {
+            auto laneId = mgr.createLane(volumeTarget(trackId), AutomationLaneType::Absolute);
+            mgr.addPoint(laneId, 1.0, 0.25);
+            mgr.addPoint(laneId, 2.0, 0.75);
+            mgr.invalidateLane(laneId);
+            mgr.invalidateLane(laneId);
+            laneIds.push_back(laneId);
+        }
+        clipLane = mgr.createLane(panTarget(clipTrack), AutomationLaneType::ClipBased);
+        mgr.createClip(clipLane, 0.0, 4.0);
+        mgr.createClip(clipLane, 4.0, 4.0);
+        REQUIRE(listener.events.empty());
+    }
+
+    REQUIRE_FALSE(listener.events.empty());
+    REQUIRE(listener.events.front().first == Kind::Lanes);
+    REQUIRE(listener.count(Kind::Lanes) == 1);
+    REQUIRE(listener.count(Kind::LaneProperty) == laneIds.size());
+    REQUIRE(listener.count(Kind::Clips) == 1);
+    REQUIRE(listener.count(Kind::Points) == laneIds.size());
+
+    // Order: lanes, then every property, then clips, then points.
+    auto rank = [](Kind kind) { return static_cast<int>(kind); };
+    for (size_t i = 1; i < listener.events.size(); ++i)
+        REQUIRE(rank(listener.events[i - 1].first) <= rank(listener.events[i].first));
+    for (auto laneId : laneIds) {
+        REQUIRE(std::ranges::count(listener.events, std::pair{Kind::Points, laneId}) == 1);
+        REQUIRE(std::ranges::count(listener.events, std::pair{Kind::LaneProperty, laneId}) == 1);
+    }
+    REQUIRE(std::ranges::count(listener.events, std::pair{Kind::Clips, clipLane}) == 1);
+
+    // Outside a batch every notification fires immediately.
+    listener.events.clear();
+    auto lane = mgr.createLane(panTarget(trackIds.front()), AutomationLaneType::Absolute);
+    REQUIRE(listener.count(Kind::Lanes) == 1);
+    mgr.addPoint(lane, 1.0, 0.5);
+    REQUIRE(listener.count(Kind::Points) == 1);
+    mgr.createClip(clipLane, 8.0, 4.0);
+    mgr.createClip(clipLane, 12.0, 4.0);
+    REQUIRE(listener.count(Kind::Clips) == 2);
 }
 
 TEST_CASE("Native tempo automation follows insert and duplicate with undo",
