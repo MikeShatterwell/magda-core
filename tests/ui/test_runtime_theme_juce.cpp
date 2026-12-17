@@ -320,7 +320,7 @@ class RuntimeThemeTest final : public juce::UnitTest {
         expect(dualActiveImage.getPixelAt(0, 0).getARGB() == 0xFF202020);
 
         beginTest("Factory themes load from the embedded assets");
-        expect(magda::factoryThemes().size() == 3);
+        expect(magda::factoryThemes().size() == 4);
 
         const auto neon = magda::loadFactoryTheme("neon-cyberpunk");
         expect(neon.has_value());
@@ -339,6 +339,11 @@ class RuntimeThemeTest final : public juce::UnitTest {
             expect(concrete->name == "Concrete Warehouse");
             expect(concrete->warnings.empty());
         }
+
+        const auto samurai = magda::loadFactoryTheme("samurai-studio");
+        expect(samurai.has_value());
+        if (samurai)
+            expect(samurai->warnings.empty());
 
         expect(!magda::loadFactoryTheme("missing-factory-theme").has_value());
 
