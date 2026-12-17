@@ -483,6 +483,14 @@ class TrackContentPanel : public juce::Component,
     void touchClips(juce::Point<int> point);
 
     // Shift-drag clip drawing
+    ClipId paintSource_ = INVALID_CLIP_ID;
+    TrackId paintTarget_ = INVALID_TRACK_ID;
+    double paintAnchor_ = 0.0;
+    double paintMin_ = 0.0;
+    double paintMax_ = 0.0;
+    std::vector<double> paintStarts_;
+    void updateClipPaint(int x);
+
     bool isDrawingClip_ = false;
     TrackId drawingClipTrackId_ = INVALID_TRACK_ID;
     int drawingClipTrackIndex_ = -1;

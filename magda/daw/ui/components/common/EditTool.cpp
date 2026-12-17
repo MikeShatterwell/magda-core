@@ -50,7 +50,7 @@ void EditToolState::setAltHeld(bool held) {
 
 bool EditToolState::handleKeyPressed(const juce::KeyPress& key) {
     const int code = key.getKeyCode();
-    if (code < '1' || code > '5' || key.getModifiers().isAnyModifierKeyDown())
+    if (code < '1' || code > (this == &arrangement() ? '6' : '5') || key.getModifiers().isAnyModifierKeyDown())
         return false;
     if (code == heldKeyCode_)
         return true;  // auto-repeat while held
@@ -58,7 +58,7 @@ bool EditToolState::handleKeyPressed(const juce::KeyPress& key) {
     heldKeyCode_ = code;
     heldSinceMs_ = juce::Time::getMillisecondCounter();
     toolBeforeHold_ = tool_;
-    setTool(static_cast<EditTool>(code - '1'));
+    setTool(code == '6' ? EditTool::Paint : static_cast<EditTool>(code - '1'));
     return true;
 }
 
@@ -73,6 +73,7 @@ void EditToolState::handleKeyStateChanged() {
 std::optional<juce::MouseCursor> cursorForEditTool(EditTool tool) {
     auto& cursors = CursorManager::getInstance();
     switch (tool) {
+        case EditTool::Paint:
         case EditTool::Pencil:
             return cursors.getNoteDrawCursor();
         case EditTool::Slice:

@@ -3,6 +3,8 @@
 
 #include "TrackContentPanel.hpp"
 
+#include "../../interaction/ClipPaint.hpp"
+
 #include "TrackRowHeight.hpp"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -506,6 +508,26 @@ void TrackContentPanel::paintOverChildren(juce::Graphics& g) {
 
     // Draw recording previews on top of any existing clip components
     paintRecordingPreviews(g);
+
+    if (paintSource_ != INVALID_CLIP_ID) {
+        const auto* source = ClipManager::getInstance().getClip(paintSource_);
+        auto lane = std::find(visibleTrackIds_.begin(), visibleTrackIds_.end(), paintTarget_);
+        if (source && lane != visibleTrackIds_.end()) {
+            const auto area = getTrackLaneArea(static_cast<int>(lane - visibleTrackIds_.begin()));
+            const auto colour = juce::Colour(projectDefaults.colourForIndex(
+                static_cast<int>(lane - visibleTrackIds_.begin())));
+            for (double beat : paintStarts_) {
+                const int x = beatsToPixel(beat);
+                const int end = beatsToPixel(beat + source->placement.lengthBeats);
+                const juce::Rectangle<float> box = juce::Rectangle<int>(
+                    x, area.getY() + 2, juce::jmax(1, end - x), area.getHeight() - 4).toFloat();
+                g.setColour(colour.withAlpha(0.42f));
+                g.fillRoundedRectangle(box, 3.0f);
+                g.setColour(colour.brighter().withAlpha(0.95f));
+                g.drawRoundedRectangle(box, 3.0f, 1.0f);
+            }
+        }
+    }
 
     paintClipDrawPreview(g);
 
@@ -1298,6 +1320,21 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
         }
     }
 
+    if (EditToolState::arrangement().getTool() == EditTool::Paint &&
+        event.mods.isLeftButtonDown() && !getClipComponentAt(event.x, event.y) &&
+        isInSelectableArea(event.x, event.y)) {
+        const int lane = getTrackIndexAtY(event.y);
+        const auto source = SelectionManager::getInstance().getSelectedClip();
+        if (lane >= 0 && lane < static_cast<int>(visibleTrackIds_.size()) &&
+            source != INVALID_CLIP_ID) {
+            paintSource_ = source;
+            paintTarget_ = visibleTrackIds_[lane];
+            paintMin_ = paintMax_ = paintAnchor_ = snappedBeatForPixel(event.x);
+            updateClipPaint(event.x);
+        }
+        return;
+    }
+
     if (handleToolMouseDown(event))
         return;
 
@@ -1449,6 +1486,10 @@ void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
         const auto pos = pan_.position(event.getScreenPosition());
         if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
             viewport->setViewPosition(pos);
+        return;
+    }
+    if (paintSource_ != INVALID_CLIP_ID) {
+        updateClipPaint(event.x);
         return;
     }
     if (rightErase_) {
@@ -1627,6 +1668,14 @@ void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
 void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
     if (pan_.finish()) {
         setMouseCursor(juce::MouseCursor::NormalCursor);
+        return;
+    }
+    if (paintSource_ != INVALID_CLIP_ID) {
+        updateClipPaint(event.x);
+        const auto source = std::exchange(paintSource_, INVALID_CLIP_ID);
+        const auto target = std::exchange(paintTarget_, INVALID_TRACK_ID);
+        paintClipCopies(source, target, std::exchange(paintStarts_, {}), tempoBPM);
+        repaintVisible();
         return;
     }
     if (rightErase_) {
@@ -2024,6 +2073,14 @@ void TrackContentPanel::createMidiClipAtPosition(TrackId trackId, double startTi
     if (clipId != INVALID_CLIP_ID) {
         SelectionManager::getInstance().selectClip(clipId);
     }
+}
+
+void TrackContentPanel::updateClipPaint(int x) {
+    const double beat = paintAnchor_ + (pixelToBeats(x) - pixelToBeats(mouseDownX));
+    paintMin_ = std::min(paintMin_, beat);
+    paintMax_ = std::max(paintMax_, beat);
+    paintStarts_ = clipPaintStarts(paintSource_, paintTarget_, paintAnchor_, paintMin_, paintMax_);
+    repaintVisible();
 }
 
 double TrackContentPanel::snappedBeatForPixel(int x) const {
@@ -2432,6 +2489,10 @@ void TrackContentPanel::updateCursorForPosition(int x, int y) {
     // it's the Shift+wheel scroll modifier, and flashing the pen on every
     // Shift press read as noise.)
     const auto tool = EditToolState::arrangement().getTool();
+    if (tool == EditTool::Paint && !getClipComponentAt(x, y)) {
+        setMouseCursor(CursorManager::getInstance().getNoteDrawCursor());
+        return;
+    }
     if ((juce::ModifierKeys::currentModifiers.isAltDown() || tool == EditTool::Pencil) &&
         canDrawClipAt(x, y)) {
         setMouseCursor(CursorManager::getInstance().getNoteDrawCursor());
@@ -3069,6 +3130,13 @@ bool TrackContentPanel::keyStateChanged(bool isKeyDown) {
 }
 
 bool TrackContentPanel::keyPressed(const juce::KeyPress& key) {
+    if (paintSource_ != INVALID_CLIP_ID && key == juce::KeyPress::escapeKey) {
+        // Consume the rest of the drag without committing or starting a selection.
+        paintTarget_ = INVALID_TRACK_ID;
+        paintStarts_.clear();
+        repaintVisible();
+        return true;
+    }
     auto& selectionManager = SelectionManager::getInstance();
     auto forwardToParent = [this, &key]() {
         auto* parent = getParentComponent();

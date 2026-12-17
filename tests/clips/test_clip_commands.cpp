@@ -14,6 +14,7 @@
 #include "magda/daw/core/TempoMap.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/project/ProjectManager.hpp"
+#include "magda/daw/ui/interaction/ClipPaint.hpp"
 
 /**
  * Tests for ClipCommand undo/redo operations
@@ -2397,4 +2398,47 @@ TEST_CASE("No gesture puts a clip on a track that takes none", "[clip][command][
               .canExecute());
     cm.copyToClipboard({source});
     CHECK(cm.pasteFromClipboardBeats(0.0, other, ClipView::Session, 1).size() == 1);
+}
+
+TEST_CASE("Clip paint fills swept slots without covering existing clips", "[clips][paint]") {
+    resetState();
+    auto& undo = UndoManager::getInstance();
+    undo.clearHistory();
+    auto& clips = ClipManager::getInstance();
+    const auto from = createTrack("Source");
+    const auto to = createTrack("Destination");
+    const auto source = createMidi(from, 0.0, 1.0, {0.0});
+    const auto obstacle = createMidi(to, 1.5, 0.5);
+    const auto length = clips.getClip(source)->placement.lengthBeats;
+    REQUIRE(length > 0);
+    const auto starts = clipPaintStarts(source, to, 2 * length, -length, 3.5 * length);
+    REQUIRE(starts == std::vector<double>{0, 2 * length, 3 * length});
+    paintClipCopies(source, to, starts, 120);
+    CHECK(clips.getClipsOnTrack(to).size() == 4);
+    for (auto id : clips.getClipsOnTrack(to)) {
+        if (id != obstacle) {
+            REQUIRE(clips.getClip(id)->midiNotes.size() == 1);
+            CHECK(clips.getClip(id)->linkGroupId == 0);
+        }
+    }
+    REQUIRE(undo.undo());
+    CHECK(clips.getClipsOnTrack(to) == std::vector<ClipId>{obstacle});
+    CHECK(clips.getClip(source) != nullptr);
+    REQUIRE(undo.redo());
+    CHECK(clips.getClipsOnTrack(to).size() == 4);
+    undo.clearHistory();
+}
+
+TEST_CASE("Clip paint respects fractional placement and the source", "[clips][paint]") {
+    resetState();
+    const auto track = createTrack();
+    const auto source = createAudio(track, 0, 1);
+    auto* clip = ClipManager::getInstance().getClip(source);
+    clip->setPlacementBeats(0.0, 0.75);
+    CHECK(clipPaintStarts(source, track, 1.5, 0, 3) ==
+          std::vector<double>{0.75, 1.5, 2.25, 3.0});
+    CHECK(clipPaintStarts(source, track, 1.5, 1.5, 1.5) == std::vector<double>{1.5});
+    CHECK(clipPaintStarts(INVALID_CLIP_ID, track, 0, 0, 3).empty());
+    TrackManager::getInstance().getTrack(track)->frozen = true;
+    CHECK(clipPaintStarts(source, track, 1.5, 0, 3).empty());
 }
