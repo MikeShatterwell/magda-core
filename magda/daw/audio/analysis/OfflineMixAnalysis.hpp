@@ -84,6 +84,20 @@ class OfflineMixAnalysis {
     /// then ends without firing onMeasured / a result.
     using CancelToken = std::shared_ptr<std::atomic<bool>>;
 
+    /** @brief Per-track values the render thread needs, copied on the message thread. */
+    struct TrackSnapshot {
+        magda::TrackId id = magda::INVALID_TRACK_ID;
+        juce::String name;
+        std::string role;  ///< "MIDI" or "audio"
+        std::vector<std::string> chain;
+    };
+
+    /**
+     * @brief Snapshots the tracks a Deep analysis isolates: the live tracks of @p trackSet,
+     * or every rendered track when it is empty. Message thread only.
+     */
+    static std::vector<TrackSnapshot> snapshotTracks(const std::vector<magda::TrackId>& trackSet);
+
     /**
      * Kick off an offline analysis. Call on the MESSAGE thread. Returns
      * immediately (with a CancelToken; set it to abort); onProgress / onMeasured /
