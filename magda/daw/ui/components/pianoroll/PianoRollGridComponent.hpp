@@ -361,6 +361,12 @@ class PianoRollGridComponent : public juce::Component,
 
     // Playhead position (in seconds)
     double playheadBeat_ = -1.0;
+    // Playhead x of the last strip repaint; -1 when not drawn.
+    int requestedPlayheadX_ = -1;
+    // Set when paint() drew the line off the requested strip (zoom, scroll, clip edit).
+    bool playheadNeedsFullRepaint_ = false;
+    int visiblePlayheadX() const;
+    void repaintPlayheadStrip(int x);
 
     // Edit cursor position (in seconds)
     double editCursorPosition_ = -1.0;  // -1 = hidden

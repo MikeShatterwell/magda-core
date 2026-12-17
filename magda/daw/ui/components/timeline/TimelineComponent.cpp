@@ -163,14 +163,20 @@ void TimelineComponent::timelineStateChanged(const TimelineState& state, ChangeF
         needsRepaint = true;
     }
 
-    // Playhead and tempo/time-sig don't affect cached pixel positions (ppb zoom) directly.
-    if (hasFlag(changes, ChangeFlags::Playhead)) {
+    // MainView draws the playhead, so a Playhead change alone leaves the ruler as it is.
+    if (hasFlag(changes, ChangeFlags::Playhead))
         playheadPositionBeats = state.playhead.getCurrentPositionBeats();
+    if (hasFlag(changes, ChangeFlags::Tempo) || hasFlag(changes, ChangeFlags::Sections) ||
+        hasFlag(changes, ChangeFlags::Punch) || hasFlag(changes, ChangeFlags::Display))
+        needsRepaint = true;
+    if (tempoBPM != state.tempo.bpm ||
+        timeSignatureNumerator != state.tempo.timeSignatureNumerator ||
+        timeSignatureDenominator != state.tempo.timeSignatureDenominator) {
+        tempoBPM = state.tempo.bpm;
+        timeSignatureNumerator = state.tempo.timeSignatureNumerator;
+        timeSignatureDenominator = state.tempo.timeSignatureDenominator;
         needsRepaint = true;
     }
-    tempoBPM = state.tempo.bpm;
-    timeSignatureNumerator = state.tempo.timeSignatureNumerator;
-    timeSignatureDenominator = state.tempo.timeSignatureDenominator;
 
     if (needsRepaint)
         repaint();
@@ -1208,18 +1214,6 @@ void TimelineComponent::drawTimeMarkers(juce::Graphics& g) {
                 }
             }
         }
-    }
-}
-
-void TimelineComponent::drawPlayhead(juce::Graphics& g) {
-    int playheadX = beatsToPixel(playheadPositionBeats) + LayoutConfig::TIMELINE_LEFT_PADDING;
-    if (playheadX >= 0 && playheadX < getWidth()) {
-        // Draw shadow for better visibility
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
-        g.drawLine(playheadX + 1, 0, playheadX + 1, getHeight(), 5.0f);
-        // Draw main playhead line
-        g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-        g.drawLine(playheadX, 0, playheadX, getHeight(), 4.0f);
     }
 }
 

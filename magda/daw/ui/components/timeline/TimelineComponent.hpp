@@ -244,7 +244,6 @@ class TimelineComponent : public juce::Component, public juce::TooltipClient, pu
     double snapBeatsToGrid(double beats) const;
     int secondsDurationToPixels(double durationSeconds) const;  // Seconds display mode only
     void drawTimeMarkers(juce::Graphics& g);
-    void drawPlayhead(juce::Graphics& g);
     void drawArrangementSections(juce::Graphics& g);
     void drawSection(juce::Graphics& g, const ArrangementSection& section, bool isSelected) const;
     void drawLoopMarkerFlags(juce::Graphics& g);  // Draws the loop strip (rail + endpoint caps)

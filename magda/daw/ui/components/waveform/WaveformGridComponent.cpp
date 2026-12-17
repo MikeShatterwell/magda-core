@@ -109,24 +109,25 @@ void WaveformGridComponent::paint(juce::Graphics& g) {
     if (bounds.getWidth() <= 0 || bounds.getHeight() <= 0)
         return;
 
-    // Check if interaction has settled — if so, clear flag and we'll render high-res.
-    // If still active, schedule a deferred repaint for when it settles.
+    // Once interaction has settled, a full paint clears the flag and renders high-res.
+    // Otherwise schedule a deferred full repaint for when it settles. A partial paint (a
+    // playhead strip) never clears it, or the rest of the waveform would stay low-res.
     if (interactionActive_) {
         juce::int64 now = juce::Time::currentTimeMillis();
-        if (now - lastInteractionTime_ >= INTERACTION_SETTLE_MS) {
+        const bool settled = now - lastInteractionTime_ >= INTERACTION_SETTLE_MS;
+        if (settled && g.getClipBounds().contains(visiblePart())) {
             interactionActive_ = false;
         } else {
-            // Schedule a repaint after settle time to render high-res
-            juce::Timer::callAfterDelay(
-                INTERACTION_SETTLE_MS, [safeThis = juce::Component::SafePointer(this)] {
-                    if (safeThis != nullptr && safeThis->interactionActive_) {
-                        juce::int64 now = juce::Time::currentTimeMillis();
-                        if (now - safeThis->lastInteractionTime_ >= INTERACTION_SETTLE_MS) {
-                            safeThis->interactionActive_ = false;
-                            safeThis->repaint();
-                        }
+            const int delayMs = settled ? 0 : INTERACTION_SETTLE_MS;
+            juce::Timer::callAfterDelay(delayMs, [safeThis = juce::Component::SafePointer(this)] {
+                if (safeThis != nullptr && safeThis->interactionActive_) {
+                    juce::int64 now = juce::Time::currentTimeMillis();
+                    if (now - safeThis->lastInteractionTime_ >= INTERACTION_SETTLE_MS) {
+                        safeThis->interactionActive_ = false;
+                        safeThis->repaint();
                     }
-                });
+                }
+            });
         }
     }
 
@@ -146,6 +147,13 @@ void WaveformGridComponent::paint(juce::Graphics& g) {
     } else {
         paintNoClipMessage(g);
     }
+}
+
+juce::Rectangle<int> WaveformGridComponent::visiblePart() const {
+    const auto* parent = getParentComponent();
+    if (parent == nullptr)
+        return getLocalBounds();
+    return getLocalArea(parent, parent->getLocalBounds()).getIntersection(getLocalBounds());
 }
 
 void WaveformGridComponent::paintWaveform(juce::Graphics& g, const magda::ClipInfo& clip) {

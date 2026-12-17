@@ -352,13 +352,12 @@ void PianoRollGridComponent::paint(juce::Graphics& g) {
     }
 
     // Align the transport line with the ruler during playback and stopped seeks.
-    {
-        int playheadX = 0;
-        if (getPlayheadDisplayX(playheadX) && playheadX >= 0 && playheadX <= bounds.getRight()) {
-            daw::ui::paintPlayheadLine(g, static_cast<float>(playheadX), 0.0f,
-                                       static_cast<float>(bounds.getHeight()));
-        }
-    }
+    const int playheadX = visiblePlayheadX();
+    if (playheadX != requestedPlayheadX_)
+        playheadNeedsFullRepaint_ = true;
+    if (playheadX >= 0)
+        daw::ui::paintPlayheadLine(g, static_cast<float>(playheadX), 0.0f,
+                                   static_cast<float>(bounds.getHeight()));
 
     // Draw rubber band selection rectangle
     if (isDragSelecting_) {
@@ -2988,10 +2987,30 @@ void PianoRollGridComponent::setPhasePreview(double beats, bool active) {
 }
 
 void PianoRollGridComponent::setPlayheadBeat(double timelineBeat) {
-    if (playheadBeat_ != timelineBeat) {
-        playheadBeat_ = timelineBeat;
+    // x, not the beat, decides: a session clip's x moves with its own sessionPlayheadPos.
+    playheadBeat_ = timelineBeat;
+    const int x = visiblePlayheadX();
+    if (playheadNeedsFullRepaint_) {
+        playheadNeedsFullRepaint_ = false;
         repaint();
+    } else if (x != requestedPlayheadX_) {
+        repaintPlayheadStrip(requestedPlayheadX_);
+        repaintPlayheadStrip(x);
     }
+    requestedPlayheadX_ = x;
+}
+
+int PianoRollGridComponent::visiblePlayheadX() const {
+    int x = 0;
+    if (getPlayheadDisplayX(x) && x >= 0 && x <= getWidth())
+        return x;
+    return -1;
+}
+
+void PianoRollGridComponent::repaintPlayheadStrip(int x) {
+    // paintPlayheadLine is 1.5 px, anti-aliased.
+    if (x >= 0)
+        repaint(x - 3, 0, 7, getHeight());
 }
 
 bool PianoRollGridComponent::getPlayheadDisplayX(int& gridLocalX) const {

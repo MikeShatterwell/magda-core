@@ -388,6 +388,8 @@ class WaveformGridComponent : public juce::Component,
     bool interactionActive_ = false;
     juce::int64 lastInteractionTime_ = 0;
     static constexpr int INTERACTION_SETTLE_MS = 200;
+    // The part of the grid its parent (the viewport) shows.
+    juce::Rectangle<int> visiblePart() const;
 
     // Pre/post loop visibility
     bool showPreLoop_ = true;

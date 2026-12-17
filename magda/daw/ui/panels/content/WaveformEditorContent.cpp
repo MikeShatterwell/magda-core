@@ -88,16 +88,49 @@ class WaveformEditorContent::PlayheadOverlay : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        const auto playhead = owner_.playheadDisplayPositions().playback;
-        if (!playhead)
-            return;
-        const int x = owner_.displayPositionToX(*playhead);
-        if (x >= 0 && x < getWidth())
+        const int x = visibleX();
+        if (x != requestedX_)
+            needsRepaint_ = true;
+        if (x >= 0)
             paintPlayheadLine(g, static_cast<float>(x), 0.0f, static_cast<float>(getHeight()));
     }
 
+    /// Repaints the strips at the old and new line when it moves on screen.
+    void playheadMoved() {
+        const int x = visibleX();
+        if (needsRepaint_) {
+            needsRepaint_ = false;
+            requestedX_ = x;
+            repaint();
+            return;
+        }
+        if (x == requestedX_)
+            return;
+        repaintStrip(requestedX_);
+        repaintStrip(x);
+        requestedX_ = x;
+    }
+
   private:
+    // Covers paintPlayheadLine's 1.5 px anti-aliased line.
+    void repaintStrip(int x) {
+        if (x >= 0)
+            repaint(x - 3, 0, 7, getHeight());
+    }
+
+    int visibleX() const {
+        const auto playhead = owner_.playheadDisplayPositions().playback;
+        if (!playhead)
+            return -1;
+        const int x = owner_.displayPositionToX(*playhead);
+        return x >= 0 && x < getWidth() ? x : -1;
+    }
+
     WaveformEditorContent& owner_;
+    // x of the last requested repaint; -1 when not drawn.
+    int requestedX_ = -1;
+    // Set when paint() drew the line where no repaint asked for it (zoom, clip edit).
+    bool needsRepaint_ = false;
 };
 
 int WaveformEditorContent::displayPositionToX(double displayPosition) const {
@@ -171,7 +204,7 @@ void WaveformEditorContent::refreshPlayhead() {
         timeRuler_->setPlayheadHandlePosition(positions.edit.value_or(-1.0));
     }
     if (playheadOverlay_)
-        playheadOverlay_->repaint();
+        playheadOverlay_->playheadMoved();
 }
 
 // ============================================================================
