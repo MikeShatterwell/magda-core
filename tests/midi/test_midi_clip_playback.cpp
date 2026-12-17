@@ -1635,6 +1635,13 @@ TEST_CASE("Adjacent notes release before retriggering at fractional sample posit
             clip.midiNotes.push_back(note(25, i * 0.0625, 0.0625));
         clips.push_back(clip);
     }
+    SECTION("overlapping piano roll notes release the held key before every attack") {
+        auto clip = makeMidiClip(99, 0.0, 0.5);
+        // Draw out of order, with a remembered duration longer than the grid.
+        for (int i = 7; i >= 0; --i)
+            clip.midiNotes.push_back(note(25, i * 0.0625, 0.09375));
+        clips.push_back(clip);
+    }
     SECTION("a held note retriggers at a loop boundary") {
         auto clip = makeMidiClip(99, 0.0, 0.5);
         clip.midiNotes.push_back(note(25, 0.0, 1.0));

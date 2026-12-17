@@ -175,9 +175,11 @@ void ClipMidiSource::startNote(juce::MidiBuffer& out, const BlockInfo& block,
         active_.startBeat(channel, note) == timelineBeat)
         return;
 
-    // A bend strikes a pitch again while it still sounds; the old one ends where the new begins.
-    if (std::isfinite(endBeat) && active_.active(channel, note) &&
-        active_.owner(channel, note) == clip.clipId)
+    // Overlapping same-pitch notes lose the earlier scheduled off at compile
+    // time. Release it here, before the replacement on at the same sample, so
+    // instruments that ignore an already-held key hear every attack. This also
+    // covers time bends. The chase duplicate guard above must run first.
+    if (active_.active(channel, note) && active_.owner(channel, note) == clip.clipId)
         endNote(out, block.eventForBeat(timelineBeat), channel, note);
 
     // The dynamics scale the velocity as it plays; the clip keeps the one written.
