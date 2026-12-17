@@ -60,6 +60,14 @@ void hookProjectState() {
             BindingRegistry::getInstance().saveProject();
     };
 
+    ProjectManager::getInstance().isTransportRunning = []() {
+        if (auto* tc = TimelineController::getCurrent()) {
+            const auto& playhead = tc->getState().playhead;
+            return playhead.isPlaying || playhead.isRecording;
+        }
+        return false;
+    };
+
     // Wire up state restore after project load
     ProjectManager::getInstance().onAfterLoad = [](const ProjectInfo& info) {
         // Restore active view mode

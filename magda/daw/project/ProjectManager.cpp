@@ -663,7 +663,7 @@ void ProjectManager::saveProjectInBackground(
     pendingSave_ = save;
     saveThread_ = std::thread([save, json = std::move(json)]() mutable {
         const auto writeStarted = juce::Time::getMillisecondCounterHiRes();
-        save->written = ProjectSerializer::writeProjectJson(save->file, json, 9, save->error);
+        save->written = ProjectSerializer::writeProjectJson(save->file, json, 1, save->error);
         json = juce::var();
         save->writeMs = juce::Time::getMillisecondCounterHiRes() - writeStarted;
         juce::MessageManager::callAsync([save] {
@@ -1228,6 +1228,7 @@ void ProjectManager::markDirty() {
 
 void ProjectManager::clearDirty() {
     ++autosaveEpoch_;
+    autosaveDeferral_ = {};
     externalDirty_ = false;
     UndoManager::getInstance().markCurrentStateSaved();
     refreshDirtyState();
@@ -1668,29 +1669,56 @@ void ProjectManager::setAutoSaveEnabled(bool enabled, int intervalSeconds) {
     }
 }
 
-// The timer's autosave waits for edits to settle so its plugin-state capture, which
-// still blocks this thread, does not land mid-gesture; it never waits past kAutosaveMaxDeferMs.
-static constexpr int kAutosaveSettleMs = 4000;
+// The timer's autosave waits for edits to settle and the transport to stop so its
+// plugin-state capture, which suspends each plugin and still blocks this thread, does not
+// land mid-gesture or mid-playback; it never waits past kAutosaveMaxDeferMs.
 static constexpr int kAutosaveRetryMs = 2000;
-static constexpr int kAutosaveMaxDeferMs = 5 * 60 * 1000;
+
+bool ProjectManager::shouldDeferAutosave(juce::int64 nowMs, juce::int64 lastEditMs,
+                                         juce::int64 deferredSinceMs, bool transportRunning) {
+    if (deferredSinceMs > 0 && nowMs - deferredSinceMs >= kAutosaveMaxDeferMs)
+        return false;
+    return transportRunning || nowMs - lastEditMs < kAutosaveSettleMs;
+}
+
+ProjectManager::AutosaveStep ProjectManager::stepAutosave(AutosaveDeferral& deferral,
+                                                          bool unsnapshottedEdit,
+                                                          juce::int64 nowMs, juce::int64 lastEditMs,
+                                                          bool transportRunning) {
+    // The deferral window ends here, so the next dirty period starts its own.
+    if (!unsnapshottedEdit) {
+        deferral = {};
+        return AutosaveStep::Skip;
+    }
+    if (deferral.sinceMs <= 0)
+        deferral.sinceMs = nowMs;
+    if (shouldDeferAutosave(nowMs, lastEditMs, deferral.sinceMs, transportRunning))
+        return AutosaveStep::Defer;
+    deferral = {};
+    return AutosaveStep::Save;
+}
 
 void ProjectManager::autoSaveTick() {
-    if (autosaveWriting_ || pendingSave_ || !autoSaveEnabled_ || !isDirty_ ||
-        autoSaveTimer_ == nullptr)
+    if (autosaveWriting_ || pendingSave_ || !autoSaveEnabled_ || autoSaveTimer_ == nullptr)
         return;
-    // A project stays dirty until it is saved: with no edit since the last snapshot, skip.
-    if (autosavedGeneration_ == projectGeneration_ && autosavedRevision_ == mutationRevision_)
+    // A project stays dirty until it is saved, so an edit counts only if not yet snapshotted.
+    const bool unsnapshottedEdit =
+        isDirty_ &&
+        (autosavedGeneration_ != projectGeneration_ || autosavedRevision_ != mutationRevision_);
+    const bool transportRunning = isTransportRunning && isTransportRunning();
+    const auto step = stepAutosave(autosaveDeferral_, unsnapshottedEdit,
+                                   juce::Time::currentTimeMillis(),
+                                   currentProject_.lastModified.toMilliseconds(), transportRunning);
+    if (step == AutosaveStep::Skip)
         return;
-
-    const auto now = juce::Time::getCurrentTime();
-    if (autosaveDeferredSince_ == juce::Time())
-        autosaveDeferredSince_ = now;
-    if ((now - currentProject_.lastModified).inMilliseconds() < kAutosaveSettleMs &&
-        (now - autosaveDeferredSince_).inMilliseconds() < kAutosaveMaxDeferMs) {
+    if (step == AutosaveStep::Defer) {
+        if (transportRunning && !autosaveDeferral_.transportLogged) {
+            autosaveDeferral_.transportLogged = true;
+            juce::Logger::writeToLog("[autosave] deferred until the transport stops");
+        }
         autoSaveTimer_->startTimer(kAutosaveRetryMs);
         return;
     }
-    autosaveDeferredSince_ = juce::Time();
     autoSaveTimer_->startTimer(autoSaveIntervalMs_);
     startBackgroundAutosave();
 }

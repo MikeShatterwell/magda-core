@@ -5,6 +5,7 @@
 #include <catch2/interfaces/catch_interfaces_config.hpp>
 #include <catch2/internal/catch_context.hpp>
 
+#include "magda/daw/project/ProjectManager.hpp"
 #include "magda/daw/project/RecoverySession.hpp"
 
 using namespace magda;
@@ -214,6 +215,60 @@ TEST_CASE("Clean shutdown retires the session in a copied data directory",
     RecoverySession next(destination, "build A");
     REQUIRE_FALSE(next.startupCandidate().snapshot.existsAsFile());
     REQUIRE(next.entries().empty());
+}
+
+TEST_CASE("Autosave waits for the transport to stop, up to the deferral cap",
+          "[project][autosave]") {
+    constexpr juce::int64 start = 1'000'000'000;
+    constexpr auto settle = ProjectManager::kAutosaveSettleMs;
+    constexpr auto cap = ProjectManager::kAutosaveMaxDeferMs;
+    const auto settled = start + settle;
+
+    SECTION("a running transport defers a settled edit") {
+        REQUIRE(ProjectManager::shouldDeferAutosave(settled, start, start, true));
+        REQUIRE(ProjectManager::shouldDeferAutosave(start + cap - 1, start, start, true));
+    }
+    SECTION("the cap forces an autosave while the transport runs") {
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(start + cap, start, start, true));
+        REQUIRE_FALSE(
+            ProjectManager::shouldDeferAutosave(start + cap, start + cap - 1, start, false));
+    }
+    SECTION("a stopped transport autosaves as soon as the edit settles") {
+        REQUIRE(ProjectManager::shouldDeferAutosave(settled - 1, start, start, false));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start, false));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start - 60'000, false));
+    }
+    SECTION("a cleared deferral does not inherit an old start") {
+        const auto later = start + 10 * cap;
+        // A stale start would skip the settle wait mid-gesture; a reset one starts now.
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(later, later, start, false));
+        REQUIRE(ProjectManager::shouldDeferAutosave(later, later, 0, false));
+        REQUIRE(ProjectManager::shouldDeferAutosave(later, later - settle, 0, true));
+    }
+}
+
+TEST_CASE("An autosave tick with nothing to snapshot closes the deferral", "[project][autosave]") {
+    using Step = ProjectManager::AutosaveStep;
+    constexpr juce::int64 start = 1'000'000'000;
+    constexpr auto cap = ProjectManager::kAutosaveMaxDeferMs;
+    ProjectManager::AutosaveDeferral deferral;
+
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start, start, true) == Step::Defer);
+    REQUIRE(deferral.sinceMs == start);
+    deferral.transportLogged = true;
+
+    // Saved (clean) or already snapshotted: the open deferral and its log flag are dropped.
+    REQUIRE(ProjectManager::stepAutosave(deferral, false, start + 1000, start, true) == Step::Skip);
+    REQUIRE(deferral.sinceMs == 0);
+    REQUIRE_FALSE(deferral.transportLogged);
+
+    // A fresh edit long after the cap waits to settle instead of saving mid-gesture.
+    const auto later = start + 10 * cap;
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, later, later, false) == Step::Defer);
+    REQUIRE(deferral.sinceMs == later);
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, later + ProjectManager::kAutosaveSettleMs,
+                                         later, false) == Step::Save);
+    REQUIRE(deferral.sinceMs == 0);
 }
 
 TEST_CASE("Recovery process helper", "[.recovery-process-helper]") {

@@ -133,7 +133,8 @@ bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& in
         }
 
         juce::String error;
-        if (!writeProjectJson(file, serializeProject(info, file), 9, error)) {
+        // Level 1, as autosave: level 9 is no smaller on plugin-heavy projects at 1.6x the time.
+        if (!writeProjectJson(file, serializeProject(info, file), 1, error)) {
             lastError_ = error;
             return false;
         }

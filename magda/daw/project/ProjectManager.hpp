@@ -354,6 +354,9 @@ class ProjectManager {
      */
     std::function<void()> onBeforeSave;
 
+    /// True while the transport plays or records; the timer's autosave waits for it to stop.
+    std::function<bool()> isTransportRunning;
+
     /**
      * @brief Callback invoked after loading a project to restore UI state (zoom, view mode)
      */
@@ -380,6 +383,31 @@ class ProjectManager {
     bool isAutoSaveEnabled() const {
         return autoSaveEnabled_;
     }
+
+    static constexpr int kAutosaveSettleMs = 4000;
+    static constexpr int kAutosaveMaxDeferMs = 5 * 60 * 1000;
+
+    /**
+     * @brief Whether the timer's autosave should wait: an edit is unsettled or the transport
+     * runs, and the deferral (0 = starting now) is younger than kAutosaveMaxDeferMs.
+     */
+    static bool shouldDeferAutosave(juce::int64 nowMs, juce::int64 lastEditMs,
+                                    juce::int64 deferredSinceMs, bool transportRunning);
+
+    /// An open autosave deferral: its start (0 = none) and whether the transport hold was logged.
+    struct AutosaveDeferral {
+        juce::int64 sinceMs = 0;
+        bool transportLogged = false;
+    };
+    enum class AutosaveStep { Skip, Defer, Save };
+
+    /**
+     * @brief One autosave tick: with no edit since the last snapshot the deferral closes and
+     * the tick skips; otherwise the deferral opens if needed and shouldDeferAutosave() decides.
+     */
+    static AutosaveStep stepAutosave(AutosaveDeferral& deferral, bool unsnapshottedEdit,
+                                     juce::int64 nowMs, juce::int64 lastEditMs,
+                                     bool transportRunning);
 
     /** Run the same dirty/enabled check and save used by the autosave timer. */
     bool performAutosave();
@@ -561,7 +589,7 @@ class ProjectManager {
     std::uint64_t autosavedRevision_ = 0;
     std::uint64_t autosavedGeneration_ = 0;
     std::uint64_t autosaveEpoch_ = 0;  // bumped by saves; a stale background snapshot is dropped
-    juce::Time autosaveDeferredSince_;
+    AutosaveDeferral autosaveDeferral_;
     ProjectInfo prepareAutosave(RecoveryEntry& entry);
     void startBackgroundAutosave();
     void joinAutosaveThread();
