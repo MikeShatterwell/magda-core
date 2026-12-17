@@ -9,6 +9,7 @@
 #include "magda/daw/project/ProjectManager.hpp"
 #include "magda/daw/ui/layout/LayoutConfig.hpp"
 #include "magda/daw/ui/state/TimelineController.hpp"
+#include "magda/daw/ui/state/TimelineSelection.hpp"
 
 namespace {
 
@@ -611,4 +612,29 @@ TEST_CASE("SetLoopEnabledEvent ignores active time selection",
     // Region must be the original [4, 8], NOT promoted to the selection [20, 24].
     REQUIRE(loop.startTime == Catch::Approx(4.0));
     REQUIRE(loop.endTime == Catch::Approx(8.0));
+}
+
+TEST_CASE("Selecting an arrangement range retargets an active loop", "[timeline][loop]") {
+    magda::TimelineController controller;
+    TestAudioEngineListener listener;
+    controller.addAudioEngineListener(&listener);
+    controller.dispatch(magda::SetLoopEnabledEvent{true});
+    controller.dispatch(magda::StartPlaybackEvent{});
+
+    magda::selectTimelineRange(controller, magda::SetTimeSelectionBeatsEvent::allTracks(8, 16));
+    CHECK(listener.lastLoopEnabled);
+    CHECK(listener.lastLoopStart == Catch::Approx(4.0));
+    CHECK(listener.lastLoopEnd == Catch::Approx(8.0));
+    magda::selectTimelineRange(controller, {8, 12, {1}});
+    CHECK(listener.lastLoopEnd == Catch::Approx(6.0));
+
+    const auto changes = listener.loopRegionChangedCount;
+    magda::selectTimelineRange(controller, {4, 4, {}});
+    magda::selectTimelineRange(controller, {1, 2, {1}, true});
+    controller.dispatch(magda::SetTimeSelectionBeatsEvent{2, 3, {}});
+    controller.dispatch(magda::SetLoopEnabledEvent{false});
+    magda::selectTimelineRange(controller, {16, 20, {}});
+    CHECK_FALSE(listener.lastLoopEnabled);
+    CHECK(listener.loopRegionChangedCount == changes);
+    CHECK(controller.getState().loop.endBeats == Catch::Approx(12.0));
 }

@@ -12,6 +12,7 @@
 #include <set>
 #include <utility>
 
+#include "../state/TimelineSelection.hpp"
 #include "../components/automation/AutomationLaneComponent.hpp"
 #include "../components/automation/AutomationMenu.hpp"
 #include "../components/automation/MasterAutomationLanes.hpp"
@@ -637,7 +638,7 @@ void MainView::setupCallbacks() {
         if (startBeats < 0 || endBeats < 0) {
             timelineController->dispatch(ClearTimeSelectionEvent{});
         } else {
-            timelineController->dispatch(
+            selectTimelineRange(*timelineController,
                 SetTimeSelectionBeatsEvent::allTracks(startBeats, endBeats));
             // Snap the playhead to the selection start only when the selection is
             // first created; resizing an existing edge leaves the playhead alone.
@@ -2387,7 +2388,7 @@ void MainView::setupSelectionCallbacks() {
         if (startBeats < 0 || endBeats < 0) {
             timelineController->dispatch(ClearTimeSelectionEvent{});
         } else {
-            timelineController->dispatch(
+            selectTimelineRange(*timelineController,
                 SetTimeSelectionBeatsEvent{startBeats, endBeats, std::move(trackIndices)});
             // Move playhead to follow the left side of selection
             timelineController->dispatch(SetPlayheadPositionBeatsEvent{startBeats});
@@ -2400,7 +2401,7 @@ void MainView::setupSelectionCallbacks() {
             if (startBeats < 0 || endBeats < 0) {
                 timelineController->dispatch(ClearTimeSelectionEvent{});
             } else {
-                timelineController->dispatch(SetTimeSelectionBeatsEvent{
+                selectTimelineRange(*timelineController, SetTimeSelectionBeatsEvent{
                     startBeats, endBeats, std::move(trackIndices), false, std::move(laneIds)});
                 timelineController->dispatch(SetPlayheadPositionBeatsEvent{startBeats});
             }
@@ -2412,7 +2413,7 @@ void MainView::setupSelectionCallbacks() {
             if (startBeats < 0 || endBeats < 0) {
                 timelineController->dispatch(ClearTimeSelectionEvent{});
             } else {
-                timelineController->dispatch(SetTimeSelectionBeatsEvent{
+                selectTimelineRange(*timelineController, SetTimeSelectionBeatsEvent{
                     startBeats, endBeats, std::move(trackIndices), true, std::move(laneIds)});
                 timelineController->dispatch(SetPlayheadPositionBeatsEvent{startBeats});
             }
