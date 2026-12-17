@@ -1041,6 +1041,118 @@ TEST_CASE("MoveClipCommand - merge consecutive moves", "[clip][command][move][me
     REQUIRE(ClipManager::getInstance().getClip(clipId)->placement.startBeat == Catch::Approx(6.0));
 }
 
+namespace {
+
+// Removes the listener on scope exit so a failed REQUIRE cannot leave it in the singleton.
+struct ScopedClipListener {
+    explicit ScopedClipListener(ClipManagerListener& listener) : listener_(listener) {
+        ClipManager::getInstance().addListener(&listener_);
+    }
+    ~ScopedClipListener() {
+        ClipManager::getInstance().removeListener(&listener_);
+    }
+    ClipManagerListener& listener_;
+};
+
+struct ClipLayout {
+    ClipId id;
+    TrackId trackId;
+    double startBeat;
+    double lengthBeats;
+    int linkGroupId;
+    size_t noteCount;
+    bool operator==(const ClipLayout&) const = default;
+};
+
+std::vector<ClipLayout> arrangementLayout() {
+    std::vector<ClipLayout> layout;
+    for (const auto& clip : ClipManager::getInstance().getArrangementClips())
+        layout.push_back({clip.id, clip.trackId, clip.placement.startBeat,
+                          clip.placement.lengthBeats, clip.linkGroupId, clip.midiNotes.size()});
+    std::ranges::sort(layout, {}, &ClipLayout::id);
+    return layout;
+}
+
+/// Twenty MIDI clips on one track, the first with a ghost copy; returns {source, ghost}.
+std::pair<ClipId, ClipId> makeLinkedArrangement(std::vector<ClipId>& ids) {
+    auto& cm = ClipManager::getInstance();
+    const TrackId track = createTrack();
+    for (int i = 0; i < 20; ++i)
+        ids.push_back(createMidi(track, i * 4.0, 1.0, {0.0}));
+    const ClipId ghost = cm.duplicateClipAsGhost(ids.front());
+    REQUIRE(ghost != INVALID_CLIP_ID);
+    REQUIRE(cm.getLinkGroupSiblings(ids.front()) == std::vector<ClipId>{ghost});
+    return {ids.front(), ghost};
+}
+
+void requireLinked(ClipId a, ClipId b) {
+    auto& cm = ClipManager::getInstance();
+    REQUIRE(cm.getLinkGroupSiblings(a) == std::vector<ClipId>{b});
+    REQUIRE(cm.getLinkGroupSiblings(b) == std::vector<ClipId>{a});
+}
+
+}  // namespace
+
+TEST_CASE("MoveClipCommand - snapshot undo fires one clipsChanged and keeps link groups",
+          "[clips][clip][command][move][undo]") {
+    resetState();
+    std::vector<ClipId> ids;
+    const auto [source, ghost] = makeLinkedArrangement(ids);
+    const auto before = arrangementLayout();
+
+    MoveClipCommand cmd(ids[5], BeatPosition{400.0});
+    cmd.execute();
+    const auto moved = arrangementLayout();
+    REQUIRE(moved != before);
+
+    RecordingClipListener listener;
+    {
+        ScopedClipListener guard(listener);
+        cmd.undo();
+        REQUIRE(listener.clipsChangedCount == 1);
+        REQUIRE(arrangementLayout() == before);
+        requireLinked(source, ghost);
+
+        listener.clipsChangedCount = 0;
+        cmd.execute();
+        REQUIRE(listener.clipsChangedCount <= 1);
+        REQUIRE(arrangementLayout() == moved);
+    }
+}
+
+TEST_CASE("RecordSessionToArrangementCommand - snapshot undo/redo fire one clipsChanged each",
+          "[clips][clip][command][undo]") {
+    resetState();
+    std::vector<ClipId> ids;
+    const auto [source, ghost] = makeLinkedArrangement(ids);
+    auto& cm = ClipManager::getInstance();
+    const auto preRecord = cm.getArrangementClips();
+    const auto before = arrangementLayout();
+
+    const TrackId recordTrack = createTrack("Rec");
+    for (int i = 0; i < 3; ++i)
+        createMidi(recordTrack, i * 2.0, 1.0, {0.0});
+    RecordSessionToArrangementCommand cmd(preRecord);
+    cmd.execute();
+    const auto after = arrangementLayout();
+    REQUIRE(after.size() == before.size() + 3);
+
+    RecordingClipListener listener;
+    {
+        ScopedClipListener guard(listener);
+        cmd.undo();
+        REQUIRE(listener.clipsChangedCount == 1);
+        REQUIRE(arrangementLayout() == before);
+        requireLinked(source, ghost);
+
+        listener.clipsChangedCount = 0;
+        cmd.execute();
+        REQUIRE(listener.clipsChangedCount == 1);
+        REQUIRE(arrangementLayout() == after);
+        requireLinked(source, ghost);
+    }
+}
+
 // ============================================================================
 // MoveClipToTrackCommand
 // ============================================================================
