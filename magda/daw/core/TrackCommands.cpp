@@ -394,6 +394,37 @@ int dropIndexForHome(TrackManager& tm, const ChainNodePath& elementPath,
     const int currentIndex = tm.getChainElementIndex(elementPath);
     return currentIndex >= 0 && currentIndex < homeIndex ? homeIndex + 1 : homeIndex;
 }
+
+/// Flush every live plugin under @p chainPath into the model before it is taken
+/// out, so an undo restores the subtree as it sounded rather than as it was
+/// assembled. A Drum Grid's pads ride along in its own state (#2207), so the
+/// grid device itself is the whole capture for them.
+void capturePluginStatesUnder(const std::vector<ChainElement>& elements,
+                              const ChainNodePath& chainPath) {
+    for (const auto& element : elements) {
+        if (isDevice(element)) {
+            PluginService::getInstance().capturePluginStateAt(
+                chainPath.withDevice(magda::getDevice(element).id));
+            continue;
+        }
+
+        if (!isRack(element))
+            continue;
+
+        const auto& rack = magda::getRack(element);
+        const auto rackPath = chainPath.withRack(rack.id);
+        for (const auto& chain : rack.chains)
+            capturePluginStatesUnder(chain.elements, rackPath.withChain(chain.id));
+    }
+}
+
+/// The source track's live plugin states, so a duplicate copies how they sound now.
+void capturePluginStatesOnTrack(const TrackInfo& track) {
+    capturePluginStatesUnder(track.chain.fxChainElements, ChainNodePath::trackLevel(track.id));
+    for (const auto& element : track.chain.postFxChainElements)
+        PluginService::getInstance().capturePluginStateAt(
+            ChainNodePath::postFxDevice(track.id, element.device.id));
+}
 }  // namespace
 
 // ============================================================================
@@ -786,8 +817,10 @@ void DuplicateTrackCommand::execute() {
 
     // Capture current plugin state so the duplicate gets the source's live settings.
     // Skipped when we're stripping the FX chain anyway — nothing to carry over.
-    if (duplicateDevices_)
-        PluginService::getInstance().captureAllPluginStates();
+    if (duplicateDevices_) {
+        if (const auto* source = trackManager.getTrack(sourceTrackId_))
+            capturePluginStatesOnTrack(*source);
+    }
 
     duplicatedTrackId_ = trackManager.duplicateTrack(sourceTrackId_, duplicateDevices_);
 
@@ -1358,33 +1391,6 @@ void CreateTrackWithDeviceCommand::undo() {
 // ============================================================================
 // Path-based device commands
 // ============================================================================
-
-namespace {
-
-/// Flush every live plugin under @p chainPath into the model before it is taken
-/// out, so an undo restores the subtree as it sounded rather than as it was
-/// assembled. A Drum Grid's pads ride along in its own state (#2207), so the
-/// grid device itself is the whole capture for them.
-void capturePluginStatesUnder(const std::vector<ChainElement>& elements,
-                              const ChainNodePath& chainPath) {
-    for (const auto& element : elements) {
-        if (isDevice(element)) {
-            PluginService::getInstance().capturePluginStateAt(
-                chainPath.withDevice(magda::getDevice(element).id));
-            continue;
-        }
-
-        if (!isRack(element))
-            continue;
-
-        const auto& rack = magda::getRack(element);
-        const auto rackPath = chainPath.withRack(rack.id);
-        for (const auto& chain : rack.chains)
-            capturePluginStatesUnder(chain.elements, rackPath.withChain(chain.id));
-    }
-}
-
-}  // namespace
 
 AddDeviceByPathCommand::AddDeviceByPathCommand(ChainNodePath parentPath, DeviceInfo device,
                                                int insertIndex)

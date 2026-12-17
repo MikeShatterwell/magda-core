@@ -1,10 +1,17 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
+#include <vector>
 
 #include "magda/daw/core/ChainNodePath.hpp"
+#include "magda/daw/core/ClipManager.hpp"
+#include "magda/daw/core/SelectionManager.hpp"
+#include "magda/daw/core/TrackCommands.hpp"
+#include "magda/daw/core/TrackManager.hpp"
+#include "magda/daw/core/UndoManager.hpp"
 #include "magda/daw/engine/PluginService.hpp"
 
 namespace {
@@ -18,6 +25,7 @@ class RecordingStateProvider final : public magda::PluginStateProvider {
     void capturePluginStateAt(const magda::ChainNodePath& devicePath) override {
         ++captureOneCalls;
         lastCaptured = devicePath;
+        captured.push_back(devicePath);
     }
 
     void applyPluginStateAt(const magda::ChainNodePath& devicePath) override {
@@ -37,6 +45,7 @@ class RecordingStateProvider final : public magda::PluginStateProvider {
     magda::ChainNodePath lastCaptured;
     magda::ChainNodePath lastApplied;
     magda::ChainNodePath lastProjected;
+    std::vector<magda::ChainNodePath> captured;
 };
 
 class ScopedStateProvider {
@@ -55,6 +64,21 @@ class ScopedStateProvider {
   private:
     RecordingStateProvider& provider_;
 };
+
+magda::DeviceInfo effect(const juce::String& name) {
+    magda::DeviceInfo device;
+    device.name = name;
+    device.pluginId = "delay";
+    device.format = magda::PluginFormat::Internal;
+    return device;
+}
+
+void resetProject() {
+    magda::ClipManager::getInstance().clearAllClips();
+    magda::TrackManager::getInstance().clearAllTracks();
+    magda::SelectionManager::getInstance().clearSelection();
+    magda::UndoManager::getInstance().clearHistory();
+}
 
 }  // namespace
 
@@ -115,4 +139,47 @@ TEST_CASE("PluginService never falls back to a replaced renderer", "[plugin][sta
     temporary.reset();
     service.captureAllPluginStates();
     CHECK(first.captureAllCalls == 0);
+}
+
+TEST_CASE("Duplicating a track captures only the source track's plugins",
+          "[plugin][state-service]") {
+    using magda::ChainNodePath;
+    resetProject();
+    auto& tm = magda::TrackManager::getInstance();
+
+    const auto trackId = tm.createTrack("Source");
+    const auto first = tm.addDeviceToTrack(trackId, effect("First"));
+    const auto second = tm.addDeviceToTrack(trackId, effect("Second"));
+    const auto rackId = tm.addRackToTrack(trackId, "Rack");
+    const auto chainId = tm.addChainToRack(ChainNodePath::rack(trackId, rackId));
+    const auto nested =
+        tm.addDeviceToChainByPath(ChainNodePath::chain(trackId, rackId, chainId), effect("Nested"));
+    const auto otherTrack = tm.createTrack("Other");
+    tm.addDeviceToTrack(otherTrack, effect("Elsewhere"));
+
+    RecordingStateProvider provider;
+    ScopedStateProvider registration(provider);
+
+    auto& undo = magda::UndoManager::getInstance();
+    undo.executeCommand(std::make_unique<magda::DuplicateTrackCommand>(trackId));
+
+    std::vector<ChainNodePath> expected{
+        ChainNodePath::trackLevel(trackId).withDevice(first),
+        ChainNodePath::trackLevel(trackId).withDevice(second),
+        ChainNodePath::chainDevice(trackId, rackId, chainId, nested),
+    };
+    auto captured = provider.captured;
+    std::sort(expected.begin(), expected.end());
+    std::sort(captured.begin(), captured.end());
+
+    CHECK(provider.captureAllCalls == 0);
+    CHECK(captured == expected);
+
+    // Redo restores the stored duplicate rather than capturing again.
+    undo.undo();
+    undo.redo();
+    CHECK(provider.captureAllCalls == 0);
+    CHECK(provider.captureOneCalls == 3);
+
+    resetProject();
 }
