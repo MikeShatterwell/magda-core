@@ -225,15 +225,8 @@ class ClipComponent : public juce::Component,
     bool hoverLeftEdge_ = false;
     bool hoverRightEdge_ = false;
 
-    // Lower half of the clip body is a time-selection zone (I-beam), mirroring
-    // empty-lane behaviour. hoverLowerZone_ drives the cursor; while a lower-zone
-    // gesture is active its mouse events are forwarded to the parent panel so the
-    // panel's time-selection machinery runs instead of moving the clip.
-    bool hoverLowerZone_ = false;
+    // Middle-button pan and touch erase forward their mouse events to the panel.
     bool forwardingToPanel_ = false;
-    // Lower-zone press not yet dragged: release selects, drag starts a time selection.
-    bool pendingLowerZone_ = false;
-    static constexpr int LOWER_ZONE_DRAG_THRESHOLD = 4;
 
     // Fade handle state
     bool hoverFadeIn_ = false;

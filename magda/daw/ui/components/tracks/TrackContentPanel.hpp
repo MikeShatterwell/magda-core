@@ -266,26 +266,21 @@ class TrackContentPanel : public juce::Component,
     /// How many usable lanes the selection has travelled for a pointer at @p pointerY.
     int clipDragSlotDelta(int pointerY) const;
 
-    /// Preflight the destination and the intermediate move on the source lane.
-    bool canDropAcrossTracks(ClipId id, TrackId destination, double start, bool copy) const;
-
     /// Lane a clip from @p originalTrackId lands on; -1 when it cannot move.
     int clipDragTargetLane(TrackId originalTrackId, int slotDelta) const;
 
     /// The same destination as a track; @p originalTrackId when it cannot move.
     TrackId clipDragTargetTrackId(TrackId originalTrackId, int slotDelta) const;
 
-    // Lower-zone time selection: a ClipComponent hands its lower-half gestures
-    // back to the panel so the existing time-selection machinery runs over the
-    // clip (the panel's own mouse handlers are private). Events must already be
-    // translated into this panel's coordinate space.
-    void forwardLowerZoneMouseDown(const juce::MouseEvent& panelEvent) {
+    // A ClipComponent hands middle-button pans and touch erases to the panel's
+    // private handlers. Events must already be in this panel's coordinates.
+    void forwardToPanelMouseDown(const juce::MouseEvent& panelEvent) {
         mouseDown(panelEvent);
     }
-    void forwardLowerZoneMouseDrag(const juce::MouseEvent& panelEvent) {
+    void forwardToPanelMouseDrag(const juce::MouseEvent& panelEvent) {
         mouseDrag(panelEvent);
     }
-    void forwardLowerZoneMouseUp(const juce::MouseEvent& panelEvent) {
+    void forwardToPanelMouseUp(const juce::MouseEvent& panelEvent) {
         mouseUp(panelEvent);
     }
 
@@ -297,9 +292,6 @@ class TrackContentPanel : public juce::Component,
     bool pointOnTimeSelectionEdge(int x, int y) const {
         bool isLeft = false;
         return isOnSelectionEdge(x, y, isLeft);
-    }
-    bool pointInUpperTrackZone(int y) const {
-        return isInUpperTrackZone(y);
     }
 
     bool duplicateSelectedArrangementClips(bool includeAutomation, bool asGhost = false);

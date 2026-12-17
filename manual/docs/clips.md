@@ -91,7 +91,7 @@ Follow actions chain session clips together for generative arrangement. Once the
 
 ## Editing Clips
 
-- **Move** — Drag a clip to reposition it on the timeline or move it to another track
+- **Move** — Drag a clip from anywhere on its body to reposition it on the timeline or move it to another track, selected or not. A drop on top of other clips, on the same track or another one, stacks the moved clip over them: the covered clips are hidden, not deleted, and come back when you move it away.
 - **Nudge** — With clips selected, ++shift+arrow-left++ / ++shift+arrow-right++ moves them one grid step along the timeline, and ++shift+arrow-up++ / ++shift+arrow-down++ moves them to the neighbouring track. The whole selection moves together, keeping its spacing, and stops rather than piling up when it reaches the first track, the last track, or the start of the timeline. With snap on, the move lands on the grid; with snap off it steps by one grid unit from wherever the clip sits.
 - **Resize** — Drag the left or right edge of a clip to trim its start or end point
 - **Duplicate** — Hold ++alt++ and drag a clip (or ++ctrl++ and drag on Windows/Linux), or press ++cmd+d++. ++cmd+d++ places the copy right after the selection, or further on at the first stretch where it covers no other clip; the edit cursor then sits at the copy's end.

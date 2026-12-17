@@ -173,7 +173,6 @@ enum class ClipZone {
     FadeIn,     // fade-in handle (selected audio clips)
     FadeOut,    // fade-out handle (selected audio clips)
     Volume,     // volume handle on the line (selected audio clips, away from edges/fades)
-    LowerHalf,  // lower body half, away from edges: time-selection band
     EdgeLeft,   // resize edge
     EdgeRight,  // resize edge
     Body,       // everything else
@@ -189,7 +188,6 @@ struct ClipHit {
     bool onFadeIn = false;
     bool onFadeOut = false;
     bool onVolume = false;
-    bool lowerHalf = false;
 };
 
 /** Everything clipHit() needs, as plain data. The audio-only fields carry

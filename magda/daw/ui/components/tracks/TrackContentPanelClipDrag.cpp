@@ -275,28 +275,6 @@ int TrackContentPanel::clipDragSlotDelta(int pointerY) const {
                                        static_cast<int>(clipDragHostLanes_.size()));
 }
 
-bool TrackContentPanel::canDropAcrossTracks(ClipId id, TrackId destination, double start,
-                                           bool copy) const {
-    auto& manager = ClipManager::getInstance();
-    const auto* clip = manager.getClip(id);
-    if (!clip)
-        return false;
-    if (clip->trackId == destination)
-        return true;
-
-    // The move command first changes time on the source lane. Neither step
-    // may trim another clip. Exact neighbours sharing an endpoint are safe.
-    const double end = start + clip->getTimelineLength(getTempo());
-    auto clear = [&](TrackId lane) {
-        constexpr double epsilon = 1.e-7;
-        for (auto other : manager.getClipsInRange(lane, start + epsilon, end - epsilon))
-            if (other != id)
-                return false;
-        return true;
-    };
-    return clear(destination) && (copy || clear(clip->trackId));
-}
-
 int TrackContentPanel::clipDragTargetLane(TrackId originalTrackId, int slotDelta) const {
     const int slot = clipDragSlotOfTrack(originalTrackId);
     if (slot < 0)
@@ -497,19 +475,6 @@ void TrackContentPanel::finishMultiClipDrag() {
     int slotDelta = multiClipDragSlotDelta_;
 
     bool hasTrackChange = slotDelta != 0;
-    if (hasTrackChange) {
-        // Validate the whole gesture before starting any undoable edit.
-        for (const auto& info : multiClipDragInfos_) {
-            auto destination = clipDragTargetTrackId(info.originalTrackId, slotDelta);
-            if (!canDropAcrossTracks(info.clipId, destination,
-                                     juce::jmax(0.0, info.originalStartTime + actualDeltaTime),
-                                     isMultiClipDuplicating_)) {
-                cancelMultiClipDrag();
-                daw::ui::Toast::showGlobal("Move cancelled. Choose an empty space for the clips.");
-                return;
-            }
-        }
-    }
     bool isCompound = multiClipDragInfos_.size() > 1 || hasTrackChange;
     std::unordered_set<ClipId> duplicatedClipIds;
     std::vector<ClipId> movedClipIds;

@@ -1515,11 +1515,8 @@ bool ClipComponent::hitTest(int x, int y) {
         !juce::ModifierKeys::getCurrentModifiers().isPopupMenu())
         return false;
 
-    // Selection edges remain draggable across the lane. Inside the selection,
-    // only the lower time-selection zone passes through to the panel; the upper
-    // zone must still be able to start an ordinary clip drag after a trim. The
-    // copy-drag modifier passes through anywhere inside the selection, so it
-    // copies the selected slice rather than this whole clip (#3308).
+    // Selection edges stay draggable across the lane. Inside the selection only
+    // the copy-drag modifier passes through, copying the slice (#3308).
     if (parentPanel_ != nullptr) {
         const auto mods = juce::ModifierKeys::getCurrentModifiers();
         if (!mods.isPopupMenu() && !isOnLeftEdge(x) && !isOnRightEdge(x)) {
@@ -1532,8 +1529,7 @@ bool ClipComponent::hitTest(int x, int y) {
                 return !plain;
             if (plain && interaction::clipHit(x, y, makeHitSnapshot()).onVolume)
                 return true;
-            if (parentPanel_->pointInTimeSelection(panelX, panelY) &&
-                (copyDrag || (plain && !parentPanel_->pointInUpperTrackZone(panelY))))
+            if (copyDrag && parentPanel_->pointInTimeSelection(panelX, panelY))
                 return false;
         }
     }
@@ -1567,12 +1563,11 @@ void ClipComponent::captureMultiResizeSnapshots() {
 
 void ClipComponent::mouseDown(const juce::MouseEvent& e) {
     if (e.mods.isMiddleButtonDown()) {
-        pendingLowerZone_ = false;
         dragMode_ = DragMode::None;
         forwardingToPanel_ = true;
         setMouseCursor(juce::MouseCursor::DraggingHandCursor);
         if (parentPanel_)
-            parentPanel_->forwardLowerZoneMouseDown(e.getEventRelativeTo(parentPanel_));
+            parentPanel_->forwardToPanelMouseDown(e.getEventRelativeTo(parentPanel_));
         return;
     }
     const auto* clip = getClipInfo();
@@ -1584,7 +1579,7 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         dragMode_ = DragMode::None;
         forwardingToPanel_ = true;
         setMouseCursor(CursorManager::getInstance().getEraseCursor());
-        parentPanel_->forwardLowerZoneMouseDown(e.getEventRelativeTo(parentPanel_));
+        parentPanel_->forwardToPanelMouseDown(e.getEventRelativeTo(parentPanel_));
         return;
     }
     if (e.mods.isPopupMenu()) {
@@ -1649,40 +1644,6 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         interaction::clipHit(e.x, e.y, makeHitSnapshot()).zone == interaction::ClipZone::Volume;
     const bool gainOnHandle = onVolumeHandle && e.mods.isShiftDown() && !e.mods.isAltDown() &&
                               !e.mods.isCommandDown() && !e.mods.isCtrlDown();
-
-    // Lower half of the clip body is a time-selection zone, just like empty lane
-    // space: forward a plain click there to the panel so it draws an I-beam time
-    // selection instead of grabbing/moving the clip. (Grabbing an *existing*
-    // selection is handled earlier by hitTest making this component transparent,
-    // so the panel owns that drag directly.) Edges keep resize priority, and the
-    // clip-op modifiers (select/copy/blade/erase/context) are handled elsewhere.
-    const bool plainLowerZoneClick = parentPanel_ != nullptr && !onVolumeHandle &&
-                                     e.y >= getHeight() / 2 && !isOnLeftEdge(e.x) &&
-                                     !isOnRightEdge(e.x) && !e.mods.isAltDown() &&
-                                     !e.mods.isCommandDown() && !e.mods.isCtrlDown() &&
-                                     !e.mods.isShiftDown() && !e.mods.isPopupMenu();
-    if (plainLowerZoneClick) {
-        dragMode_ = DragMode::None;
-        const auto pe = e.getEventRelativeTo(parentPanel_);
-        if (parentPanel_->pointInTimeSelection(pe.x, pe.y) ||
-            parentPanel_->pointOnTimeSelectionEdge(pe.x, pe.y)) {
-            forwardingToPanel_ = true;
-            parentPanel_->forwardLowerZoneMouseDown(pe);
-            return;
-        }
-        // A click selects the clip; only a drag past the threshold becomes a
-        // time selection, so a click never drops a stray edit cursor.
-        pendingLowerZone_ = true;
-        if (!(isAlreadySelected && selectionManager.getSelectedClipCount() > 1)) {
-            selectionManager.selectClip(clipId_);
-            if (onClipSelected)
-                onClipSelected(clipId_);
-        }
-        isSelected_ = true;
-        focusEditorTab(clipId_);
-        repaint();
-        return;
-    }
 
     // Shift+Ctrl-click acts as an eraser for the clip under the cursor. If the
     // clicked clip is part of a multi-selection, erase the selected group.
@@ -2061,19 +2022,10 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
-    if (pendingLowerZone_) {
-        if (!parentPanel_ || e.getDistanceFromDragStart() < LOWER_ZONE_DRAG_THRESHOLD)
-            return;
-        pendingLowerZone_ = false;
-        forwardingToPanel_ = true;
-        const auto pe = e.getEventRelativeTo(parentPanel_);
-        parentPanel_->forwardLowerZoneMouseDown(pe.withNewPosition(pe.mouseDownPosition));
-    }
-
-    // Lower-zone time-selection gesture: keep driving the panel's selection.
+    // Middle-button pan and touch erase: keep driving the panel's gesture.
     if (forwardingToPanel_) {
         if (parentPanel_)
-            parentPanel_->forwardLowerZoneMouseDrag(e.getEventRelativeTo(parentPanel_));
+            parentPanel_->forwardToPanelMouseDrag(e.getEventRelativeTo(parentPanel_));
         return;
     }
 
@@ -2676,17 +2628,12 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void ClipComponent::mouseUp(const juce::MouseEvent& e) {
-    if (pendingLowerZone_) {
-        pendingLowerZone_ = false;
-        return;
-    }
-
-    // Finish a forwarded lower-zone time-selection gesture on the panel.
+    // Finish a gesture forwarded to the panel.
     if (forwardingToPanel_) {
         forwardingToPanel_ = false;
         setMouseCursor(juce::MouseCursor::NormalCursor);
         if (parentPanel_)
-            parentPanel_->forwardLowerZoneMouseUp(e.getEventRelativeTo(parentPanel_));
+            parentPanel_->forwardToPanelMouseUp(e.getEventRelativeTo(parentPanel_));
         return;
     }
 
@@ -2775,19 +2722,6 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
                     // Nothing below reads them, and the commit can destroy this
                     // component before any later exit could clear them.
                     parentPanel_->endClipDragTargets();
-                }
-
-                if (parentPanel_ && targetTrackId != dragStartTrackId_ &&
-                    !parentPanel_->canDropAcrossTracks(clipId_, targetTrackId, finalStartTime,
-                                                       isDuplicating_)) {
-                    parentPanel_->clearClipGhost(clipId_);
-                    setTopLeftPosition(parentPanel_->beatsToPixel(
-                                           dragStartTime_ * parentPanel_->getTempo() / 60.0),
-                                       getY());
-                    isDuplicating_ = isDuplicatingGhost_ = false;
-                    duplicateClipId_ = INVALID_CLIP_ID;
-                    daw::ui::Toast::showGlobal("Drop cancelled. Choose an empty space for the clip.");
-                    break;
                 }
 
                 const ClipId movedClipId = clipId_;
@@ -3242,16 +3176,10 @@ void ClipComponent::mouseMove(const juce::MouseEvent& e) {
     bool wasHoverFadeOut = hoverFadeOut_;
     bool wasHoverVolume = hoverVolumeHandle_;
 
-    bool wasHoverLowerZone = hoverLowerZone_;
-
-    // Zone model lives in the shared hit tester (#1719). Notes on the zones:
-    // the lower half (away from the resize edges) is the time-selection zone
-    // — when a time selection covers this point hitTest() makes the clip
-    // transparent, so the panel handles the grab/resize cursor there.
+    // Zone model lives in the shared hit tester (#1719).
     const auto hit = interaction::clipHit(e.x, e.y, makeHitSnapshot());
     hoverLeftEdge_ = hit.onLeftEdge;
     hoverRightEdge_ = hit.onRightEdge;
-    hoverLowerZone_ = hit.lowerHalf;
     hoverFadeIn_ = hit.onFadeIn;
     hoverFadeOut_ = hit.onFadeOut;
     hoverVolumeHandle_ = hit.onVolume;
@@ -3261,7 +3189,7 @@ void ClipComponent::mouseMove(const juce::MouseEvent& e) {
 
     if (hoverLeftEdge_ != wasHoverLeft || hoverRightEdge_ != wasHoverRight ||
         hoverFadeIn_ != wasHoverFadeIn || hoverFadeOut_ != wasHoverFadeOut ||
-        hoverVolumeHandle_ != wasHoverVolume || hoverLowerZone_ != wasHoverLowerZone) {
+        hoverVolumeHandle_ != wasHoverVolume) {
         repaint();
     }
 }
@@ -3281,7 +3209,6 @@ void ClipComponent::mouseExit(const juce::MouseEvent& /*e*/) {
     hoverFadeIn_ = false;
     hoverFadeOut_ = false;
     hoverVolumeHandle_ = false;
-    hoverLowerZone_ = false;
     updateCursor();
     repaint();
 }
@@ -3306,7 +3233,6 @@ void ClipComponent::refreshHoverFromMouse() {
     const auto hit = interaction::clipHit(pos.x, pos.y, makeHitSnapshot());
     hoverLeftEdge_ = hit.onLeftEdge;
     hoverRightEdge_ = hit.onRightEdge;
-    hoverLowerZone_ = hit.lowerHalf;
     hoverFadeIn_ = hit.onFadeIn;
     hoverFadeOut_ = hit.onFadeOut;
     hoverVolumeHandle_ = hit.onVolume;
@@ -3506,7 +3432,6 @@ void ClipComponent::updateCursor(const juce::ModifierKeys& mods) {
     hit.onFadeIn = hoverFadeIn_;
     hit.onFadeOut = hoverFadeOut_;
     hit.onVolume = hoverVolumeHandle_;
-    hit.lowerHalf = hoverLowerZone_;
 
     const bool isClipSelected = SelectionManager::getInstance().isClipSelected(clipId_);
     setMouseCursor(interaction::toJuceCursor(

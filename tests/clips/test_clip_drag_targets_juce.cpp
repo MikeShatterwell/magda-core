@@ -272,7 +272,7 @@ class ClipDragTargetsJuceTest final : public juce::UnitTest {
             expect(UndoManager::getInstance().undo());
             expect(cm.getClip(a) && cm.getClip(b) && cm.getClip(c) && cm.getClip(untouched));
         });
-        beginTest("Small vertical slips stay in lane. Occupied drops cancel the whole move");
+        beginTest("Small vertical slips stay in lane. Occupied lanes take the drop on top");
         magda::test::runWithCleanJuceState([this] {
             DragFixture f;
             const auto clip = f.addClip(f.middleTrack, 0.0);
@@ -283,15 +283,17 @@ class ClipDragTargetsJuceTest final : public juce::UnitTest {
             f.panel.startMultiClipDrag(clip, {100, y});
             const int edge = f.panel.getTrackYPosition(f.laneOf(f.bottomTrack));
             expectEquals(f.panel.clipDragSlotDelta(edge + 3), 0);
-            expect(!f.panel.canDropAcrossTracks(clip, f.bottomTrack, 0.0, true));
-            expect(f.panel.canDropAcrossTracks(clip, f.bottomTrack, 60.0, false));
             f.panel.updateMultiClipDrag({100, f.centreOfLane(f.laneOf(f.bottomTrack))});
             f.panel.finishMultiClipDrag();
+            auto& cm = ClipManager::getInstance();
             for (auto id : {clip, other, existing}) {
-                auto* result = ClipManager::getInstance().getClip(id);
-                expect(result &&
-                       result->trackId == (id == existing ? f.bottomTrack : f.middleTrack));
+                const auto* result = cm.getClip(id);
+                expect(result && result->trackId == f.bottomTrack);
             }
+            // Stacked like a same-lane drop: the covered clip stays, below the moved one.
+            const auto* moved = cm.getClip(clip);
+            const auto* covered = cm.getClip(existing);
+            expect(moved && covered && clipSitsBelow(*covered, *moved));
         });
 
         beginTest("The lane the ghost sits on at release is the lane the clip lands on");

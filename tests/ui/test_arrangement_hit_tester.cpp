@@ -205,38 +205,24 @@ TEST_CASE("Panel: selection needs a lane hit band, automation gaps miss", "[hit-
 // Clip surface
 // ============================================================================
 
-TEST_CASE("Clip: resize edges and the lower-half band", "[hit-tester]") {
+TEST_CASE("Clip: resize edges, and the whole body moves", "[hit-tester]") {
     const auto s = makeAudioClip();
 
     REQUIRE(clipHit(3, 10, s).zone == ClipZone::EdgeLeft);
     REQUIRE(clipHit(197, 10, s).zone == ClipZone::EdgeRight);
-
-    // Lower half away from the edges is the time-selection band...
+    // The lower half is body like the upper half, and the edges run full height.
     const auto lower = clipHit(100, 45, s);
-    REQUIRE(lower.zone == ClipZone::LowerHalf);
-    REQUIRE(lower.lowerHalf);
-    // ...but the edges keep priority over it.
+    REQUIRE(lower.zone == ClipZone::Body);
     const auto lowerEdge = clipHit(3, 45, s);
-    REQUIRE_FALSE(lowerEdge.lowerHalf);
     REQUIRE(lowerEdge.zone == ClipZone::EdgeLeft);
 
-    // Edge cursors: resize when selected, stretch with Shift, nothing when
-    // unselected (click to select first).
-    REQUIRE(clipCursor(lowerEdge, true, NO_MODS) == CursorKind::LeftRightResize);
-    REQUIRE(clipCursor(lowerEdge, true, SHIFT) == CursorKind::UpDownLeftRightResize);
-    REQUIRE(clipCursor(lowerEdge, false, NO_MODS) == CursorKind::Normal);
-    // The lower band is an I-beam once selected; unselected, a click selects.
-    REQUIRE(clipCursor(lower, true, NO_MODS) == CursorKind::IBeam);
-    REQUIRE(clipCursor(lower, false, NO_MODS) == CursorKind::Normal);
-}
-
-TEST_CASE("Clip: body is grab-when-selected, inert otherwise", "[hit-tester]") {
-    const auto s = makeAudioClip();
-    const auto body = clipHit(100, 10, s);
-    REQUIRE(body.zone == ClipZone::Body);
-
-    REQUIRE(clipCursor(body, true, NO_MODS) == CursorKind::DraggingHand);
-    REQUIRE(clipCursor(body, false, NO_MODS) == CursorKind::Normal);
+    // Selected or not, edges trim (Shift stretches) and the body grabs.
+    for (const bool selected : {true, false}) {
+        REQUIRE(clipCursor(lowerEdge, selected, NO_MODS) == CursorKind::LeftRightResize);
+        REQUIRE(clipCursor(lowerEdge, selected, SHIFT) == CursorKind::UpDownLeftRightResize);
+        REQUIRE(clipCursor(lower, selected, NO_MODS) == CursorKind::DraggingHand);
+        REQUIRE(clipCursor(clipHit(100, 10, s), selected, NO_MODS) == CursorKind::DraggingHand);
+    }
 }
 
 TEST_CASE("Clip: fade handles exist on selected audio clips only", "[hit-tester]") {

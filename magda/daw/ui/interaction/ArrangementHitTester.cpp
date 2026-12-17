@@ -223,9 +223,6 @@ ClipHit clipHit(int x, int y, const ClipSnapshot& s) {
 
     const bool onEdge = hit.onLeftEdge || hit.onRightEdge;
 
-    // Lower half (away from the resize edges) is the time-selection band.
-    hit.lowerHalf = y >= s.height / 2 && !onEdge;
-
     // The volume grip is available on first press. Preserve fade and trim priority.
     if (s.selected) {
         hit.onFadeIn = onFadeHandle(x, y, s, true);
@@ -241,8 +238,6 @@ ClipHit clipHit(int x, int y, const ClipSnapshot& s) {
         hit.zone = ClipZone::FadeOut;
     else if (hit.onVolume)
         hit.zone = ClipZone::Volume;
-    else if (hit.lowerHalf)
-        hit.zone = ClipZone::LowerHalf;
     else if (hit.onLeftEdge)
         hit.zone = ClipZone::EdgeLeft;
     else if (hit.onRightEdge)
@@ -268,16 +263,10 @@ CursorKind clipCursor(const ClipHit& hit, bool selected, const ModifierSnapshot&
     if (hit.onVolume)
         return CursorKind::UpDownResize;
 
-    // Lower half is a time-selection band once selected; on an unselected clip
-    // a click there selects it, so it shows the plain arrow like the body.
-    if (hit.lowerHalf)
-        return selected ? CursorKind::IBeam : CursorKind::Normal;
-
-    if (selected && (hit.onLeftEdge || hit.onRightEdge))
+    // The whole clip moves or trims from the first press, selected or not.
+    if (hit.onLeftEdge || hit.onRightEdge)
         return mods.shift ? CursorKind::UpDownLeftRightResize : CursorKind::LeftRightResize;
-    if (selected)
-        return CursorKind::DraggingHand;  // grab-to-move zone (policy: #1718)
-    return CursorKind::Normal;            // unselected: click to select first
+    return CursorKind::DraggingHand;
 }
 
 }  // namespace magda::interaction

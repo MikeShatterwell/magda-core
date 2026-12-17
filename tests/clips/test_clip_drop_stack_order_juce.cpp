@@ -230,9 +230,9 @@ class ClipDropStackOrderJuceTest final : public juce::UnitTest {
             expect(!clipTakes(f.lowerY(), option),
                    "Option in the lower half goes to the selection");
             expect(clipTakes(f.upperY(), {}),
-                   "a plain press in the upper half still drags the clip");
-            expect(!clipTakes(f.lowerY(), {}),
-                   "a plain press in the lower half moves the selection");
+                   "a plain press in the upper half drags the clip");
+            expect(clipTakes(f.lowerY(), {}),
+                   "a plain press in the lower half also drags the clip");
         });
     }
 
