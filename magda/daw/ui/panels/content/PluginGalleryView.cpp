@@ -220,7 +220,8 @@ class PluginGalleryView::Canvas final : public juce::Component, public juce::Too
     /// Sizes the canvas to hold every card at @p width.
     void layout(int width, int cardWidth) {
         cardWidth_ = cardWidth;
-        setSize(width, 1);
+        // Keeping the height while the width is set leaves the viewport's scroll position alone.
+        setSize(width, juce::jmax(1, getHeight()));
         const int count = static_cast<int>(owner_.shown_.size());
         const int rows = (count + columns() - 1) / columns();
         setSize(width, juce::jmax(1, kGap + rows * (cellHeight() + kGap)));
