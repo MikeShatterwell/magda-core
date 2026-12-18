@@ -35,7 +35,7 @@ void PanelContentFactory::registerBuiltinTypes() {
     registerContentType(PanelContentType::Empty, []() { return std::make_unique<EmptyContent>(); });
 
     registerContentType(PanelContentType::PluginBrowser,
-                        []() { return std::make_unique<PluginBrowserContent>(); });
+                        []() { return std::make_unique<PluginBrowserContent>(true, true); });
 
     registerContentType(PanelContentType::MediaExplorer,
                         []() { return std::make_unique<MediaExplorerContent>(); });

@@ -457,6 +457,15 @@ PluginGalleryView::PluginGalleryView(Host host) : host_(std::move(host)) {
             host_.captureScreenshots();
     };
     addAndMakeVisible(capture_);
+    large_.setTooltip("Open the plugin gallery in its own large window");
+    large_.onClick = [this] {
+        if (host_.openLarge)
+            host_.openLarge();
+    };
+    addChildComponent(large_);
+    sections_.setLookAndFeel(&SmallComboBoxLookAndFeel::getInstance());
+    sections_.onChange = [this] { railList_.selectRow(sections_.getSelectedId() - 1, true, true); };
+    addChildComponent(sections_);
     refreshCaptureButton();
 
     sort_.addItem("Sort by name", 1);
@@ -512,6 +521,7 @@ PluginGalleryView::PluginGalleryView(Host host) : host_(std::move(host)) {
 PluginGalleryView::~PluginGalleryView() {
     plugin_thumbs::changes().removeChangeListener(this);
     sort_.setLookAndFeel(nullptr);
+    sections_.setLookAndFeel(nullptr);
     railList_.setModel(nullptr);
 }
 
@@ -672,6 +682,16 @@ void PluginGalleryView::rebuildRail() {
     }
     railList_.selectRow(current, true, true);
     railList_.repaint();
+
+    sections_.clear(juce::dontSendNotification);
+    for (int row = 0; row < static_cast<int>(rail_.size()); ++row) {
+        const auto& entry = rail_[static_cast<size_t>(row)];
+        if (entry.section == Section::Header)
+            sections_.addSectionHeading(entry.label);
+        else
+            sections_.addItem(entry.label + "  (" + juce::String(entry.count) + ")", row + 1);
+    }
+    sections_.setSelectedId(current + 1, juce::dontSendNotification);
 }
 
 bool PluginGalleryView::matchesSection(const PluginBrowserInfo& plugin) const {
@@ -943,7 +963,14 @@ void PluginGalleryView::resized() {
     size_.setVisible(roomy);
     if (roomy)
         size_.setBounds(top.removeFromRight(110).reduced(4, 6));
-    sort_.setBounds(top.removeFromRight(juce::jmin(150, top.getWidth() / 3)).reduced(4, 1));
+    const bool rail = area.getWidth() >= 520;
+    large_.setVisible(host_.openLarge != nullptr);
+    if (large_.isVisible())
+        large_.setBounds(top.removeFromRight(76).reduced(4, 3));
+    sort_.setVisible(rail);
+    sections_.setVisible(!rail);
+    (rail ? sort_ : sections_)
+        .setBounds(top.removeFromRight(juce::jmin(150, top.getWidth() / 3)).reduced(4, 1));
     capture_.setVisible(roomy && host_.captureScreenshots != nullptr);
     if (capture_.isVisible())
         capture_.setBounds(top.removeFromRight(140).reduced(4, 3));
@@ -959,7 +986,6 @@ void PluginGalleryView::resized() {
     bottom.removeFromRight(10);
     detailText_ = detail_.reduced(14, 8).withRight(bottom.getRight());
 
-    const bool rail = area.getWidth() >= 520;
     railList_.setVisible(rail);
     if (rail) {
         railList_.setBounds(area.removeFromLeft(kRailWidth).reduced(0, 4));

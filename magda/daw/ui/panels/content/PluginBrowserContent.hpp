@@ -67,11 +67,13 @@ class PluginBrowserContent : public PanelContent,
                              public magda::PresetManager::Listener {
   public:
     /// @p gallery shows the list as a wall of cards for a large window, not the side-panel tree.
-    explicit PluginBrowserContent(bool gallery = false);
+    explicit PluginBrowserContent(bool gallery = false, bool inPanel = false);
     ~PluginBrowserContent() override;
 
     /// Brings up the selected track's device chain; set by the main window.
     static inline std::function<void()> onShowTrackChain;
+    /// Opens the gallery window; set by the main window.
+    static inline std::function<void()> onOpenGallery;
 
     // ChangeListener — auto-refresh when KnownPluginList changes (e.g. after scan)
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;

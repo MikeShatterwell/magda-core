@@ -499,7 +499,7 @@ void PluginBrowserContent::saveViewMode() const {
     }
 }
 
-PluginBrowserContent::PluginBrowserContent(bool gallery) {
+PluginBrowserContent::PluginBrowserContent(bool gallery, bool inPanel) {
     setName("Plugin Browser");
     instances_.push_back(this);
     if (gallery) {
@@ -511,7 +511,13 @@ PluginBrowserContent::PluginBrowserContent(bool gallery) {
             [this](const PluginBrowserInfo& plugin, juce::Point<int> position) {
                 showPluginContextMenu(plugin, position);
             },
-            &dragDescriptionFor, &openProjectDevice, [this] { captureScreenshots(); }});
+            &dragDescriptionFor, &openProjectDevice,
+            inPanel ? std::function<void()>([] {
+                if (onOpenGallery)
+                    onOpenGallery();
+            })
+                    : nullptr,
+            [this] { captureScreenshots(); }});
         addAndMakeVisible(*gallery_);
     }
 

@@ -53,6 +53,7 @@ class PluginGalleryView : public juce::Component,
         std::function<void(const PluginBrowserInfo&, juce::Point<int> screenPosition)> contextMenu;
         std::function<juce::var(const PluginBrowserInfo&)> dragDescription;
         std::function<void(const PluginGalleryItem&)> openDevice;
+        std::function<void()> openLarge;  ///< set where the view sits in a panel, not a window
         std::function<void()> captureScreenshots;  ///< starts or stops photographing every plugin
     };
 
@@ -133,7 +134,8 @@ class PluginGalleryView : public juce::Component,
     juce::ListBox railList_;
     juce::Viewport viewport_;
     std::unique_ptr<Canvas> canvas_;
-    juce::TextButton add_{"Add to track"}, addNew_{"New track"}, favorite_, capture_;
+    juce::TextButton add_{"Add to track"}, addNew_{"New track"}, favorite_, capture_, large_{"Expand"};
+    juce::ComboBox sections_;  ///< stands in for the rail where there is no room for it
     juce::Rectangle<int> header_, detail_, detailText_;
     juce::String detailTitle_, detailMeta_;
     std::map<studio_icons::Glyph, std::unique_ptr<juce::Drawable>> glyphs_;

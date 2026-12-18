@@ -1049,6 +1049,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
         config.save();
         resized();
     };
+    daw::ui::PluginBrowserContent::onOpenGallery = [this] { showPluginGallery(true); };
     daw::ui::PluginBrowserContent::onShowTrackChain = [this] {
         showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
     };
@@ -1735,6 +1736,7 @@ void MainWindow::MainComponent::applySyncSource() {
 MainWindow::MainComponent::~MainComponent() {
     plugin_thumbs::stopBatch();
     daw::ui::PluginBrowserContent::onShowTrackChain = nullptr;
+    daw::ui::PluginBrowserContent::onOpenGallery = nullptr;
     pluginGallery_.reset();
     analyzerWidget_.reset();
     for (auto& window : detached_) if(window){
