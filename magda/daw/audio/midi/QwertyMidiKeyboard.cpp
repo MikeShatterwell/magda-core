@@ -7,10 +7,19 @@
 #include <span>
 #include <vector>
 
+#include <juce_audio_processors/juce_audio_processors.h>
+
 #include "MidiBridge.hpp"
 #include "core/TrackManager.hpp"
 #include "core/ClipManager.hpp"
 #include "core/SelectionManager.hpp"
+
+#if JUCE_WINDOWS
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+#endif
 
 namespace magda {
 
@@ -30,9 +39,75 @@ bool hasCommandModifier(const juce::KeyPress& key) {
     const auto mods = key.getModifiers();
     return mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown();
 }
+
+#if JUCE_WINDOWS
+HHOOK pluginKeyHook = nullptr;
+
+/// The key a virtual-key code stands for in the note rows, or 0.
+int keyForVirtualKey(WPARAM vk) {
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))
+        return static_cast<int>(vk);
+    switch (vk) {
+        case VK_OEM_COMMA:  return ',';
+        case VK_OEM_PERIOD: return '.';
+        case VK_OEM_1:      return ';';
+        case VK_OEM_2:      return '/';
+        case VK_OEM_4:      return '[';
+        case VK_OEM_6:      return ']';
+        case VK_OEM_PLUS:   return '=';
+        default:            return 0;
+    }
+}
+
+/// True while typing lands in a plugin's editor, whose own window takes the keys from JUCE.
+bool focusIsInPluginEditor() {
+    auto* focus = juce::Component::getCurrentlyFocusedComponent();
+    if (focus != nullptr)
+        return dynamic_cast<juce::AudioProcessorEditor*>(focus) != nullptr ||
+               focus->findParentComponentOfClass<juce::AudioProcessorEditor>() != nullptr;
+    const HWND focused = GetFocus();
+    if (focused == nullptr)
+        return false;
+    for (int i = juce::ComponentPeer::getNumPeers(); --i >= 0;)
+        if (juce::ComponentPeer::getPeer(i)->getNativeHandle() == focused)
+            return false;
+    return true;
+}
+#endif
 }  // namespace
 
+#if JUCE_WINDOWS
+// Plugin editors own a native window, so their keys never reach a JUCE key listener.
+static LRESULT CALLBACK pluginKeyProc(int code, WPARAM vk, LPARAM flags) {
+    if (code == HC_ACTION && activeKeyboard != nullptr)
+        activeKeyboard->pluginKey(keyForVirtualKey(vk), (flags & (LPARAM{1} << 31)) == 0);
+    return CallNextHookEx(pluginKeyHook, code, vk, flags);
+}
+#endif
+
+void QwertyMidiKeyboard::pluginKey(int keyCode, bool down) {
+#if JUCE_WINDOWS
+    const int note = keyCode != 0 ? keyToNote(keyCode) : -1;
+    if (!enabled_ || note < 0)
+        return;
+    if (!down) {
+        if (heldNotes_.erase(note) > 0)
+            sendNoteOff(note);
+        return;
+    }
+    const bool command = (GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU)) & 0x8000;
+    if (command || heldNotes_.contains(note) || !focusIsInPluginEditor())
+        return;
+    heldNotes_.insert(note);
+    sendNoteOn(note);
+    startTimerHz(50);
+#else
+    juce::ignoreUnused(keyCode, down);
+#endif
+}
+
 QwertyMidiKeyboard::~QwertyMidiKeyboard() {
+    setEnabled(false);
     allNotesOff();
     if (activeKeyboard == this)
         activeKeyboard = nullptr;
@@ -51,6 +126,14 @@ void QwertyMidiKeyboard::setEnabled(bool enabled) {
     enabled_ = enabled;
     if (enabled)
         activeKeyboard = this;
+#if JUCE_WINDOWS
+    if (enabled && pluginKeyHook == nullptr)
+        pluginKeyHook = SetWindowsHookExW(WH_KEYBOARD, pluginKeyProc, nullptr, GetCurrentThreadId());
+    else if (!enabled && pluginKeyHook != nullptr && activeKeyboard == this) {
+        UnhookWindowsHookEx(pluginKeyHook);
+        pluginKeyHook = nullptr;
+    }
+#endif
 }
 
 int QwertyMidiKeyboard::keyToNote(int keyCode) const {

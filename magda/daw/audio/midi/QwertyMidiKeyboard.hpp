@@ -54,6 +54,9 @@ class QwertyMidiKeyboard : public juce::KeyListener, private juce::Timer {
     /** @brief Whether the enabled keyboard plays @p key, so a shortcut on it should stand down. */
     static bool claimsKey(const juce::KeyPress& key);
 
+    /// A key pressed or released while a plugin editor has the keyboard. Windows only.
+    void pluginKey(int keyCode, bool down);
+
     // juce::KeyListener
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
     bool keyStateChanged(bool isKeyDown, juce::Component* originatingComponent) override;
