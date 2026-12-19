@@ -734,12 +734,12 @@ DevicePresetDto makeDevicePresetDto(const DevicePresetEntry& entry) {
 
 std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device,
                                                         const ChainNodePath& devicePath,
-                                                        bool withDisplayText) {
+                                                        bool withDisplayText, bool live) {
     const auto contains = [](const std::vector<int>& slots, int slot) {
         return std::ranges::contains(slots, slot);
     };
     // The selections and the wire `index` are both slots (#2638).
-    const auto parameters = deviceParameterList(device, devicePath);
+    const auto parameters = deviceParameterList(device, devicePath, live);
     std::vector<DeviceParameterDto> dtos;
     dtos.reserve(parameters.size());
     for (size_t i = 0; i < parameters.size(); ++i) {

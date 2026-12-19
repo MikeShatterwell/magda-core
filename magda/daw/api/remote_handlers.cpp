@@ -3529,9 +3529,19 @@ HandlerResult devicesListParameters(MagdaApi& api, const juce::var& input, const
 
     const auto query = input["query"].toString();
     std::vector<juce::var> items;
-    for (const auto& parameter : makeDeviceParameterDtos(*device, *path, true))
-        if (query.isEmpty() || parameter.name.containsIgnoreCase(query))
+    const bool live = input["live"];
+    const bool assignedOnly = input["assignedOnly"];
+    const auto parameters = makeDeviceParameterDtos(*device, *path, true, live);
+    if (live && device->format != PluginFormat::Internal && parameters.empty())
+        return HandlerResult::fail(ErrorCode::Conflict, "no live plugin parameters available");
+    for (const auto& parameter : parameters) {
+        const auto& name = parameter.name;
+        if (assignedOnly && name.startsWithChar('#') && name.length() > 1 &&
+            name.substring(1).containsOnly("0123456789"))
+            continue;
+        if (query.isEmpty() || name.containsIgnoreCase(query))
             items.push_back(toJson(parameter));
+    }
     return HandlerResult::ok(pagedJsonArray(items, input));
 }
 

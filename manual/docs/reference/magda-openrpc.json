@@ -36260,7 +36260,7 @@
     },
     {
       "name": "devices.listParameters",
-      "summary": "List a device's parameters, in real units, with customization flags; filter by name and page with offset and limit",
+      "summary": "List a device's parameters, in real units, with customization flags; filter by name and page with offset and limit. live bypasses document values for hosted plugins. assignedOnly skips numbered # placeholders.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -36338,6 +36338,20 @@
               "steps"
             ],
             "additionalProperties": false
+          }
+        },
+        {
+          "name": "live",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "assignedOnly",
+          "required": false,
+          "schema": {
+            "type": "boolean"
           }
         },
         {
@@ -36487,7 +36501,7 @@
     },
     {
       "name": "devices.setParameter",
-      "summary": "Set one device parameter, in real units",
+      "summary": "Set one parameter in real units. expectedName checks the live name before writing",
       "paramStructure": "by-name",
       "params": [
         {
@@ -36581,6 +36595,15 @@
           "required": true,
           "schema": {
             "type": "number"
+          }
+        },
+        {
+          "name": "expectedName",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
           }
         }
       ],
@@ -36701,7 +36724,7 @@
     },
     {
       "name": "devices.setParameters",
-      "summary": "Set several device parameters in real units, checked as a whole so all or none are written",
+      "summary": "Validate all edits, including any expectedName guards, before writing in real units. A runtime failure reports how many edits were accepted.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -36790,6 +36813,11 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 2147483647
+                },
+                "expectedName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16384
                 },
                 "value": {
                   "type": "number"

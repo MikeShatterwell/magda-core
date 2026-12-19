@@ -7,9 +7,14 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
+#include "../TestAudioEngine.hpp"
+#include "magda/daw/api/device_api_live.hpp"
+#include "magda/daw/audio/plugins/engine/EngineExternalDevice.hpp"
 #include "MockMagdaApi.hpp"
+#include "magda/daw/core/TrackManager.hpp"
 #include "RemoteTestScopes.hpp"
 #include "magda/daw/api/remote_diagnostics.hpp"
 #include "magda/daw/api/remote_service.hpp"
@@ -1409,6 +1414,344 @@ TEST_CASE("devices.listParameters returns the device's parameters", "[remote][se
     REQUIRE_FALSE(missing.ok);
     REQUIRE(errorCodeOf(missing) == "not_found");
 }
+
+TEST_CASE("Live hosted parameters bypass mirrors and guard writes across preset changes",
+          "[remote][service][devices][kontakt]") {
+    const MessageThreadRelaxation relaxation;
+    MockMagdaApi api;
+    const auto path = ChainNodePath::topLevelDevice(1, 5);
+    auto& device = api.devices_.devices[path];
+    device = makeFilterDevice();
+    device.parameters[0].paramIndex = 2;
+    device.parameters[1].paramIndex = 5;
+    device.aiSoundDesignerParameters = {5};
+
+    struct ReportingEngine final : magda::test::TestAudioEngine {
+        HostParameters reported;
+        HostParameters describeDeviceParameters(const ChainNodePath&) const override {
+            return reported;
+        }
+    } engine;
+    auto& tracks = TrackManager::getInstance();
+    auto* previous = tracks.getAudioEngine();
+    const juce::ScopeGuard restore{[&] { tracks.setAudioEngine(previous); }};
+    tracks.setAudioEngine(&engine);
+    RemoteApiService service(api);
+    auto listing = pathInput(path);
+    listing.getDynamicObject()->setProperty("live", true);
+    listing.getDynamicObject()->setProperty("assignedOnly", true);
+    listing.getDynamicObject()->setProperty("limit", 1);
+    auto write = pathInput(path);
+    write.getDynamicObject()->setProperty("parameterIndex", 5);
+    write.getDynamicObject()->setProperty("expectedName", "Reverb Amount");
+    write.getDynamicObject()->setProperty("value", 50.0);
+
+    // A missing instance must not use the document as evidence.
+    CHECK(errorCodeOf(run(service, "devices.listParameters", listing)) == "conflict");
+    CHECK(errorCodeOf(run(service, "devices.setParameter", write)) == "conflict");
+    engine.reported.parameters = device.parameters;
+    auto& slots = engine.reported.parameters;
+    slots[0].name = "#000";
+    slots[1].name = "Reverb Amount";
+    slots[1].currentValue = 25.0f;
+    auto result = run(service, "devices.listParameters", listing);
+    REQUIRE(result.ok);
+    REQUIRE(result.result.size() == 1);
+    CHECK(static_cast<int>(result.result[0]["index"]) == 5);
+    CHECK(static_cast<double>(result.result[0]["currentValue"]) == 25.0);
+    CHECK(result.result[0]["name"].toString() == "Reverb Amount");
+
+    slots[1].name = "Pickup";
+    CHECK(errorCodeOf(run(service, "devices.setParameter", write)) == "conflict");
+    auto batch = object({{"writes", juce::var(juce::Array<juce::var>{write})}});
+    CHECK(errorCodeOf(run(service, "devices.setParameters", batch)) == "conflict");
+    REQUIRE(api.devices_.parameterWrites.empty());
+    slots[1].name = "Reverb Amount";
+    REQUIRE(run(service, "devices.setParameter", write).ok);
+    REQUIRE(api.devices_.parameterWrites.size() == 1);
+    device.aiSoundDesignerParameters.clear();
+    CHECK(errorCodeOf(run(service, "devices.setParameter", write)) == "permission_denied");
+    CHECK(api.devices_.parameterWrites.size() == 1);
+}
+
+#if JUCE_WINDOWS && JUCE_PLUGINHOST_VST3
+// Explicit opt-in. Run this hidden case alone in a fresh process. The real VST3
+// never joins a project, and the opt-in is confined to this in-memory device.
+namespace {
+using KontaktDevice = magda::daw::audio::engine_adapter::EngineExternalDevice;
+
+template <class Test>
+void withKontakt8(Test test) {
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    juce::VST3PluginFormat format;
+    juce::OwnedArray<juce::PluginDescription> types;
+    const auto common = juce::SystemStats::getEnvironmentVariable("CommonProgramFiles", {});
+    REQUIRE(common.isNotEmpty());
+    format.findAllTypesForFile(types, common + "/VST3/Kontakt 8.vst3");
+    REQUIRE(types.size() == 1);
+    juce::String error;
+    auto plugin = format.createInstanceFromDescription(*types[0], 48000.0, 256, error);
+    INFO(error.toStdString());
+    REQUIRE(plugin != nullptr);
+    DeviceInfo model;
+    model.format = PluginFormat::VST3;
+    model.name = "Kontakt 8";
+    KontaktDevice hosted(std::move(plugin), model, true);
+    hosted.prepare({.sampleRate = 48000.0, .maxBlockSize = 256, .numChannels = 2});
+
+    // A synchronous test transport in place of the app's background plan.
+    // Slot enumeration, edits, preset restore and audio use the real instance.
+    struct InstrumentEngine final : magda::test::TestAudioEngine {
+        KontaktDevice* instrument = nullptr;
+        HostParameters describeDeviceParameters(const ChainNodePath&) const override {
+            return instrument->describeParameters();
+        }
+        EditReceipt editHostedParameter(const ChainNodePath&, int index, float value,
+                                        EditOrigin, std::function<void(EditCompletion)>) override {
+            const auto queued = instrument->queueParameterEdit(index, value);
+            instrument->pumpParameterEdits();
+            return {.status = queued ? EditStatus::Accepted : EditStatus::Unavailable,
+                    .requested = value};
+        }
+    } engine;
+    engine.instrument = &hosted;
+    auto& tracks = TrackManager::getInstance();
+    REQUIRE(tracks.getAudioEngine() == nullptr);
+    REQUIRE(tracks.getTracks().empty());
+    const juce::ScopeGuard restore{[&] {
+        tracks.setAudioEngine(nullptr);
+        tracks.clearAllTracks();
+    }};
+    tracks.setAudioEngine(&engine);
+    const auto track = tracks.createTrack("Kontakt test");
+    const auto path = tracks.findDevicePath(tracks.addDeviceToTrack(track, model));
+    auto* live = tracks.getDeviceInChainByPath(path);
+    REQUIRE(live != nullptr);
+    live->parameters.clear();
+    live->aiSoundDesignerParameters.clear();
+
+    struct Api final : MockMagdaApi {
+        DeviceApiLive realDevices;
+        DeviceApi& devices() override { return realDevices; }
+    } api;
+    RemoteApiService service(api);
+    test(hosted, service, path, *live);
+}
+
+void loadKontaktPreset(KontaktDevice& hosted, const juce::File& file) {
+    INFO(file.getFullPathName().toStdString());
+    juce::MemoryBlock preset;
+    REQUIRE(file.loadFileAsData(preset));
+    DeviceInfo model;
+    model.format = PluginFormat::VST3;
+    model.vst3Preset = juce::Base64::toBase64(preset.getData(), preset.getSize());
+    REQUIRE(hosted.applyState(model) == SavedStateOutcome::RestoredFromPreset);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(25000);
+}
+
+void pianoTest(KontaktDevice& hosted, RemoteApiService& service, const ChainNodePath& path,
+               DeviceInfo& live, const juce::String& presetPath) {
+    auto listing = pathInput(path);
+    listing.getDynamicObject()->setProperty("live", true);
+    listing.getDynamicObject()->setProperty("assignedOnly", true);
+    listing.getDynamicObject()->setProperty("query", "Reverb Amount");
+    const auto before = run(service, "devices.listParameters", listing);
+    REQUIRE(before.ok);
+    REQUIRE(before.result.size() == 0);
+    loadKontaktPreset(hosted, juce::File(presetPath));
+    const auto after = run(service, "devices.listParameters", listing);
+    REQUIRE(after.ok);
+    REQUIRE(after.result.size() == 1);
+    REQUIRE(after.result[0]["name"].toString() == "Reverb Amount");
+    const int slot = after.result[0]["index"];
+    auto write = pathInput(path);
+    write.getDynamicObject()->setProperty("parameterIndex", slot);
+    write.getDynamicObject()->setProperty("expectedName", "Reverb Amount");
+    write.getDynamicObject()->setProperty("value", 0.0);
+    REQUIRE(errorCodeOf(run(service, "devices.setParameter", write)) == "permission_denied");
+    live.aiSoundDesignerParameters = {slot};
+
+    const auto render = [&](double amount) {
+        write.getDynamicObject()->setProperty("value", amount);
+        const auto response = run(service, "devices.setParameter", write);
+        REQUIRE(response.ok);
+        juce::AudioBuffer<float> audio(std::max(2, hosted.plugin().getTotalNumOutputChannels()), 256);
+        juce::MidiBuffer midi;
+        double energy = 0.0;
+        float peak = 0.0f;
+        for (int block = 0; block < 1125; ++block) {
+            audio.clear();
+            midi.clear();
+            if (block == 20)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 60, (juce::uint8)90), 0);
+            if (block == 112)
+                midi.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+            hosted.plugin().processBlock(audio, midi);
+            peak = std::max(peak, audio.getMagnitude(0, 256));
+            if (block >= 188 && block < 563) {
+                const auto rms = audio.getRMSLevel(0, 0, 256);
+                energy += static_cast<double>(rms) * rms;
+            }
+        }
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+        const auto read = run(service, "devices.listParameters", listing);
+        REQUIRE(read.ok);
+        REQUIRE(read.result.size() == 1);
+        const double value = read.result[0]["normalizedValue"];
+        const auto tail = std::sqrt(energy / 375.0);
+        CAPTURE(slot, amount, value, peak, tail);
+        REQUIRE(peak > 0.0001f);
+        REQUIRE(std::abs(value - amount) < 0.001);
+        return tail;
+    };
+    const double dry = render(0.0);
+    const double wet = render(1.0);
+    const double dryAgain = render(0.0);
+    CAPTURE(slot, dry, wet, dryAgain);
+    CHECK(wet > 10.0 * std::max(dry, dryAgain));
+}
+
+// Drain residual sound before each probe so an old patch's release cannot
+// satisfy the next patch's assertion. Measure only after the new attack.
+double probeKontaktNote(KontaktDevice& hosted, int note, int expression = 110,
+                         bool brassSustain = false) {
+    juce::AudioBuffer<float> audio(2, 256);
+    double energy = 0.0;
+    juce::MidiBuffer midi;
+    float baseline = 0.0f;
+    float peak = 0.0f;
+    for (int block = 0; block < 938; ++block) {
+        audio.clear();
+        midi.clear();
+        if (block == 0)
+            midi.addEvent(juce::MidiMessage::allSoundOff(1), 0);
+        if (brassSustain && block == 168)
+            midi.addEvent(juce::MidiMessage::noteOn(1, 21, (juce::uint8)96), 0);
+        if (brassSustain && block == 178)
+            midi.addEvent(juce::MidiMessage::noteOff(1, 21), 0);
+        if (block == 180) {
+            midi.addEvent(juce::MidiMessage::controllerEvent(1, 1, 88), 0);
+            midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, expression), 1);
+        }
+        if (block == 188)
+            midi.addEvent(juce::MidiMessage::noteOn(1, note, (juce::uint8)96), 0);
+        if (block == 376)
+            midi.addEvent(juce::MidiMessage::noteOff(1, note), 0);
+        magda::engine::DeviceBlock frame;
+        frame.audio = juce::dsp::AudioBlock<float>(audio);
+        frame.midiIn = &midi;
+        frame.block.numSamples = 256;
+        frame.block.playing = true;
+        frame.block.seconds.start = block * 256.0 / 48000.0;
+        frame.block.seconds.end = (block + 1) * 256.0 / 48000.0;
+        frame.block.beats.start = frame.block.seconds.start * 2.0;
+        frame.block.beats.end = frame.block.seconds.end * 2.0;
+        hosted.process(frame);
+        if (block >= 188 && block < 376) {
+            for (int channel = 0; channel < 2; ++channel) {
+                const auto rms = audio.getRMSLevel(channel, 0, 256);
+                energy += static_cast<double>(rms) * rms;
+            }
+        }
+        if (block >= 155 && block < 180)
+            baseline = std::max(baseline, audio.getMagnitude(0, 256));
+        if (block >= 188 && block < 563)
+            peak = std::max(peak, audio.getMagnitude(0, 256));
+    }
+    const double rms = std::sqrt(energy / 376.0);
+    CAPTURE(note, expression, baseline, peak, rms);
+    CHECK(std::isfinite(peak));
+    CHECK(peak > std::max(0.0001f, 5.0f * baseline));
+    return rms;
+}
+
+void orchestraTest(KontaktDevice& hosted, RemoteApiService& service, const ChainNodePath& path,
+                   const juce::File& directory) {
+    // Distinguish Kontakt's numbered assignments from permanent host controls
+    // (including MIDI routing). Never assume an offset between host and raw IDs.
+    std::unordered_set<int> numbered;
+    for (const auto& info : hosted.describeParameters().parameters)
+        if (info.name.startsWithChar('#') && info.name.length() > 1 &&
+            info.name.substring(1).containsOnly("0123456789"))
+            numbered.insert(info.paramIndex);
+    REQUIRE(numbered.size() == 2048);
+    auto listing = pathInput(path);
+    listing.getDynamicObject()->setProperty("live", true);
+    listing.getDynamicObject()->setProperty("assignedOnly", true);
+    struct Patch {
+        const char* filename;
+        int note;
+        int expected;
+    };
+    const Patch patches[] = {{"TSSS - 1 - Violin I (Anima Mix).vstpreset", 69, 178},
+                             {"Furia Staccato Strings.vstpreset", 50, 0},
+                             {"Mega Brass.vstpreset", 50, 0}};
+    int arcoSlot = -1;
+    for (const auto& patch : patches) {
+        CAPTURE(patch.filename);
+        loadKontaktPreset(hosted, directory.getChildFile(patch.filename));
+        const auto response = run(service, "devices.listParameters", listing);
+        REQUIRE(response.ok);
+        REQUIRE(response.result.isArray());
+        std::unordered_set<int> named;
+        int arco = -1;
+        for (const auto& row : *response.result.getArray()) {
+            const int index = row["index"];
+            if (!numbered.contains(index))
+                continue;
+            named.insert(index);
+            if (row["name"].toString() == "Arco Volume")
+                arco = index;
+        }
+        CAPTURE(arco, named.size());
+        CHECK(static_cast<int>(named.size()) == patch.expected);
+        if (patch.expected > 0) {
+            CHECK(arco >= 0);
+            arcoSlot = arco;
+        } else {
+            CHECK(arco == -1);
+            if (arcoSlot >= 0) {
+                // A stale write must fail at the name guard before permissions.
+                auto stale = pathInput(path);
+                stale.getDynamicObject()->setProperty("parameterIndex", arcoSlot);
+                stale.getDynamicObject()->setProperty("expectedName", "Arco Volume");
+                stale.getDynamicObject()->setProperty("value", 0.5);
+                CHECK(errorCodeOf(run(service, "devices.setParameter", stale)) == "conflict");
+            }
+        }
+        probeKontaktNote(hosted, patch.note);
+    }
+    // Mega Brass is loaded last. Balance the order so two alternating sample
+    // variations contribute to each expression level.
+    const auto lowA = probeKontaktNote(hosted, 50, 15, true);
+    const auto highA = probeKontaktNote(hosted, 50, 115, true);
+    const auto highB = probeKontaktNote(hosted, 50, 115, true);
+    const auto lowB = probeKontaktNote(hosted, 50, 15, true);
+    CAPTURE(lowA, highA, highB, lowB);
+    CHECK(std::min(highA, highB) > std::max(lowA, lowB));
+}
+}  // namespace
+
+TEST_CASE("Kontakt Piano Uno live automation changes the rendered tail",
+          "[.kontakt-native][kontakt-native]") {
+    const auto presetPath = juce::SystemStats::getEnvironmentVariable("MAGDA_TEST_PIANO_UNO", {});
+    if (presetPath.isEmpty())
+        SKIP("Set MAGDA_TEST_PIANO_UNO to the absolute Piano Uno.vstpreset path");
+    withKontakt8([&](auto& hosted, auto& service, const auto& path, auto& live) {
+        pianoTest(hosted, service, path, live, presetPath);
+    });
+}
+
+TEST_CASE("Kontakt orchestral presets replace live assignments and produce audio",
+          "[.kontakt-orchestra]") {
+    const auto dir = juce::SystemStats::getEnvironmentVariable("MAGDA_TEST_K8_DIR", {});
+    if (dir.isEmpty())
+        SKIP("Set MAGDA_TEST_K8_DIR to the directory of Kontakt 8 orchestral presets");
+    withKontakt8([&](auto& hosted, auto& service, const auto& path, auto&) {
+        orchestraTest(hosted, service, path, juce::File(dir));
+    });
+}
+#endif
 
 TEST_CASE("devices.listParameters filters by name and pages", "[remote][service][devices]") {
     const MessageThreadRelaxation relaxation;

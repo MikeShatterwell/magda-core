@@ -4153,11 +4153,14 @@ OperationRegistry::OperationRegistry() {
     // compose with automation.addPoint's 0..1 domain.
     add("devices.listParameters",
         "List a device's parameters, in real units, with customization flags; filter by name "
-        "and page with offset and limit",
+        "and page with offset and limit. live bypasses document values for hosted plugins. "
+        "assignedOnly skips numbered # placeholders.",
         OperationAccess::Read, &handlers::devicesListParameters, operationInputSchema(R"json({
             "type":"object",
             "properties":{
                 "devicePath":{},
+                "live":{"type":"boolean"},
+                "assignedOnly":{"type":"boolean"},
                 "query":{"type":"string"},
                 "offset":{"type":"integer","minimum":0},
                 "limit":{"type":"integer","minimum":1}
@@ -4167,12 +4170,13 @@ OperationRegistry::OperationRegistry() {
         arraySchema(deviceParameterSchema()));
     operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
         "devicePath", devicePathSchema());
-    add("devices.setParameter", "Set one device parameter, in real units", OperationAccess::Write,
+    add("devices.setParameter", "Set one parameter in real units. expectedName checks the live name before writing", OperationAccess::Write,
         &handlers::devicesSetParameter, operationInputSchema(R"json({
             "type":"object",
             "properties":{
                 "devicePath":{},
                 "parameterIndex":{"type":"integer","minimum":0},
+                "expectedName":{"type":"string","minLength":1},
                 "value":{"type":"number"}
             },
             "required":["devicePath","parameterIndex","value"],"additionalProperties":false
@@ -4181,8 +4185,8 @@ OperationRegistry::OperationRegistry() {
     operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
         "devicePath", devicePathSchema());
     add("devices.setParameters",
-        "Set several device parameters in real units, checked as a whole so all or none are "
-        "written",
+        "Validate all edits, including any expectedName guards, before writing in real units. "
+        "A runtime failure reports how many edits were accepted.",
         OperationAccess::Write, &handlers::devicesSetParameters, operationInputSchema(R"json({
             "type":"object",
             "properties":{
@@ -4191,6 +4195,7 @@ OperationRegistry::OperationRegistry() {
                     "properties":{
                         "devicePath":{},
                         "parameterIndex":{"type":"integer","minimum":0},
+                        "expectedName":{"type":"string","minLength":1},
                         "value":{"type":"number"}
                     },
                     "required":["devicePath","parameterIndex","value"],

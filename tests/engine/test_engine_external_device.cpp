@@ -2597,6 +2597,11 @@ TEST_CASE("A plugin's parameters are named once and valued on every ask",
     raw->updateHostDisplay(
         juce::AudioProcessorListener::ChangeDetails{}.withParameterInfoChanged(true));
     CHECK(at(device.describeParameters(), 4).name == "Filter");
+
+    // Some instruments signal a patch change without a separate title event.
+    cutoff->rename("Pickup");
+    raw->updateHostDisplay(juce::AudioProcessorListener::ChangeDetails{}.withProgramChanged(true));
+    CHECK(at(device.describeParameters(), 4).name == "Pickup");
 }
 
 TEST_CASE("A plugin re-flagging a parameter does not move the slots after it",
@@ -2620,6 +2625,9 @@ TEST_CASE("A plugin re-flagging a parameter does not move the slots after it",
         juce::AudioProcessorListener::ChangeDetails{}.withParameterInfoChanged(true));
 
     const auto described = device.describeParameters();
+    CHECK(std::ranges::find(described.parameters, 4, &magda::ParameterInfo::paramIndex) ==
+          described.parameters.end());
+    CHECK_FALSE(device.queueParameterEdit(4, 0.5f).has_value());
     const auto slot5 =
         std::ranges::find(described.parameters, 5, &magda::ParameterInfo::paramIndex);
     REQUIRE(slot5 != described.parameters.end());

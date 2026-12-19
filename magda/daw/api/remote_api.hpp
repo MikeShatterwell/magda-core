@@ -1036,7 +1036,8 @@ DevicePresetDto makeDevicePresetDto(const DevicePresetEntry& entry);
 /// @p withDisplayText asks the plugin to name every value, so only listings should set it.
 std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device,
                                                         const ChainNodePath& devicePath,
-                                                        bool withDisplayText = false);
+                                                        bool withDisplayText = false,
+                                                        bool live = false);
 SelectionDto makeSelectionDto(MagdaApi& api);
 /// @p target converts the clip's points into its lane target's units.
 AutomationClipDto makeAutomationClipDto(const AutomationClipInfo& clip,

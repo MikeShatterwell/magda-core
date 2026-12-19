@@ -319,7 +319,7 @@ class EngineExternalDevice::PluginListener final : public juce::AudioProcessorLi
 
     /// A VST3's kParamTitlesChanged arrives as parameterInfoChanged.
     void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
-        if (details.parameterInfoChanged)
+        if (details.parameterInfoChanged || details.programChanged)
             catalogStale_.store(true, std::memory_order_release);
 
         // Pro-L 2 reports 0 when prepared and its lookahead once it has processed.
@@ -550,7 +550,8 @@ std::optional<EngineExternalDevice::QueuedEdit> EngineExternalDevice::queueParam
     // The wrapper pair is the model's own, and nothing of it exists on the
     // plugin to write.
     const auto& mapping = parameters_[at];
-    if (mapping.parameter == nullptr || mapping.role != magda::WrapperRole::None)
+    if (mapping.parameter == nullptr || mapping.role != magda::WrapperRole::None ||
+        !mapping.parameter->isAutomatable())
         return std::nullopt;
 
     if (++nextEditSequence_ == 0)
@@ -1279,13 +1280,19 @@ void EngineExternalDevice::reportEveryParameter() {
 
 magda::HostParameters EngineExternalDevice::describeParameters() const {
     const auto stale = catalogStale_.exchange(false, std::memory_order_acq_rel);
-    if (stale || !catalog_.has_value()) {
+    // Kontakt can finish naming slots after the preset call returns. Re-read
+    // JUCE's view even without a second program event. The format can still
+    // cache values, so this does not prove that a write changed the audio.
+    if (stale || !catalog_.has_value() || instance_->getName().startsWithIgnoreCase("Kontakt")) {
         // Over the slots writes go through, not a fresh hostParameterOrder():
         // a plugin re-flagging what is automatable would shift every slot after it.
         std::vector<juce::AudioProcessorParameter*> order;
         order.reserve(parameters_.size());
-        for (const auto& mapping : parameters_)
-            order.push_back(mapping.parameter);
+        for (const auto& mapping : parameters_) {
+            auto* parameter = mapping.parameter;
+            const bool available = parameter != nullptr && parameter->isAutomatable();
+            order.push_back(available ? parameter : nullptr);
+        }
 
         catalog_ = magda::describeHostParameters(order, magda::DeviceInfo{});
     }

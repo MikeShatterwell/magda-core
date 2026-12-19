@@ -86,6 +86,18 @@ magda::DeviceInfo makeExternalDevice() {
 
 class DescribingEngine final : public magda::test::TestAudioEngine {
   public:
+    magda::EditStatus status = magda::EditStatus::Busy;
+    int slot = -1;
+    float requested = -1.0f;
+    magda::EditReceipt editHostedParameter(const magda::ChainNodePath&, int index, float value,
+                                           magda::EditOrigin origin,
+                                           std::function<void(magda::EditCompletion)>) override {
+        CHECK(origin == magda::EditOrigin::Api);
+        slot = index;
+        requested = value;
+        return {.status = status, .requested = value};
+    }
+
     magda::HostParameters describeDeviceParameters(const magda::ChainNodePath&) const override {
         magda::HostParameters reported;
         reported.parameters = makeExternalDevice().parameters;
@@ -588,6 +600,15 @@ TEST_CASE("A hosted device that mirrors no parameters can still be configured",
     const auto* live = devices.getDevice(path);
     REQUIRE(live != nullptr);
     CHECK(live->aiSoundDesignerParameters == std::vector<int>{0, 2});
+
+    // Disallowed and unavailable edits must not be acknowledged as applied.
+    CHECK_FALSE(devices.setDeviceParameter(path, 1, 50.0f));
+    CHECK(engine.slot == -1);
+    CHECK_FALSE(devices.setDeviceParameter(path, 2, 1.0f));
+    CHECK(engine.slot == 2);
+    CHECK(engine.requested == 0.5f);
+    engine.status = magda::EditStatus::Accepted;
+    CHECK(devices.setDeviceParameter(path, 2, 1.0f));
 
     tm.setAudioEngine(previous);
     tm.clearAllTracks();

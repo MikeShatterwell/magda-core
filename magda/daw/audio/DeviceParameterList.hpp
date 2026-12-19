@@ -25,10 +25,12 @@ struct DeviceInfo;
  *
  * Shaped like DeviceInfo::parameters: `paramIndex` is the slot a write
  * addresses. Answered from the model for an internal device, and for a plugin
- * the engine holds no instance for.
+ * the engine holds no instance for. In live mode a hosted plugin must report
+ * its own parameters. No document fallback or mirrored values are used.
  */
 std::vector<ParameterInfo> deviceParameterList(const DeviceInfo& device,
-                                               const ChainNodePath& devicePath);
+                                               const ChainNodePath& devicePath,
+                                               bool live = false);
 
 /**
  * @brief @p described at the values @p device holds for the slots it carries.

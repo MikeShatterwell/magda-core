@@ -38,17 +38,19 @@ DeviceInfo asDevice(const DeviceInfo& device, HostParameters&& reported) {
 }  // namespace
 
 std::vector<ParameterInfo> deviceParameterList(const DeviceInfo& device,
-                                               const ChainNodePath& devicePath) {
-    if (device.format == PluginFormat::Internal || !devicePath.isValid())
+                                               const ChainNodePath& devicePath, bool live) {
+    if (device.format == PluginFormat::Internal)
         return device.parameters;
 
-    auto reported = reportedAt(devicePath);
+    auto reported = devicePath.isValid() ? reportedAt(devicePath) : HostParameters{};
     if (reported.parameters.empty())
-        return device.parameters;
+        return live ? std::vector<ParameterInfo>{} : device.parameters;
 
     auto described = asDevice(device, std::move(reported));
     PluginParameterConfigStore::applyToDevice(described);
     attachParameterTextProviders(described, devicePath);
+    if (live)
+        return std::move(described.parameters);
     return withModelValues(std::move(described.parameters), device);
 }
 

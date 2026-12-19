@@ -1326,8 +1326,18 @@ bool DeviceApiLive::setDeviceParameter(const ChainNodePath& devicePath, int para
 
     // The caller speaks display units; the model may store native values
     // (external plugin with a config display range), so convert before writing.
-    TrackManager::getInstance().setDeviceParameterValue(
-        devicePath, *match, ParameterUtils::realToModelValue(value, *match));
+    const auto model = ParameterUtils::realToModelValue(value, *match);
+    auto& tracks = TrackManager::getInstance();
+    if (device->format != PluginFormat::Internal && !device->findParameterByIndex(paramIndex)) {
+        // Ordinary hosted controls are asynchronous. Preserve the immediate refusal
+        // (busy, missing instance, etc.) instead of reporting a successful write.
+        auto* engine = tracks.getAudioEngine();
+        const auto position = ParameterUtils::modelToNormalizedValue(model, *match).value;
+        return engine != nullptr &&
+               engine->editHostedParameter(devicePath, paramIndex, position, EditOrigin::Api)
+                   .accepted();
+    }
+    tracks.setDeviceParameterValue(devicePath, *match, model);
     return true;
 }
 
