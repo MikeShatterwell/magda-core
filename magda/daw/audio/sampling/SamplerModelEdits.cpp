@@ -304,7 +304,8 @@ sampler_import::Instrument importInstrument(const ChainNodePath& devicePath, con
                                  Sampler::kFilterResonance,  Sampler::kFilterKeyTrack,
                                  Sampler::kFilterVelocity,   Sampler::kFilterEnvAttack,
                                  Sampler::kFilterEnvDecay,   Sampler::kFilterEnvSustain,
-                                 Sampler::kFilterEnvRelease, Sampler::kFilterEnvAmount};
+                                 Sampler::kFilterEnvRelease, Sampler::kFilterEnvAmount,
+                                 Sampler::kVelStart};
     const auto* device = TrackManager::getInstance().getDeviceInChainByPath(devicePath);
     const auto* layout = layoutAt(devicePath);
     for (const int parameter : kImported) {

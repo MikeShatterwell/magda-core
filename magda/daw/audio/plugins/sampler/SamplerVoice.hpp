@@ -5,6 +5,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <span>
@@ -115,6 +116,8 @@ struct SamplerVoiceSettings {
     SamplerFilterSettings filter;
     SamplerStages filterEnvelope{0.001f, 0.3f, 0.0f, 0.1f};
     float velocityAmount = 1.0f;
+    /// How far a note's velocity moves its first frame from the region's start toward its end.
+    float velocityStart = 0.0f;
     /// The markers a zone with SamplerZone::regionFromParameters plays.
     SamplerRegion parameterRegion;
     /// A SamplerSynth::VoiceMode.
@@ -162,11 +165,17 @@ class SamplerVoice : public juce::SynthesiserVoice {
     void setVelocityAmount(float amount) {
         velAmount = amount;
     }
-    /// The zone the next startNote() plays, from map @p generation (#3098). SamplerSynth sets
-    /// it just before starting the voice.
-    void assignZone(const SamplerZone* zone, std::uint64_t generation) {
+    void setVelocityStart(float amount) {
+        velStart = amount;
+    }
+    /// The zone the next startNote() plays, from map @p generation (#3098), and how far up that
+    /// zone's velocity range the note fell, from 0. SamplerSynth sets them just before starting
+    /// the voice.
+    void assignZone(const SamplerZone* zone, std::uint64_t generation,
+                    float velocityPosition = 0.0f) {
         zone_ = zone;
         zoneGeneration_ = generation;
+        velocityPosition_ = velocityPosition;
     }
     const SamplerZone* zone() const {
         return zone_;
@@ -238,10 +247,12 @@ class SamplerVoice : public juce::SynthesiserVoice {
     float noteVelocity = 1.0f;
     double pitchRatio = 1.0;
     double sourceSamplePosition = 0.0;
-    /// The note's first frame, latched from Sample Start at note-on.
+    /// The note's first frame, latched from Sample Start and the note's velocity at note-on.
     double noteStartFrame = 0.0;
     float velocityGain = 0.0f;
     float velAmount = 1.0f;
+    float velStart = 0.0f;
+    float velocityPosition_ = 0.0f;
     float pitchSemitones = 0.0f;
     float fineCents = 0.0f;
 
@@ -314,10 +325,10 @@ class SamplerSynth : public juce::Synthesiser {
         const SamplerZone* zone;
         /// The note's velocity scaled by the zone's fades.
         float velocity;
+        /// How far up the zone's velocity range the note fell: 0 at its lowest, never 1.
+        float position;
     };
-    /// Start @p voice on @p zone, or on nothing when @p zone is null.
-    void startZone(SamplerVoice* voice, const SamplerZone* zone, int midiChannel, int note,
-                   float velocity);
+    void startZone(SamplerVoice* voice, const PickedZone& picked, int midiChannel, int note);
 
     const SamplerZoneMap* zoneMap_ = nullptr;
     std::vector<PickedZone> picked_;
@@ -331,7 +342,8 @@ class SamplerSynth : public juce::Synthesiser {
     int voiceMode = Poly;
     double glideSeconds = 0.0;
     std::vector<int> heldNotes;  // most-recent at the back
-    float lastVelocity = 1.0f;
+    /// Each held note's own velocity, so one fallen back to starts where it first did.
+    std::array<float, 128> heldVelocity_{};
 };
 
 }  // namespace magda::daw::audio

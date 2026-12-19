@@ -814,7 +814,10 @@ void DeviceCustomUIManager::updateSamplerUI(const magda::DeviceInfo& device) {
                                  rootNote, voiceMode, glide);
     samplerUI_->updatePitchEnvelope(pitchAttack, pitchDecay, pitchSustain, pitchRelease,
                                     pitchAmount);
-    if (device.parameters.size() >= daw::audio::MagdaSamplerPlugin::kNumParams) {
+    if (const auto* velStart =
+            device.findParameterByIndex(daw::audio::MagdaSamplerPlugin::kVelStart))
+        samplerUI_->updateVelocityStart(velStart->currentValue);
+    if (device.parameters.size() > daw::audio::MagdaSamplerPlugin::kFilterEnvAmount) {
         std::array<float, SamplerUI::kFilterSlotCount> filter{};
         for (int i = 0; i < SamplerUI::kFilterSlotCount; ++i)
             filter[static_cast<size_t>(i)] =
@@ -931,6 +934,7 @@ void pushSamplerParameters(SamplerUI& ui, const daw::audio::MagdaSamplerPlugin& 
     ui.updatePitchEnvelope(slot(Sampler::kPitchEnvAttack), slot(Sampler::kPitchEnvDecay),
                            slot(Sampler::kPitchEnvSustain), slot(Sampler::kPitchEnvRelease),
                            slot(Sampler::kPitchEnvAmount));
+    ui.updateVelocityStart(slot(Sampler::kVelStart));
     std::array<float, SamplerUI::kFilterSlotCount> filter{};
     for (int i = 0; i < SamplerUI::kFilterSlotCount; ++i)
         filter[static_cast<size_t>(i)] = slot(Sampler::kFilterType + i);

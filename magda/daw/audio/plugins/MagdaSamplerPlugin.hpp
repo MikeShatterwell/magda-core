@@ -79,6 +79,7 @@ class MagdaSamplerPlugin : public MagdaDevice {
         kFilterEnvSustain,
         kFilterEnvRelease,
         kFilterEnvAmount,
+        kVelStart,
         kNumParams,
     };
 

@@ -428,6 +428,12 @@ SamplerUI::SamplerUI() {
 
     setupPercentSlider(velAmountSlider_, 11, 1.0);
 
+    // --- Velocity to sample start (param 31): a row under the markers ---
+    setupPercentSlider(velStartSlider_, 31, 0.0);
+    velStartSlider_.setFont(FontManager::getInstance().getMonoFont(11.0f));
+    velStartSlider_.getSlider().setTooltip(
+        "How far a note's velocity moves its start from START toward END");
+
     // --- Glide (param 13): portamento time ---
     glideSlider_.setRange(0.0, 2000.0, 1.0);
     glideSlider_.setValue(0.0, juce::dontSendNotification);
@@ -471,14 +477,17 @@ SamplerUI::SamplerUI() {
     static constexpr const char* kFrameCaptions[] = {"START", "END", "LOOP IN", "LOOP OUT"};
     LinkableTextSlider* const markerSliders[] = {&startSlider_, &endSlider_, &loopStartSlider_,
                                                  &loopEndSlider_};
-    for (size_t i = 0; i < frameBoxes_.size(); ++i) {
-        auto& caption = frameCaptions_[i];
-        caption.setText(kFrameCaptions[i], juce::dontSendNotification);
+    const auto setupCaption = [this](juce::Label& caption, const char* text) {
+        caption.setText(text, juce::dontSendNotification);
         caption.setFont(
             FontManager::getInstance().getMonoFont(10.0f).withExtraKerningFactor(0.08f));
         caption.setColour(juce::Label::textColourId,
                           ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         addAndMakeVisible(caption);
+    };
+    setupCaption(velStartCaption_, "VEL SCAN");
+    for (size_t i = 0; i < frameBoxes_.size(); ++i) {
+        setupCaption(frameCaptions_[i], kFrameCaptions[i]);
         frameBoxes_[i].onCommit = [this, slider = markerSliders[i]](juce::int64 frames) {
             // Unrounded: the slider's millisecond step would swallow a one-frame arrow step.
             slider->getSlider().setValueWithInterval(static_cast<double>(frames) / sampleRate_, 0.0,
@@ -699,6 +708,8 @@ std::vector<juce::Component*> SamplerUI::controlsFor(View view) {
                 controls.push_back(&box);
             for (auto& caption : frameCaptions_)
                 controls.push_back(&caption);
+            controls.push_back(&velStartCaption_);
+            controls.push_back(&velStartSlider_);
             return controls;
         }
         case View::Pitch:
@@ -889,6 +900,10 @@ void SamplerUI::updatePitchEnvelope(float attack, float decay, float sustain, fl
     repaint();
 }
 
+void SamplerUI::updateVelocityStart(float amount) {
+    velStartSlider_.setValue(amount, juce::dontSendNotification);
+}
+
 void SamplerUI::setWaveformData(const juce::AudioBuffer<float>* buffer, double sampleRate,
                                 double sampleLengthSeconds, const juce::String& sourceFile) {
     if (sampleRate > 0.0)
@@ -1070,6 +1085,7 @@ std::vector<LinkableTextSlider*> SamplerUI::getLinkableSliders() {
         &pitchSustainSlider_, &pitchReleaseSlider_, &pitchEnvAmountSlider_};
     for (auto* slider : filterSliders())
         sliders.push_back(slider);
+    sliders.push_back(&velStartSlider_);
     return sliders;
 }
 
@@ -1323,14 +1339,21 @@ void SamplerUI::resized() {
 
     switch (view_) {
         case View::Sample: {
-            // A caption, a frame box and its arrows per marker.
+            // A caption, a frame box and its arrows per marker, then velocity's reach over them.
             auto frames = column[1];
+            const int rows = static_cast<int>(frameBoxes_.size()) + 1;
+            const int rowH =
+                juce::jlimit(14, 22, (frames.getHeight() + kTileGap) / rows - kTileGap);
             for (size_t i = 0; i < frameBoxes_.size(); ++i) {
-                auto row = frames.removeFromTop(22);
+                auto row = frames.removeFromTop(rowH);
                 frames.removeFromTop(kTileGap);
                 frameCaptions_[i].setBounds(row.removeFromLeft(56));
                 frameBoxes_[i].setBounds(row);
             }
+            auto row = frames.removeFromTop(rowH);
+            velStartCaption_.setBounds(row.removeFromLeft(56));
+            tiles_.push_back(row);
+            velStartSlider_.setBounds(row.reduced(6, 0));
             break;
         }
         case View::Pitch:

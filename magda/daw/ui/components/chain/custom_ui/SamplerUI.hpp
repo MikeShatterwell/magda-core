@@ -66,6 +66,9 @@ class SamplerUI : public juce::Component,
     /// The pitch envelope's stages and its depth in semitones (#3096).
     void updatePitchEnvelope(float attack, float decay, float sustain, float release, float amount);
 
+    /// How far velocity moves a note's start from Sample Start toward Sample End, 0-1.
+    void updateVelocityStart(float amount);
+
     /// The filter's slots from MagdaSamplerPlugin::kFilterType to kFilterEnvAmount, in that order
     /// (#3097).
     static constexpr int kFilterSlotCount = 12;
@@ -259,6 +262,10 @@ class SamplerUI : public juce::Component,
 
     // Velocity amount
     LinkableTextSlider velAmountSlider_{TextSlider::Format::Decimal};
+
+    // Velocity to sample start (param 31): a row under the markers in the Sample view.
+    LinkableTextSlider velStartSlider_{TextSlider::Format::Decimal};
+    juce::Label velStartCaption_;
 
     // Pitch envelope: its stages share the amp stages' tiles, shown in the Pitch view.
     LinkableTextSlider pitchAttackSlider_{TextSlider::Format::Decimal};

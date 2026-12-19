@@ -241,6 +241,126 @@ TEST_CASE("A playing note keeps the Sample Start it began with", "[devices][samp
     CHECK(output.getSample(0, 0) == Catch::Approx(165.0f));
 }
 
+TEST_CASE("Velocity moves a note's start through the span its markers set",
+          "[devices][sampler][monolith]") {
+    auto zone = rampZone(12700);
+    zone.regionFromParameters = true;
+    const auto firstFrame = [&](int velocity, float amount,
+                                magda::daw::audio::SamplerRegion markers = {}) {
+        ZoneSynth synth({zone});
+        synth.voice().setVelocityAmount(0.0f);
+        synth.voice().setVelocityStart(amount);
+        synth.voice().setParameterRegion(markers);
+        return synth.play(60, static_cast<float>(velocity) / 127.0f, 8).getSample(0, 0);
+    };
+
+    // The 127 velocities share the file, each starting 100 frames after the one below it.
+    CHECK(firstFrame(1, 1.0f) == 1.0f);
+    CHECK(firstFrame(2, 1.0f) == Catch::Approx(101.0f));
+    CHECK(firstFrame(64, 1.0f) == Catch::Approx(6301.0f));
+    CHECK(firstFrame(127, 1.0f) == Catch::Approx(12601.0f));
+
+    CHECK(firstFrame(127, 0.0f) == 1.0f);
+    CHECK(firstFrame(127, 0.5f) == Catch::Approx(6301.0f));
+
+    const magda::daw::audio::SamplerRegion slice{.start = 2540 / 44100.0, .end = 5080 / 44100.0};
+    CHECK(firstFrame(1, 1.0f, slice) == Catch::Approx(2541.0f));
+    CHECK(firstFrame(64, 1.0f, slice) == Catch::Approx(3801.0f));
+}
+
+TEST_CASE("A zone's own velocity range is what scans its region", "[devices][sampler][monolith]") {
+    // Two halves of one file, each on half the velocities.
+    auto soft = rampZone(12800);
+    soft.settings.zones.velocityHigh = 63;
+    soft.settings.region = {.start = 0.0, .end = 6300 / 44100.0};
+    auto loud = soft;
+    loud.settings.zones.velocityLow = 64;
+    loud.settings.zones.velocityHigh = 127;
+    loud.settings.region = {.start = 6400 / 44100.0, .end = 12800 / 44100.0};
+    const auto firstFrame = [&](int velocity) {
+        ZoneSynth synth({soft, loud});
+        synth.voice().setVelocityAmount(0.0f);
+        synth.voice().setVelocityStart(1.0f);
+        return synth.play(60, static_cast<float>(velocity) / 127.0f, 8).getSample(0, 0);
+    };
+
+    CHECK(firstFrame(1) == 1.0f);
+    CHECK(firstFrame(22) == Catch::Approx(2101.0f));
+    // A zone's lowest velocity is its first frame.
+    CHECK(firstFrame(64) == Catch::Approx(6401.0f));
+    CHECK(firstFrame(96) == Catch::Approx(9601.0f));
+}
+
+TEST_CASE("A held note the mono voice falls back to starts where its own velocity put it",
+          "[devices][sampler][monolith]") {
+    ZoneSynth synth({rampZone(12700)});
+    synth.synth.setVoiceMode(SamplerSynth::Mono);
+    synth.voice().setVelocityAmount(0.0f);
+    synth.voice().setVelocityStart(1.0f);
+
+    juce::AudioBuffer<float> output(1, 64);
+    output.clear();
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(2)), 0);
+    midi.addEvent(juce::MidiMessage::noteOn(1, 62, static_cast<juce::uint8>(101)), 16);
+    midi.addEvent(juce::MidiMessage::noteOff(1, 62), 32);
+    synth.synth.renderNextBlock(output, midi, 0, 64);
+
+    CHECK(output.getSample(0, 0) == Catch::Approx(101.0f));
+    CHECK(output.getSample(0, 16) == Catch::Approx(10001.0f));
+    CHECK(output.getSample(0, 32) == Catch::Approx(101.0f));
+}
+
+TEST_CASE("Vel Start scans a loaded sample by velocity", "[devices][sampler][monolith]") {
+    using namespace magda::daw::audio;
+    constexpr double kRate = 44100.0;
+    constexpr int kBlock = 512;
+    constexpr int kFrames = 44100;
+
+    // A rising level, so where a note starts reads off its output.
+    juce::TemporaryFile wav(".wav");
+    {
+        juce::AudioBuffer<float> rise(1, kFrames);
+        for (int i = 0; i < kFrames; ++i)
+            rise.setSample(0, i, static_cast<float>(i) / kFrames);
+        juce::WavAudioFormat format;
+        std::unique_ptr<juce::AudioFormatWriter> writer(
+            format.createWriterFor(new juce::FileOutputStream(wav.getFile()), kRate, 1, 24, {}, 0));
+        REQUIRE(writer != nullptr);
+        REQUIRE(writer->writeFromAudioSampleBuffer(rise, 0, kFrames));
+    }
+
+    // The level a note is at once its attack has passed.
+    constexpr int kSettled = 256;
+    const auto level = [&wav](float velStart, int velocity) {
+        MagdaSamplerPlugin sampler;
+        sampler.loadSample(wav.getFile());
+        sampler.setDisplayValue(MagdaSamplerPlugin::kVelAmount, 0.0f);
+        sampler.setDisplayValue(MagdaSamplerPlugin::kVelStart, velStart);
+        sampler.prepare({.sampleRate = kRate, .maximumBlockSize = kBlock});
+
+        magda::test::DeviceMidiBuffer midi;
+        midi.events.push_back(
+            {juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(velocity)), 0});
+        juce::AudioBuffer<float> audio(2, kBlock);
+        audio.clear();
+        magda::test::DeviceMidiBuffer out;
+        magda::test::DeviceTestBlock block(audio);
+        auto& context = block.context;
+        context.midiIn = &midi;
+        context.midiOut = &out;
+        context.isPlaying = true;
+        sampler.process(context);
+        return audio.getSample(0, kSettled);
+    };
+
+    const float played = static_cast<float>(kSettled) / kFrames;
+    CHECK(level(0.0f, 64) == Catch::Approx(played).margin(1e-3));
+    CHECK(level(1.0f, 1) == Catch::Approx(played).margin(1e-3));
+    CHECK(level(1.0f, 64) == Catch::Approx(63.0f / 127.0f + played).margin(1e-3));
+    CHECK(level(1.0f, 127) == Catch::Approx(126.0f / 127.0f + played).margin(1e-3));
+}
+
 TEST_CASE("Short sampler notes render between their MIDI edges",
           "[devices][sampler][short-notes]") {
     using namespace magda::daw::audio;
