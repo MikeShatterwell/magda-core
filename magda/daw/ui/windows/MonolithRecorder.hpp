@@ -50,7 +50,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
     };
     std::vector<Slice> slices;
     juce::Array<juce::File> files;
-    juce::ComboBox history, mode, selection, base;
+    juce::ComboBox history, mode, selection, base, rootKey;
     juce::TextButton insert{"Add sampler track"}, preview{"Play slice"}, previous{"<"}, next{">"};
     juce::AudioFormatManager formats;
     juce::AudioThumbnailCache cache{3};
@@ -75,8 +75,22 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
     int firstKey() const {
         return base.getSelectedId() - 1;
     }
+    /// The key that plays the monolith unshifted when velocity scans it.
+    int playedRoot() const {
+        return rootKey.getSelectedId() - 1;
+    }
     bool mapped() const {
-        return mode.getSelectedId() == 1;
+        return mode.getSelectedId() == 3;
+    }
+    /// Velocity scans the monolith with every slice on its own run of velocities.
+    bool banded() const {
+        return mode.getSelectedId() == 1 && slices.size() <= 127;
+    }
+    /// The velocities below slice @p i's: one per slice before it, the rest shared by length.
+    int velocitiesBelow(int i) const {
+        const double from = slices.front().start, span = slices.back().end - from;
+        const double at = i < int(slices.size()) ? slices[i].start : slices.back().end;
+        return i + juce::roundToInt((127 - int(slices.size())) * (at - from) / span);
     }
     bool ready() const {
         return !processing && !recording && !slices.empty();
@@ -122,9 +136,10 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
 
     void refreshSampleControls() {
         auto ok = ready();
-        for (auto* c : {&selection, &mode})
+        for (auto* c : {&selection, &mode, &base, &rootKey})
             c->setEnabled(ok);
-        base.setEnabled(ok && mapped());
+        base.setVisible(mapped());
+        rootKey.setVisible(!mapped());
         previous.setEnabled(ok && index() > 0);
         next.setEnabled(ok && index() + 1 < int(slices.size()));
         preview.setEnabled(ok);
@@ -160,8 +175,10 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             return update("Cannot read the WAV or its slice map.");
         duration = double(reader->lengthInSamples) / reader->sampleRate;
         rootNote = juce::jlimit(0, 127, int(meta.getProperty("rootNote", 60)));
+        int tuned = 0;
         for (const auto& item : *list) {
             double a = item["start"], b = item["end"];
+            tuned += bool(item["tuned"]);
             if (!(a >= 0 && b > a && b <= duration + 0.0001) ||
                 (!slices.empty() && a < slices.back().end - 0.0001)) {
                 clearMap();
@@ -180,16 +197,23 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         if (juce::File::isAbsolutePath(path) &&
             juce::File(path).getParentDirectory() == library.getChildFile("Captures"))
             take = juce::File(path);
-        if (slices.size() == 1 || slices.size() > 128)
-            mode.setSelectedId(2, juce::dontSendNotification);
-        else
-            mode.setSelectedId(1, juce::dontSendNotification);
         base.setSelectedId(slices.size() <= 68   ? 61
                            : slices.size() <= 92 ? 37
                                                  : 1,
                            juce::dontSendNotification);
-        update(juce::String(int(slices.size())) + (slices.size() == 1 ? " slice" : " slices") +
-               "    /    " + juce::String(duration, 2) + " s    /    Root " + note(rootNote));
+        rootKey.clear(juce::dontSendNotification);
+        for (int key = rootNote % 12; key <= 127; key += 12)
+            rootKey.addItem(note(key), key + 1);
+        rootKey.setSelectedId(rootNote + 1, juce::dontSendNotification);
+        const auto count = juce::String(int(slices.size())), key = meta["key"].toString();
+        juce::String tuning = "Not tuned";
+        if (tuned == int(slices.size()))
+            tuning = "Tuned to " + key;
+        else if (tuned > 0)
+            tuning = juce::String(tuned) + " of " + count + " tuned to " + key;
+        update(count + (slices.size() == 1 ? " slice" : " slices") + "    /    " +
+               juce::String(duration, 2) + " s    /    Root " + note(rootNote) + "    /    " +
+               tuning);
     }
 
     void scan(const juce::File& preferred) {
@@ -219,7 +243,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         if (!output.existsAsFile())
             return update("WAV missing. Choose another take.");
         using S = daw::audio::MagdaSamplerPlugin;
-        auto sampler = padSamplerDevice(output.getFullPathName(), rootNote);
+        auto sampler = padSamplerDevice(output.getFullPathName(), playedRoot());
         daw::audio::applyDeviceDeclaration(sampler);
         auto set = [&](int id, float value) {
             if (auto* p = sampler.findParameterByIndex(id))
@@ -227,29 +251,45 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         };
         set(S::kVoiceMode, 1);
         set(S::kRelease, 0.03f);
-        if (mapped()) {
+        if (!mapped()) {
+            // Velocity picks the place, so it no longer sets the level.
+            set(S::kVelStart, 1);
+            set(S::kVelAmount, 0);
+        }
+        const bool each = mapped() || (banded() && slices.size() > 1);
+        const auto span = mode.getSelectedId() == 2
+                              ? slices[index()]
+                              : Slice{slices.front().start, slices.back().end};
+        // One span stays the root zone while the 300 s markers reach it: those can be automated.
+        if (each || span.end > 300) {
             device_state::Doc doc;
             doc.deviceType = sampler.pluginId;
-            for (int i = 0; i < int(slices.size()); ++i) {
+            for (int i = 0; i < (each ? int(slices.size()) : 1); ++i) {
+                const auto part = each ? slices[i] : span;
                 device_state::Node zone;
                 zone.type = "zone";
                 zone.props.set("source", output.getFullPathName());
-                for (auto key : {"rootNote", "keyLow", "keyHigh"})
-                    zone.props.set(key, firstKey() + i);
-                zone.props.set("start", slices[i].start);
-                zone.props.set("end", slices[i].end);
+                if (mapped()) {
+                    for (auto key : {"rootNote", "keyLow", "keyHigh"})
+                        zone.props.set(key, firstKey() + i);
+                } else {
+                    zone.props.set("rootNote", playedRoot());
+                    if (each) {
+                        zone.props.set("velocityLow", velocitiesBelow(i) + 1);
+                        zone.props.set("velocityHigh", velocitiesBelow(i + 1));
+                    }
+                }
+                zone.props.set("start", part.start);
+                zone.props.set("end", part.end);
                 doc.root.children.push_back(std::move(zone));
             }
             sampler.pluginState = device_state::encode(doc);
-            sampler.name += " - Slices";
-        } else if (mode.getSelectedId() == 2) {
-            auto s = slices[index()];
-            if (s.end > 300)
-                return update("Slice exceeds the 300 s marker range. Use slice keys.");
-            set(S::kSampleStart, float(s.start));
-            set(S::kSampleEnd, float(s.end));
-            sampler.name += " - Slice " + juce::String(index() + 1);
+        } else {
+            set(S::kSampleStart, float(span.start));
+            set(S::kSampleEnd, float(span.end));
         }
+        if (mode.getSelectedId() != 1)
+            sampler.name += mapped() ? " - Slices" : " - Slice " + juce::String(index() + 1);
         auto command = std::make_unique<Insert>(std::move(sampler));
         auto* result = command.get();
         auto& undo = UndoManager::getInstance();
@@ -270,14 +310,19 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             return "Pause between sounds to create slices.";
         if (mapped()) {
             if (firstKey() + int(slices.size()) > 128)
-                return "Choose a lower first key or use the whole WAV.";
+                return "Choose a lower first key or scan by velocity.";
             return "Play " + note(firstKey()) + " to " + note(firstKey() + int(slices.size()) - 1) +
                    "   /   Selected slice on " + note(firstKey() + index());
         }
-        return mode.getSelectedId() == 2
-                   ? "Play slice " + juce::String(index() + 1) + " chromatically. Root " +
-                         note(rootNote)
-                   : "Play from " + note(rootNote) + " and automate Sample Start.";
+        const auto slice = juce::String(index() + 1);
+        juce::String reach = "Velocity 1 to 127 runs start to end";
+        if (banded())
+            reach = "Slice " + slice + " is velocity " +
+                    juce::String(velocitiesBelow(index()) + 1) + " to " +
+                    juce::String(velocitiesBelow(index() + 1));
+        else if (mode.getSelectedId() == 2)
+            reach = "Velocity 1 to 127 runs through slice " + slice;
+        return reach + "   /   " + note(playedRoot()) + " plays it unshifted";
     }
 
     const juce::File root{
@@ -400,13 +445,14 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         }
         insert.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff78e4c2));
         insert.setColour(juce::TextButton::textColourOffId, juce::Colour(0xff102a26));
-        for (auto* box : {&gap, &gate, &pitch, &history, &mode, &selection, &base}) {
+        for (auto* box : {&gap, &gate, &pitch, &history, &mode, &selection, &base, &rootKey}) {
             addAndMakeVisible(box);
             box->setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff202938));
         }
         history.setTextWhenNothingSelected("Record a new take");
         selection.setTextWhenNothingSelected("No slices");
-        mode.addItemList({"One slice per key", "Selected slice", "Whole monolith"}, 1);
+        mode.addItemList({"Velocity scans monolith", "Velocity scans slice", "One slice per key"},
+                         1);
         mode.setSelectedId(1, juce::dontSendNotification);
         for (int i = 0; i <= 108; i += 12)
             base.addItem(note(i), i + 1);
@@ -416,7 +462,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
                 loadMap(files[history.getSelectedId() - 1]);
         };
         selection.onChange = [this] { choose(index(), true); };
-        mode.onChange = base.onChange = [this] { refreshSampleControls(); };
+        mode.onChange = base.onChange = rootKey.onChange = [this] { refreshSampleControls(); };
         preview.onClick = [this] {
             if (attached)
                 stopPreview();
@@ -434,7 +480,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             {"Keep pitch", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"}, 1);
         gap.setSelectedId(200);
         gate.setSelectedId(48);
-        pitch.setSelectedId(1);
+        pitch.setSelectedId(2);
         addAndMakeVisible(status);
         record.onClick = [this] { toggle(); };
         rebuild.onClick = [this] { build(); };
@@ -492,9 +538,13 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
                 const auto a = x(slices[i].start);
                 g.setColour(i == index() ? mint : muted.withAlpha(.6f));
                 g.drawVerticalLine(int(a), float(wave.getY()), float(wave.getBottom()));
-                if (x(slices[i].end) - a > 42)
-                    g.drawText(juce::String(i + 1), int(a) + 5, wave.getY() + 3, 35, 16,
-                               juce::Justification::centredLeft);
+                if (x(slices[i].end) - a <= 42)
+                    continue;
+                g.drawText(juce::String(i + 1), int(a) + 5, wave.getY() + 3, 35, 16,
+                           juce::Justification::centredLeft);
+                if (banded())
+                    g.drawText("v" + juce::String(velocitiesBelow(i) + 1), int(a) + 5,
+                               wave.getBottom() - 19, 35, 16, juce::Justification::centredLeft);
             }
             if (attached) {
                 g.setColour(juce::Colours::white);
@@ -518,11 +568,14 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             }
         }
         label("Sampler mapping", 20, 328, 200);
-        label("First key", 245, 328, 112);
+        label(mapped() ? "First key" : "Root key", 245, 328, 112);
         label(hint(), 20, 396, 560);
-        label(mapped() && firstKey() == 60 && ready()
-                  ? "Click to audition. With Keys enabled, play Z, S, X, D... after adding."
-                  : "Click the waveform to audition a slice.", 20, 422, 560);
+        const char* tip = "Click the waveform to audition a slice.";
+        if (ready() && !mapped())
+            tip = "Other notes repitch it. Click the waveform to audition a slice.";
+        else if (ready() && firstKey() == 60)
+            tip = "Click to audition. With Keys enabled, play Z, S, X, D... after adding.";
+        label(tip, 20, 422, 560);
     }
 
     void resized() override {
@@ -541,6 +594,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         preview.setBounds(362, 266, 218, 34);
         mode.setBounds(20, 352, 212, 36);
         base.setBounds(245, 352, 100, 36);
+        rootKey.setBounds(base.getBounds());
         insert.setBounds(362, 352, 218, 36);
     }
 
