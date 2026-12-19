@@ -1998,7 +1998,7 @@ void DeviceCustomUIManager::refreshLivePluginBindings() {
 bool DeviceCustomUIManager::needsDeviceRebind() const {
     const bool polls = chordEngineUI_ != nullptr || stepSequencerUI_ != nullptr ||
                        polyStepSequencerUI_ != nullptr || polySynthUI_ != nullptr ||
-                       struckUI_ != nullptr;
+                       struckUI_ != nullptr || samplerUI_ != nullptr;
 
     // Compared rather than latched on "never bound": a session remade for a new
     // sample rate rebuilds every device without the model moving, and a
@@ -2012,6 +2012,15 @@ void DeviceCustomUIManager::bindDeviceFaceplates() {
     // below do, so a rebuild cannot leave one reading a freed device (#2585).
     boundDevice_ = liveDevice();
     auto* instance = boundDevice_.get();
+
+    // A new track can open its sampler before the audio plan publishes the device.
+    if (samplerUI_ != nullptr) {
+        if (auto* sampler = dynamic_cast<daw::audio::MagdaSamplerPlugin*>(instance)) {
+            pushSamplerZones(*samplerUI_, *sampler);
+            pushSamplerParameters(*samplerUI_, *sampler,
+                                  sampler->getSampleFile().getFileNameWithoutExtension());
+        }
+    }
 
     if (chordEngineUI_ != nullptr) {
         auto* chord = dynamic_cast<daw::audio::MidiChordEnginePlugin*>(instance);

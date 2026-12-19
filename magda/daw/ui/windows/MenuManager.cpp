@@ -11,6 +11,7 @@
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
 
+#include "MonolithRecorder.hpp"
 #include "SamuraiPanel.hpp"
 
 namespace magda {
@@ -412,6 +413,7 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
             addCommand(FoldAutomationLanes, "Fold/Unfold Automation Lanes",
                        CommandIDs::toggleAutomationLanesExpanded);
             menu.addSectionHeader("Tracks");
+            menu.addItem(918274, "Monolith Recorder");
             menu.addItem(918273, "Samurai OST Maker");
             menu.addItem(ShowTrackManager, trEllipsis("menu.view.track_manager"), true, false);
             bool headersOnRight = Config::getInstance().getScrollbarOnLeft();
@@ -684,6 +686,12 @@ void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
             callbacks_.onInvokeCommand(command);
     };
     switch (menuItemID) {
+        case 918274:
+            MonolithRecorder::show([this] {
+                if (callbacks_.onInvokeCommand)
+                    callbacks_.onInvokeCommand(CommandIDs::showTrackChain);
+            });
+            break;
         case 918273: SamuraiPanel::show(); break;
         // File menu
         case NewProject:
