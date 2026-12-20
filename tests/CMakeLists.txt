@@ -963,6 +963,8 @@ target_sources(magda_juce_tests PRIVATE
     clips/test_clip_paint_juce.cpp
     clips/test_clip_nudge_juce.cpp
     clips/test_clip_drag_targets_juce.cpp
+    # A released curve point outlives the rebuild its move commits (2026-12-19 crash)
+    ui/test_curve_editor_rebuild_juce.cpp
     clips/test_clip_drop_stack_order_juce.cpp
     # A .mid dropped on the chord track arrives as chords
     ui/test_chord_track_file_drop_juce.cpp

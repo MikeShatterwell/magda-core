@@ -354,7 +354,21 @@ class ProjectManager {
      */
     std::function<void()> onBeforeSave;
 
-    /// True while the transport plays or records; the timer's autosave waits for it to stop.
+    /**
+     * @brief What the timer's autosave captures instead of onBeforeSave: the same state
+     * without reading any plugin. Unset, the autosave falls back to onBeforeSave.
+     */
+    std::function<void()> onBeforeAutosave;
+
+    /**
+     * @brief One step per hosted plugin, each reading that plugin's state into the model.
+     *
+     * The timer's autosave runs one step per message-loop turn, so a project with dozens
+     * of Kontakt instances no longer freezes the UI for seconds while they are all read.
+     */
+    std::function<std::vector<std::function<void()>>()> pluginStateCaptures;
+
+    /// True while the transport plays or records; the timer's autosave then reads no plugin.
     std::function<bool()> isTransportRunning;
 
     /**
@@ -385,25 +399,29 @@ class ProjectManager {
     }
 
     static constexpr int kAutosaveSettleMs = 4000;
-    static constexpr int kAutosaveMaxDeferMs = 5 * 60 * 1000;
+    static constexpr int kAutosaveMaxDeferMs = 60 * 1000;
 
     /**
-     * @brief Whether the timer's autosave should wait: an edit is unsettled or the transport
-     * runs, and the deferral (0 = starting now) is younger than kAutosaveMaxDeferMs.
+     * @brief Whether the timer's autosave should wait for an edit to settle: it is younger
+     * than kAutosaveSettleMs and the deferral (0 = starting now) younger than
+     * kAutosaveMaxDeferMs. A running transport never defers it (2026-12-19: an autosave
+     * held "until the transport stops" lost seven minutes of edits to a crash).
      */
     static bool shouldDeferAutosave(juce::int64 nowMs, juce::int64 lastEditMs,
-                                    juce::int64 deferredSinceMs, bool transportRunning);
+                                    juce::int64 deferredSinceMs);
 
-    /// An open autosave deferral: its start (0 = none) and whether the transport hold was logged.
+    /// An open autosave deferral: its start (0 = none).
     struct AutosaveDeferral {
         juce::int64 sinceMs = 0;
-        bool transportLogged = false;
     };
-    enum class AutosaveStep { Skip, Defer, Save };
+    /// SaveModel snapshots the model with the plugin states it already holds: reading a
+    /// plugin suspends it, which would be heard while the transport runs.
+    enum class AutosaveStep { Skip, Defer, Save, SaveModel };
 
     /**
      * @brief One autosave tick: with no edit since the last snapshot the deferral closes and
      * the tick skips; otherwise the deferral opens if needed and shouldDeferAutosave() decides.
+     * A snapshot taken while the transport runs is SaveModel.
      */
     static AutosaveStep stepAutosave(AutosaveDeferral& deferral, bool unsnapshottedEdit,
                                      juce::int64 nowMs, juce::int64 lastEditMs,
@@ -590,9 +608,22 @@ class ProjectManager {
     std::uint64_t autosavedGeneration_ = 0;
     std::uint64_t autosaveEpoch_ = 0;  // bumped by saves; a stale background snapshot is dropped
     AutosaveDeferral autosaveDeferral_;
-    ProjectInfo prepareAutosave(RecoveryEntry& entry);
-    void startBackgroundAutosave();
+    ProjectInfo prepareAutosave(RecoveryEntry& entry, bool readPlugins);
+    void startBackgroundAutosave(bool readPlugins, double pluginCaptureMs = 0.0);
     void joinAutosaveThread();
+
+    // The timer's autosave reading its plugins one message-loop turn at a time.
+    struct AutosaveCapture {
+        std::vector<std::function<void()>> steps;
+        std::size_t next = 0;
+        std::uint64_t epoch = 0;
+        std::uint64_t generation = 0;
+        double totalMs = 0.0;
+        double longestMs = 0.0;
+    };
+    std::unique_ptr<AutosaveCapture> autosaveCapture_;
+    void startSteppedAutosave();
+    void runAutosaveCaptureStep();
 
     // Interactive Save writes on this thread; see saveProjectInBackground().
     struct BackgroundSave;

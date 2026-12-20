@@ -87,6 +87,12 @@ void CurveBezierHandle::mouseDrag(const juce::MouseEvent& e) {
 
 void CurveBezierHandle::mouseUp(const juce::MouseEvent& e) {
     juce::ignoreUnused(e);
+    // Retired by a rebuild while the mouse is held: the editor no longer shows
+    // this component, so the gesture ends here (CurveEditorBase::retireChildComponents).
+    if (getParentComponent() == nullptr) {
+        isDragging_ = false;
+        return;
+    }
 
     if (isDragging_) {
         isDragging_ = false;

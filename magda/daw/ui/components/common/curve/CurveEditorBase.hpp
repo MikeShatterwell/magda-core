@@ -319,6 +319,13 @@ class CurveEditorBase : public juce::Component {
     virtual void syncSelectionState();
 
   private:
+    // Detach the point, handle and tension components and delete them on a later message:
+    // a rebuild usually runs inside one of their own callbacks (crash of 2026-12-19).
+    void retireChildComponents();
+
+    std::vector<std::unique_ptr<juce::Component>> retiredComponents_;
+    bool retiredCleanupPending_ = false;
+
     // Curve rendering helper
     void renderCurveSegment(juce::Path& path, const CurvePoint& p1, const CurvePoint& p2,
                             double effectiveTension);

@@ -217,34 +217,52 @@ TEST_CASE("Clean shutdown retires the session in a copied data directory",
     REQUIRE(next.entries().empty());
 }
 
-TEST_CASE("Autosave waits for the transport to stop, up to the deferral cap",
-          "[project][autosave]") {
+TEST_CASE("Autosave waits for an edit to settle, up to the deferral cap", "[project][autosave]") {
     constexpr juce::int64 start = 1'000'000'000;
     constexpr auto settle = ProjectManager::kAutosaveSettleMs;
     constexpr auto cap = ProjectManager::kAutosaveMaxDeferMs;
     const auto settled = start + settle;
 
-    SECTION("a running transport defers a settled edit") {
-        REQUIRE(ProjectManager::shouldDeferAutosave(settled, start, start, true));
-        REQUIRE(ProjectManager::shouldDeferAutosave(start + cap - 1, start, start, true));
+    SECTION("an unsettled edit defers") {
+        REQUIRE(ProjectManager::shouldDeferAutosave(settled - 1, start, start));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start - 60'000));
     }
-    SECTION("the cap forces an autosave while the transport runs") {
-        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(start + cap, start, start, true));
-        REQUIRE_FALSE(
-            ProjectManager::shouldDeferAutosave(start + cap, start + cap - 1, start, false));
+    SECTION("the cap forces an autosave through continuous editing") {
+        REQUIRE(ProjectManager::shouldDeferAutosave(start + cap - 1, start + cap - 2, start));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(start + cap, start + cap - 1, start));
     }
-    SECTION("a stopped transport autosaves as soon as the edit settles") {
-        REQUIRE(ProjectManager::shouldDeferAutosave(settled - 1, start, start, false));
-        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start, false));
-        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start - 60'000, false));
+    SECTION("the cap is short enough to bound the work a crash can take") {
+        STATIC_REQUIRE(cap <= 60 * 1000);
     }
     SECTION("a cleared deferral does not inherit an old start") {
         const auto later = start + 10 * cap;
         // A stale start would skip the settle wait mid-gesture; a reset one starts now.
-        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(later, later, start, false));
-        REQUIRE(ProjectManager::shouldDeferAutosave(later, later, 0, false));
-        REQUIRE(ProjectManager::shouldDeferAutosave(later, later - settle, 0, true));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(later, later, start));
+        REQUIRE(ProjectManager::shouldDeferAutosave(later, later, 0));
     }
+}
+
+TEST_CASE("A running transport never holds the autosave back", "[project][autosave]") {
+    // 2026-12-19: "deferred until the transport stops", then a crash took seven minutes.
+    using Step = ProjectManager::AutosaveStep;
+    constexpr juce::int64 start = 1'000'000'000;
+    const auto settled = start + ProjectManager::kAutosaveSettleMs;
+    ProjectManager::AutosaveDeferral deferral;
+
+    // Playing: a settled edit is snapshotted at once, from the model, without reading plugins.
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, settled, start, true) == Step::SaveModel);
+    REQUIRE(deferral.sinceMs == 0);
+    // Stopped: the full snapshot, plugins included.
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, settled, start, false) == Step::Save);
+
+    // Editing continuously while playing still saves once the cap is reached.
+    const auto cap = ProjectManager::kAutosaveMaxDeferMs;
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start, start, true) == Step::Defer);
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start + cap - 1, start + cap - 2, true) ==
+            Step::Defer);
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start + cap, start + cap - 1, true) ==
+            Step::SaveModel);
 }
 
 TEST_CASE("An autosave tick with nothing to snapshot closes the deferral", "[project][autosave]") {
@@ -255,12 +273,10 @@ TEST_CASE("An autosave tick with nothing to snapshot closes the deferral", "[pro
 
     REQUIRE(ProjectManager::stepAutosave(deferral, true, start, start, true) == Step::Defer);
     REQUIRE(deferral.sinceMs == start);
-    deferral.transportLogged = true;
 
-    // Saved (clean) or already snapshotted: the open deferral and its log flag are dropped.
+    // Saved (clean) or already snapshotted: the open deferral is dropped.
     REQUIRE(ProjectManager::stepAutosave(deferral, false, start + 1000, start, true) == Step::Skip);
     REQUIRE(deferral.sinceMs == 0);
-    REQUIRE_FALSE(deferral.transportLogged);
 
     // A fresh edit long after the cap waits to settle instead of saving mid-gesture.
     const auto later = start + 10 * cap;

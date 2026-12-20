@@ -435,6 +435,7 @@ void ProjectManager::startAutoSaveTimer(int intervalMs) {
 
 ProjectManager::~ProjectManager() {
     autoSaveTimer_.reset();
+    autosaveCapture_.reset();
     finishPendingSave();
     joinBackgroundThread();
     joinAutosaveThread();
@@ -1666,24 +1667,25 @@ void ProjectManager::setAutoSaveEnabled(bool enabled, int intervalSeconds) {
         startAutoSaveTimer(intervalSeconds * 1000);
     } else {
         autoSaveTimer_.reset();
+        autosaveCapture_.reset();
     }
 }
 
-// The timer's autosave waits for edits to settle and the transport to stop so its
-// plugin-state capture, which suspends each plugin and still blocks this thread, does not
-// land mid-gesture or mid-playback; it never waits past kAutosaveMaxDeferMs.
+// The timer's autosave waits for an edit to settle so it does not land mid-gesture, but
+// never past kAutosaveMaxDeferMs. While the transport runs it reads no plugin (a read
+// suspends the plugin), so playback never holds it back.
 static constexpr int kAutosaveRetryMs = 2000;
 
 bool ProjectManager::shouldDeferAutosave(juce::int64 nowMs, juce::int64 lastEditMs,
-                                         juce::int64 deferredSinceMs, bool transportRunning) {
+                                         juce::int64 deferredSinceMs) {
     if (deferredSinceMs > 0 && nowMs - deferredSinceMs >= kAutosaveMaxDeferMs)
         return false;
-    return transportRunning || nowMs - lastEditMs < kAutosaveSettleMs;
+    return nowMs - lastEditMs < kAutosaveSettleMs;
 }
 
 ProjectManager::AutosaveStep ProjectManager::stepAutosave(AutosaveDeferral& deferral,
-                                                          bool unsnapshottedEdit,
-                                                          juce::int64 nowMs, juce::int64 lastEditMs,
+                                                          bool unsnapshottedEdit, juce::int64 nowMs,
+                                                          juce::int64 lastEditMs,
                                                           bool transportRunning) {
     // The deferral window ends here, so the next dirty period starts its own.
     if (!unsnapshottedEdit) {
@@ -1692,40 +1694,103 @@ ProjectManager::AutosaveStep ProjectManager::stepAutosave(AutosaveDeferral& defe
     }
     if (deferral.sinceMs <= 0)
         deferral.sinceMs = nowMs;
-    if (shouldDeferAutosave(nowMs, lastEditMs, deferral.sinceMs, transportRunning))
+    if (shouldDeferAutosave(nowMs, lastEditMs, deferral.sinceMs))
         return AutosaveStep::Defer;
     deferral = {};
-    return AutosaveStep::Save;
+    return transportRunning ? AutosaveStep::SaveModel : AutosaveStep::Save;
 }
 
 void ProjectManager::autoSaveTick() {
-    if (autosaveWriting_ || pendingSave_ || !autoSaveEnabled_ || autoSaveTimer_ == nullptr)
+    if (autosaveWriting_ || autosaveCapture_ || pendingSave_ || !autoSaveEnabled_ ||
+        autoSaveTimer_ == nullptr)
         return;
     // A project stays dirty until it is saved, so an edit counts only if not yet snapshotted.
-    const bool unsnapshottedEdit =
-        isDirty_ &&
-        (autosavedGeneration_ != projectGeneration_ || autosavedRevision_ != mutationRevision_);
+    const bool unsnapshottedEdit = isDirty_ && (autosavedGeneration_ != projectGeneration_ ||
+                                                autosavedRevision_ != mutationRevision_);
     const bool transportRunning = isTransportRunning && isTransportRunning();
-    const auto step = stepAutosave(autosaveDeferral_, unsnapshottedEdit,
-                                   juce::Time::currentTimeMillis(),
-                                   currentProject_.lastModified.toMilliseconds(), transportRunning);
+    const auto step =
+        stepAutosave(autosaveDeferral_, unsnapshottedEdit, juce::Time::currentTimeMillis(),
+                     currentProject_.lastModified.toMilliseconds(), transportRunning);
     if (step == AutosaveStep::Skip)
         return;
     if (step == AutosaveStep::Defer) {
-        if (transportRunning && !autosaveDeferral_.transportLogged) {
-            autosaveDeferral_.transportLogged = true;
-            juce::Logger::writeToLog("[autosave] deferred until the transport stops");
-        }
         autoSaveTimer_->startTimer(kAutosaveRetryMs);
         return;
     }
     autoSaveTimer_->startTimer(autoSaveIntervalMs_);
-    startBackgroundAutosave();
+    if (step == AutosaveStep::SaveModel && onBeforeAutosave)
+        startBackgroundAutosave(false);
+    else if (onBeforeAutosave && pluginStateCaptures)
+        startSteppedAutosave();
+    else
+        startBackgroundAutosave(true);
 }
 
-ProjectInfo ProjectManager::prepareAutosave(RecoveryEntry& entry) {
-    if (onBeforeSave)
-        onBeforeSave();
+void ProjectManager::startSteppedAutosave() {
+    auto capture = std::make_unique<AutosaveCapture>();
+    capture->steps = pluginStateCaptures();
+    capture->epoch = autosaveEpoch_;
+    capture->generation = projectGeneration_;
+    autosaveCapture_ = std::move(capture);
+    runAutosaveCaptureStep();
+}
+
+/**
+ * @brief Read one plugin, then come back on the next message-loop turn for the next.
+ *
+ * The UI runs between reads, so the cost the user feels is the slowest plugin rather
+ * than every plugin together (4.6-5 s on a 47-track project with ~25 Kontakt/Serum
+ * instances). A save, a closed project or a disabled autosave abandons the capture; a
+ * transport started midway stops the reads and the snapshot keeps the states the model
+ * already holds for the rest.
+ */
+void ProjectManager::runAutosaveCaptureStep() {
+    auto* capture = autosaveCapture_.get();
+    if (capture == nullptr)
+        return;
+    if (!autoSaveEnabled_ || pendingSave_ || !isDirty_ || autosaveEpoch_ != capture->epoch ||
+        projectGeneration_ != capture->generation) {
+        autosaveCapture_.reset();
+        return;
+    }
+
+    const bool transportRunning = isTransportRunning && isTransportRunning();
+    if (!transportRunning && capture->next < capture->steps.size()) {
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        // Moved out first: the step may run the message loop's queued control work.
+        auto step = std::move(capture->steps[capture->next++]);
+        step();
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - started;
+        capture = autosaveCapture_.get();
+        if (capture == nullptr)
+            return;
+        capture->totalMs += ms;
+        capture->longestMs = juce::jmax(capture->longestMs, ms);
+        if (capture->next < capture->steps.size()) {
+            juce::MessageManager::callAsync([] { getInstance().runAutosaveCaptureStep(); });
+            return;
+        }
+    }
+
+    const auto read = capture->next;
+    const auto total = capture->steps.size();
+    const auto totalMs = capture->totalMs;
+    const auto longestMs = capture->longestMs;
+    autosaveCapture_.reset();
+    juce::Logger::writeToLog("[autosave] read " + juce::String(static_cast<int>(read)) + " of " +
+                             juce::String(static_cast<int>(total)) + " plugins in " +
+                             juce::String(totalMs, 0) + " ms, the slowest " +
+                             juce::String(longestMs, 0) + " ms");
+    startBackgroundAutosave(false, totalMs);
+}
+
+ProjectInfo ProjectManager::prepareAutosave(RecoveryEntry& entry, bool readPlugins) {
+    if (readPlugins || !onBeforeAutosave) {
+        if (onBeforeSave)
+            onBeforeSave();
+    } else {
+        onBeforeAutosave();
+    }
 
     ProjectInfo info = currentProject_;
     info.version = MAGDA_VERSION;
@@ -1750,14 +1815,14 @@ ProjectInfo ProjectManager::prepareAutosave(RecoveryEntry& entry) {
  * synchronous autosave blocked the UI for 11.5 s, 8 s of it encoding, compressing and
  * writing. That part now runs on autosaveThread_; the snapshot is committed back here.
  */
-void ProjectManager::startBackgroundAutosave() {
+void ProjectManager::startBackgroundAutosave(bool readPlugins, double pluginCaptureMs) {
     auto& session = recoverySession();
     if (!session.directory().isDirectory())
         return;
 
     const auto started = juce::Time::getMillisecondCounterHiRes();
     RecoveryEntry entry;
-    const auto info = prepareAutosave(entry);
+    const auto info = prepareAutosave(entry, readPlugins);
     // Beside the final snapshot, so media paths resolve relative to the same directory.
     const auto staged =
         session.directory().getChildFile(juce::Uuid().toString() + ".autosave.part");
@@ -1765,6 +1830,12 @@ void ProjectManager::startBackgroundAutosave() {
     // and their reference counts are atomic.
     auto json = ProjectSerializer::serializeProject(info, staged).clone();
     const auto captureMs = juce::Time::getMillisecondCounterHiRes() - started;
+    // Read into the model between message-loop turns, or not at all while playing.
+    const auto pluginNote =
+        readPlugins ? juce::String()
+                    : (pluginCaptureMs > 0.0
+                           ? " after " + juce::String(pluginCaptureMs, 0) + " ms of plugin reads"
+                           : juce::String(", plugin states as last read"));
 
     const auto revision = mutationRevision_;
     const auto generation = projectGeneration_;
@@ -1772,7 +1843,7 @@ void ProjectManager::startBackgroundAutosave() {
     joinAutosaveThread();
     autosaveWriting_ = true;
     autosaveThread_ = std::thread([json = std::move(json), staged, entry, revision, generation,
-                                   epoch, captureMs]() mutable {
+                                   epoch, captureMs, pluginNote]() mutable {
         const auto writeStarted = juce::Time::getMillisecondCounterHiRes();
         juce::String error;
         // Level 1: plugin states are base64 of compressed data, which level 9 shrinks no
@@ -1799,8 +1870,8 @@ void ProjectManager::startBackgroundAutosave() {
             pm.autosavedRevision_ = revision;
             pm.autosavedGeneration_ = generation;
             juce::Logger::writeToLog("[autosave] " + juce::String(captureMs, 0) +
-                                     " ms on the message thread, " + juce::String(writeMs, 0) +
-                                     " ms writing in the background");
+                                     " ms on the message thread" + pluginNote + ", " +
+                                     juce::String(writeMs, 0) + " ms writing in the background");
         });
     });
 }
@@ -1836,7 +1907,7 @@ bool ProjectManager::performAutosave() {
     // Supersedes any background snapshot still being written.
     ++autosaveEpoch_;
     RecoveryEntry entry;
-    const auto info = prepareAutosave(entry);
+    const auto info = prepareAutosave(entry, true);
     const auto revision = mutationRevision_;
     if (!recoverySession().write(entry, [&](const juce::File& file) {
             return ProjectSerializer::saveToFile(file, info);

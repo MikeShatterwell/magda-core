@@ -8,7 +8,9 @@
 #include <cstdlib>
 
 #include "../audio/DeviceParameterDisplayTextProvider.hpp"
+#include "../core/ChainWalk.hpp"
 #include "../core/Config.hpp"
+#include "../core/TrackManager.hpp"
 #include "../core/ViewModeController.hpp"
 #include "../core/controllers/BindingRegistry.hpp"
 #include "../core/controllers/ControllerProfileRegistry.hpp"
@@ -21,43 +23,73 @@ namespace magda::app_services {
 
 namespace {
 
+/// Every hosted (non-internal) plugin's address, for an autosave that reads them one at a time.
+std::vector<ChainNodePath> hostedPluginPaths() {
+    std::vector<ChainNodePath> paths;
+    TrackManager::getInstance().forEachTrackIncludingMaster([&paths](const TrackInfo& track) {
+        // A device with pads is read with its pads, so they are not walked into.
+        const auto visit = [&paths](const DeviceInfo& device, const ChainNodePath& path) {
+            if (device.format != PluginFormat::Internal || device.pads)
+                paths.push_back(path);
+        };
+        chain_walk::forEachDevice(track.chain.fxChainElements, ChainNodePath::trackLevel(track.id),
+                                  chain_walk::Pads::Skip, visit);
+        for (const auto& slot : track.chain.postFxChainElements)
+            visit(slot.device, ChainNodePath::postFxDevice(track.id, slot.device.id));
+    });
+    return paths;
+}
+
+/// The UI and binding state a save records beside the model. Cheap: no plugin is read.
+void captureSessionState() {
+    // Capture zoom/scroll state
+    if (auto* tc = TimelineController::getCurrent()) {
+        const auto& timelineState = tc->getState();
+        const auto& zoom = timelineState.zoom;
+        auto& proj = ProjectManager::getInstance().getMutableProjectInfo();
+        proj.horizontalZoom = zoom.horizontalZoom;
+        proj.verticalZoom = zoom.verticalZoom;
+        proj.scrollX = zoom.scrollX;
+        proj.scrollY = zoom.scrollY;
+
+        proj.markers.clear();
+        proj.markers.reserve(timelineState.markers.size());
+        for (const auto& marker : timelineState.markers) {
+            ProjectTimelineMarker projectMarker;
+            projectMarker.id = marker.id;
+            projectMarker.positionBeats = marker.positionBeats;
+            projectMarker.name = marker.name;
+            projectMarker.colourArgb = marker.colour.getARGB();
+            proj.markers.push_back(projectMarker);
+        }
+    }
+
+    // Capture active view mode
+    auto viewMode = ViewModeController::getInstance().getViewMode();
+    ProjectManager::getInstance().getMutableProjectInfo().activeView = static_cast<int>(viewMode);
+
+    // Capture project-scoped bindings
+    ProjectManager::getInstance().getMutableProjectInfo().projectBindings =
+        BindingRegistry::getInstance().saveProject();
+}
+
 void hookProjectState() {
     // Wire up state capture before project save
     ProjectManager::getInstance().onBeforeSave = []() {
         // The service is fed by whichever engine renders: only that instance
         // holds the chunk a project saves (#2758).
         PluginService::getInstance().captureAllPluginStates();
+        captureSessionState();
+    };
 
-        // Capture zoom/scroll state
-        if (auto* tc = TimelineController::getCurrent()) {
-            const auto& timelineState = tc->getState();
-            const auto& zoom = timelineState.zoom;
-            auto& proj = ProjectManager::getInstance().getMutableProjectInfo();
-            proj.horizontalZoom = zoom.horizontalZoom;
-            proj.verticalZoom = zoom.verticalZoom;
-            proj.scrollX = zoom.scrollX;
-            proj.scrollY = zoom.scrollY;
-
-            proj.markers.clear();
-            proj.markers.reserve(timelineState.markers.size());
-            for (const auto& marker : timelineState.markers) {
-                ProjectTimelineMarker projectMarker;
-                projectMarker.id = marker.id;
-                projectMarker.positionBeats = marker.positionBeats;
-                projectMarker.name = marker.name;
-                projectMarker.colourArgb = marker.colour.getARGB();
-                proj.markers.push_back(projectMarker);
-            }
-        }
-
-        // Capture active view mode
-        auto viewMode = ViewModeController::getInstance().getViewMode();
-        ProjectManager::getInstance().getMutableProjectInfo().activeView =
-            static_cast<int>(viewMode);
-
-        // Capture project-scoped bindings
-        ProjectManager::getInstance().getMutableProjectInfo().projectBindings =
-            BindingRegistry::getInstance().saveProject();
+    // The timer's autosave reads the plugins itself, one per message-loop turn,
+    // so the UI keeps running between them; then it records the rest.
+    ProjectManager::getInstance().onBeforeAutosave = captureSessionState;
+    ProjectManager::getInstance().pluginStateCaptures = []() {
+        std::vector<std::function<void()>> steps;
+        for (const auto& path : hostedPluginPaths())
+            steps.emplace_back([path] { PluginService::getInstance().capturePluginStateAt(path); });
+        return steps;
     };
 
     ProjectManager::getInstance().isTransportRunning = []() {
