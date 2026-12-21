@@ -44,7 +44,7 @@ impl Workspace {
         let left = self.beat(x.min(p.x));
         let right = self.beat(x.max(p.x).min(self.end() as f64));
         let top = p.y.min(y).max(GRID as f64);
-        let bottom = p.y.max(y).min((self.h - 31) as f64);
+        let bottom = p.y.max(y).min(self.bottom() as f64);
         let tracks = rows(&self.model["tracks"]);
         let visible: BTreeSet<_> = tracks
             .iter()

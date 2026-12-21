@@ -22,14 +22,14 @@ pub(super) struct Form {
 
 // Byte offsets always fall on UTF-8 boundaries. The original value remains
 // untouched until the editor is committed, so Escape can revert a single field.
-struct Edit {
-    index: usize,
-    text: String,
+pub(super) struct Edit {
+    pub(super) index: usize,
+    pub(super) text: String,
     anchor: usize,
     cursor: usize,
 }
 impl Edit {
-    fn new(index: usize, text: String) -> Self {
+    pub(super) fn new(index: usize, text: String) -> Self {
         Self {
             index,
             cursor: text.len(),
@@ -40,7 +40,7 @@ impl Edit {
     fn selection(&self) -> std::ops::Range<usize> {
         self.anchor.min(self.cursor)..self.anchor.max(self.cursor)
     }
-    fn insert(&mut self, value: &str) {
+    pub(super) fn insert(&mut self, value: &str) {
         let range = self.selection();
         let value: String = value
             .chars()
@@ -50,7 +50,7 @@ impl Edit {
         self.anchor = self.cursor;
         self.text.replace_range(range, &value);
     }
-    fn key(&mut self, e: &V, key: &str) -> V {
+    pub(super) fn key(&mut self, e: &V, key: &str) -> V {
         let ctrl = yes(&e["ctrl"]);
         let left = self.text[..self.cursor]
             .char_indices()
@@ -117,7 +117,7 @@ impl Edit {
         }
         V::Null
     }
-    fn preview(&self, width: i32) -> String {
+    pub(super) fn preview(&self, width: i32) -> String {
         let before = &self.text[..self.cursor];
         let start = before
             .char_indices()

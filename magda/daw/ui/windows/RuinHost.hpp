@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <map>
+
 #include "../../api/remote_diagnostics.hpp"
 #include "../../api/remote_handlers.hpp"
 #include "../../api/remote_service.hpp"
 #include "../../api/remote_subscriptions.hpp"
 #include "../../audio/AudioThumbnailManager.hpp"
+#include "../../core/AppPaths.hpp"
+#include "../../core/UndoManager.hpp"
+#include "../state/TimelineController.hpp"
 #include "MainWindow.hpp"
+#include "RuinMedia.hpp"
 #include "RuinProject.hpp"
+#include "RuinPrompts.hpp"
+#include "RuinSettings.hpp"
 #include "SamuraiPanel.hpp"
 
 namespace magda {
@@ -34,6 +42,112 @@ class RuinHost final : public juce::Component,
     bool failed = false;
     juce::String settingsAtOpen;
 
+    std::shared_ptr<int> viewRevision = std::make_shared<int>(0);
+    int lastViewRevision = -1;
+    std::unique_ptr<juce::KeyPressMappingSet> defaults;
+    std::shared_ptr<std::atomic<int>> mediaRequest = std::make_shared<std::atomic<int>>(0);
+    std::unique_ptr<juce::ThreadPool> mediaWorker;
+    std::unique_ptr<ruin_media::Preview> preview;
+    void stopPreview() {
+        ++*mediaRequest;
+        preview.reset();
+    }
+    void media(const juce::var& args) {
+        using File = juce::File;
+        const auto mode = args["mode"].toString();
+        if (mode == "gain") {
+            if (preview)
+                preview->transport.setGain(
+                    juce::jlimit(0.f, 1.f, static_cast<float>(args["gain"])));
+            return;
+        }
+        if (mode == "stop") {
+            stopPreview();
+            return;
+        }
+        auto path = args["path"].toString();
+        if (mode == "browse") {
+            stopPreview();
+            if (path.isEmpty())
+                path = Config::getInstance().getBrowserDefaultDirectory();
+            if (!File::isAbsolutePath(path))
+                path = File::getSpecialLocation(File::userMusicDirectory).getFullPathName();
+            auto generation = mediaRequest;
+            const auto request = ++*generation;
+            if (!mediaWorker)
+                mediaWorker = std::make_unique<juce::ThreadPool>(1);
+            mediaWorker->addJob(
+                [self = SafePointer<RuinHost>(this), generation, request, dir = File(path)] {
+                    if (*generation != request)
+                        return;
+                    auto result = ruin_media::list(dir, *generation, request);
+                    juce::MessageManager::callAsync([self, generation, request, result]() mutable {
+                        if (!self || *generation != request || !result.isObject())
+                            return;
+                        ruin_media::locations(result);
+                        self->deliver(result);
+                    });
+                });
+            return;
+        }
+        if (mode == "play") {
+            auto reply = message("preview");
+            double duration = 0;
+            if (auto* io = engine.getAudioIO(); io && File::isAbsolutePath(path)) {
+                if (!preview)
+                    preview = std::make_unique<ruin_media::Preview>(*io);
+                duration = preview->play(File(path), static_cast<float>(args["gain"]));
+            }
+            reply.getDynamicObject()->setProperty("duration", duration);
+            deliver(reply);
+        }
+    }
+    void visibilityChanged() override {
+        if (!isShowing())
+            stopPreview();
+    }
+    // Detached views share the engine, undo history and revision guard. Each
+    // window owns only its Ruin document and frame, never another audio session.
+    struct FloatingPanel final : juce::DocumentWindow {
+        explicit FloatingPanel(const juce::String& title)
+            : DocumentWindow(title, juce::Colour(0xff0d141f), allButtons) {
+            setUsingNativeTitleBar(true);
+            setResizable(true, false);
+            setResizeLimits(640, 410, 16384, 16384);
+        }
+        void closeButtonPressed() override {
+            setVisible(false);
+        }
+    };
+    FloatingPanel* floating = nullptr;
+    std::map<int, std::unique_ptr<FloatingPanel>> panels;
+    void openPanel(const juce::var& args) {
+        const int page = args["page"];
+        if (floating || page < 0 || page > 7)
+            return;
+        auto& panel = panels[page];
+        if (!panel) {
+            panel = std::make_unique<FloatingPanel>("MAGDA / " + args["title"].toString());
+            auto view = std::make_unique<RuinHost>(window, engine, service, panel.get());
+            if (!view->state) {
+                panel.reset();
+                return;
+            }
+            view->viewRevision = viewRevision;
+            panel->setContentOwned(view.release(), false);
+            panel->centreAroundComponent(&window, juce::jlimit(640, 1240, getWidth() - 50),
+                                         juce::jlimit(410, 780, getHeight() - 60));
+        }
+        panel->setVisible(true);
+        panel->toFront(true);
+        auto* child = static_cast<RuinHost*>(panel->getContentComponent());
+        child->displayed.reset();
+        child->timerCallback();
+        auto msg = message("detached");
+        msg.getDynamicObject()->setProperty("page", page);
+        child->deliver(msg);
+        child->grabKeyboardFocus();
+    }
     using Object = juce::DynamicObject;
     static juce::var message(const juce::String& type) {
         auto* object = new Object();
@@ -73,6 +187,208 @@ class RuinHost final : public juce::Component,
             }
         }
     }
+    std::optional<AudioIOSettings> openHardware;
+    juce::var openPreferences;
+    juce::var settings(const juce::var& args) {
+        using namespace ruin_settings;
+        auto reply = message("preferences");
+        const auto mode = args["mode"].toString();
+        put(reply, "mode", mode);
+        auto& cfg = Config::getInstance();
+        auto& manager = window.getCommandManager();
+        auto& mappings = *manager.getKeyMappings();
+        if (mode == "hardware") {
+            auto* io = engine.getAudioIO();
+            if (!io) {
+                put(reply, "error", "Audio devices are unavailable.");
+                return reply;
+            }
+            if (args.hasProperty("field")) {
+                if (engine.isRecording() || engine.isPlaying())
+                    put(reply, "error", "Stop playback and recording before changing devices.");
+                else if (openHardware)
+                    put(reply, "error", changeHardware(*io, args, *openHardware));
+            }
+            openHardware = io->chosen();
+            put(reply, "values", hardware(*io));
+            return reply;
+        }
+        if (mode == "keys") {
+            if (args.hasProperty("command")) {
+                const int code = args["command"];
+                auto key = juce::KeyPress::createFromDescription(args["binding"].toString());
+                const int other = mappings.findCommandForKeyPress(key);
+                const auto assigned = mappings.getKeyPressesAssignedToCommand(code);
+                const int index = args["index"];
+                if (args["remove"] &&
+                    (index < 0 || index >= assigned.size() ||
+                     assigned[index].getTextDescription() != args["binding"].toString()))
+                    put(reply, "error", "Shortcut changed. Reopen the shortcuts panel.");
+                else if (!manager.getCommandForID(code))
+                    put(reply, "error", "Command unavailable.");
+                else if (!args["remove"] && (!key.isValid() || key == juce::KeyPress::F4Key ||
+                                             key == juce::KeyPress::escapeKey))
+                    put(reply, "error", "Choose another key. Escape and F4 are reserved.");
+                else if (!args["remove"] && other && other != code)
+                    put(reply, "error", "Already assigned to " + manager.getNameOfCommand(other));
+                else {
+                    if (args["remove"])
+                        mappings.removeKeyPress(code, static_cast<int>(args["index"]));
+                    else if (!other)
+                        mappings.addKeyPress(code, key);
+                    if (auto xml = mappings.createXml(true))
+                        cfg.setKeyboardBindings(xml->toString());
+                    else
+                        cfg.setKeyboardBindings(juce::var());
+                    cfg.save();
+                }
+            }
+            juce::Array<Value> commandsList;
+            for (int i = 0; i < manager.getNumCommands(); ++i) {
+                auto* info = manager.getCommandForIndex(i);
+                if (!info)
+                    continue;
+                auto item = object();
+                put(item, "id", info->commandID);
+                put(item, "name", info->shortName);
+                put(item, "group", info->categoryName);
+                juce::Array<Value> keys;
+                for (auto key : mappings.getKeyPressesAssignedToCommand(info->commandID))
+                    keys.add(key.getTextDescription());
+                put(item, "keys", keys);
+                commandsList.add(item);
+            }
+            put(reply, "values", commandsList);
+            return reply;
+        }
+        if (args.hasProperty("patch")) {
+            if (!update(cfg, openPreferences, args["patch"])) {
+                put(reply, "error",
+                    "Invalid or changed preferences. Review your edits or reopen this panel.");
+                return reply;
+            }
+            cfg.save();
+            ProjectManager::getInstance().setAutoSaveEnabled(cfg.getAutoSaveEnabled(),
+                                                             cfg.getAutoSaveIntervalSeconds());
+            window.applyPanelVisibilityFromConfig();
+            window.applyLayoutFromConfig();
+            put(reply, "saved", true);
+        }
+        openPreferences = preferences(cfg);
+        put(reply, "values", openPreferences);
+        return reply;
+    }
+    static juce::var markers() {
+        juce::Array<juce::var> items;
+        if (auto* tc = TimelineController::getCurrent()) {
+            for (const auto& m : tc->getState().markers) {
+                auto v = ruin_settings::object();
+                ruin_settings::put(v, "id", m.id);
+                ruin_settings::put(v, "name", m.name);
+                ruin_settings::put(v, "beat", m.positionBeats);
+                ruin_settings::put(v, "colourArgb", static_cast<juce::int64>(m.colour.getARGB()));
+                items.add(v);
+            }
+        }
+        return items;
+    }
+    void marker(const juce::var& action) {
+        const auto& args = action["args"];
+        auto* tc = TimelineController::getCurrent();
+        const auto mode = args["mode"].toString();
+        bool ok = false;
+        if (tc && displayed == service.currentRevision() &&
+            displayed ==
+                static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+            const auto beat = static_cast<double>(args["beat"]);
+            const auto name = args["name"].toString().trim().substring(0, 128);
+            if (mode == "add" && std::isfinite(beat) && beat >= 0) {
+                tc->dispatch(AddMarkerBeatsEvent{beat, name, juce::Colour(0xffff9e64)});
+                ok = true;
+            } else {
+                const auto& list = tc->getState().markers;
+                auto it =
+                    std::ranges::find(list, static_cast<int>(args["id"]), &TimelineMarker::id);
+                if (it != list.end() && it->name == args["before"].toString() &&
+                    std::abs(it->positionBeats - static_cast<double>(args["oldBeat"])) < 0.000001) {
+                    ok = true;
+                    if (mode == "go")
+                        tc->dispatch(GoToMarkerEvent{it->id});
+                    else if (mode == "delete")
+                        tc->dispatch(RemoveMarkerEvent{it->id});
+                    else if (mode == "update" && std::isfinite(beat) && beat >= 0)
+                        tc->dispatch(UpdateMarkerEvent{it->id, beat, name, it->colour});
+                    else
+                        ok = false;
+                }
+            }
+        }
+        if (!ok) {
+            auto reply = message("reply");
+            reply.getDynamicObject()->setProperty("error",
+                                                  "Marker changed. Please select it again.");
+            deliver(reply);
+        }
+        ++*viewRevision;
+        timerCallback();
+    }
+    void studio(const juce::var& args) {
+        using namespace ruin_settings;
+        auto reply = message("studio");
+        auto mode = args["mode"].toString();
+        put(reply, "mode", mode);
+        if (mode == "history") {
+            auto& undo = UndoManager::getInstance();
+            if (args.hasProperty("current")) {
+                const auto current = juce::String(static_cast<juce::int64>(undo.currentState()));
+                if (displayed != service.currentRevision() || args["current"].toString() != current)
+                    put(reply, "error", "History changed. Review the current step.");
+                else if (args.hasProperty("name"))
+                    undo.nameCheckpoint(args["name"].toString());
+                else if (args.hasProperty("step") &&
+                         !undo.goToState(static_cast<std::uint64_t>(
+                             args["step"].toString().getLargeIntValue())))
+                    put(reply, "error", "This edit is no longer available.");
+                ++*viewRevision;
+            }
+            juce::Array<Value> items;
+            for (const auto& step : undo.history()) {
+                auto item = object();
+                put(item, "id", juce::String(static_cast<juce::int64>(step.id)));
+                put(item, "name", step.description);
+                put(item, "checkpoint", step.checkpoint);
+                put(item, "current", step.current);
+                put(item, "saved", step.saved);
+                items.add(item);
+            }
+            put(reply, "entries", items);
+        } else if (mode == "layouts") {
+            auto base = paths::dataDir().getChildFile("Workspaces");
+            juce::Array<Value> items;
+            for (int i = 0; i < 3; ++i) {
+                auto file = base.getChildFile("Ruin-" + juce::String(i + 1) + ".json");
+                if (args.hasProperty("slot") && static_cast<int>(args["slot"]) == i &&
+                    args["layout"].isObject()) {
+                    if (file.existsAsFile() && !static_cast<bool>(args["replace"]))
+                        put(reply, "error", "Layout already exists. Choose Replace to update it.");
+                    else if (base.createDirectory().failed() ||
+                             !file.replaceWithText(juce::JSON::toString(args["layout"])))
+                        put(reply, "error", "Could not save this layout.");
+                    else
+                        put(reply, "saved", true);
+                }
+                auto layout = file.existsAsFile() && file.getSize() < 8192 ? juce::JSON::parse(file)
+                                                                           : Value();
+                items.add(layout.isObject() ? layout : Value());
+            }
+            put(reply, "entries", items);
+        } else if (mode == "help") {
+            if (auto* app = juce::JUCEApplication::getInstance())
+                put(reply, "version", app->getApplicationVersion());
+        }
+        deliver(reply);
+        timerCallback();
+    }
     void deliver(const juce::var& data) {
         if (!state || failed || busy)
             return;
@@ -86,15 +402,77 @@ class RuinHost final : public juce::Component,
             return fail();
         if (static_cast<bool>(action["paint"]))
             repaint();
+        if (action.hasProperty("focus")) {
+            setTitle(action["focus"].toString());
+            if (auto* handler = getAccessibilityHandler())
+                handler->notifyAccessibilityEvent(juce::AccessibilityEvent::titleChanged);
+        }
         const auto op = action["op"].toString();
         if (op.isEmpty())
             return;
+        if (op == "workspace.notice") {
+            if (!floating) {
+                const auto& args = action["args"];
+                ruin_prompts::respond(args["id"], args["choice"]);
+                timerCallback();
+            }
+            return;
+        }
+        if (!ruin_prompts::pending.empty())
+            return;
+        if (op == "workspace.marker")
+            return marker(action);
+        if (op == "workspace.studio")
+            return studio(action["args"]);
+        if (op == "workspace.media")
+            return media(action["args"]);
+        if (op == "workspace.detach") {
+            if (floating)
+                floating->closeButtonPressed();
+            else
+                openPanel(action["args"]);
+            return;
+        }
+        if (op == "workspace.layout") {
+            auto& cfg = Config::getInstance();
+            const auto& args = action["args"];
+            if (args.hasProperty("left"))
+                cfg.setLeftPanelWidth(juce::jlimit(210, 640, static_cast<int>(args["left"])));
+            if (args.hasProperty("right"))
+                cfg.setRightPanelWidth(juce::jlimit(238, 640, static_cast<int>(args["right"])));
+            if (args.hasProperty("bottom"))
+                cfg.setBottomPanelHeight(juce::jlimit(118, 720, static_cast<int>(args["bottom"])));
+            if (args.hasProperty("headers"))
+                cfg.setShowLeftPanel(args["headers"]);
+            if (args.hasProperty("inspector"))
+                cfg.setShowRightPanel(args["inspector"]);
+            if (args.hasProperty("lower"))
+                cfg.setShowBottomPanel(args["lower"]);
+            cfg.save();
+            ++*viewRevision;
+            displayed.reset();
+            timerCallback();
+            return;
+        }
         if (op == "workspace.classic")
             return showWorkspace(false);
+        if (op == "workspace.preferences") {
+            juce::var reply;
+            {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                reply = settings(action["args"]);
+            }
+            deliver(reply);
+            if (action["args"].hasProperty("patch"))
+                ++*viewRevision;
+            timerCallback();
+            return;
+        }
         if (op == "workspace.range") {
             if (displayed == service.currentRevision() &&
                 displayed ==
                     static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+                ++*viewRevision;
                 window.selectWorkspaceRange({{static_cast<double>(action["args"]["start"])},
                                              {static_cast<double>(action["args"]["end"])}});
             }
@@ -129,7 +507,7 @@ class RuinHost final : public juce::Component,
             }
             deliver(response);
             if (op == "workspace.submit")
-                displayed.reset();
+                ++*viewRevision;
             timerCallback();
             return;
         }
@@ -162,8 +540,7 @@ class RuinHost final : public juce::Component,
                 displayed == service.currentRevision()) {
                 auto fn = commands[static_cast<size_t>(i)];
                 commands.clear();
-                if (static_cast<bool>(action["args"]["classic"]))
-                    showWorkspace(false);
+                ++*viewRevision;
                 fn();
             }
             return;
@@ -199,14 +576,19 @@ class RuinHost final : public juce::Component,
             ctx.scopes = remote::allScopes();
             ctx.expectedRevision =
                 static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
+            if (op == "clips.loadSample")
+                stopPreview();
             auto response = service.dispatchSync(op, action["args"], ctx);
             reply.getDynamicObject()->setProperty("op", op);
             if (!response.ok)
                 reply.getDynamicObject()->setProperty("error", response.error.message);
-            else if (op == "devices.setParameter" || op == "devices.listParameters" ||
-                     op == "devices.catalog" || op == "clips.loadSample" ||
-                     op == "clips.createMidi" || op == "clips.addMidiEvents" ||
-                     op == "tracks.create" || op == "clips.duplicate")
+            else if (op == "devices.add" || op == "devicePresets.list" || op == "sidechains.get" ||
+                     op == "sidechains.set" || op == "pads.list" || op == "devices.replace" ||
+                     op == "devices.applyPreset" || op == "devices.setParameter" ||
+                     op == "devices.listParameters" || op == "devices.catalog" ||
+                     op == "clips.loadSample" || op == "clips.createMidi" ||
+                     op == "clips.addMidiEvents" || op == "tracks.create" ||
+                     op == "clips.duplicate")
                 reply.getDynamicObject()->setProperty("value", response.result);
         }
         deliver(reply);
@@ -251,12 +633,37 @@ class RuinHost final : public juce::Component,
             }
         }
     }
+    juce::String lastNotice;
+    bool showNotice() {
+        if (floating)
+            return !ruin_prompts::pending.empty();
+        if (ruin_prompts::pending.empty() && lastNotice.isEmpty())
+            return false;
+        const bool active = !ruin_prompts::pending.empty();
+        if (active && !isCurrentlyModal(false))
+            enterModalState(true);
+        if (!active && isCurrentlyModal(false))
+            exitModalState(0);
+        auto data = ruin_prompts::snapshot();
+        auto value = active ? juce::JSON::toString(data, true) : juce::String();
+        if (lastNotice != value) {
+            lastNotice = value;
+            deliver(data);
+        }
+        return active;
+    }
     void timerCallback() override {
-        if (busy || !isVisible() || failed)
+        if (busy || !isVisible() || failed || (floating && !floating->isVisible()))
+            return;
+        if (showNotice())
             return;
         namespace h = remote::handlers;
         auto& api = engine.getMagdaApi();
         auto rev = service.currentRevision();
+        if (lastViewRevision != *viewRevision) {
+            lastViewRevision = *viewRevision;
+            displayed.reset();
+        }
         if (pendingPeaks && ++peakRetry >= 24) {
             peakRetry = 0;
             displayed.reset();
@@ -271,6 +678,11 @@ class RuinHost final : public juce::Component,
             obj.setProperty("revision", static_cast<juce::int64>(rev));
             obj.setProperty("project", h::projectGet(api, {}, context).value);
             const auto selection = window.exportTimeSelection();
+            auto& config = Config::getInstance();
+            obj.setProperty("preferences", ruin_settings::preferences(config));
+            obj.setProperty("leftWidth", config.getLeftPanelWidth());
+            obj.setProperty("rightWidth", config.getRightPanelWidth());
+            obj.setProperty("lowerHeight", config.getBottomPanelHeight());
             obj.setProperty("rangeStart", selection.start.value);
             obj.setProperty("rangeEnd", selection.end.value);
             obj.setProperty("tracks", h::tracksList(api, {}, context).value);
@@ -278,8 +690,11 @@ class RuinHost final : public juce::Component,
             addPeaks(clips);
             obj.setProperty("clips", clips);
             obj.setProperty("selection", h::selectionGet(api, {}, context).value);
-            obj.setProperty("devices", h::devicesList(api, {}, context).value["devices"]);
+            const auto graph = h::devicesList(api, {}, context).value;
+            for (auto key : {"devices", "racks", "chains", "pads"})
+                obj.setProperty(key, graph[key]);
             obj.setProperty("session", h::sessionGet(api, {}, context).value);
+            obj.setProperty("markers", markers());
             obj.setProperty("lanes", h::automationListLanes(api, {}, context).value);
             obj.setProperty("automationClips", h::automationListClips(api, {}, context).value);
             displayed = rev;
@@ -290,9 +705,17 @@ class RuinHost final : public juce::Component,
         setBounds(previous.getBounds());
     }
     void showWorkspace(bool show) {
+        if (floating) {
+            floating->closeButtonPressed();
+            return;
+        }
+        if (!show)
+            for (auto& p : panels)
+                p.second->setVisible(false);
         if (show && (!state || failed))
             return;
         window.setMenuBar(show ? nullptr : MenuManager::getInstance().getMenuBarModel());
+        ruin_prompts::enabled = show;
         previous.setVisible(!show);
         setVisible(show);
         if (show) {
@@ -312,7 +735,8 @@ class RuinHost final : public juce::Component,
     bool keyPressed(const juce::KeyPress& key, juce::Component*) override {
         if (key != juce::KeyPress::F4Key || failed)
             return false;
-        showWorkspace(!isVisible());
+        if (ruin_prompts::pending.empty())
+            showWorkspace(!isVisible());
         return true;
     }
     bool keyPressed(const juce::KeyPress& key) override {
@@ -322,6 +746,14 @@ class RuinHost final : public juce::Component,
         auto msg = message("key");
         auto& obj = *msg.getDynamicObject();
         obj.setProperty("key", K(key.getKeyCode()).getTextDescription());
+        obj.setProperty("binding", key.getTextDescription());
+        if (!defaults) {
+            defaults = std::make_unique<juce::KeyPressMappingSet>(window.getCommandManager());
+            defaults->resetToDefaultMappings();
+        }
+        obj.setProperty("defaultCommand", defaults->findCommandForKeyPress(key));
+        obj.setProperty("command",
+                        window.getCommandManager().getKeyMappings()->findCommandForKeyPress(key));
         obj.setProperty("ctrl", key.getModifiers().isCommandDown());
         obj.setProperty("shift", key.getModifiers().isShiftDown());
         obj.setProperty("text", juce::String::charToString(key.getTextCharacter()));
@@ -418,8 +850,9 @@ class RuinHost final : public juce::Component,
     }
 
   public:
-    RuinHost(MainWindow& w, AudioEngine& e, remote::RemoteApiService& s)
-        : window(w), previous(*w.getContentComponent()), engine(e), service(s) {
+    RuinHost(MainWindow& w, AudioEngine& e, remote::RemoteApiService& s,
+             FloatingPanel* panel = nullptr)
+        : window(w), previous(*w.getContentComponent()), engine(e), service(s), floating(panel) {
         const auto dir =
             juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
         if (!library.open(dir.getChildFile("magda_frontend.dll").getFullPathName()))
@@ -428,11 +861,18 @@ class RuinHost final : public juce::Component,
         destroy = reinterpret_cast<decltype(destroy)>(library.getFunction("magda_ui_destroy"));
         send = reinterpret_cast<decltype(send)>(library.getFunction("magda_ui_event"));
         pixels = reinterpret_cast<decltype(pixels)>(library.getFunction("magda_ui_pixels"));
-        if (!create || !destroy || !send || !pixels || !(state = create(1)))
+        if (!create || !destroy || !send || !pixels || !(state = create(2)))
             return;
         diagnostics = remote::makeLiveDiagnosticsSource(e, remote::makeLiveMeterSource(e));
+        setTitle("MAGDA");
+        setDescription("Ctrl + Tab focuses controls. Tab moves focus. Enter activates. Escape "
+                       "exits navigation.");
         setOpaque(true);
         setWantsKeyboardFocus(true);
+        if (floating) {
+            startTimerHz(24);
+            return;
+        }
         window.addChildComponent(this);
         previous.addComponentListener(this);
         window.addKeyListener(this);
@@ -441,10 +881,16 @@ class RuinHost final : public juce::Component,
     }
     ~RuinHost() override {
         stopTimer();
+        stopPreview();
+        panels.clear();
         if (state) {
-            window.removeKeyListener(this);
-            previous.removeComponentListener(this);
-            window.removeChildComponent(this);
+            if (!floating) {
+                ruin_prompts::enabled = false;
+                ruin_prompts::pending.clear();
+                window.removeKeyListener(this);
+                previous.removeComponentListener(this);
+                window.removeChildComponent(this);
+            }
             destroy(state);
         }
     }

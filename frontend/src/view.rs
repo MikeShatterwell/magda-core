@@ -8,6 +8,7 @@ pub(super) const LANE: i32 = 105;
 pub(super) struct PageMarkup {
     pub html: String,
     pub targets: Vec<String>,
+    pub controls: Vec<(String, String)>,
 }
 type Bounds = (i32, i32, i32, i32);
 impl PageMarkup {
@@ -26,6 +27,12 @@ impl PageMarkup {
         if !name.is_empty() {
             attr = format!("id='{name}'");
             self.targets.push(name.into());
+            if !label.is_empty()
+                && !matches!(name, "status" | "counter" | "entry")
+                && !matches!(class, "clip" | "note" | "clip chosen" | "note chosen")
+            {
+                self.controls.push((name.to_string(), label.to_string()));
+            }
         }
         write!(self.html,"<div {attr} class='box {class}' style='left:{x}px;top:{y}px;width:{w}px;height:{h}px;{style}'>{}</div>",esc(label)).unwrap();
     }
@@ -70,6 +77,7 @@ impl Workspace {
         let mut b = PageMarkup {
             html: format!("<style>{}</style><body>", include_str!("workspace.css")),
             targets: vec![],
+            controls: vec![],
         };
         let (w, h) = (self.w, self.h);
         let p = &self.model["project"];
@@ -95,7 +103,25 @@ impl Workspace {
                 if yes(&p["dirty"]) { "  *" } else { "" }
             ),
         );
-        b.button("home", (start, 11, 42, 31), "|<", false);
+        b.button("home", (start, 11, 42, 31), "", false);
+        b.controls.push(("home".into(), "Return to start".into()));
+        b.add(
+            "",
+            "nohit",
+            (start + 13, 20, 2, 13),
+            "",
+            "background:#dce6f3",
+        );
+        for i in 0..9 {
+            let half = i * 6 / 8;
+            b.add(
+                "",
+                "nohit",
+                (start + 17 + i, 26 - half, 1, 1 + 2 * half),
+                "",
+                "background:#dce6f3",
+            );
+        }
         let play = yes(&t["playing"]);
         b.button(
             "play",
@@ -113,6 +139,17 @@ impl Workspace {
             (start + 117, 11, 50, 31),
             "REC",
             "",
+        );
+        b.add(
+            "",
+            "nohit",
+            (start + 124, 23, 7, 7),
+            "",
+            if yes(&t["recording"]) {
+                "background:#551a27;border-radius:50%"
+            } else {
+                "background:#ff8293;border-radius:50%"
+            },
         );
         b.button(
             "loop",
@@ -136,6 +173,15 @@ impl Workspace {
         if w >= 765 {
             b.button("undo", (start + 453, 11, 52, 31), "Undo", false);
             b.button("redo", (start + 510, 11, 52, 31), "Redo", false);
+        }
+        if w - start >= 766 {
+            b.button("history", (w - 168, 11, 78, 31), "History", false);
+        }
+        if w - start >= 868 {
+            b.button("layouts", (w - 273, 11, 97, 31), "Layouts", false);
+        }
+        if w - start >= 936 {
+            b.button("guide", (w - 338, 11, 57, 31), "Help", false);
         }
         b.button("save", (w - 82, 11, 66, 31), "Save", false);
         b.rect("bar", (0, 54, w, 42));
@@ -166,11 +212,17 @@ impl Workspace {
         }
         if w >= x + 208 {
             b.button("ost", (w - 207, 60, 91, 28), "OST Maker", false);
-            b.button("classic", (w - 108, 60, 92, 28), "Classic  F4", false);
+            b.button(
+                "samples",
+                (w - 108, 60, 92, 28),
+                "Samples",
+                self.library.open,
+            );
         } else {
             b.button("ost", (w - 108, 60, 92, 28), "OST Maker", false);
         }
         match self.page {
+            Arrange if self.docks.manager => {}
             Arrange | Notes | Automation => self.timeline(&mut b),
             Mix => self.mixer(&mut b),
             Devices => self.devices(&mut b),
@@ -179,33 +231,61 @@ impl Workspace {
             Steps => self.steps(&mut b),
         }
         b.rect("bar", (0, h - 31, w, 31));
-        b.add("status",if self.status.is_empty(){""}else{"notice"},(14,h-31,w-260,31),if !self.status.is_empty(){&self.status}else{match self.page{
+        if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
+            b.add("status",if self.status.is_empty(){""}else{"notice"},(14,h-31,w-if self.page==Arrange{390}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag a channel fader or pan control. Double-click to reset.",
      Automation=>"Double-click a lane to add a point. Drag a point to move it.",
-     Devices=>"Choose a device for parameters. Open launches its own editor.",
+     Devices=>"Drag a parameter to adjust it. Click its value to type or choose Auto to add an automation lane.",
      Session=>"Launch a scene or a clip. Double-click an empty slot to add a MIDI clip.",
      Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
-     Project=>"F4 switches between this workspace and the classic editors.",
+     Project=>"Ctrl + K opens commands. F12 opens Samples.",
     }},"");
-        b.text(
-            "muted",
-            (w - 219, h - 31, 215, 31),
-            &format!(
-                "{} tracks     {} clips     {} Hz",
-                rows(&self.model["tracks"]).len(),
-                rows(&self.model["clips"]).len(),
-                n(&p["sampleRate"])
-            ),
-        );
-        if let Some(form) = &self.form {
+        }
+        if self.page != Arrange {
+            b.text(
+                "muted",
+                (w - 331, h - 31, 220, 31),
+                &format!(
+                    "{} tracks     {} clips     {} Hz",
+                    rows(&self.model["tracks"]).len(),
+                    rows(&self.model["clips"]).len(),
+                    n(&p["sampleRate"])
+                ),
+            );
+        }
+        self.draw_docks(&mut b);
+        if self.studio.data.is_object()
+            || self.library.open
+            || self.prefs.is_some()
+            || self.form.is_some()
+            || !self.route.is_null()
+            || self.context.is_some()
+            || self.editing.is_some()
+        {
+            b.controls.clear();
+        }
+        if self.studio.data.is_object() {
+            self.draw_studio(&mut b);
+        } else if self.library.open {
+            self.draw_library(&mut b);
+        } else if let Some(p) = &self.prefs {
+            p.draw(&mut b, w, h);
+        } else if let Some(form) = &self.form {
             form.draw(&mut b, w, h);
         } else if !self.route.is_null() {
             self.routing(&mut b);
         } else if let Some((px, py)) = self.context {
             let mut options = vec![];
-            if self.page == Notes {
+            if self.marker == 0 {
+                options.push(("hereMarker", "Add marker here"));
+            } else if self.marker > 0 {
+                options.extend([
+                    ("nameMarker", "Rename marker"),
+                    ("deleteMarker", "Delete marker"),
+                ]);
+            } else if self.page == Notes {
                 options.extend([
                     ("allnotes", "Select all notes"),
                     ("copynotes", "Copy notes"),
@@ -290,8 +370,11 @@ impl Workspace {
             b.button("cancelEdit", (x + 209, y + 105, 80, 32), "Cancel", false);
             b.button("accept", (x + 296, y + 105, 94, 32), "Apply", true);
         }
+        if self.notices.data.is_object() {
+            self.draw_notice(&mut b);
+        }
         b.html
-            .push_str("<div id='ghost' style='display:none'></div></body>");
+            .push_str("<div id='ghost' style='display:none'></div><div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
         b
     }
     pub(super) fn live(&mut self) {
@@ -310,7 +393,10 @@ impl Workspace {
         if let Some(k) = self.doc.element_by_id("cursor") {
             let x = self.at(pos - self.origin()).round() as i32;
             let style = if x >= self.left() && x < self.end() {
-                format!("left:{x}px;top:96px;width:2px;height:{}px", self.h - 127)
+                format!(
+                    "left:{x}px;top:96px;width:2px;height:{}px",
+                    self.bottom() - 96
+                )
             } else {
                 "display:none".into()
             };
@@ -319,41 +405,49 @@ impl Workspace {
         if self.page == Mix {
             for meter in rows(&self.meters["tracks"]) {
                 let tid = id(&meter["trackId"]);
-                if let Some(k) = self.doc.element_by_id(&format!("peak{tid}")) {
-                    let peak = n(&meter["peakL"]).max(n(&meter["peakR"]));
-                    let amount = ((peak.max(0.001).log10() + 3.) / 3.).clamp(0., 1.);
-                    self.doc.set_attr(
-                        k,
-                        "style",
-                        Some(&format!(
-                            "position:absolute;bottom:0;width:100%;height:{}%;background:{}",
-                            amount * 100.,
-                            if peak > 1. { "#ff8293" } else { "#74e8ce" }
-                        )),
-                    );
+                for (channel, key) in [("L", "peakL"), ("R", "peakR")] {
+                    if let Some(k) = self.doc.element_by_id(&format!("peak{channel}{tid}")) {
+                        let peak = n(&meter[key]);
+                        let amount = ((peak.max(0.001).log10() + 3.) / 3.).clamp(0., 1.);
+                        let colour = if peak >= 1. {
+                            "#ff8293"
+                        } else if peak >= 0.707 {
+                            "#ffbc92"
+                        } else {
+                            "#74e8ce"
+                        };
+                        self.doc.set_attr(k,"style",Some(&format!("position:absolute;bottom:0;width:100%;height:{}%;background:{colour}",amount*100.)));
+                    }
                 }
             }
         }
     }
     fn timeline(&self, b: &mut PageMarkup) {
-        let (left, end, bottom) = (self.left(), self.end(), self.h - 31);
+        let (left, end, bottom) = (self.left(), self.end(), self.bottom());
         b.rect("bar", (0, 96, end, 32));
         if self.page == Arrange {
-            b.button("newtrack", (8, 100, 72, 23), "+ Track", false);
+            b.button(
+                "newtrack",
+                (8, 100, (left - 16).min(72), 23),
+                if left < 80 { "+" } else { "+ Track" },
+                false,
+            );
         }
         if self.page == Automation {
             b.button("newlane", (8, 100, 72, 23), "+ Lane", false);
         }
-        if self.page != Notes {
+        if self.page != Notes && left >= 210 {
             b.button("minus", (86, 100, 26, 23), "-", false);
             b.button("plus", (116, 100, 26, 23), "+", false);
         }
-        b.button(
-            "step",
-            (left - 62, 100, 56, 23),
-            &format!("1/{}", (4. / self.step) as i32),
-            false,
-        );
+        if left >= 78 {
+            b.button(
+                "step",
+                (left - 62, 100, 56, 23),
+                &format!("1/{}", (4. / self.step) as i32),
+                false,
+            );
+        }
         b.add("ruler", "", (left, 96, end - left, 32), "", "");
         let bar = self.bar();
         let mut skip = bar;
@@ -378,8 +472,31 @@ impl Workspace {
                 );
             }
         }
+        if self.page != Notes {
+            let markers = rows(&self.model["markers"]);
+            for (i, m) in markers.iter().enumerate() {
+                let x = self.at(n(&m["beat"])) as i32;
+                if x < left || x >= end {
+                    continue;
+                }
+                let right = markers
+                    .get(i + 1)
+                    .map(|v| self.at(n(&v["beat"])) as i32)
+                    .unwrap_or(end)
+                    .min(end);
+                let width = (right - x - 2).clamp(5, 110).min(end - x);
+                b.add(
+                    &format!("marker{}", id(&m["id"])),
+                    "marker",
+                    (x, 108, width, 16),
+                    s(&m["name"]),
+                    &format!("border-left:3px solid {}", tint(m)),
+                );
+            }
+        }
         let row = match self.page {
             Notes => KEY,
+            Automation if self.folded => 36,
             Automation => LANE,
             _ => TRACK,
         };
@@ -462,16 +579,33 @@ impl Workspace {
                         &format!("background:{}", tint(t)),
                     );
                     b.text("muted", (12, y + 5, 24, 21), &format!("{:02}", index + 1));
-                    b.text("title", (38, y + 5, 163, 21), s(&t["name"]));
+                    if left < 100 {
+                        continue;
+                    }
+                    b.text("title", (38, y + 5, left - 46, 21), s(&t["name"]));
                     self.switches(b, t, 13, y + 31);
                     b.add(
                         &format!("vol{k}"),
                         "control",
-                        (116, y + 31, 82, 23),
+                        (116, y + 31, left - 128, 23),
                         &db(n(&t["volume"])),
                         "",
                     );
                 } else {
+                    if self.folded {
+                        b.add(&format!("expandLane{k}"), class, (0, y, end, row), "", "");
+                        b.text("title", (14, y, left - 20, row), s(&t["name"]));
+                        b.text(
+                            "muted",
+                            (left + 14, y, end - left - 32, row),
+                            &format!(
+                                "{}    /    {} points    /    Click to expand",
+                                s(&t["target"]["kind"]),
+                                rows(&t["points"]).len()
+                            ),
+                        );
+                        continue;
+                    }
                     b.add(
                         &format!("curve{k}"),
                         class,
@@ -637,7 +771,7 @@ impl Workspace {
                     &format!("background:rgb(105,{},193)", 125 + id(&e["velocity"])),
                 );
             }
-        } else {
+        } else if !self.folded {
             for (j, t) in data.iter().skip(self.scroll as usize).enumerate() {
                 let y = GRID + j as i32 * LANE;
                 if y >= bottom {
@@ -914,7 +1048,7 @@ impl Workspace {
     fn mixer(&self, b: &mut PageMarkup) {
         b.text("cap", (16, 101, 315, 25), "CHANNELS     /     VOLUME & PAN");
         b.button("newtrack", (self.w - 104, 100, 90, 24), "+ Track", false);
-        let h = (self.h - 363).max(88);
+        let h = (self.h - 363).max(58);
         for (j, t) in rows(&self.model["tracks"])
             .iter()
             .skip(self.scroll as usize)
@@ -955,21 +1089,54 @@ impl Workspace {
                 "background:#0e141d",
             );
             let v = n(&t["volume"]).clamp(0., 2.).sqrt() / 2f64.sqrt();
+            let cap_y = 249 + ((1. - v) * (h - 12) as f64).round() as i32;
             b.add(
                 "",
                 "nohit",
-                (x + 49, 252, 5, h - 5),
+                (x + 42, 252, 4, h - 5),
                 "",
-                "background:#364456",
+                "background:#354357;border-radius:2px",
             );
             b.add(
                 "",
                 "nohit",
-                (x + 26, 249 + ((1. - v) * (h - 12) as f64) as i32, 54, 12),
+                (x + 42, cap_y + 5, 4, 249 + h - cap_y - 8),
                 "",
-                "background:#abc1d7;border-radius:3px",
+                &format!("background:{};border-radius:2px", tint(t)),
             );
-            write!(b.html,"<div class='box nohit' style='left:{}px;top:249px;width:12px;height:{h}px;background:#0c121b'><div id='peak{k}'></div></div>",x+99).unwrap();
+            for db in [6, 0, -6, -12, -24, -48] {
+                if h < 205 && !matches!(db, 0 | -12) {
+                    continue;
+                }
+                let py = 255
+                    + ((1. - (10f64.powf(db as f64 / 20.) / 2.).sqrt()) * (h - 12) as f64).round()
+                        as i32;
+                b.add("", "nohit", (x + 56, py, 6, 1), "", "background:#6e829c");
+                b.text("scale", (x + 64, py - 7, 23, 14), &db.to_string());
+            }
+            b.add("", "nohit faderCap", (x + 23, cap_y, 42, 12), "", "");
+            b.add(
+                "",
+                "nohit",
+                (x + 24, cap_y + 5, 40, 2),
+                "",
+                "background:#344359",
+            );
+            for (offset, channel) in [(95, "L"), (105, "R")] {
+                write!(b.html,"<div class='box nohit' style='left:{}px;top:249px;width:8px;height:{h}px;background:#0a121b;border-radius:2px'><div id='peak{channel}{k}'></div></div>",x+offset).unwrap();
+            }
+            for db in [3, 6, 12, 18, 24, 36, 48] {
+                if h < 120 && db < 12 {
+                    continue;
+                }
+                b.add(
+                    "",
+                    "nohit",
+                    (x + 95, 249 + h * db / 60, 18, 1),
+                    "",
+                    "background:#0e1520aa",
+                );
+            }
             b.text("title", (x + 29, 255 + h, 101, 26), &db(n(&t["volume"])));
             b.button(
                 &format!("chain{k}"),
@@ -1113,7 +1280,17 @@ impl Workspace {
                     .filter(|(_, d)| id(&d["trackId"]) == k)
                 {
                     if index >= self.scroll {
-                        b.item(&format!("device{i}"), (29, y, mid - 179, 30), s(&d["name"]));
+                        b.add(
+                            &format!("device{i}"),
+                            if self.device == d["devicePath"] {
+                                "lit"
+                            } else {
+                                "item"
+                            },
+                            (29, y, mid - 179, 30),
+                            s(&d["name"]),
+                            "",
+                        );
                         b.button(
                             &format!("bypass{i}"),
                             (mid - 145, y, 73, 30),
@@ -1130,63 +1307,7 @@ impl Workspace {
                 break;
             }
         }
-        let catalog = !self.catalog.is_null();
-        let data = rows(if catalog { &self.catalog } else { &self.params });
-        b.text(
-            "cap",
-            (mid + 8, 108, right - 120, 24),
-            if catalog {
-                "ADD TO SELECTED TRACK"
-            } else {
-                "PARAMETERS"
-            },
-        );
-        if catalog || !self.device.is_null() {
-            b.button("search", (self.w - 110, 106, 94, 27), "Search", false);
-        }
-        if data.is_empty() {
-            b.text(
-                "muted",
-                (mid + 8, 150, right, 28),
-                if catalog || !self.device.is_null() {
-                    "No matching entries"
-                } else {
-                    "Choose a device in the signal chain."
-                },
-            );
-        }
-        for (i, v) in data.iter().enumerate().skip(self.side_scroll as usize) {
-            let y = 144 + (i as i32 - self.side_scroll) * 36;
-            if y >= self.h - 31 {
-                break;
-            }
-            if catalog {
-                b.item(
-                    &format!("add{i}"),
-                    (mid + 8, y, right, 32),
-                    &format!("+    {}     /     {}", s(&v["name"]), s(&v["manufacturer"])),
-                );
-            } else {
-                b.item(&format!("param{i}"), (mid + 8, y, right, 32), s(&v["name"]));
-                b.add(
-                    "",
-                    "nohit",
-                    (
-                        mid + 8,
-                        y + 29,
-                        (n(&v["normalizedValue"]) * right as f64) as i32,
-                        3,
-                    ),
-                    "",
-                    "background:#83dbc3",
-                );
-                b.text(
-                    "muted",
-                    (self.w - 144, y, 120, 29),
-                    &format!("{:.3} {}", n(&v["currentValue"]), s(&v["unit"])),
-                );
-            }
-        }
+        self.rack_view(b, mid + 8, right);
     }
     fn session(&self, b: &mut PageMarkup) {
         b.button("scene", (12, 105, 101, 28), "+ Scene", false);
@@ -1203,10 +1324,19 @@ impl Workspace {
                 break;
             }
             let tid = id(&t["id"]);
-            b.item(
+            b.add(
                 &format!("stoptrack{tid}"),
+                "item",
                 (x, 145, 151, 32),
-                &format!("Stop    {}", s(&t["name"])),
+                s(&t["name"]),
+                &format!("padding-left:26px;border-top:2px solid {}", tint(t)),
+            );
+            b.add(
+                "",
+                "nohit",
+                (x + 10, 158, 8, 8),
+                "",
+                "background:#aab6c5;border-radius:1px",
             );
         }
         for (j, sc) in rows(&model["scenes"])
@@ -1243,17 +1373,35 @@ impl Workspace {
                 if k < 0 {
                     b.add(
                         &format!("slot{tid}_{scene}"),
-                        "row",
+                        "emptySlot",
                         (x, y, 151, 52),
-                        "",
+                        "+",
                         "",
                     );
                 } else {
-                    b.button(
+                    let colour = tint(t);
+                    let playing = slot["state"] == "playing";
+                    b.add(
                         &format!("fire{k}"),
+                        "sceneClip",
                         (x, y, 151, 52),
                         s(&find(&self.model["clips"], k)["name"]),
-                        slot["state"] == "playing",
+                        &format!(
+                            "border-left:4px solid {colour};color:{colour};background:{colour}{}",
+                            if playing { "55" } else { "23" }
+                        ),
+                    );
+                    b.add(
+                        "",
+                        "nohit",
+                        (x + 13, y + 32, 8, 8),
+                        "",
+                        &format!("background:{colour};border-radius:4px"),
+                    );
+                    b.text(
+                        "muted",
+                        (x + 27, y + 26, 112, 20),
+                        if playing { "Playing" } else { "Launch" },
                     );
                 }
             }
@@ -1385,7 +1533,7 @@ impl Workspace {
         let column = (width + 12) / 3;
         b.text(
             "sheetTitle",
-            (x, header, width - 214, 34),
+            (x, header, width - 324, 34),
             s(&project["name"]),
         );
         b.text(
@@ -1398,11 +1546,34 @@ impl Workspace {
             },
         );
         b.button(
+            "shortcuts",
+            (x + width - 308, header + 2, 124, 32),
+            "Shortcuts",
+            false,
+        );
+        b.button(
             "recover",
             (x + width - 176, header + 2, 176, 32),
             "Recover project",
             false,
         );
+        if !short {
+            for (i, (key, title)) in [
+                ("projectLayouts", "Workspaces"),
+                ("projectHistory", "Edit history"),
+                ("projectHelp", "Studio guide"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                b.button(
+                    key,
+                    (x + column * i as i32, self.h - 84, column - 12, 32),
+                    title,
+                    false,
+                );
+            }
+        }
         let groups = [
             (
                 "PROJECT",

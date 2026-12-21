@@ -48,3 +48,22 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 #formApply:hover,#formOlder:hover { background:#ffb987; }
 #formApply:active,#formOlder:active { background:#ffcfad; }
 #status.notice { color:#f3bf6c; }
+
+.changed { color:#ffbc92; font-size:12px; font-weight:600; }
+.splitter { background:#354357; }
+.splitter:hover,.splitter:active { background:#74e8ce; }
+
+#focusRing { pointer-events:none; position:absolute; border:2px solid #ffbc92; border-radius:7px; }
+#hint { border-radius:5px; padding:0 9px; background:#0b121d; color:#e4ebf5; font-size:12px; border:1px solid #536b84; }
+.marker { color:#ffd1b2; background:#4e362a; font-size:11px; font-weight:600; padding:0 4px; border-radius:2px; }
+.marker:hover { background:#815538; }
+
+#record { padding-left:9px; }
+#play { border:1px solid #afffeb; font-weight:700; }
+#counter { background:#0d1520; border:1px solid #324355; border-radius:5px; justify-content:center; }
+.scale { font-size:10px; color:#aab6c5; }
+.faderCap { background:linear-gradient(180deg,#e3effa,#8ca4bf); border:1px solid #c6d6ea; border-radius:3px; }
+.emptySlot { background:#131e2d; border:1px solid #273648; border-radius:5px; color:#52657e; justify-content:center; font-size:17px; }
+.emptySlot:hover { color:#c0d0e4; background:#233349; }
+.sceneClip { padding:0 10px 19px; border-radius:5px; font-weight:650; }
+.sceneClip:hover { border:1px solid #e4ebf5; }

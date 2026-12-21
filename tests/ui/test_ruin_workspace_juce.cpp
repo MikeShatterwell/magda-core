@@ -161,7 +161,10 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/core/ClipManager.hpp"
     #include "magda/daw/core/TrackManager.hpp"
     #include "magda/daw/core/UndoManager.hpp"
+    #include "magda/daw/ui/windows/RuinMedia.hpp"
     #include "magda/daw/ui/windows/RuinProject.hpp"
+    #include "magda/daw/ui/windows/RuinPrompts.hpp"
+    #include "magda/daw/ui/windows/RuinSettings.hpp"
 
 namespace {
 class RustDesktopTest final : public juce::UnitTest {
@@ -188,7 +191,8 @@ class RustDesktopTest final : public juce::UnitTest {
             return;
         }
         expect(create(0) == nullptr);
-        std::unique_ptr<void, decltype(destroy)> ui(create(1), destroy);
+        std::unique_ptr<void, decltype(destroy)> ui(create(2), destroy);
+        expect(create(1) == nullptr);
         if (!ui) {
             expect(false);
             return;
@@ -305,6 +309,76 @@ class RustDesktopTest final : public juce::UnitTest {
                 expectEquals(run("clips.list", empty).size(), 2);
             }
         }
+        beginTest("Notice IDs isolate callbacks and worker cancellation is cooperative");
+        {
+            namespace bus = magda::ruin_prompts;
+            int answer = -1;
+            auto ticket = bus::post("Recover", "Test", "Recover", "Discard", "Cancel",
+                                    [&](int choice) { answer = choice; });
+            bus::respond(ticket->id + 1, 2);
+            expectEquals(answer, -1);
+            expectEquals(static_cast<int>(bus::snapshot()["id"]), ticket->id);
+            bus::respond(ticket->id, 0);
+            expectEquals(answer, 0);
+            bus::respond(ticket->id, 2);
+            expectEquals(answer, 0);
+            auto work = bus::post("Export", "Test", {}, {}, "Cancel", [&](int) { ++answer; }, true);
+            bus::respond(work->id, 1);
+            expectEquals(answer, 0);
+            bus::respond(work->id, 0);
+            bus::respond(work->id, 0);
+            expectEquals(answer, 1);
+            expect(work->cancelling);
+            bus::finish(work);
+            expect(bus::pending.empty());
+        }
+        beginTest("Sample browsing skips unsupported files and drops stale folder requests");
+        {
+            juce::TemporaryFile scratch;
+            auto dir = scratch.getFile();
+            expect(dir.createDirectory().wasOk());
+            expect(dir.getChildFile("kit").createDirectory().wasOk());
+            expect(dir.getChildFile("bell.wav").create().wasOk());
+            expect(dir.getChildFile("readme.txt").create().wasOk());
+            std::atomic<int> generation{4};
+            auto page = magda::ruin_media::list(dir, generation, 4);
+            expect(page["entries"].isArray());
+            expectEquals(page["entries"].size(), 2);
+            expect(magda::ruin_media::list(dir, generation, 3).isVoid());
+            expect(dir.deleteRecursively());
+        }
+
+        beginTest("Preferences use a private draft and reject stale or malformed edits");
+        auto draft = Config::getInstance().clone();
+        const auto baseline = ruin_settings::preferences(*draft);
+        const auto initial = draft->getAutoSaveEnabled();
+        auto prefs = juce::JSON::parse(R"({"kind":"preferences","mode":"general"})");
+        prefs.getDynamicObject()->setProperty("values", baseline);
+        event(juce::JSON::toString(prefs, true));
+        event(R"({"kind":"down","x":1000,"y":184})");
+        event(R"({"kind":"up","x":1000,"y":184})");
+        auto save = event(R"({"kind":"key","key":"return"})");
+        expectEquals(save["op"].toString(), juce::String("workspace.preferences"));
+        expect(draft->getAutoSaveEnabled() == initial);
+        auto patch = save["args"]["patch"];
+        expect(patch.hasProperty("AutoSaveEnabled"));
+        expect(ruin_settings::update(*draft, baseline, patch));
+        expect(draft->getAutoSaveEnabled() != initial);
+        expect(!ruin_settings::update(*draft, baseline, patch));
+        auto edited = ruin_settings::preferences(*draft);
+        expect(!ruin_settings::update(
+            *draft, edited, juce::JSON::parse(R"({"CaptureBars":80,"RenderBitDepth":16})")));
+        expectEquals(draft->getRenderBitDepth(), static_cast<int>(edited["RenderBitDepth"]));
+        expect(
+            !ruin_settings::update(*draft, edited, juce::JSON::parse(R"({"UnknownField":true})")));
+        expect(ruin_settings::update(
+            *draft, edited,
+            juce::JSON::parse(
+                R"({"artist":"New artist","RenderSampleRate":96000,"RenderBitDepth":24})")));
+        expectEquals(draft->getRenderSampleRate(), 96000.);
+        expectEquals(ruin_settings::preferences(*draft)["artist"].toString(),
+                     juce::String("New artist"));
+        event(R"({"kind":"preferences","mode":"general","saved":true})");
         beginTest("Project settings survive a release DLL round trip and reject partial edits");
         ProjectInfo info;
         info.timelineLengthBars = 160;

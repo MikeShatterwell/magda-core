@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use view::PageMarkup;
+
+#[derive(Default)]
+pub(super) struct Library {
+    pub open: bool,
+    pub waiting: bool,
+    pub path: String,
+    pub notice: String,
+    pub gain: i32,
+    pub auto: bool,
+    data: V,
+    query: String,
+    visible: Vec<usize>,
+    selected: usize,
+    roots_start: usize,
+}
+fn request(mode: &str, path: &str, gain: i32) -> V {
+    op(
+        "workspace.media",
+        json!({"mode":mode,"path":path,"gain":gain as f64/100.}),
+    )
+}
+impl Library {
+    fn filter(&mut self) {
+        let q = self.query.to_lowercase();
+        self.visible = rows(&self.data["entries"])
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| s(&item["name"]).to_lowercase().contains(&q))
+            .map(|(i, _)| i)
+            .collect();
+        self.selected = 0;
+    }
+    fn current(&self) -> &V {
+        self.visible
+            .get(self.selected)
+            .and_then(|i| rows(&self.data["entries"]).get(*i))
+            .unwrap_or(&V::Null)
+    }
+    fn browse(&mut self, path: String) -> V {
+        self.waiting = true;
+        self.notice.clear();
+        self.visible.clear();
+        self.query.clear();
+        self.path = path;
+        request("browse", &self.path, 0)
+    }
+    pub fn receive(&mut self, mut data: V) {
+        if !self.open || !self.waiting {
+            return;
+        }
+        self.waiting = false;
+        self.path = s(&data["path"]).into();
+        self.notice = s(&data["error"]).into();
+        if self.data.is_null() {
+            self.auto = yes(&data["auto"]);
+        }
+        if let Some(items) = data["entries"].as_array_mut() {
+            items.sort_by_cached_key(|e| (!yes(&e["dir"]), s(&e["name"]).to_lowercase()));
+        }
+        self.data = data;
+        self.filter();
+    }
+    fn select(&mut self, i: usize) -> V {
+        self.selected = i.min(self.visible.len().saturating_sub(1));
+        self.notice.clear();
+        if self.auto && !self.current().is_null() && !yes(&self.current()["dir"]) {
+            request("play", s(&self.current()["path"]), self.gain)
+        } else {
+            request("stop", "", 0)
+        }
+    }
+}
+impl Workspace {
+    pub(super) fn library_action(&mut self, key: &str, i: usize) -> V {
+        self.rebuild = true;
+        let lib = &mut self.library;
+        if key == "samples" {
+            lib.open = true;
+            if lib.data.is_null() {
+                lib.gain = 50;
+            }
+            return lib.browse(lib.path.clone());
+        }
+        if key == "libClose" {
+            lib.open = false;
+            lib.waiting = false;
+            return request("stop", "", 0);
+        }
+        if lib.waiting {
+            return V::Null;
+        }
+        let item = lib.current();
+        match key {
+            "libHome" => return lib.browse(s(&lib.data["roots"][i]).into()),
+            "libUp" => return lib.browse(s(&lib.data["parent"]).into()),
+            "libReload" => return lib.browse(lib.path.clone()),
+            "libItem" if lib.visible.get(i).is_some() => {
+                let v = &lib.data["entries"][lib.visible[i]];
+                if yes(&v["dir"]) {
+                    return lib.browse(s(&v["path"]).into());
+                }
+                return lib.select(i);
+            }
+            "libUse" if !item.is_null() => {
+                if yes(&item["dir"]) {
+                    return lib.browse(s(&item["path"]).into());
+                }
+                if self.track < 0 {
+                    lib.notice = "Select a track before importing.".into();
+                    return V::Null;
+                }
+                let path = item["path"].clone();
+                lib.open = false;
+                return op(
+                    "clips.loadSample",
+                    json!({"samplePath":path,"placement":{"view":"arrangement","trackId":self.track,"startBeat":self.snap(n(&self.transport["positionBeats"]))}}),
+                );
+            }
+            "libPlay" if !item.is_null() && !yes(&item["dir"]) => {
+                return request("play", s(&item["path"]), lib.gain);
+            }
+            "libStop" => {
+                lib.notice.clear();
+                return request("stop", "", 0);
+            }
+            "libAuto" => lib.auto = !lib.auto,
+            "libGain" => {
+                lib.gain = (lib.gain + if i == 0 { -5 } else { 5 }).clamp(0, 100);
+                return request("gain", "", lib.gain);
+            }
+            _ => {}
+        }
+        V::Null
+    }
+    pub(super) fn library_input(&mut self, e: &V) -> V {
+        self.rebuild = true;
+        let lib = &mut self.library;
+        let key = s(&e["key"]).to_lowercase();
+        if key == "escape" || key == "f12" {
+            return self.library_action("libClose", 0);
+        }
+        if lib.waiting {
+            return V::Null;
+        }
+        if e["kind"] == "wheel" {
+            let delta = if n(&e["dy"]) > 0. { -1 } else { 1 };
+            if n(&e["x"]) < ((self.w - 1000).max(32) / 2 + 181) as f64 {
+                lib.roots_start = lib
+                    .roots_start
+                    .saturating_add_signed(delta)
+                    .min(rows(&lib.data["roots"]).len().saturating_sub(1));
+                return V::Null;
+            }
+            return lib.select(lib.selected.saturating_add_signed(delta));
+        }
+        match key.as_str() {
+            "up" | "cursor up" => return lib.select(lib.selected.saturating_sub(1)),
+            "down" | "cursor down" => return lib.select(lib.selected + 1),
+            "return" => return self.library_action("libUse", 0),
+            "left" | "cursor left" => return self.library_action("libStop", 0),
+            "right" | "cursor right" => return self.library_action("libPlay", 0),
+            "backspace" if lib.query.is_empty() => return self.library_action("libUp", 0),
+            "backspace" => {
+                lib.query.pop();
+            }
+            _ if yes(&e["ctrl"]) && key == "v" => return op("workspace.paste", json!({})),
+            _ if !yes(&e["ctrl"]) => {
+                lib.query.extend(
+                    s(&e["text"])
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(128usize.saturating_sub(lib.query.chars().count())),
+                );
+            }
+            _ => return V::Null,
+        }
+        lib.filter();
+        request("stop", "", 0)
+    }
+    pub(super) fn draw_library(&self, b: &mut PageMarkup) {
+        let lib = &self.library;
+        let w = (self.w - 32).min(1000);
+        let h = (self.h - 32).min(668);
+        let x = (self.w - w) / 2;
+        let y = (self.h - h) / 2;
+        let end = x + w;
+        let bottom = y + h;
+        b.add(
+            "libClose",
+            "",
+            (0, 0, self.w, self.h),
+            "",
+            "background:#050a13b8",
+        );
+        b.add("libBody", "sheet", (x, y, w, h), "", "");
+        b.text("sheetTitle", (x + 18, y + 8, 158, 38), "Samples");
+        b.button("libUp", (x + 180, y + 13, 52, 27), "Up", false);
+        b.button("libReload", (x + 238, y + 13, 68, 27), "Refresh", false);
+        b.text("muted", (x + 317, y + 10, w - 404, 33), &lib.path);
+        b.button("libExit", (end - 76, y + 13, 60, 27), "Close", false);
+        b.text("cap", (x + 18, y + 53, 138, 30), "LOCATIONS");
+        b.text(
+            "entryFocus",
+            (x + 180, y + 51, w - 196, 31),
+            if lib.query.is_empty() {
+                "Type to filter this folder"
+            } else {
+                &lib.query
+            },
+        );
+        let count = ((h - 192) / 32).max(1) as usize;
+        for (j, (i, path)) in rows(&lib.data["roots"])
+            .iter()
+            .enumerate()
+            .skip(lib.roots_start)
+            .take(count)
+            .enumerate()
+        {
+            let root = s(path);
+            let title = root
+                .trim_end_matches(['\\', '/'])
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(root);
+            b.add(
+                &format!("libHome{i}"),
+                if root == lib.path { "lit" } else { "item" },
+                (x + 15, y + 91 + 32 * j as i32, 151, 29),
+                title,
+                "",
+            );
+        }
+        let start = lib
+            .selected
+            .saturating_sub(count / 2)
+            .min(lib.visible.len().saturating_sub(count));
+        for (j, (i, index)) in lib
+            .visible
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(count)
+            .enumerate()
+        {
+            let row = &lib.data["entries"][*index];
+            let cy = y + 91 + j as i32 * 32;
+            let dir = yes(&row["dir"]);
+            b.add(
+                &format!("libItem{i}"),
+                if i == lib.selected {
+                    "item sel"
+                } else {
+                    "item"
+                },
+                (x + 180, cy, w - 196, 30),
+                "",
+                if i == lib.selected {
+                    "background:#20443f;border:1px solid #458977"
+                } else {
+                    ""
+                },
+            );
+            b.text(
+                if dir { "changed" } else { "muted" },
+                (x + 191, cy, 61, 30),
+                if dir { "Folder" } else { "Audio" },
+            );
+            b.text("", (x + 251, cy, w - 381, 30), s(&row["name"]));
+            b.text("muted", (end - 117, cy, 95, 30), s(&row["size"]));
+        }
+        if lib.visible.is_empty() {
+            b.text(
+                "muted",
+                (x + 193, y + 100, w - 226, 32),
+                if lib.waiting {
+                    "Reading folder..."
+                } else {
+                    "No matching folders or audio files."
+                },
+            );
+        }
+        b.rect("grid", (x + 16, bottom - 92, w - 32, 1));
+        b.text(
+            "fieldLabel",
+            (x + 18, bottom - 89, w - 36, 35),
+            if lib.notice.is_empty() {
+                s(&lib.current()["name"])
+            } else {
+                &lib.notice
+            },
+        );
+        b.button("libPlay", (x + 16, bottom - 48, 75, 30), "Preview", false);
+        b.button("libStop", (x + 96, bottom - 48, 52, 30), "Stop", false);
+        b.button("libAuto", (x + 153, bottom - 48, 58, 30), "Auto", lib.auto);
+        b.button("libGain0", (x + 224, bottom - 48, 30, 30), "-", false);
+        b.text(
+            "fieldLabel",
+            (x + 264, bottom - 48, 41, 30),
+            &format!("{}%", lib.gain),
+        );
+        b.button("libGain1", (x + 308, bottom - 48, 30, 30), "+", false);
+        let dir = yes(&lib.current()["dir"]);
+        if !lib.current().is_null() {
+            b.button(
+                "libUse",
+                (end - 192, bottom - 48, 176, 30),
+                if dir {
+                    "Open folder"
+                } else {
+                    "Insert at playhead"
+                },
+                true,
+            );
+        }
+    }
+}

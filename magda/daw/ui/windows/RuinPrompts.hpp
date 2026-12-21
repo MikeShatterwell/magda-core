@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <atomic>
+#include <deque>
+
+namespace magda::ruin_prompts {
+// Message-thread mailbox. Workers publish only a number and a locked status
+// string. Model callbacks and cancellation always run on the message thread.
+struct Notice {
+    int id = 0;
+    juce::String title, body, accept, alternate, cancel;
+    bool working = false, cancelling = false;
+    double progress = 0;
+    std::function<void(int)> respond;
+};
+using Ticket = std::shared_ptr<Notice>;
+inline bool enabled = false;
+inline int nextId = 0;
+inline std::deque<Ticket> pending;
+inline Ticket post(juce::String title, juce::String text, juce::String accept,
+                   juce::String alternate = {}, juce::String cancel = {},
+                   std::function<void(int)> respond = {}, bool working = false) {
+    auto n = std::make_shared<Notice>();
+    n->id = ++nextId;
+    n->title = title;
+    n->body = text;
+    n->accept = accept;
+    n->alternate = alternate;
+    n->cancel = cancel;
+    n->working = working;
+    n->respond = std::move(respond);
+    pending.push_back(n);
+    return n;
+}
+inline void finish(const Ticket& n) {
+    std::erase(pending, n);
+}
+inline void respond(int id, int choice) {
+    if (pending.empty() || pending.front()->id != id)
+        return;
+    auto n = pending.front();
+    if (n->cancelling || choice < 0 || choice > 2 || (choice == 1 && n->accept.isEmpty()) ||
+        (choice == 2 && n->alternate.isEmpty()))
+        return;
+    if (n->working)
+        n->cancelling = true;
+    else
+        pending.pop_front();
+    if (n->respond)
+        n->respond(choice);
+}
+inline juce::var snapshot() {
+    juce::var v(new juce::DynamicObject());
+    auto& o = *v.getDynamicObject();
+    o.setProperty("kind", "notice");
+    if (!pending.empty()) {
+        auto& n = *pending.front();
+        o.setProperty("id", n.id);
+        o.setProperty("title", n.title);
+        o.setProperty("body", n.body);
+        o.setProperty("accept", n.accept);
+        o.setProperty("alternate", n.alternate);
+        o.setProperty("cancel", n.cancel);
+        o.setProperty("working", n.working);
+        o.setProperty("cancelling", n.cancelling);
+        o.setProperty("progress", juce::roundToInt(n.progress * 1000));
+    }
+    return v;
+}
+inline void alert(juce::MessageBoxIconType type, const juce::String& title,
+                  const juce::String& text) {
+    if (enabled)
+        post(title, text, "OK");
+    else
+        juce::AlertWindow::showMessageBoxAsync(type, title, text);
+}
+
+// Keep the existing render/collect/search tasks and their completion handlers.
+// Ruin waits asynchronously for cooperative cancellation, never terminating a
+// worker that still owns an offline render session or a media file.
+inline void schedulePoll(std::function<void()> callback) {
+    juce::Timer::callAfterDelay(60, std::move(callback));
+}
+class ProgressTask : public juce::ThreadWithProgressWindow {
+    juce::String title_, status_;
+    std::atomic<double> amount_{0};
+    juce::CriticalSection lock_;
+    Ticket ticket_;
+    void poll() {
+        if (!isThreadRunning()) {
+            const bool cancelled = ticket_->cancelling;
+            finish(ticket_);
+            threadComplete(cancelled);
+            return;  // completion can delete this
+        }
+        ticket_->progress = amount_.load();
+        {
+            const juce::ScopedLock guard(lock_);
+            ticket_->body = status_;
+        }
+        schedulePoll([this] { poll(); });
+    }
+
+  public:
+    ProgressTask(const juce::String& title, bool bar, bool cancel)
+        : ThreadWithProgressWindow(title, bar, cancel), title_(title) {}
+    void launchThread() {
+        if (!enabled)
+            return ThreadWithProgressWindow::launchThread();
+        ticket_ = post(
+            title_, status_, {}, {}, "Cancel", [this](int) { signalThreadShouldExit(); }, true);
+        startThread();
+        poll();
+    }
+    void setProgress(double value) {
+        amount_ = value;
+        if (!ticket_)
+            ThreadWithProgressWindow::setProgress(value);
+    }
+    void setStatusMessage(const juce::String& text) {
+        {
+            const juce::ScopedLock guard(lock_);
+            status_ = text;
+        }
+        if (!ticket_)
+            ThreadWithProgressWindow::setStatusMessage(text);
+    }
+};
+}  // namespace magda::ruin_prompts

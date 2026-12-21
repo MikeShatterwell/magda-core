@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use project::Edit;
+use std::collections::BTreeMap;
+use view::PageMarkup;
+
+const SECTIONS: &[&str] = &[
+    "General", "Editing", "Engine", "Projects", "Credits", "Browser", "Files", "Panels",
+];
+const IO: &[&str] = &["Audio", "Inputs", "Outputs", "MIDI in", "MIDI out"];
+const ROW: i32 = 41;
+type Field = (&'static str, &'static str, i64, i64, i64);
+const FIELDS: &[&[Field]] = &[
+    &[
+        ("AutoSaveEnabled", "Autosave", 0, 0, 0),
+        (
+            "AutoSaveIntervalSeconds",
+            "Interval in seconds",
+            10,
+            300,
+            10,
+        ),
+        ("FollowPlayhead", "Follow playhead", 0, 0, 0),
+        (
+            "StopUpdatesPlayhead",
+            "Move playhead when stopping",
+            0,
+            0,
+            0,
+        ),
+        ("DefaultZoomViewBars", "Initial view in bars", 4, 128, 1),
+        ("ZoomInSensitivity", "Zoom in sensitivity", 5, 100, 1),
+        ("ZoomOutSensitivity", "Zoom out sensitivity", 5, 100, 1),
+        ("AutoCheckUpdates", "Check for updates", 0, 0, 0),
+    ],
+    &[
+        ("AutoCrossfadeByDefault", "Automatic crossfades", 0, 0, 0),
+        ("AssumeProjectTempo", "Assume project tempo", 0, 0, 0),
+        (
+            "ClipOverlapPlaysBoth",
+            "Play overlapping clips together",
+            0,
+            0,
+            0,
+        ),
+        (
+            "DuplicateLoopGrows",
+            "Extend loop when duplicating",
+            0,
+            0,
+            0,
+        ),
+        ("ConfirmTrackDelete", "Confirm track deletion", 0, 0, 0),
+        (
+            "AutoMonitorSelectedTrack",
+            "Monitor selected track",
+            0,
+            0,
+            0,
+        ),
+        (
+            "PostFxPostFaderByDefault",
+            "Post-fader effects by default",
+            0,
+            0,
+            0,
+        ),
+        ("ChordPreviewOnByDefault", "Preview chords", 0, 0, 0),
+        (
+            "SeparatorAfterChordTrack",
+            "Separator after chord track",
+            0,
+            0,
+            0,
+        ),
+    ],
+    &[
+        ("CaptureEnabled", "Capture recent audio", 0, 0, 0),
+        ("CaptureSeconds", "Capture buffer in seconds", 10, 14400, 10),
+        ("CaptureBars", "Capture length in bars", 1, 64, 1),
+        ("RenderAheadMs", "Render ahead in milliseconds", 0, 100, 1),
+        (
+            "UnloadPluginsOnFreeze",
+            "Unload plug-ins on freeze",
+            0,
+            0,
+            0,
+        ),
+        (
+            "OpenPluginWindowOnDrop",
+            "Open editor when adding plug-ins",
+            0,
+            0,
+            0,
+        ),
+        ("ScanPluginsOnStartup", "Scan plug-ins at startup", 0, 0, 0),
+    ],
+    &[
+        (
+            "DefaultTimelineLengthBars",
+            "Timeline length in bars",
+            16,
+            4096,
+            16,
+        ),
+        ("RenderSampleRate", "Sample rate in Hz", 44100, 192000, 1),
+        ("RenderBitDepth", "Render depth", 16, 32, 8),
+        ("BounceBitDepth", "Bounce depth", 16, 32, 8),
+    ],
+    &[
+        ("artist", "Artist", 0, 0, -1),
+        ("composer", "Composer", 0, 0, -1),
+        ("songwriter", "Songwriter", 0, 0, -1),
+        ("producer", "Producer", 0, 0, -1),
+        ("arranger", "Arranger", 0, 0, -1),
+        ("genre", "Genre", 0, 0, -1),
+        ("copyright", "Copyright", 0, 0, -1),
+        ("website", "Website", 0, 0, -1),
+    ],
+    &[
+        ("BrowserDefaultDirectory", "Default folder", 0, 0, -1),
+        ("BrowserAutoPreview", "Preview automatically", 0, 0, 0),
+        ("BrowserTreeView", "Folder tree", 0, 0, 0),
+        ("BrowserFilterAudio", "Audio files", 0, 0, 0),
+        ("BrowserFilterMidi", "MIDI files", 0, 0, 0),
+        ("BrowserFilterPreset", "Presets", 0, 0, 0),
+    ],
+    &[
+        ("RenderFolder", "Render folder", 0, 0, -1),
+        ("RenderFilePattern", "Render file pattern", 0, 0, -1),
+        ("BounceFilePattern", "Bounce file pattern", 0, 0, -1),
+        ("CaptureDir", "Capture folder", 0, 0, -1),
+        ("ExternalAudioEditorPath", "External audio editor", 0, 0, -1),
+    ],
+    &[
+        ("ShowLeftPanel", "Track headers", 0, 0, 0),
+        ("ShowRightPanel", "Inspector", 0, 0, 0),
+        ("ShowBottomPanel", "Lower editor", 0, 0, 0),
+        ("ShowInfoLine", "Information bar", 0, 0, 0),
+        ("ShowTooltips", "Tooltips", 0, 0, 0),
+        ("ScrollbarOnLeft", "Left scrollbar", 0, 0, 0),
+        (
+            "MainViewScrollbarsAutoHide",
+            "Hide inactive scrollbars",
+            0,
+            0,
+            0,
+        ),
+    ],
+];
+const AUDIO: [(&str, &str); 5] = [
+    ("backend", "Driver"),
+    ("output", "Output interface"),
+    ("input", "Input interface"),
+    ("rate", "Sample rate in Hz"),
+    ("buffer", "Buffer in samples"),
+];
+const CHANNELS: [&str; 5] = ["", "ins", "outs", "midiIn", "midiOut"];
+pub(super) fn request(mode: &str) -> V {
+    op("workspace.preferences", json!({"mode":mode}))
+}
+#[derive(Default)]
+pub(super) struct Preferences {
+    mode: String,
+    values: V,
+    patch: BTreeMap<String, V>,
+    section: usize,
+    offset: usize,
+    edit: Option<Edit>,
+    error: String,
+    filter: String,
+    record: Option<usize>,
+    picker: Option<usize>,
+}
+impl Preferences {
+    fn value(&self, key: &str) -> &V {
+        self.patch.get(key).unwrap_or(&self.values[key])
+    }
+    fn set(&mut self, key: &str, v: V) {
+        if v == self.values[key] {
+            self.patch.remove(key);
+        } else {
+            self.patch.insert(key.to_string(), v);
+        }
+    }
+    fn commit(&mut self) -> bool {
+        if let Some(edit) = self.edit.take() {
+            let (key, _, min, max, step) = FIELDS[self.section][edit.index];
+            let text = edit.text.trim();
+            if step < 0 {
+                self.set(key, json!(text));
+            } else if let Ok(v) = text.parse::<i64>()
+                && (min..=max).contains(&v)
+                && (step != 16 || v % 16 == 0)
+                && (key != "RenderSampleRate" || [44100, 48000, 88200, 96000, 192000].contains(&v))
+                && (!key.ends_with("BitDepth") || [16, 24, 32].contains(&v))
+            {
+                self.set(key, json!(v));
+            } else {
+                self.error = match key {
+                    "RenderSampleRate" => "Choose 44100, 48000, 88200, 96000 or 192000 Hz.".into(),
+                    "RenderBitDepth" | "BounceBitDepth" => "Choose 16, 24 or 32 bits.".into(),
+                    _ => format!("Enter a value from {min} to {max} in steps of {step}."),
+                };
+                self.edit = Some(edit);
+                return false;
+            }
+        }
+        self.error.clear();
+        true
+    }
+    fn visible(&self) -> Vec<usize> {
+        if self.mode == "keys" {
+            let q = self.filter.to_lowercase();
+            return rows(&self.values)
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| {
+                    format!("{} {} {}", s(&v["name"]), s(&v["group"]), v["keys"])
+                        .to_lowercase()
+                        .contains(&q)
+                })
+                .map(|(i, _)| i)
+                .collect();
+        }
+        if self.mode == "hardware" {
+            if let Some(i) = self.picker {
+                return (0..rows(&self.values[AUDIO[i].0]["options"]).len()).collect();
+            }
+            if self.section == 0 {
+                return (0..6)
+                    .filter(|&i| {
+                        if i == 5 {
+                            yes(&self.values["driverPanel"])
+                        } else {
+                            self.values[AUDIO[i].0].is_object()
+                        }
+                    })
+                    .collect();
+            }
+            return (0..rows(&self.values[CHANNELS[self.section]]).len()).collect();
+        }
+        (0..FIELDS[self.section].len()).collect()
+    }
+    fn capacity(h: i32) -> usize {
+        ((h.min(650) - 180) / ROW).max(1) as usize
+    }
+    fn scroll(&mut self, h: i32, amount: isize) {
+        self.offset = self
+            .offset
+            .saturating_add_signed(amount)
+            .min(self.visible().len().saturating_sub(Self::capacity(h)));
+    }
+    fn activate(&mut self, what: &str, k: usize, h: i32) -> V {
+        if !self.commit() {
+            return V::Null;
+        }
+        self.record = None;
+        match what {
+            "prefTab" => {
+                self.section = k;
+                self.picker = None;
+                self.offset = 0;
+            }
+            "prefPage" => self.scroll(h, if k == 0 { -1 } else { 1 } * Self::capacity(h) as isize),
+            "prefSave" => {
+                return op(
+                    "workspace.preferences",
+                    json!({"mode":"general","patch":self.patch}),
+                );
+            }
+            "prefClear" => {
+                self.filter.clear();
+                self.offset = 0;
+            }
+            "prefAdd" => self.record = Some(k),
+            "prefRemove" => {
+                let row = &self.values[k / 100];
+                return op(
+                    "workspace.preferences",
+                    json!({"mode":"keys","command":row["id"],"remove":true,"index":k%100,"binding":row["keys"][k%100]}),
+                );
+            }
+            "prefRefresh" => return request("hardware"),
+            "prefBack" => {
+                self.picker = None;
+                self.offset = 0;
+            }
+            "prefDriver" => {
+                return op(
+                    "workspace.preferences",
+                    json!({"mode":"hardware","field":"driverPanel"}),
+                );
+            }
+            "prefPick" => {
+                self.picker = Some(k);
+                self.offset = 0;
+            }
+            "prefOption" => {
+                let field = AUDIO[self.picker.take().unwrap()].0;
+                let item = &self.values[field];
+                self.offset = 0;
+                return op(
+                    "workspace.preferences",
+                    json!({"mode":"hardware","field":field,"value":item["options"][k],"before":item["value"]}),
+                );
+            }
+            "prefChannel" => {
+                let field = CHANNELS[self.section];
+                let item = &self.values[field][k];
+                return op(
+                    "workspace.preferences",
+                    json!({"mode":"hardware","field":field,"value":item["id"],"name":item["name"],"before":item["enabled"]}),
+                );
+            }
+            "prefValue" | "prefMinus" | "prefPlus" => {
+                let (key, _, min, max, step) = FIELDS[self.section][k];
+                let value = self.value(key);
+                if step == 0 {
+                    self.set(key, json!(!yes(value)));
+                } else if what == "prefValue" {
+                    self.edit = Some(Edit::new(
+                        k,
+                        if step < 0 {
+                            s(value).to_owned()
+                        } else {
+                            n(value).to_string()
+                        },
+                    ));
+                } else {
+                    let v = n(value) as i64;
+                    let next = if key == "RenderSampleRate" {
+                        let rates = [44100, 48000, 88200, 96000, 192000];
+                        if what == "prefPlus" {
+                            rates.into_iter().find(|r| *r > v).unwrap_or(max)
+                        } else {
+                            rates.into_iter().rev().find(|r| *r < v).unwrap_or(min)
+                        }
+                    } else {
+                        (v + if what == "prefPlus" { step } else { -step }).clamp(min, max)
+                    };
+                    self.set(key, json!(next));
+                }
+            }
+            _ => {}
+        }
+        V::Null
+    }
+    pub(super) fn draw(&self, b: &mut PageMarkup, width: i32, height: i32) {
+        let w = (width - 32).min(880);
+        let h = (height - 28).min(622);
+        let (x, y) = ((width - w) / 2, (height - h) / 2);
+        let (l, r) = (x + 22, x + w - 22);
+        let keys = self.mode == "keys";
+        let io = self.mode == "hardware";
+        let title = if keys {
+            "Keyboard shortcuts"
+        } else if io {
+            "Audio and MIDI"
+        } else {
+            "Preferences"
+        };
+        b.add(
+            "prefsShade",
+            "",
+            (0, 0, width, height),
+            "",
+            "background:#060a11c9",
+        );
+        b.add("prefsPanel", "sheet", (x, y, w, h), "", "");
+        b.text("sheetTitle", (l, y + 10, w - 190, 38), title);
+        if keys {
+            b.item(
+                "prefClear",
+                (l, y + 54, w - 44, 32),
+                if self.filter.is_empty() {
+                    "Type to filter commands or shortcuts"
+                } else {
+                    &self.filter
+                },
+            );
+        } else {
+            let tabs = if io { IO } else { SECTIONS };
+            let tw = (w - 40) / tabs.len() as i32;
+            for (i, t) in tabs.iter().enumerate() {
+                b.add(
+                    &format!("prefTab{i}"),
+                    if i == self.section { "tab on" } else { "tab" },
+                    (l + i as i32 * tw, y + 54, tw - 4, 32),
+                    t,
+                    "",
+                );
+            }
+        }
+        if io {
+            b.button("prefRefresh", (r - 96, y + 14, 96, 28), "Refresh", false);
+        }
+        let visible = self.visible();
+        let cap = Self::capacity(height);
+        let offset = self.offset.min(visible.len().saturating_sub(cap));
+        if visible.is_empty() {
+            b.text("muted", (l, y + 100, w - 44, 34), "No matching entries.");
+        }
+        for (row, &i) in visible.iter().skip(offset).take(cap).enumerate() {
+            let top = y + 100 + row as i32 * ROW;
+            let middle = x + w * 47 / 100;
+            if keys {
+                let item = &self.values[i];
+                b.text("title", (l, top, middle - l - 6, 19), s(&item["name"]));
+                b.text(
+                    "muted",
+                    (l, top + 18, middle - l - 6, 15),
+                    s(&item["group"]),
+                );
+                let bindings = rows(&item["keys"]);
+                let size = (r - middle - 87) / bindings.len().max(1) as i32;
+                for (j, key) in bindings.iter().enumerate() {
+                    b.button(
+                        &format!("prefRemove{}", i * 100 + j),
+                        (middle + j as i32 * size, top, size - 4, 32),
+                        &format!("{}  x", s(key)),
+                        false,
+                    );
+                }
+                let on = self.record == Some(i);
+                b.button(
+                    &format!("prefAdd{i}"),
+                    (r - 84, top, 84, 32),
+                    if on { "Press key" } else { "+ Bind" },
+                    on,
+                );
+            } else if io {
+                if let Some(pick) = self.picker {
+                    let field = &self.values[AUDIO[pick].0];
+                    let v = &field["options"][i];
+                    b.button(
+                        &format!("prefOption{i}"),
+                        (l, top, w - 44, 33),
+                        s(v),
+                        v == &field["value"],
+                    );
+                } else if self.section > 0 {
+                    let item = &self.values[CHANNELS[self.section]][i];
+                    let on = yes(&item["enabled"]);
+                    b.text("fieldLabel", (l, top, w - 170, 33), s(&item["name"]));
+                    b.button(
+                        &format!("prefChannel{i}"),
+                        (r - 114, top, 114, 33),
+                        if on { "Enabled" } else { "Off" },
+                        on,
+                    );
+                } else if i == 5 {
+                    b.button(
+                        "prefDriver",
+                        (middle, top, r - middle, 33),
+                        "Driver control panel",
+                        false,
+                    );
+                } else {
+                    let (key, label) = AUDIO[i];
+                    b.text("fieldLabel", (l, top, middle - l, 33), label);
+                    let text = s(&self.values[key]["value"]);
+                    b.item(
+                        &format!("prefPick{i}"),
+                        (middle, top, r - middle, 33),
+                        if text.is_empty() {
+                            "Choose device"
+                        } else {
+                            text
+                        },
+                    );
+                }
+            } else {
+                let (key, label, _, _, step) = FIELDS[self.section][i];
+                let v = self.value(key);
+                b.text(
+                    if self.patch.contains_key(key) {
+                        "changed"
+                    } else {
+                        "fieldLabel"
+                    },
+                    (l, top, middle - l - 6, 33),
+                    label,
+                );
+                if step == 0 {
+                    b.button(
+                        &format!("prefValue{i}"),
+                        (r - 96, top, 96, 33),
+                        if yes(v) { "On" } else { "Off" },
+                        yes(v),
+                    );
+                } else {
+                    let pad = if step > 0 { 40 } else { 0 };
+                    if step > 0 {
+                        b.button(&format!("prefMinus{i}"), (middle, top, 36, 33), "-", false);
+                        b.button(&format!("prefPlus{i}"), (r - 36, top, 36, 33), "+", false);
+                    }
+                    let edit = self.edit.as_ref().filter(|e| e.index == i);
+                    let text = if let Some(e) = edit {
+                        e.preview(r - middle - 2 * pad - 20)
+                    } else if step > 0 {
+                        n(v).to_string()
+                    } else if s(v).is_empty() {
+                        "Default".into()
+                    } else {
+                        s(v).into()
+                    };
+                    b.add(
+                        &format!("prefValue{i}"),
+                        if edit.is_some() { "entryFocus" } else { "item" },
+                        (middle + pad, top, r - middle - 2 * pad, 33),
+                        &text,
+                        "",
+                    );
+                }
+            }
+        }
+        let bottom = y + h - 49;
+        let mut start = l;
+        if visible.len() > cap {
+            b.button("prefPage0", (l, bottom, 35, 32), "<", false);
+            b.button("prefPage1", (l + 40, bottom, 35, 32), ">", false);
+            start += 84;
+        }
+        if self.picker.is_some() {
+            b.button("prefBack", (start, bottom, 77, 32), "Back", false);
+            start += 87;
+        }
+        let note = if !self.error.is_empty() {
+            self.error.clone()
+        } else if io {
+            format!(
+                "{}   /   {} dropouts    Changes apply immediately.",
+                if yes(&self.values["online"]) {
+                    "Online"
+                } else {
+                    "Offline"
+                },
+                id(&self.values["xruns"])
+            )
+        } else if keys {
+            "Click a shortcut to remove it. Changes save immediately.".into()
+        } else {
+            format!("{} pending changes", self.patch.len())
+        };
+        let live = keys || io;
+        b.text(
+            if self.error.is_empty() {
+                "muted"
+            } else {
+                "formError"
+            },
+            (start, bottom, r - start - if live { 98 } else { 208 }, 32),
+            &note,
+        );
+        b.button(
+            "prefClose",
+            (r - if live { 90 } else { 200 }, bottom, 90, 32),
+            if live { "Done" } else { "Cancel" },
+            false,
+        );
+        if !live {
+            b.button("prefSave", (r - 103, bottom, 103, 32), "Apply", true);
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn receive_prefs(&mut self, data: V) {
+        self.rebuild = true;
+        self.press = None;
+        if yes(&data["saved"]) {
+            self.prefs = None;
+            self.status = "Preferences saved.".into();
+            return;
+        }
+        let mode = s(&data["mode"]);
+        let p = self.prefs.get_or_insert_with(Preferences::default);
+        if p.mode != mode {
+            *p = Preferences {
+                mode: mode.into(),
+                ..Default::default()
+            };
+        }
+        if !data["values"].is_null() {
+            p.values = data["values"].clone();
+        }
+        p.error = s(&data["error"]).into();
+        p.record = None;
+        p.scroll(self.h, 0);
+    }
+    pub(super) fn preference_action(&mut self, what: &str, i: usize) -> V {
+        self.rebuild = true;
+        if what == "prefClose" {
+            self.prefs = None;
+            return V::Null;
+        }
+        self.prefs.as_mut().unwrap().activate(what, i, self.h)
+    }
+    pub(super) fn preference_input(&mut self, e: &V) -> V {
+        self.rebuild = true;
+        let p = self.prefs.as_mut().unwrap();
+        match s(&e["kind"]) {
+            "wheel" => {
+                if p.commit() {
+                    p.scroll(self.h, if n(&e["dy"]) > 0. { -2 } else { 2 });
+                }
+            }
+            "paste" => {
+                if let Some(edit) = &mut p.edit {
+                    edit.insert(&s(&e["text"]).replace(['\n', '\r'], ""));
+                }
+            }
+            "key" => {
+                let key = s(&e["key"]).to_lowercase();
+                if key == "escape" {
+                    self.press = None;
+                    p.error.clear();
+                    if p.edit.take().is_none()
+                        && p.record.take().is_none()
+                        && p.picker.take().is_none()
+                    {
+                        self.prefs = None;
+                    }
+                } else if let Some(i) = p.record.take() {
+                    return op(
+                        "workspace.preferences",
+                        json!({"mode":"keys","command":p.values[i]["id"],"binding":e["binding"]}),
+                    );
+                } else if key == "return" {
+                    if p.edit.is_some() {
+                        p.commit();
+                    } else if p.mode == "general" {
+                        return p.activate("prefSave", 0, self.h);
+                    }
+                } else if let Some(edit) = &mut p.edit {
+                    return edit.key(e, &key);
+                } else if matches!(key.as_str(), "up" | "cursor up" | "down" | "cursor down") {
+                    p.scroll(self.h, if key.ends_with("up") { -1 } else { 1 });
+                } else if p.mode == "keys" {
+                    if key == "backspace" {
+                        p.filter.pop();
+                    } else if !yes(&e["ctrl"]) {
+                        p.filter
+                            .extend(s(&e["text"]).chars().filter(|c| !c.is_control()));
+                    }
+                    p.offset = 0;
+                }
+            }
+            _ => {}
+        }
+        V::Null
+    }
+}

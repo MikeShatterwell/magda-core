@@ -20,6 +20,7 @@ fn select(track: Option<i64>, clip: Option<i64>) -> V {
 impl Workspace {
     pub(super) fn switch(&mut self, page: Page) {
         self.context = None;
+        self.docks.manager = false;
         self.page = page;
         self.rebuild = true;
         self.scroll = 0;
@@ -47,6 +48,12 @@ impl Workspace {
         }
     }
     fn zoom_at(&mut self, x: f64, f: f64) {
+        let key = if f > 1. {
+            "ZoomInSensitivity"
+        } else {
+            "ZoomOutSensitivity"
+        };
+        let f = f.powf(self.model["preferences"][key].as_f64().unwrap_or(25.) / 25.);
         let before = self.beat(x);
         self.zoom = (self.zoom * f).clamp(2., 512.);
         self.start = (before - (x - self.left() as f64) / self.zoom).max(0.);
@@ -91,15 +98,31 @@ impl Workspace {
             self.rebuild = true;
             return;
         }
+        if self.page == Arrange && self.bottom() < self.h - 31 && n(&e["y"]) >= self.bottom() as f64
+        {
+            let count = if self.docks.tab == 1 {
+                rows(&self.model["tracks"]).len()
+            } else {
+                rows(&self.model["devices"])
+                    .iter()
+                    .filter(|d| d["trackId"] == self.track)
+                    .count()
+            };
+            self.docks.scroll = self
+                .docks
+                .scroll
+                .saturating_add_signed(step(dy) as isize)
+                .min(count.saturating_sub(1));
+            self.rebuild = true;
+            return;
+        }
         let side = x > (self.w * 44 / 100).max(346) as f64;
         let tracks = rows(&self.model["tracks"]).len() as i32;
         let shift = yes(&e["shift"]);
         match self.page {
             Devices if side => {
-                self.side_scroll = (self.side_scroll + step(dy)).clamp(
-                    0,
-                    (rows(&self.catalog).len().max(rows(&self.params).len()) as i32 - 1).max(0),
-                )
+                self.side_scroll =
+                    (self.side_scroll + step(dy)).clamp(0, (self.rack_count() as i32 - 1).max(0))
             }
             Session if !shift && dx == 0. => {
                 self.side_scroll = (self.side_scroll + step(dy)).clamp(
@@ -219,8 +242,131 @@ impl Workspace {
             }
             return V::Null;
         }
+        if self.page == Notes
+            && !self.notes.selected.is_empty()
+            && !yes(&e["ctrl"])
+            && matches!(
+                key.as_str(),
+                "up" | "cursor up"
+                    | "down"
+                    | "cursor down"
+                    | "left"
+                    | "cursor left"
+                    | "right"
+                    | "cursor right"
+            )
+            && (id(&e["command"]) <= 0 || e["command"] == e["defaultCommand"])
+        {
+            self.rebuild = true;
+            let amount = if yes(&e["shift"]) { 12 } else { 1 };
+            let (beat, pitch) = match key.as_str() {
+                "up" | "cursor up" => (0., amount),
+                "down" | "cursor down" => (0., -amount),
+                "left" | "cursor left" => (-self.step, 0),
+                _ => (self.step, 0),
+            };
+            return self.move_notes(0, beat, pitch, None, false);
+        }
+        if id(&e["command"]) == 0 && id(&e["defaultCommand"]) > 0 {
+            return V::Null;
+        }
+        if let Some(code) = e["command"].as_i64()
+            && code > 0
+        {
+            let action = match code {
+                5 => return project::open("audio"),
+                7 => return project::open("settings"),
+                9 => return project::open("midi"),
+                0x6000 => return preferences::request("general"),
+                0x6001 => return preferences::request("hardware"),
+                0x4019 => return studio::open("layouts"),
+                0x401a => return studio::open("history"),
+                0x401b => "studioFocus",
+                0x400c => "studioTools",
+                0x5000 | 0x5001 => return studio::open("help"),
+                0x4018 => "samples",
+                0x4013 => "fold",
+                0x4001 => {
+                    if self.page == Session {
+                        "page0"
+                    } else {
+                        "page1"
+                    }
+                }
+                0x4004 | 0x4005 => {
+                    let i = PAGES.iter().position(|(p, _)| *p == self.page).unwrap_or(0);
+                    self.switch(
+                        PAGES[(i + if code == 0x4004 { 1 } else { PAGES.len() - 1 }) % PAGES.len()]
+                            .0,
+                    );
+                    return V::Null;
+                }
+                0x4006 => {
+                    if self.page == Notes {
+                        "page0"
+                    } else {
+                        "notes"
+                    }
+                }
+                0x4009 => "page1",
+                0x400a => "page0",
+                0x400b => "page2",
+                0x400d => "page7",
+                0x400e => "notes",
+                0x400f => "chain",
+                0x4011 | 0x4014 => {
+                    self.switch(Devices);
+                    "browse"
+                }
+                0x4012 => "page4",
+                0x4017 => "menu",
+                0x4007 => "plus",
+                0x4008 => "minus",
+                0x2000 => "play",
+                0x2002 => "record",
+                0x2003 => "home",
+                0x2005 => "addMarker",
+                0x1002..=0x1007 if self.page == Notes => {
+                    return self.note_action(
+                        [
+                            "cutnotes",
+                            "copynotes",
+                            "pastenotes",
+                            "duplicatenotes",
+                            "deletenote",
+                            "allnotes",
+                        ][(code - 0x1002) as usize],
+                    );
+                }
+                0x1005 if self.page == Arrange => "duplicate",
+                0x1006 if self.page == Arrange && self.clip >= 0 => "deleteclip",
+                0x1007 if self.page == Arrange => {
+                    return self.select_clips(
+                        rows(&self.model["clips"])
+                            .iter()
+                            .filter(|c| c["view"] != "session")
+                            .map(|c| id(&c["id"]))
+                            .collect(),
+                    );
+                }
+                0x1008
+                    if self.page == Arrange
+                        && n(&self.model["rangeEnd"]) <= n(&self.model["rangeStart"]) =>
+                {
+                    "split"
+                }
+                0x1009 if self.page == Arrange && self.group.len() > 1 => {
+                    return self.edit_group("join", 0., 0);
+                }
+                0x1024 if self.clip >= 0 => "quantize",
+                0x101e if self.clip >= 0 => "toggleclip",
+                _ => return cmd(code as i32),
+            };
+            return self.action(action);
+        }
         if yes(&e["ctrl"]) {
             return match key.as_str() {
+                "," => preferences::request("general"),
                 "a" if self.page == Notes => self.note_action("allnotes"),
                 "c" if self.page == Notes => self.note_action("copynotes"),
                 "x" if self.page == Notes => self.note_action("cutnotes"),
@@ -261,6 +407,8 @@ impl Workspace {
             }
             "f10" => self.action("chain"),
             "f11" => cmd(0x4010),
+            "f12" => self.action("samples"),
+            "a" if yes(&e["shift"]) => self.action("fold"),
             "m" if self.track >= 0 => self.action(&format!("mute{}", self.track)),
             "s" if self.track >= 0 && yes(&e["shift"]) => {
                 self.action(&format!("solo{}", self.track))
@@ -272,20 +420,6 @@ impl Workspace {
             "g" | "-" => self.action("minus"),
             "q" if self.clip >= 0 => self.action("quantize"),
             "delete" | "backspace" if self.page == Notes => self.note_action("deletenote"),
-            "up" | "cursor up" | "down" | "cursor down" | "left" | "cursor left" | "right"
-            | "cursor right"
-                if self.page == Notes && !self.notes.selected.is_empty() =>
-            {
-                self.rebuild = true;
-                let amount = if yes(&e["shift"]) { 12 } else { 1 };
-                let (beat, pitch) = match key.as_str() {
-                    "up" | "cursor up" => (0., amount),
-                    "down" | "cursor down" => (0., -amount),
-                    "left" | "cursor left" => (-self.step, 0),
-                    _ => (self.step, 0),
-                };
-                self.move_notes(0, beat, pitch, None, false)
-            }
             "delete" | "backspace" if self.page == Arrange && self.clip >= 0 => {
                 self.action("deleteclip")
             }
@@ -297,6 +431,57 @@ impl Workspace {
         let pt = Pointer::mouse(x as f32, y as f32);
         let u = User::FIRST;
         let kind = s(&e["kind"]);
+        if kind == "key"
+            && let Some(reply) = self.navigation(e)
+        {
+            return reply;
+        }
+        if matches!(kind, "blur" | "down" | "wheel" | "leave" | "key") {
+            self.nav.hover.clear();
+            self.nav.hover_ticks = 0;
+        }
+        if matches!(kind, "blur" | "down") {
+            self.nav.current = None;
+        }
+        if kind == "move" {
+            let target = self.target(x, y);
+            if self.nav.hover != target {
+                self.nav.hover = target;
+                self.nav.hover_ticks = 0;
+                self.nav.mouse = (x as i32, y as i32);
+            }
+        }
+        if self.notices.data.is_object() {
+            match kind {
+                "key" | "paste" | "wheel" => return self.notice_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.studio.data.is_object() {
+            match kind {
+                "key" | "paste" | "wheel" => return self.studio_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        }
+        if self.library.open {
+            match kind {
+                "wheel" | "key" | "paste" => return self.library_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        }
+        if self.prefs.is_some() {
+            match kind {
+                "wheel" | "key" | "paste" => return self.preference_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        }
         if self.form.is_some() {
             match kind {
                 "wheel" | "key" | "paste" => return self.form_input(e),
@@ -313,7 +498,7 @@ impl Workspace {
                     && x >= self.left() as f64
                     && x < self.end() as f64
                     && y >= GRID as f64
-                    && y < (self.h - 31) as f64 =>
+                    && y < self.bottom() as f64 =>
             {
                 let row = ((y as i32 - GRID) / TRACK + self.scroll) as usize;
                 if let Some(t) = rows(&self.model["tracks"]).get(row) {
@@ -349,7 +534,17 @@ impl Workspace {
                     let top;
                     let mut width = (p.x - x).abs();
                     let height;
-                    if matches!(what, "clip" | "note" | "autoclip") {
+                    if matches!(what, "sizeLeft" | "sizeRight") {
+                        left = x;
+                        top = 96.;
+                        width = 4.;
+                        height = (self.bottom() - 96) as f64;
+                    } else if what == "sizeBottom" {
+                        left = 0.;
+                        top = y;
+                        width = self.w as f64;
+                        height = 4.;
+                    } else if matches!(what, "clip" | "note" | "autoclip") {
                         let v = if what == "autoclip" {
                             find(&self.model["automationClips"], k)
                         } else if what == "clip" {
@@ -380,7 +575,7 @@ impl Workspace {
                         height = (y - p.y).abs().max(2.);
                     } else if what == "ruler" {
                         top = 96.;
-                        height = (self.h - 127) as f64;
+                        height = (self.bottom() - 96) as f64;
                     } else if matches!(
                         what,
                         "value"
@@ -417,7 +612,13 @@ impl Workspace {
                     if self.editing.is_none() {
                         let target = self.target(x, y);
                         let (what, k) = split(&target);
+                        self.marker = -1;
                         match what {
+                            "marker" | "ruler" if self.page != Notes => {
+                                self.marker = if what == "marker" { k } else { 0 };
+                                self.marker_beat = self.snap(self.beat(x));
+                                self.context = Some((x as i32, y as i32));
+                            }
                             "clip" => {
                                 if !self.group.contains(&k) {
                                     self.group.clear();
@@ -513,6 +714,25 @@ impl Workspace {
         let b = self.snap(self.beat(x));
         let delta = self.snap(dx / self.zoom);
         match what {
+            "sizeLeft" | "sizeRight" | "sizeBottom" if drag => {
+                return self.resize_panel(what, x, y);
+            }
+            "marker" => {
+                self.marker = k;
+                if p.clicks > 1 {
+                    return self.action("nameMarker");
+                }
+                let m = find(&self.model["markers"], k);
+                return self.marker_op(
+                    if drag { "update" } else { "go" },
+                    if drag {
+                        (n(&m["beat"]) + delta).max(0.)
+                    } else {
+                        n(&m["beat"])
+                    },
+                    s(&m["name"]),
+                );
+            }
             "ruler" => {
                 let a = self.snap(self.beat(p.x));
                 if shift && self.page == Arrange {
@@ -537,7 +757,7 @@ impl Workspace {
                 let c = find(&self.model["clips"], k);
                 if drag {
                     if y < GRID as f64
-                        || y >= (self.h - 31) as f64
+                        || y >= self.bottom() as f64
                         || x < self.left() as f64
                         || x >= self.end() as f64
                     {
@@ -607,7 +827,7 @@ impl Workspace {
                 return select(None, Some(k));
             }
             "track" if drag && self.page == Arrange => {
-                if x >= 0. && x < self.left() as f64 && y >= GRID as f64 && y < (self.h - 31) as f64
+                if x >= 0. && x < self.left() as f64 && y >= GRID as f64 && y < self.bottom() as f64
                 {
                     let row = (y as i32 - GRID) / TRACK + self.scroll;
                     if row < rows(&self.model["tracks"]).len() as i32 {
@@ -837,11 +1057,23 @@ impl Workspace {
                 } else if what == "vol" {
                     (n(&t["volume"]) - dy / 100.).clamp(0., 2.)
                 } else {
-                    2. * (1. - (y - 255.) / ((self.h - 363).max(88) - 12) as f64)
+                    2. * (1. - (y - 255.) / ((self.h - 363).max(58) - 12) as f64)
                         .clamp(0., 1.)
                         .powi(2)
                 };
                 return op("tracks.update", json!({"trackId":k,"volume":vol}));
+            }
+            "param" if p.clicks >= 2 => return self.rack_action("rackReset", k as usize),
+            "param" if !drag && self.params[k as usize]["scale"] == "boolean" => {
+                let v = &self.params[k as usize];
+                return self.param_value(
+                    k as usize,
+                    if n(&v["normalizedValue"]) > 0.5 {
+                        n(&v["minValue"])
+                    } else {
+                        n(&v["maxValue"])
+                    },
+                );
             }
             "param" if drag => {
                 let v = &self.params[k as usize];
@@ -850,11 +1082,13 @@ impl Workspace {
                 if v.is_null() || z <= a {
                     return V::Null;
                 }
-                let value = (n(&v["currentValue"]) + (dx - dy) * (z - a) / 260.).clamp(a, z);
-                return op(
-                    "devices.setParameter",
-                    json!({"devicePath":self.device,"parameterIndex":v["index"],"expectedName":v["name"],"value":value}),
-                );
+                let movement = (dx - dy) / if shift { 2600. } else { 260. };
+                let value = if v["scale"] == "logarithmic" && a > 0. {
+                    n(&v["currentValue"]) * (z / a).powf(movement)
+                } else {
+                    n(&v["currentValue"]) + movement * (z - a)
+                };
+                return self.param_value(k as usize, value);
             }
             _ => {
                 if self.target(x, y) == p.target {
@@ -868,11 +1102,39 @@ impl Workspace {
         V::Null
     }
 
-    fn action(&mut self, name: &str) -> V {
+    fn marker_op(&self, mode: &str, beat: f64, name: &str) -> V {
+        let m = find(&self.model["markers"], self.marker);
+        op(
+            "workspace.marker",
+            json!({"mode":mode,"id":self.marker,"beat":beat,"name":name,"before":m["name"],"oldBeat":m["beat"]}),
+        )
+    }
+    pub(super) fn action(&mut self, name: &str) -> V {
         self.rebuild = true;
         self.context = None;
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
+        if self.notices.data.is_object() {
+            return self.notice_action(name);
+        }
+        if self.studio.data.is_object() || what.starts_with("studio") {
+            return self.studio_action(what, k as usize);
+        }
+        if self.library.open || what == "samples" {
+            return self.library_action(
+                if what == "libExit" { "libClose" } else { what },
+                k as usize,
+            );
+        }
+        if what.starts_with("dock") || what == "popout" {
+            return self.dock_action(what, k);
+        }
+        if what.starts_with("rack") {
+            return self.rack_action(what, k as usize);
+        }
+        if self.prefs.is_some() {
+            return self.preference_action(what, k as usize);
+        }
         if self.form.is_some() {
             return self.form_action(what, k as usize);
         }
@@ -954,12 +1216,31 @@ impl Workspace {
                     json!({"trackId":self.track}),
                 );
             }
+            "fold" | "expandLane" => {
+                if self.page != Automation {
+                    self.switch(Automation);
+                }
+                self.folded = !self.folded;
+            }
             "menu" => return op("workspace.menu", json!({})),
             "invoke" => {
                 self.editing = None;
                 let item = &self.menu[k as usize];
                 let code = id(&item["id"]);
                 match code {
+                    300..=302 => {
+                        if self.page != Arrange {
+                            self.switch(Arrange);
+                        }
+                        return self.dock_action("dockShow", code - 300);
+                    }
+                    305 => {
+                        if self.page != Arrange {
+                            self.switch(Arrange);
+                        }
+                        return self.dock_action("dockManager", 0);
+                    }
+                    299 => return preferences::request("general"),
                     111 => return project::open("audio"),
                     112 => return project::open("midi"),
                     116 => return project::open("settings"),
@@ -973,7 +1254,14 @@ impl Workspace {
                     }
                     334 => self.switch(Mix),
                     335 => self.switch(Devices),
+                    422 => return self.action("addMarker"),
                     337 => self.switch(Automation),
+                    338 | 0x4013 => return self.action("fold"),
+                    0x4019 => return studio::open("layouts"),
+                    0x401a => return studio::open("history"),
+                    0x401b => return self.action("studioFocus"),
+                    700 | 799 | 0x5000 | 0x5001 => return studio::open("help"),
+                    0x4018 => return self.action("samples"),
                     310 => return self.action("plus"),
                     311 => return self.action("minus"),
                     312..=314 => {
@@ -1002,10 +1290,7 @@ impl Workspace {
                         }
                     }
                     _ => {
-                        return op(
-                            "workspace.invoke",
-                            json!({"index":k,"classic":yes(&item["command"])||matches!(code,300..=305|325|338|339)}),
-                        );
+                        return op("workspace.invoke", json!({"index":k}));
                     }
                 }
             }
@@ -1043,12 +1328,18 @@ impl Workspace {
             }
             "cmd" => {
                 return match k {
+                    0x6000 => preferences::request("general"),
+                    0x6001 => preferences::request("hardware"),
                     5 => project::open("audio"),
                     7 => project::open("settings"),
                     9 => project::open("midi"),
                     _ => cmd(k as i32),
                 };
             }
+            "guide" | "projectHelp" => return studio::open("help"),
+            "history" | "projectHistory" => return studio::open("history"),
+            "layouts" | "projectLayouts" => return studio::open("layouts"),
+            "shortcuts" => return preferences::request("keys"),
             "recover" => return project::open("recovery"),
             "classic" => return op("workspace.classic", json!({})),
             "ost" => return op("workspace.ost", json!({})),
@@ -1092,6 +1383,13 @@ impl Workspace {
                     self.step / 2.
                 }
             }
+            "addMarker" => return self.marker_op("add", n(&self.transport["positionBeats"]), ""),
+            "hereMarker" => return self.marker_op("add", self.marker_beat, ""),
+            "deleteMarker" => return self.marker_op("delete", 0., ""),
+            "nameMarker" => {
+                self.query.clear();
+                self.editing = Some("Marker name".into());
+            }
             "tempo" | "rename" | "renameclip" | "search" | "newtrack" => {
                 self.query = String::new();
                 self.editing = Some(
@@ -1131,11 +1429,24 @@ impl Workspace {
                     Some("Clip name") if !q.is_empty() => {
                         return op("clips.update", json!({"clipId":self.clip,"name":q}));
                     }
+                    Some("Marker name") if !q.is_empty() => {
+                        return self.marker_op(
+                            "update",
+                            n(&find(&self.model["markers"], self.marker)["beat"]),
+                            q,
+                        );
+                    }
                     Some("Track name") if !q.is_empty() => {
                         return op("tracks.update", json!({"trackId":self.track,"name":q}));
                     }
                     Some("New track") if !q.is_empty() => {
                         return op("tracks.create", json!({"type":"audio","name":q}));
+                    }
+                    Some("Parameter value") => {
+                        if let Ok(value) = q.parse::<f64>() {
+                            return self.param_value(self.rack.param, value);
+                        }
+                        self.status = "Enter a number in the parameter's displayed units.".into();
                     }
                     Some("Search") => {
                         self.side_scroll = 0;
@@ -1157,6 +1468,7 @@ impl Workspace {
                 self.clip = -1;
                 self.notes.reset();
                 self.side_scroll = 0;
+                self.rack = Default::default();
                 self.params = V::Null;
                 self.device = V::Null;
                 return select(Some(k), None);
@@ -1211,6 +1523,12 @@ impl Workspace {
                     return select(Some(k), None);
                 }
             }
+            "open" if d["format"] == "internal" => {
+                if self.page != Devices {
+                    self.switch(Devices);
+                }
+                return self.action(&format!("device{k}"));
+            }
             "open" => return op("devices.openEditor", json!({"devicePath":d["devicePath"]})),
             "bypass" => {
                 return op(
@@ -1219,6 +1537,7 @@ impl Workspace {
                 );
             }
             "device" => {
+                self.rack = Default::default();
                 self.side_scroll = 0;
                 self.catalog = V::Null;
                 self.params = V::Null;
@@ -1229,10 +1548,21 @@ impl Workspace {
                 );
             }
             "browse" => {
+                self.rack = Default::default();
                 self.side_scroll = 0;
                 return op("devices.catalog", json!({}));
             }
-            "add" if self.track >= 0 => {
+            "add" if self.rack.replace && !self.device.is_null() => {
+                self.rack.confirm = Some(op(
+                    "devices.replace",
+                    json!({"devicePath":self.device,"catalogId":self.catalog[k as usize]["catalogId"]}),
+                ));
+            }
+            "add"
+                if !self.rack.replace
+                    && self.track >= 0
+                    && self.catalog[k as usize]["catalogId"].is_string() =>
+            {
                 return op(
                     "devices.add",
                     json!({"trackId":self.track,"catalogId":self.catalog[k as usize]["catalogId"]}),

@@ -9,9 +9,16 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 mod arrangement;
+mod devices;
+mod docks;
 mod input;
+mod library;
+mod navigation;
 mod notes;
+mod notices;
+mod preferences;
 mod project;
+mod studio;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -92,6 +99,8 @@ struct Press {
     ctrl: bool,
 }
 pub struct Workspace {
+    notices: notices::Notices,
+    nav: navigation::Navigation,
     doc: Document,
     targets: HashMap<NodeId, String>,
     w: i32,
@@ -116,6 +125,7 @@ pub struct Workspace {
     status: String,
     query: String,
     editing: Option<String>,
+    prefs: Option<preferences::Preferences>,
     form: Option<project::Form>,
     route: V,
     route_field: usize,
@@ -125,6 +135,13 @@ pub struct Workspace {
     choice: usize,
     catalog: V,
     params: V,
+    docks: docks::Docks,
+    rack: devices::Rack,
+    library: library::Library,
+    folded: bool,
+    marker: i64,
+    marker_beat: f64,
+    studio: studio::Studio,
     device: V,
     rebuild: bool,
     dirty: bool,
@@ -136,6 +153,8 @@ pub struct Workspace {
 impl Workspace {
     fn new() -> Self {
         Self {
+            notices: Default::default(),
+            nav: Default::default(),
             doc: Document::new(),
             targets: HashMap::new(),
             w: 0,
@@ -160,6 +179,7 @@ impl Workspace {
             status: String::new(),
             query: String::new(),
             editing: None,
+            prefs: None,
             form: None,
             route: V::Null,
             route_field: 0,
@@ -169,6 +189,13 @@ impl Workspace {
             choice: 0,
             catalog: V::Null,
             params: V::Null,
+            docks: Default::default(),
+            rack: Default::default(),
+            library: Default::default(),
+            folded: false,
+            marker: -1,
+            marker_beat: 0.,
+            studio: Default::default(),
             device: V::Null,
             rebuild: true,
             dirty: true,
@@ -211,16 +238,6 @@ impl Workspace {
             0.
         }
     }
-    fn left(&self) -> i32 {
-        if self.page == Notes { 78 } else { 210 }
-    }
-    fn side(&self) -> i32 {
-        if self.w >= 1060 && self.page == Arrange {
-            238
-        } else {
-            0
-        }
-    }
     fn end(&self) -> i32 {
         self.w - self.side()
     }
@@ -248,8 +265,12 @@ impl Workspace {
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
             self.form = None;
+            self.studio.data = V::Null;
+            self.catalog = V::Null;
+            self.rack = Default::default();
             self.notes.reset();
             self.switch(Arrange);
+            self.marker = -1;
             self.zoom = 24.;
             if self.w > 0 {
                 let end = rows(&data["clips"])
@@ -257,7 +278,14 @@ impl Workspace {
                     .filter(|c| c["view"] != "session")
                     .map(|c| n(&c["startBeat"]) + n(&c["lengthBeats"]))
                     .fold(1., f64::max);
-                self.zoom = ((self.end() - self.left() - 12) as f64 / end).clamp(2., 24.);
+                let bars = n(&data["preferences"]["DefaultZoomViewBars"]);
+                let extent = if bars >= 4. {
+                    bars * n(&data["project"]["timeSignatureNumerator"]).max(1.) * 4.
+                        / n(&data["project"]["timeSignatureDenominator"]).max(1.)
+                } else {
+                    end
+                };
+                self.zoom = ((self.end() - self.left() - 12) as f64 / extent).clamp(2., 24.);
             }
             self.track = -1;
             self.clip = -1;
@@ -276,6 +304,7 @@ impl Workspace {
         }
         if self.model["revision"] != data["revision"] {
             self.context = None;
+            self.rack.confirm = None;
             self.route = V::Null;
             if self.form.take().is_some() {
                 self.status = "Project changed. Reopen the panel to continue.".into();
@@ -346,6 +375,11 @@ impl Workspace {
             .iter()
             .any(|d| d["devicePath"] == self.device && id(&d["trackId"]) == self.track)
         {
+            if self.rack.replace {
+                self.catalog = V::Null;
+                self.status = "Device changed. Replacement cancelled.".into();
+            }
+            self.rack = Default::default();
             self.params = V::Null;
             self.device = V::Null;
         }
@@ -354,6 +388,33 @@ impl Workspace {
     fn event(&mut self, mut data: V) -> V {
         let mut response = V::Null;
         match s(&data["kind"]) {
+            "notice" => self.receive_notice(data),
+            "studio" => self.receive_studio(data),
+            "library" => {
+                self.library.receive(data);
+                self.rebuild = true;
+            }
+            "preview" => {
+                let d = n(&data["duration"]);
+                self.library.notice = if d > 0. {
+                    format!("Preview   /   {d:.2} s")
+                } else {
+                    "Unable to preview this file.".into()
+                };
+                self.rebuild = true;
+            }
+            "detached" => {
+                self.form = None;
+                self.prefs = None;
+                self.route = V::Null;
+                self.studio.data = V::Null;
+                self.library.open = false;
+                self.library.waiting = false;
+                self.docks.detached = true;
+                if let Some((page, _)) = PAGES.get(id(&data["page"]) as usize) {
+                    self.switch(*page);
+                }
+            }
             "size" => {
                 self.w = id(&data["width"]) as i32;
                 self.h = id(&data["height"]) as i32;
@@ -371,14 +432,35 @@ impl Workspace {
                 if snapshot {
                     self.snapshot(data);
                 }
+                if moved
+                    && !self.rebuild
+                    && self.press.is_none()
+                    && yes(&self.transport["playing"])
+                    && yes(&self.model["preferences"]["FollowPlayhead"])
+                    && matches!(self.page, Arrange | Notes | Automation)
+                {
+                    let beat = n(&self.transport["positionBeats"]) - self.origin();
+                    if beat >= 0. && (self.at(beat) >= self.end() as f64 || beat < self.start) {
+                        self.start = (beat - self.bar() * 0.5).max(0.);
+                        self.rebuild = true;
+                    }
+                }
                 if change {
                     self.rebuild = true;
                 }
-                if !self.rebuild && !moved && self.page != Mix {
+                let hint = !self.nav.hover.is_empty() && self.nav.hover_ticks < 12;
+                if hint {
+                    self.nav.hover_ticks += 1;
+                }
+                if !(self.rebuild
+                    || moved
+                    || self.page == Mix
+                    || hint && self.nav.hover_ticks == 12)
+                {
                     return V::Null;
                 }
             }
-            "paste" if self.editing.is_some() => {
+            "paste" if self.editing.is_some() && self.notices.data.is_null() => {
                 let room = 256usize.saturating_sub(self.query.chars().count());
                 self.query.extend(
                     s(&data["text"])
@@ -389,6 +471,7 @@ impl Workspace {
                 self.rebuild = true;
                 self.choice = 0;
             }
+            "preferences" => self.receive_prefs(data),
             "form" | "formResult" => self.receive_form(data),
             "routing" => {
                 if data["current"].is_object() {
@@ -424,6 +507,28 @@ impl Workspace {
                                 *item = data["value"].take();
                             }
                         }
+                        "devicePresets.list" => self.rack.data = data["value"].take(),
+                        "sidechains.get" | "sidechains.set" => {
+                            self.rack.data = if data["op"] == "sidechains.set" {
+                                data["value"]["sidechain"].take()
+                            } else {
+                                data["value"].take()
+                            };
+                            self.rack.source = rows(&self.rack.data["supportedTypes"])
+                                .iter()
+                                .position(|t| *t == self.rack.data["type"])
+                                .unwrap_or(0);
+                        }
+                        "devices.add" | "devices.replace" | "devices.applyPreset" => {
+                            if data["op"] != "devices.applyPreset" {
+                                self.device = data["value"]["devicePath"].take();
+                            }
+                            self.catalog = V::Null;
+                            self.rack = Default::default();
+                            self.params = V::Null;
+                            self.side_scroll = 0;
+                            self.status = "Select the device to refresh its controls.".into();
+                        }
                         "devices.catalog" => self.catalog = data["value"].take(),
                         "devices.listParameters" => self.params = data["value"].take(),
                         "clips.createMidi" | "clips.duplicate" | "clips.loadSample" => {
@@ -447,6 +552,9 @@ impl Workspace {
             };
             if self.rebuild {
                 let page = self.page_markup();
+                self.nav.items = page.controls;
+                self.nav.hover.clear();
+                self.nav.current = None;
                 self.doc = Document::from_html("workspace.html", &page.html);
                 self.targets = page
                     .targets
@@ -457,6 +565,7 @@ impl Workspace {
                 self.dirty = true;
             }
             self.live();
+            self.draw_navigation();
             let damage = self.doc.update(viewport);
             if damage != Damage::None {
                 self.damage = if self.dirty { Damage::Full } else { damage };
@@ -502,7 +611,7 @@ impl Workspace {
 // A null return means failure. Never let an unwind cross a native stack frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn magda_ui_create(version: i32) -> *mut Workspace {
-    if version != 1 {
+    if version != 2 {
         return std::ptr::null_mut();
     }
     catch_unwind(|| Box::into_raw(Box::new(Workspace::new()))).unwrap_or_default()
