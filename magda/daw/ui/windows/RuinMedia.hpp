@@ -20,6 +20,8 @@ struct Preview {
     juce::AudioSourcePlayer player;
     PreviewOutputCallback output;
     std::unique_ptr<juce::AudioFormatReaderSource> source;
+    juce::AudioBuffer<float> recent;
+    std::unique_ptr<juce::MemoryAudioSource> memory;
     AudioIOControl& io;
     explicit Preview(AudioIOControl& device) : io(device) {
         formats.registerBasicFormats();

@@ -1006,3 +1006,56 @@ fn lane_and_point_options_are_scoped_to_the_visible_target() {
     a.event(json!({"kind":"down","right":true,"x":x,"y":y}));
     assert_eq!(rows(&click(&mut a, "laneDrop")["args"]["points"]).len(), 1);
 }
+
+#[test]
+fn recent_capture_selects_frozen_range_and_blocks_empty_audio() {
+    let mut a = ui();
+    assert_eq!(
+        a.event(json!({"kind":"key","command":0x200c}))["op"],
+        "workspace.recent"
+    );
+    a.event(json!({"kind":"recent","serial":31,"enabled":true,"available":true,"from":0.25,"to":0.8,"seconds":20,
+        "peaks":(0..500).map(|i|if i>105{(i%23) as f64/25.}else{0.}).collect::<Vec<_>>(),
+        "notes":[{"from":0.4,"to":0.53,"key":67},{"from":0.52,"to":0.78,"key":60},{"from":0.6,"to":0.77,"key":64}]}));
+    check_frame(&mut a, "Recent");
+    assert_eq!(click(&mut a, "recentPlay")["args"]["serial"], 31);
+    a.event(json!({"kind":"recentStatus","playing":true}));
+    let (x, y, w, _) = a.recent_area();
+    assert_eq!(
+        gesture(&mut a, (x + w * 3 / 4, y + 62), -w / 4, 0, 1)["args"]["mode"],
+        "stop"
+    );
+    a.event(json!({"kind":"recentStatus","playing":false}));
+    let req = click(&mut a, "recentMidi");
+    assert!((n(&req["args"]["from"]) - 0.5).abs() < 0.005);
+    assert_eq!(req["args"]["mode"], "midi");
+    gesture(&mut a, (x + 1, y + 30), w / 8, 0, 1);
+    assert!(a.doc.element_by_id("recentAudio").is_none());
+    assert!(a.doc.element_by_id("recentMidi").is_none());
+    a.event(json!({"kind":"recentStatus","status":"Expired"}));
+    assert_eq!(a.recent.status, "Expired");
+    assert_eq!(click(&mut a, "recentClose")["args"]["mode"], "close");
+}
+#[test]
+fn console_preserves_drafts_and_requires_explicit_send() {
+    let mut a = ui();
+    assert_eq!(click(&mut a, "chatOpen")["op"], "workspace.console");
+    let data = json!({"kind":"console","ready":true,"external":true,"target":"Piano","context":true,"history":"MAGDA\n\nReview the selection.\n<test> & data"});
+    a.event(data.clone());
+    assert!(a.event(json!({"kind":"paste","text":"My draft"}))["op"].is_null());
+    assert!(a.event(json!({"kind":"key","key":"return"}))["op"].is_null());
+    a.event(json!({"kind":"paste","text":"Line two"}));
+    a.event(data.clone());
+    a.event(json!({"kind":"size","width":800,"height":480}));
+    check_frame(&mut a, "SmallConsole");
+    click(&mut a, "chatClose");
+    assert!(!a.console.data.is_object());
+    a.event(data);
+    let send = click(&mut a, "chatSend");
+    assert_eq!(send["args"]["text"], "My draft\nLine two");
+    assert_eq!(send["args"]["target"], "Piano");
+    assert_eq!(send["args"]["external"], true);
+    a.event(json!({"kind":"console","ready":true,"accepted":true,"busy":true,"waiting":true}));
+    assert!(a.console.draft.is_none());
+    assert_eq!(click(&mut a, "chatStop")["args"]["mode"], "stop");
+}

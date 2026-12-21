@@ -118,6 +118,9 @@ class AIChatConsoleContent : public PanelContent,
     static void submitExternal(const juce::String& shown, const juce::String& agentPrompt,
                                const juce::String& builtinPrompt);
 
+    // Message-thread adapter for the Rust console. Never submit while a Classic draft exists.
+    static juce::var workspaceConsole(const juce::var& request);
+
   private:
     struct ExternalRequest {
         juce::String shown, agentPrompt, builtinPrompt;

@@ -1428,6 +1428,53 @@ AIChatConsoleContent::AIChatConsoleContent() {
 AIChatConsoleContent* AIChatConsoleContent::liveInstance_ = nullptr;
 std::unique_ptr<AIChatConsoleContent::ExternalRequest> AIChatConsoleContent::pendingExternal_;
 
+juce::var AIChatConsoleContent::workspaceConsole(const juce::var& request) {
+    juce::var result(new juce::DynamicObject());
+    auto& out = *result.getDynamicObject();
+    out.setProperty("kind", "console");
+    auto* chat = liveInstance_;
+    if (!chat) {
+        out.setProperty("error", "Console unavailable.");
+        return result;
+    }
+    const auto mode = request["mode"].toString();
+    const bool external = magda::Config::getInstance().getAscendCode().enabled;
+    if (mode == "send") {
+        const auto text = request["text"].toString().trim();
+        if (chat->processing_ || text.isEmpty() || text.length() > 32768 ||
+            !chat->inputDocument_.getAllContent().isEmpty() ||
+            external != static_cast<bool>(request["external"]) ||
+            chat->contextEnabled_ != static_cast<bool>(request["context"]) ||
+            chat->contextText_ != request["target"].toString()) {
+            out.setProperty("error", "Request held. Check the draft, provider and selection.");
+        } else {
+            chat->sendMessage(text);
+            out.setProperty("accepted", true);
+        }
+    } else if (mode == "stop" && chat->processing_) {
+        chat->cancelRequest();
+    } else if (mode == "context" && !chat->processing_) {
+        chat->contextEnabled_ = static_cast<bool>(request["enabled"]);
+        magda::dsl::Interpreter::setContextEnabled(chat->contextEnabled_);
+        chat->updateContextBar();
+    } else if (mode == "attach" && !chat->processing_) {
+        chat->useCurrentSelectionAsMidiContext();
+    } else if (mode == "detach" && !chat->processing_) {
+        chat->clearMidiContext();
+    }
+    out.setProperty("ready", true);
+    out.setProperty("busy", chat->processing_.load());
+    out.setProperty("waiting", chat->waitingForAscend_);
+    out.setProperty("context", chat->contextEnabled_);
+    out.setProperty("external", external);
+    out.setProperty("target", chat->contextText_);
+    out.setProperty("last", chat->lastPrompt_);
+    out.setProperty("draft", !chat->inputDocument_.getAllContent().isEmpty());
+    const auto transcript = chat->chatHistory_.getPlainText();
+    out.setProperty("history", transcript.substring(juce::jmax(0, transcript.length() - 32768)));
+    return result;
+}
+
 void AIChatConsoleContent::submitExternal(const juce::String& shown,
                                           const juce::String& agentPrompt,
                                           const juce::String& builtinPrompt) {

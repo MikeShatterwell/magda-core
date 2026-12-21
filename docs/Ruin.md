@@ -27,9 +27,12 @@ The packaged Windows x64 application opens the Rust workspace by default. [front
 - In Automation choose + Lane for volume, pan or tempo, either as absolute points or regions. Right-click points for value and interpolation, regions for duplicate, rename, loop settings and deletion. Lane options include folding, clearing and deletion.
 - Right-click Session scenes for duplication, ordering, naming and deletion. Right-click occupied slots to edit launch quantization and follow actions. Empty slots can be armed for recording on supported engines. Capture to Arrange and Finish use the existing Session jobs scoped to this desktop. Never start recording as part of a layout check.
 
+- Capture in the toolbar or on Project opens a frozen view of recent audio and MIDI. Drag to select, preview at reduced gain or keep the selection on a new track. Refresh takes a new snapshot. Expired audio and stale project revisions are rejected.
+- AI Chat on the toolbar or Project uses the existing agent backend. Enter adds a line, Send submits, and Escape closes without sending. A pending Classic draft blocks submission. The transcript shows the latest 32,768 characters. Stop waiting does not cancel a remote Ascend turn.
+
 ### Remaining coverage
 
-F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, analysis, modulation, recent-capture, AI, library and advanced settings workflow. Its keyboard navigation does not expose a full native accessibility tree. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
+F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, analysis, modulation, AI provider management, library and advanced settings workflow. Its keyboard navigation does not expose a full native accessibility tree. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
 
 If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
 

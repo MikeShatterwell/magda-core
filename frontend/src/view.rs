@@ -210,6 +210,22 @@ impl Workspace {
             );
             x += width + 3;
         }
+        if w >= x + 397 {
+            b.button(
+                "recentOpen",
+                (w - 394, 60, 94, 28),
+                "Capture",
+                self.recent.data.is_object(),
+            );
+        }
+        if w >= x + 296 {
+            b.button(
+                "chatOpen",
+                (w - 292, 60, 77, 28),
+                "AI Chat",
+                self.console.data.is_object(),
+            );
+        }
         if w >= x + 208 {
             b.button("ost", (w - 207, 60, 91, 28), "OST Maker", false);
             b.button(
@@ -383,6 +399,12 @@ impl Workspace {
         }
         if self.wave.clip.is_some() {
             self.draw_wave(&mut b);
+        }
+        if self.recent.data.is_object() {
+            self.draw_recent(&mut b);
+        }
+        if self.console.data.is_object() {
+            self.draw_console(&mut b);
         }
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
@@ -1611,7 +1633,7 @@ impl Workspace {
         let short = self.h < 520;
         let header = if short { 106 } else { 138 };
         let top = header + if short { 64 } else { 102 };
-        let stride = ((self.h - top - 69) / 4).clamp(30, 52);
+        let stride = ((self.h - top - 108) / 4).clamp(25, 52);
         let column = (width + 12) / 3;
         b.text(
             "sheetTitle",
@@ -1639,18 +1661,25 @@ impl Workspace {
             "Recover project",
             false,
         );
-        if !short {
+        {
             for (i, (key, title)) in [
                 ("projectLayouts", "Workspaces"),
                 ("projectHistory", "Edit history"),
                 ("projectHelp", "Studio guide"),
+                ("recentProject", "Capture"),
+                ("chatProject", "AI Chat"),
             ]
             .iter()
             .enumerate()
             {
                 b.button(
                     key,
-                    (x + column * i as i32, self.h - 84, column - 12, 32),
+                    (
+                        x + (width + 10) / 5 * i as i32,
+                        self.h - 71,
+                        (width + 10) / 5 - 10,
+                        29,
+                    ),
                     title,
                     false,
                 );

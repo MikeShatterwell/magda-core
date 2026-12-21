@@ -10,6 +10,7 @@
 #include "../../audio/AudioThumbnailManager.hpp"
 #include "../../core/AppPaths.hpp"
 #include "../../core/UndoManager.hpp"
+#include "../panels/content/AIChatConsoleContent.hpp"
 #include "../state/TimelineController.hpp"
 #include "MainWindow.hpp"
 #include "RuinMedia.hpp"
@@ -40,6 +41,22 @@ class RuinHost final : public juce::Component,
     const uint8_t* (*pixels)(void*, int, int) = nullptr;
     std::optional<remote::Revision> displayed;
     juce::Image buffer;
+    bool consoleVisible = false;
+    int consoleTick = 0;
+    juce::String lastConsole;
+    void console(const juce::var& args) {
+        using Chat = daw::ui::AIChatConsoleContent;
+        auto reply = Chat::workspaceConsole(args);
+        if (args["mode"].toString() == "open" && !static_cast<bool>(reply["ready"])) {
+            window.getCommandManager().invokeDirectly(0x4016, false);
+            reply = Chat::workspaceConsole(args);
+        }
+        const auto content = juce::JSON::toString(reply, true);
+        if (args.isObject() || content != lastConsole) {
+            lastConsole = content;
+            deliver(reply);
+        }
+    }
     bool sessionVisible = false;
     int sessionTick = 0;
     bool busy = false;
@@ -53,8 +70,101 @@ class RuinHost final : public juce::Component,
     std::unique_ptr<juce::ThreadPool> mediaWorker;
     std::unique_ptr<ruin_media::Preview> preview;
     void stopPreview() {
+        auditioning = false;
         ++*mediaRequest;
         preview.reset();
+    }
+    std::optional<remote::Revision> frozenRevision;
+    RecentCaptureMeter frozen;
+    int captureSerial = 0;
+    bool auditioning = false;
+    void recent(const juce::var& action) {
+        using namespace ruin_settings;
+        const auto& args = action["args"];
+        const auto mode = args["mode"].toString();
+        stopPreview();
+        if (mode == "close") {
+            frozenRevision.reset();
+            frozen = {};
+            return;
+        }
+        if (mode == "open") {
+            frozenRevision = service.currentRevision();
+            frozen = engine.recentCaptureMeter(512, Config::getInstance().getCaptureBars(), true);
+            auto reply = message("recent");
+            put(reply, "serial", ++captureSerial);
+            put(reply, "enabled", frozen.enabled);
+            put(reply, "available", frozen.available);
+            put(reply, "seconds",
+                frozen.sampleRate > 0 ? frozen.windowFrames / frozen.sampleRate : 0.);
+            put(reply, "from", frozen.passFrom);
+            put(reply, "to", frozen.passTo);
+            juce::Array<Value> peaks, notes;
+            for (auto peak : frozen.peaks)
+                peaks.add(peak);
+            for (const auto& note : frozen.notes) {
+                auto v = object();
+                put(v, "from", note.from);
+                put(v, "to", note.to);
+                put(v, "key", note.note);
+                put(v, "velocity", note.velocity);
+                notes.add(v);
+            }
+            put(reply, "peaks", peaks);
+            put(reply, "notes", notes);
+            deliver(reply);
+            return;
+        }
+        auto result = message("recentStatus");
+        juce::String status;
+        if (mode != "stop") {
+            const double a = args["from"], z = args["to"];
+            if (!frozen.enabled || frozen.sampleRate <= 0 || frozen.windowFrames <= 0 ||
+                !(a >= 0 && a < z && z <= 1) || captureSerial != static_cast<int>(args["serial"]) ||
+                !frozenRevision || frozenRevision != service.currentRevision() ||
+                *frozenRevision !=
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+                status = "Capture has changed. Refresh and select a range again.";
+            } else {
+                const auto start = frozen.windowEndFrame - frozen.windowFrames;
+                const auto first = start + std::llround(frozen.windowFrames * a);
+                const auto end = start + std::llround(frozen.windowFrames * z);
+                if (first >= end) {
+                    status = "Choose a longer range.";
+                } else if (mode == "play") {
+                    if (auto* io = engine.getAudioIO()) {
+                        preview = std::make_unique<ruin_media::Preview>(*io);
+                        if (engine.readRecent(first, end - first, preview->recent)) {
+                            preview->memory = std::make_unique<juce::MemoryAudioSource>(
+                                preview->recent, false, false);
+                            preview->transport.setSource(preview->memory.get(), 0, nullptr,
+                                                         frozen.sampleRate);
+                            preview->transport.setGain(0.5f);
+                            preview->transport.start();
+                            auditioning = true;
+                        } else {
+                            stopPreview();
+                            status = "Audio has left the capture buffer. Refresh to try again.";
+                        }
+                    } else
+                        status = "Audio output unavailable.";
+                } else if (mode == "audio" || mode == "midi") {
+                    juce::ScopedValueSetter<bool> guard(busy, true);
+                    const auto imported =
+                        engine.importRecent(first, end, mode == "audio", mode == "midi");
+                    status =
+                        imported.success
+                            ? juce::String(mode == "audio" ? "Imported on a new Capture Audio track"
+                                                           : "Imported on a new Capture MIDI track")
+                            : imported.error;
+                    if (imported.success)
+                        frozenRevision = service.currentRevision();
+                }
+            }
+        }
+        put(result, "status", status);
+        put(result, "playing", auditioning);
+        deliver(result);
     }
     void media(const juce::var& args) {
         using File = juce::File;
@@ -406,6 +516,11 @@ class RuinHost final : public juce::Component,
             return fail();
         if (static_cast<bool>(action["paint"]))
             repaint();
+        if (action.hasProperty("consoleVisible")) {
+            consoleVisible = action["consoleVisible"];
+            if (!consoleVisible)
+                lastConsole.clear();
+        }
         if (action.hasProperty("sessionVisible"))
             sessionVisible = action["sessionVisible"];
         if (action.hasProperty("focus")) {
@@ -448,6 +563,10 @@ class RuinHost final : public juce::Component,
             return marker(action);
         if (op == "workspace.studio")
             return studio(action["args"]);
+        if (op == "workspace.console")
+            return console(action["args"]);
+        if (op == "workspace.recent")
+            return recent(action);
         if (op == "workspace.media")
             return media(action["args"]);
         if (op == "workspace.detach") {
@@ -686,6 +805,14 @@ class RuinHost final : public juce::Component,
             return;
         if (showNotice())
             return;
+        if (consoleVisible && ++consoleTick >= 5) {
+            consoleTick = 0;
+            console({});
+        }
+        if (auditioning && preview && !preview->transport.isPlaying()) {
+            stopPreview();
+            deliver(message("recentStatus"));
+        }
         namespace h = remote::handlers;
         auto& api = engine.getMagdaApi();
         auto rev = service.currentRevision();

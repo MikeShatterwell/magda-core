@@ -279,6 +279,8 @@ impl Workspace {
                 9 => return project::open("midi"),
                 0x6000 => return preferences::request("general"),
                 0x6001 => return preferences::request("hardware"),
+                0x4016 => return self.action("chatOpen"),
+                0x200c | 425 => return self.action("recentOpen"),
                 0x4019 => return studio::open("layouts"),
                 0x401a => return studio::open("history"),
                 0x401b => "studioFocus",
@@ -460,6 +462,22 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.recent.data.is_object() {
+            match kind {
+                "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
+                    return self.recent_action("recentClose");
+                }
+                "key" | "paste" | "drop" | "wheel" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.console.data.is_object() {
+            match kind {
+                "key" | "wheel" | "paste" => return self.console_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.wave.clip.is_some() {
             match kind {
                 "key" | "paste" => return self.wave_input(e),
@@ -543,7 +561,11 @@ impl Workspace {
                     let top;
                     let mut width = (p.x - x).abs();
                     let height;
-                    if matches!(what, "sizeLeft" | "sizeRight") {
+                    if what == "recentBand" {
+                        let (_, y0, _, h) = self.recent_area();
+                        top = y0 as f64;
+                        height = h as f64;
+                    } else if matches!(what, "sizeLeft" | "sizeRight") {
                         left = x;
                         top = 96.;
                         width = 4.;
@@ -732,6 +754,7 @@ impl Workspace {
         let b = self.snap(self.beat(x));
         let delta = self.snap(dx / self.zoom);
         match what {
+            "recentBand" => return self.recent_range(p.x, x),
             "waveCanvas" | "wavePoint" => return self.wave_release(&p, x, y, k, shift),
             "sizeLeft" | "sizeRight" | "sizeBottom" if drag => {
                 return self.resize_panel(what, x, y);
@@ -1138,6 +1161,12 @@ impl Workspace {
         if self.notices.data.is_object() {
             return self.notice_action(name);
         }
+        if self.recent.data.is_object() || what == "recentOpen" {
+            return self.recent_action(what);
+        }
+        if self.console.data.is_object() || what == "chatOpen" {
+            return self.console_action(what);
+        }
         if self.wave.clip.is_some() {
             return self.wave_action(what, k as usize);
         }
@@ -1295,6 +1324,8 @@ impl Workspace {
                     336 => return self.action("instrument"),
                     337 => self.switch(Automation),
                     338 | 0x4013 => return self.action("fold"),
+                    0x4016 => return self.action("chatOpen"),
+                    0x200c | 425 => return self.action("recentOpen"),
                     0x4019 => return studio::open("layouts"),
                     0x401a => return studio::open("history"),
                     0x401b => return self.action("studioFocus"),
@@ -1374,6 +1405,8 @@ impl Workspace {
                     _ => cmd(k as i32),
                 };
             }
+            "recentProject" => return self.recent_action("recentOpen"),
+            "chatProject" => return self.console_action("chatOpen"),
             "guide" | "projectHelp" => return studio::open("help"),
             "history" | "projectHistory" => return studio::open("history"),
             "layouts" | "projectLayouts" => return studio::open("layouts"),

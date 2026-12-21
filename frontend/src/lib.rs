@@ -10,6 +10,7 @@ use std::{
 };
 mod arrangement;
 mod automation;
+mod console;
 mod devices;
 mod docks;
 mod graph;
@@ -20,6 +21,7 @@ mod notes;
 mod notices;
 mod preferences;
 mod project;
+mod recent;
 mod session;
 mod studio;
 #[cfg(test)]
@@ -144,6 +146,8 @@ pub struct Workspace {
     docks: docks::Docks,
     graph: graph::Graph,
     rack: devices::Rack,
+    console: console::Console,
+    recent: recent::Recent,
     library: library::Library,
     lane_menu: automation::LaneMenu,
     folded: bool,
@@ -202,6 +206,8 @@ impl Workspace {
             docks: Default::default(),
             graph: Default::default(),
             rack: Default::default(),
+            console: Default::default(),
+            recent: Default::default(),
             library: Default::default(),
             lane_menu: Default::default(),
             folded: false,
@@ -277,6 +283,8 @@ impl Workspace {
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
             self.form = None;
+            self.console = Default::default();
+            self.recent = Default::default();
             self.studio.data = V::Null;
             self.catalog = V::Null;
             self.rack = Default::default();
@@ -411,6 +419,19 @@ impl Workspace {
         let mut response = V::Null;
         match s(&data["kind"]) {
             "notice" => self.receive_notice(data),
+            "console" => {
+                self.console.receive(data);
+                self.rebuild = true;
+            }
+            "recent" => {
+                self.recent.receive(data);
+                self.rebuild = true;
+            }
+            "recentStatus" => {
+                self.recent.status = s(&data["status"]).to_string();
+                self.recent.playing = yes(&data["playing"]);
+                self.rebuild = true;
+            }
             "studio" => self.receive_studio(data),
             "library" => {
                 self.library.receive(data);
@@ -429,6 +450,8 @@ impl Workspace {
                 self.form = None;
                 self.prefs = None;
                 self.route = V::Null;
+                self.console = Default::default();
+                self.recent = Default::default();
                 self.studio.data = V::Null;
                 self.wave = Default::default();
                 self.library.open = false;
@@ -589,6 +612,7 @@ impl Workspace {
             };
             if self.rebuild {
                 let page = self.page_markup();
+                response["consoleVisible"] = json!(self.console.data.is_object());
                 response["sessionVisible"] = json!(self.page == Session);
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
