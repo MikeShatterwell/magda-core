@@ -17,6 +17,7 @@
 #include "../state/TimelineController.hpp"
 #include "MainWindow.hpp"
 #include "MonolithRecorder.hpp"
+#include "RuinAccessibility.hpp"
 #include "RuinAnalysis.hpp"
 #include "RuinCurve.hpp"
 #include "RuinMedia.hpp"
@@ -81,6 +82,9 @@ class RuinHost final : public juce::Component,
         }
         deliver(data);
     }
+    ruin_access::Tree accessibility;
+    bool accessibilityDirty = true;
+    int accessibilityTick = 0;
     bool consoleVisible = false;
     int consoleTick = 0;
     juce::String lastConsole;
@@ -707,7 +711,19 @@ class RuinHost final : public juce::Component,
             return fail();
         if (static_cast<bool>(action["paint"]))
             repaint();
+        if (action.hasProperty("controls")) {
+            accessibility.update(
+                *this, action["controls"],
+                [weak = juce::Component::SafePointer<RuinHost>(this)](juce::var event) {
+                    juce::MessageManager::callAsync([weak, event] {
+                        if (weak && weak->isShowing())
+                            weak->deliver(event);
+                    });
+                });
+            return;
+        }
         if (action.hasProperty("consoleVisible")) {
+            accessibilityDirty = true;
             consoleVisible = action["consoleVisible"];
             if (!consoleVisible)
                 lastConsole.clear();
@@ -1109,6 +1125,16 @@ class RuinHost final : public juce::Component,
                 analyzer.reset();
             return;
         }
+        if (++accessibilityTick >= 4) {
+            accessibilityTick = 0;
+            if (!ruin_access::listening()) {
+                accessibility.clear();
+                accessibilityDirty = true;
+            } else if (accessibilityDirty) {
+                accessibilityDirty = false;
+                deliver(message("accessibility"));
+            }
+        }
         if (showNotice() || deciding)
             return;
         const auto text =
@@ -1383,6 +1409,7 @@ class RuinHost final : public juce::Component,
         setDescription("Ctrl + Tab focuses controls. Tab moves focus. Enter activates. Escape "
                        "exits navigation.");
         setOpaque(true);
+        setFocusContainerType(juce::Component::FocusContainerType::focusContainer);
         setWantsKeyboardFocus(true);
         if (floating) {
             startTimerHz(24);

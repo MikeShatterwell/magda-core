@@ -4,6 +4,7 @@
 #include "magda/daw/ui/layout/LayoutConfig.hpp"
 #include "magda/daw/ui/themes/RuinInput.hpp"
 #include "magda/daw/ui/themes/RuinPaint.hpp"
+#include "magda/daw/ui/windows/RuinAccessibility.hpp"
 
 namespace {
 namespace r = magda::ruin;
@@ -13,6 +14,39 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest("Screen reader actions preserve the document revision and ignore mouse input");
+        {
+            juce::Component parent;
+            parent.setBounds(0, 0, 320, 160);
+            parent.setFocusContainerType(juce::Component::FocusContainerType::focusContainer);
+            parent.addToDesktop(juce::ComponentPeer::windowIsTemporary |
+                                juce::ComponentPeer::windowIgnoresKeyPresses);
+            magda::ruin_access::Tree tree;
+            juce::var result;
+            const auto receive = [&](juce::var packet) { result = packet; };
+            const auto item = juce::JSON::parse(
+                R"([{"id":"tempo","title":"Edit tempo","revision":23,"x":25,"y":4,"w":48,"h":20}])");
+            tree.update(parent, item, receive);
+            expectEquals(parent.getNumChildComponents(), 1);
+            if (auto* child = parent.getChildComponent(0)) {
+                expect(child->getBounds() == juce::Rectangle<int>(25, 4, 48, 20));
+                expect(!child->hitTest(4, 4));
+                auto* handler = child->getAccessibilityHandler();
+                expect(handler != nullptr);
+                if (handler) {
+                    expectEquals(handler->getTitle(), juce::String("Edit tempo"));
+                    expect(handler->getActions().invoke(juce::AccessibilityActionType::focus));
+                    expectEquals(result["kind"].toString(), juce::String("accessFocus"));
+                    expect(handler->getActions().invoke(juce::AccessibilityActionType::press));
+                    expectEquals(result["kind"].toString(), juce::String("accessPress"));
+                    expectEquals(int(result["control"]["revision"]), 23);
+                }
+                tree.update(parent, item, receive);
+                expect(parent.getChildComponent(0) == child);
+            }
+            tree.update(parent, {}, receive);
+            expectEquals(parent.getNumChildComponents(), 0);
+        }
         beginTest("Workspace, hidden rows and hit regions agree across resizes");
         const auto mode = juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {});
         if (mode == "0" || mode == "1")

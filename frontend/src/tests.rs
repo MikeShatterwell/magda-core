@@ -1473,3 +1473,43 @@ fn service_changes_stay_in_draft_until_confirmed_and_link_excludes_midi_clock() 
         json!({"RemoteApiPort":10000,"RemoteApiWebSocketEnabled":true,"MidiClockInput":"","AbletonLinkEnabled":true})
     );
 }
+
+#[test]
+fn accessibility_excludes_obscured_controls_and_guards_queued_presses() {
+    let mut a = ui();
+    let control = |a: &mut Workspace, name: &str| {
+        let tree = a.event(json!({"kind":"accessibility"}));
+        rows(&tree["controls"])
+            .iter()
+            .find(|v| v["id"] == name)
+            .cloned()
+            .unwrap_or(V::Null)
+    };
+    let tempo = control(&mut a, "tempo");
+    assert_eq!(tempo["title"], "Edit tempo");
+    assert_eq!(
+        a.event(json!({"kind":"accessFocus","control":tempo}))["focus"],
+        "Edit tempo"
+    );
+    assert_eq!(a.nav.current.as_deref(), Some("tempo"));
+    a.model["revision"] = json!(123456);
+    a.event(json!({"kind":"accessPress","control":tempo}));
+    assert!(a.editing.is_none());
+    a.event(
+        json!({"kind":"notice","id":31,"accept":"Save","cancel":"Cancel","title":"Save project"}),
+    );
+    assert!(control(&mut a, "tempo").is_null());
+    let save = control(&mut a, "noticeAccept");
+    assert_eq!(save["title"], "Save");
+    a.event(
+        json!({"kind":"notice","id":32,"accept":"Save","cancel":"Cancel","title":"Save project"}),
+    );
+    assert!(a.event(json!({"kind":"accessPress","control":save}))["op"].is_null());
+    let save = control(&mut a, "noticeAccept");
+    let result = a.event(json!({"kind":"accessPress","control":save}));
+    assert_eq!(result["args"]["id"], 32);
+    a.event(json!({"kind":"notice","id":0}));
+    let tempo = control(&mut a, "tempo");
+    a.event(json!({"kind":"accessPress","control":tempo}));
+    assert!(a.editing.is_some());
+}

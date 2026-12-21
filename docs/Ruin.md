@@ -48,7 +48,7 @@ The Windows x64 development build renders startup information in a private Rust 
 
 ### Remaining coverage
 
-F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, local model management, library and advanced settings workflow. Its keyboard navigation does not expose a full native accessibility tree. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
+F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, local model management, library and advanced settings workflow. Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need a screen-reader review. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
 
 If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
 

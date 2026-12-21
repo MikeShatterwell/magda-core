@@ -458,6 +458,8 @@ impl Workspace {
     fn event(&mut self, mut data: V) -> V {
         let mut response = V::Null;
         match s(&data["kind"]) {
+            "accessibility" => return self.accessibility(),
+            "accessFocus" | "accessPress" => response = self.access_event(&data),
             "startup" => {
                 self.w = 450;
                 self.h = 446;
