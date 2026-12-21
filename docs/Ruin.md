@@ -48,6 +48,8 @@ The Windows x64 development build renders startup information in a private Rust 
 
 ### Remaining coverage
 
+In the sampler instrument view, Map opens a key and velocity editor. Drag a zone to move its root and ranges, drag its edges to trim, or click a field for precise values. Drop a file onto a key to add a zone. Click the source name to preview a replacement in Samples. Changing a range keeps the source and markers.
+
 F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, local model management, library and advanced settings workflow. Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need a screen-reader review. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
 
 If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.

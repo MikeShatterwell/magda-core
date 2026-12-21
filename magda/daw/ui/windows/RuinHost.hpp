@@ -23,6 +23,7 @@
 #include "RuinMedia.hpp"
 #include "RuinProject.hpp"
 #include "RuinPrompts.hpp"
+#include "RuinSampler.hpp"
 #include "RuinSettings.hpp"
 #include "RuinWave.hpp"
 #include "SamuraiPanel.hpp"
@@ -82,6 +83,7 @@ class RuinHost final : public juce::Component,
         }
         deliver(data);
     }
+    ruin_sampler::Map samplerMap;
     ruin_access::Tree accessibility;
     bool accessibilityDirty = true;
     int accessibilityTick = 0;
@@ -760,6 +762,23 @@ class RuinHost final : public juce::Component,
             }
             return monolith(args);
         }
+        if (op == "workspace.zones") {
+            if (action["args"]["mode"] == "replace")
+                stopPreview();
+            bool ok = false;
+            if (displayed == service.currentRevision() &&
+                displayed ==
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                ok = samplerMap.apply(action["args"]);
+            }
+            if (!ok)
+                ruin_prompts::toast(
+                    "Could not update this sample map. Check the file and current zones.", 3500);
+            ++*viewRevision;
+            timerCallback();
+            return;
+        }
         if (op == "workspace.curve") {
             auto result = message("reply");
             auto& out = *result.getDynamicObject();
@@ -1230,6 +1249,7 @@ class RuinHost final : public juce::Component,
             obj.setProperty("clips", clips);
             obj.setProperty("selection", h::selectionGet(api, {}, context).value);
             const auto graph = h::devicesList(api, {}, context).value;
+            samplerMap.annotate(graph["devices"]);
             for (auto key : {"devices", "racks", "chains", "pads"})
                 obj.setProperty(key, graph[key]);
             obj.setProperty("markers", markers());

@@ -5,6 +5,7 @@
 #include "magda/daw/ui/themes/RuinInput.hpp"
 #include "magda/daw/ui/themes/RuinPaint.hpp"
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
+#include "magda/daw/ui/windows/RuinSampler.hpp"
 
 namespace {
 namespace r = magda::ruin;
@@ -14,6 +15,27 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest("Zone edits validate ranges and preserve the underlying file and sample markers");
+        {
+            magda::ruin_sampler::Zone z;
+            z.source = "C:/Samples/Drums/Kick.wav";
+            z.region.start = 0.25;
+            z.region.end = 1.5;
+            z.zones.keyFadeLow = 3;
+            auto value = magda::ruin_sampler::encode(z);
+            expectEquals(value["file"].toString(), juce::String("Kick.wav"));
+            auto* v = value.getDynamicObject();
+            v->setProperty("low", 24);
+            v->setProperty("file", "replacement.wav");
+            auto changed = magda::ruin_sampler::edited(z, value);
+            expect(changed && changed->source == z.source && changed->region == z.region &&
+                   changed->zones.keyLow == 24 && changed->zones.keyFadeLow == 3);
+            v->setProperty("high", 23);
+            expect(!magda::ruin_sampler::edited(z, value));
+            v->setProperty("high", 40);
+            v->setProperty("soft", 0);
+            expect(!magda::ruin_sampler::edited(z, value));
+        }
         beginTest("Screen reader actions preserve the document revision and ignore mouse input");
         {
             juce::Component parent;

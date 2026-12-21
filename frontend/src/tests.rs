@@ -1513,3 +1513,51 @@ fn accessibility_excludes_obscured_controls_and_guards_queued_presses() {
     a.event(json!({"kind":"accessPress","control":tempo}));
     assert!(a.editing.is_some());
 }
+
+#[test]
+fn sampler_ranges_drop_and_selection_use_the_visible_map() {
+    let mut a = ui();
+    let mut m = example();
+    let device = &mut m["devices"][0];
+    device["format"] = json!("internal");
+    device["instrument"] = json!(true);
+    device["name"] = json!("Sampler");
+    device["sampler"] = json!(true);
+    device["sampleMap"] = json!([
+        {"file":"Bell A.wav","root":60,"low":48,"high":71,"soft":1,"hard":80,"tune":0,"gain":-3,"loop":false,"rr":false},
+        {"file":"Bell B.wav","root":60,"low":48,"high":71,"soft":81,"hard":127,"tune":0,"gain":0,"loop":true,"rr":false},
+        {"file":"Harmonics.wav","root":82,"low":72,"high":100,"soft":1,"hard":127,"tune":-4,"gain":-4,"loop":false,"rr":true}
+    ]);
+    a.event(m);
+    a.event(json!({"kind":"key","key":"F11","command":0x4010}));
+    assert_eq!(click(&mut a, "zoneOpen")["args"]["mode"], "open");
+    check_frame(&mut a, "SamplerMap");
+    let pos = center(&a, "zoneBox0");
+    let moved = gesture(&mut a, pos, 98, -20, 1);
+    assert_eq!(moved["args"]["value"]["root"], 70);
+    assert_eq!(moved["args"]["value"]["high"], 81);
+    assert_eq!(moved["args"]["value"]["soft"], 7);
+    let edge = gesture(&mut a, (pos.0 - 115, pos.1), -98, 0, 1);
+    assert_eq!(edge["args"]["value"]["low"], 38);
+    assert_eq!(edge["args"]["value"]["root"], 60);
+    click(&mut a, "zoneNext");
+    assert_eq!(click(&mut a, "zoneLoop")["args"]["value"]["loop"], false);
+    click(&mut a, "zoneField3");
+    assert!(a.zone_submit("0").is_null());
+    assert_eq!(a.zone_submit("49")["args"]["value"]["soft"], 49);
+    a.event(json!({"kind":"key","key":"escape"}));
+    let drop = a.event(json!({"kind":"drop","x":640,"y":200,"path":"bell.wav"}));
+    assert_eq!(drop["args"]["key"], 64);
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallMap");
+    assert_eq!(click(&mut a, "zoneSource")["args"]["mode"], "browse");
+    a.event(
+        json!({"kind":"library","path":"C:/","entries":[{"path":"C:/Bell.wav","name":"Bell.wav"}]}),
+    );
+    let replace = click(&mut a, "libUse");
+    assert_eq!(replace["args"]["index"], 1);
+    assert_eq!(replace["args"]["mode"], "replace");
+    assert!(click(&mut a, "zoneRemove")["op"].is_null());
+    assert_eq!(click(&mut a, "zoneRemove")["args"]["index"], 1);
+    assert_eq!(click(&mut a, "zoneClose")["args"]["mode"], "close");
+}

@@ -5,6 +5,7 @@ use view::PageMarkup;
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
+    pub map: sampler::Map,
     pub section: usize,
     pub draft: Option<(usize, f64)>,
 }
@@ -214,13 +215,21 @@ impl Workspace {
         if !compact {
             b.button("panelAll", (r - 385, 106, 94, 30), "Refresh", false);
         }
+        let sampler = yes(&d["sampler"]);
+        if sampler && self.rack.panel.map.open {
+            self.draw_zones(b);
+            return;
+        }
+        if sampler {
+            b.button("zoneOpen", (r - 85, 145, 85, 28), "Map", false);
+        }
         let mut counts = [0; 7];
         for p in rows(&self.params) {
             counts[group(s(&p["name"]))] += 1;
             counts[0] += 1;
         }
         let visible = counts.iter().filter(|c| **c > 0).count().max(1) as i32;
-        let tw = ((self.w - 21) / visible).min(157);
+        let tw = ((self.w - 21 - if sampler { 94 } else { 0 }) / visible).min(157);
         let mut x = 14;
         for (i, label) in LABELS.iter().enumerate() {
             if i > 0 && counts[i] == 0 {

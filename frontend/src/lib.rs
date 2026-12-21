@@ -29,6 +29,7 @@ mod notices;
 mod preferences;
 mod project;
 mod recent;
+mod sampler;
 mod session;
 mod startup;
 mod studio;
@@ -375,6 +376,25 @@ impl Workspace {
         if self.modulation.open && self.modulation.revision != id(&data["revision"]) {
             self.modulation = Default::default();
             self.status = "Project changed. Reopen Modulation to refresh links.".into();
+        }
+        if self.rack.panel.map.open {
+            let zones = |model: &V| {
+                rows(&model["devices"])
+                    .iter()
+                    .find(|d| d["devicePath"] == self.device)
+                    .map(|d| d["sampleMap"].clone())
+            };
+            let next = zones(&data);
+            if zones(&self.model) != next {
+                self.rack.panel.map.remove = false;
+                self.rack.panel.map.preview = None;
+                self.press = None;
+                if self.editing.as_deref() == Some("Sample zone value") {
+                    self.editing = None;
+                }
+            }
+            let count = next.as_ref().map_or(0, |v| rows(v).len());
+            self.rack.panel.map.index = self.rack.panel.map.index.min(count.saturating_sub(1));
         }
         self.model = data;
         let sel = &self.model["selection"];

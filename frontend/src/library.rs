@@ -104,9 +104,11 @@ impl Workspace {
     pub(super) fn library_action(&mut self, key: &str, i: usize) -> V {
         self.rebuild = true;
         let lib = &mut self.library;
-        if key == "samples" || key == "sampler" {
+        if matches!(key, "samples" | "sampler" | "zoneSource") {
             lib.revision = id(&self.model["revision"]);
-            lib.destination = if key == "sampler" {
+            lib.destination = if key == "zoneSource" {
+                json!({"devicePath":self.device,"index":self.rack.panel.map.index,"mode":"replace"})
+            } else if key == "sampler" {
                 if self.graph.active && self.graph.chain && self.graph.path.is_object() {
                     json!({"parentPath":self.graph.path})
                 } else {
@@ -202,6 +204,10 @@ impl Workspace {
                 lib.open = false;
                 if lib.destination.is_object() {
                     let mut args = lib.destination.take();
+                    if args["mode"] == "replace" {
+                        args["path"] = path;
+                        return op("workspace.zones", args);
+                    }
                     args["samplePath"] = path;
                     return op("devices.addSampler", args);
                 }
@@ -494,6 +500,8 @@ impl Workspace {
                 (end - 192, bottom - 48, 176, 30),
                 if dir {
                     "Open folder"
+                } else if lib.destination["mode"] == "replace" {
+                    "Replace zone sample"
                 } else if lib.destination.is_object() {
                     "Add sampler"
                 } else {

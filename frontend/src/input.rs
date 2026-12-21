@@ -122,6 +122,10 @@ impl Workspace {
         let tracks = rows(&self.model["tracks"]).len() as i32;
         let shift = yes(&e["shift"]);
         match self.page {
+            Devices if self.rack.panel.map.open => {
+                self.zone_action(if dy > 0. { "zonePrev" } else { "zoneNext" }, 0);
+                self.rebuild = true;
+            }
             Devices if self.rack.panel.open => self.panel_scroll(step(dy).signum()),
             Devices if side => {
                 self.side_scroll =
@@ -197,6 +201,10 @@ impl Workspace {
                 && self.press.is_none()
                 && self.context.is_none()
             {
+                if self.rack.panel.map.open {
+                    self.rebuild = true;
+                    return self.zone_action("zoneClose", 0);
+                }
                 return self.panel_action("panelClose", 0);
             }
             if self.page == Notes
@@ -621,6 +629,14 @@ impl Workspace {
         match kind {
             "key" => return self.key(e),
             "drop"
+                if self.page == Devices
+                    && self.rack.panel.map.open
+                    && self.editing.is_none()
+                    && self.context.is_none() =>
+            {
+                return self.zone_file(e);
+            }
+            "drop"
                 if self.page == Arrange
                     && self.editing.is_none()
                     && x >= self.left() as f64
@@ -644,6 +660,7 @@ impl Workspace {
             }
             "blur" => {
                 self.rack.panel.draft = None;
+                self.rack.panel.map.preview = None;
                 self.press = None;
                 self.rebuild = true;
             }
@@ -663,6 +680,12 @@ impl Workspace {
                         return V::Null;
                     }
                     let (what, k) = split(&p.target);
+                    if what == "zoneBox" {
+                        self.rack.panel.map.preview =
+                            self.zone_drag(p, k as usize, x, y).map(|z| (k as usize, z));
+                        self.rebuild = true;
+                        return V::Null;
+                    }
                     if what == "param" && self.rack.panel.open {
                         self.rack.panel.draft = self
                             .drag_value(k as usize, (x - p.x) - (y - p.y), yes(&e["shift"]))
@@ -851,6 +874,7 @@ impl Workspace {
             }
             "up" => {
                 self.rack.panel.draft = None;
+                self.rack.panel.map.preview = None;
                 self.doc.input(
                     u,
                     Input::PointerUp {
@@ -883,6 +907,7 @@ impl Workspace {
                 self.move_bar(&p, x, y);
                 return V::Null;
             }
+            "zoneBox" => return self.zone_move(&p, k as usize, x, y),
             "monoWave" if self.recorder.visible() => return self.recorder.pick(x, self.w),
             "musicOffset" => {
                 self.groove_offset(k as usize, dy, p.clicks >= 2);
@@ -1396,6 +1421,9 @@ impl Workspace {
         if what.starts_with("node") {
             return self.graph_action(what, k as usize);
         }
+        if what.starts_with("zone") && self.rack.panel.open {
+            return self.zone_action(what, k as usize);
+        }
         if what.starts_with("panel") {
             return self.panel_action(what, k as usize);
         }
@@ -1746,6 +1774,13 @@ impl Workspace {
                             self.status = "Check the automation value and range.".into();
                         }
                         return action;
+                    }
+                    Some("Sample zone value") => {
+                        let cmd = self.zone_submit(q);
+                        if cmd.is_null() {
+                            self.status = "Enter a value within the zone range.".into();
+                        }
+                        return cmd;
                     }
                     Some("Parameter value") => {
                         if let Ok(value) = q.parse::<f64>() {

@@ -72,3 +72,7 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .module { background:linear-gradient(180deg,#202e40,#182331); border:1px solid #314258; border-radius:8px; align-items:flex-start; padding:10px 12px 0 23px; font-size:14px; font-weight:650; }
 .module:hover { background:#273a50; border-color:#57718e; }
 .module:active { border-color:#74e8ce; }
+
+.mapzone { background:#385879a8; border:1px solid #8db5e7; border-radius:3px; }
+.mapzone.active { background:#20675fac; border:2px solid #74e8ce; }
+.mapzone:hover { border-color:#ffbf93; }
