@@ -530,6 +530,14 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     // If the user picked /path/to/MyProject.mgd, wrap it as /path/to/MyProject/MyProject.mgd.
     // If it's already inside a matching folder, use it as-is.
     auto actualFile = saveTargetFor(file);
+    const bool resave = currentFile_ != juce::File{} && actualFile == currentFile_;
+    auto expected = diskStamp_;
+    if (resave && !actualFile.existsAsFile())
+        expected = {};
+    if (resave && expected != ProjectFileStamp::read(actualFile)) {
+        lastError_ = ProjectFileStamp::conflict;
+        return false;
+    }
     if (requiresV1ProjectCopy()) {
         if (!project_version::isSeparateProject(currentFile_, actualFile)) {
             // A name is a folder (saveTargetFor), so the original's name anywhere is the original.
@@ -585,8 +593,12 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     newProject.version = MAGDA_VERSION;
 
     // Save to file
-    if (!ProjectSerializer::saveToFile(actualFile, newProject)) {
+    if (!ProjectSerializer::saveToFile(actualFile, newProject, resave ? &expected : nullptr)) {
         DBG("Failed to save project: " + ProjectSerializer::getLastError());
+        if (ProjectSerializer::getLastError() == ProjectFileStamp::conflict) {
+            lastError_ = ProjectFileStamp::conflict;
+            return false;
+        }
         lastError_ =
             "The project could not be saved. Please check disk space and file permissions.";
         return false;
@@ -596,6 +608,7 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     const bool wasOpen = isProjectOpen_;
     currentProject_ = std::move(newProject);
     currentFile_ = std::move(actualFile);
+    diskStamp_ = ProjectFileStamp::read(currentFile_);
     isProjectOpen_ = true;
     if (!wasOpen)
         interactiveRecoveryAllowedForCurrentOpen_ = true;
@@ -614,6 +627,11 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
 }
 
 struct ProjectManager::BackgroundSave {
+    ProjectFileStamp expected, writtenStamp;
+    juce::var snapshot;
+    std::shared_ptr<BackgroundSave> queued;
+    static void start(ProjectManager& pm, const std::shared_ptr<BackgroundSave>& save);
+    std::vector<std::function<void(bool, const juce::String&)>> followups;
     juce::File file;
     ProjectInfo info;
     std::uint64_t revision = 0;
@@ -627,7 +645,13 @@ struct ProjectManager::BackgroundSave {
 
 void ProjectManager::saveProjectInBackground(
     std::function<void(bool saved, const juce::String& error)> onDone) {
-    finishPendingSave();
+    if (pendingSave_) {
+        const auto& latest = pendingSave_->queued ? pendingSave_->queued : pendingSave_;
+        if (latest->revision == mutationRevision_) {
+            pendingSave_->followups.push_back(std::move(onDone));
+            return;
+        }
+    }
     const auto file = currentFile_;
     const auto mediaDir =
         file.getParentDirectory().getChildFile(file.getFileNameWithoutExtension() + "_Media");
@@ -659,13 +683,28 @@ void ProjectManager::saveProjectInBackground(
     save->undoState = UndoManager::getInstance().currentState();
     save->onDone = std::move(onDone);
     // Deep copy, as for autosave: the tree can hold vars the live project owns.
-    auto json = ProjectSerializer::serializeProject(save->info, file).clone();
+    save->snapshot = ProjectSerializer::serializeProject(save->info, file).clone();
     save->captureMs = juce::Time::getMillisecondCounterHiRes() - started;
+    if (pendingSave_) {
+        // Keep only the latest requested checkpoint. Never recapture newer,
+        // unsaved changes when the preceding disk write finishes.
+        pendingSave_->followups.push_back(std::move(save->onDone));
+        pendingSave_->queued = std::move(save);
+        return;
+    }
+    BackgroundSave::start(*this, save);
+}
 
-    pendingSave_ = save;
-    saveThread_ = std::thread([save, json = std::move(json)]() mutable {
+void ProjectManager::BackgroundSave::start(ProjectManager& pm,
+                                            const std::shared_ptr<BackgroundSave>& save) {
+    save->expected = pm.diskStamp_;
+    pm.pendingSave_ = save;
+    pm.saveThread_ = std::thread([save, json = std::move(save->snapshot)]() mutable {
         const auto writeStarted = juce::Time::getMillisecondCounterHiRes();
-        save->written = ProjectSerializer::writeProjectJson(save->file, json, 1, save->error);
+        save->written = ProjectSerializer::writeProjectJson(save->file, json, 1, save->error,
+                                                            &save->expected);
+        if (save->written)
+            save->writtenStamp = ProjectFileStamp::read(save->file);
         json = juce::var();
         save->writeMs = juce::Time::getMillisecondCounterHiRes() - writeStarted;
         juce::MessageManager::callAsync([save] {
@@ -677,7 +716,7 @@ void ProjectManager::saveProjectInBackground(
 }
 
 void ProjectManager::finishPendingSave() {
-    if (auto save = pendingSave_)
+    while (auto save = pendingSave_)
         applyBackgroundSave(save);
 }
 
@@ -688,7 +727,12 @@ void ProjectManager::applyBackgroundSave(const std::shared_ptr<BackgroundSave>& 
 
     if (!save->written) {
         lastError_ = "The project could not be saved. Please check disk space and file permissions.";
+        if (save->error == ProjectFileStamp::conflict)
+            lastError_ = save->error;
         juce::Logger::writeToLog("[save] failed: " + save->error);
+        for (auto& callback : save->followups)
+            if (callback)
+                callback(false, lastError_);
         if (save->onDone)
             save->onDone(false, lastError_);
         return;
@@ -698,6 +742,7 @@ void ProjectManager::applyBackgroundSave(const std::shared_ptr<BackgroundSave>& 
                              " ms writing in the background");
 
     if (projectGeneration_ == save->generation && currentFile_ == save->file) {
+        diskStamp_ = save->writtenStamp;
         currentProject_.filePath = save->info.filePath;
         currentProject_.name = save->info.name;
         currentProject_.autosaveMediaDirectory.clear();
@@ -712,6 +757,23 @@ void ProjectManager::applyBackgroundSave(const std::shared_ptr<BackgroundSave>& 
             refreshDirtyState();
         }
         notifyProjectSaved();
+    }
+    if (!save->followups.empty()) {
+        auto complete = [callbacks = std::move(save->followups)](bool ok, const juce::String& error) {
+            for (const auto& callback : callbacks)
+                if (callback)
+                    callback(ok, error);
+        };
+        if (projectGeneration_ != save->generation || currentFile_ != save->file)
+            complete(false, "Project changed before the pending save.");
+        else if (!save->queued)
+            complete(true, {});
+        else if (pendingSave_)
+            complete(false, "Another save has already started.");
+        else {
+            save->queued->onDone = std::move(complete);
+            BackgroundSave::start(*this, save->queued);
+        }
     }
     if (save->onDone)
         save->onDone(true, {});
@@ -787,6 +849,7 @@ void ProjectManager::commitStagedProject(
     currentProject_ = staged.info;
     currentProject_.filePath = file.getFullPathName();
     currentFile_ = file;
+    diskStamp_ = ProjectFileStamp::read(currentFile_);
     isProjectOpen_ = true;
     interactiveRecoveryAllowedForCurrentOpen_ = allowInteractiveRecovery;
 

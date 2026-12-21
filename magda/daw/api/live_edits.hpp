@@ -4,6 +4,7 @@
 
 #include <deque>
 #include <functional>
+#include <map>
 #include <set>
 #include <utility>
 
@@ -34,9 +35,38 @@ class LiveEdits {
     Clock::time_point showUntil{};
     bool applying = false;
     std::function<void()> wake;
+    bool cooperative = false;
+    std::function<void()> refresh;
+    std::map<const void*, std::set<int>> editing;
+    std::function<void(const juce::var&)> localWrite;
+    std::uint64_t commits = 0;
+
+    void control(const juce::String& command) {
+        if (command == "stop")
+            stop();
+        else if (command == "allow" && blocked())
+            unlock();
+        else if (command == "resume" && mode == Mode::paused)
+            mode = Mode::running;
+        else if (command == "pause" && mode == Mode::running) {
+            mode = Mode::paused;
+            if (cooperative) {
+                auto waiting = std::exchange(pending, {});
+                for (auto& edit : waiting)
+                    edit.finish(Error{ErrorCode::Cancelled, "Live edits paused by the player"});
+            }
+        }
+        if (refresh)
+            refresh();
+    }
 
     void enqueue(Edit edit) {
-        if (blocked())
+        if (cooperative && (mode == Mode::paused || pending.size() >= 16))
+            edit.finish(
+                Error{ErrorCode::Cancelled, mode == Mode::paused
+                                                ? "Live edits paused by the player"
+                                                : "Live edit queue is full. Refresh and retry."});
+        else if (blocked())
             edit.finish(cancelled());
         else {
             pending.push_back(std::move(edit));
@@ -51,9 +81,14 @@ class LiveEdits {
 
     bool accept(const std::set<int>& tracks) {
         highlight = tracks.size() == 1 ? std::optional<int>(*tracks.begin()) : std::nullopt;
-        for (auto id : tracks)
+        for (auto id : tracks) {
             if (protectedTracks.contains(id))
                 return false;
+            if (cooperative)
+                for (const auto& owner : editing)
+                    if (owner.second.contains(id))
+                        return false;
+        }
         return true;
     }
 
@@ -95,15 +130,32 @@ class LiveEdits {
             return;
         auto& front = pending.front();
         const bool expired = front.deadline && Clock::now() >= *front.deadline;
-        if (!expired && (mode == Mode::paused || busy))
+        if (!expired && (mode == Mode::paused || busy)) {
+            if (cooperative) {
+                auto edit = std::move(front);
+                pending.pop_front();
+                edit.finish(Error{ErrorCode::Conflict,
+                                  "A local transaction is in progress. Refresh and retry."});
+            }
             return;
+        }
         if (!expired) {
             const bool slow =
                 front.method == "devices.add" || front.method == "devices.applyPreset" ||
                 front.method == "project.open" || front.method == "tracks.applyPreset";
             showUntil = Clock::now() + std::chrono::seconds(slow ? 30 : 6);
             if (!describe(front)) {
-                stop(Mode::conflict);
+                if (cooperative) {
+                    // Refuse just this edit. A collision must not stall other
+                    // clients or cancel unrelated tracks behind it.
+                    auto edit = std::move(front);
+                    pending.pop_front();
+                    activity = "Protected local edit   /   " + activity;
+                    edit.finish(Error{ErrorCode::Conflict,
+                                      "Local edit on this track. Refresh before continuing."});
+                } else {
+                    stop(Mode::conflict);
+                }
                 return;
             }
             // Give the strip a paint pass before entering a hosted plugin.

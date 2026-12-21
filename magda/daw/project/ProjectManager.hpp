@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ProjectInfo.hpp"
+#include "ProjectFileStamp.hpp"
 #include "RecoverySession.hpp"
 
 namespace magda {
@@ -584,6 +585,7 @@ class ProjectManager {
 
     ProjectInfo currentProject_;
     juce::File currentFile_;
+    ProjectFileStamp diskStamp_;
     juce::File mediaDirectory_;
     bool isDirty_ = false;
     bool externalDirty_ = false;

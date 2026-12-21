@@ -124,7 +124,8 @@ void mapSamplerSources(const juce::var& tree,
 
 }  // namespace
 
-bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& info) {
+bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& info,
+                                    const ProjectFileStamp* expected) {
     try {
         auto parentDir = file.getParentDirectory();
         if (!parentDir.createDirectory()) {
@@ -134,7 +135,7 @@ bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& in
 
         juce::String error;
         // Level 1, as autosave: level 9 is no smaller on plugin-heavy projects at 1.6x the time.
-        if (!writeProjectJson(file, serializeProject(info, file), 1, error)) {
+        if (!writeProjectJson(file, serializeProject(info, file), 1, error, expected)) {
             lastError_ = error;
             return false;
         }
@@ -149,7 +150,8 @@ bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& in
 }
 
 bool ProjectSerializer::writeProjectJson(const juce::File& file, const juce::var& json,
-                                         int compressionLevel, juce::String& error) {
+                                         int compressionLevel, juce::String& error,
+                                         const ProjectFileStamp* expected) {
     try {
         const auto jsonString = juce::JSON::toString(json, true);
 
@@ -172,6 +174,10 @@ bool ProjectSerializer::writeProjectJson(const juce::File& file, const juce::var
             outputStream.flush();
         }
 
+        if (expected && ProjectFileStamp::read(file) != *expected) {
+            error = ProjectFileStamp::conflict;
+            return false;
+        }
         if (!tempFile.overwriteTargetFileWithTemporary()) {
             error = "Failed to replace target file with temporary file";
             return false;

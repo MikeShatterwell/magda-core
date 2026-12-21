@@ -10,6 +10,7 @@
 #include "../../core/Source.hpp"
 #include "../../core/TrackInfo.hpp"
 #include "../ProjectInfo.hpp"
+#include "../ProjectFileStamp.hpp"
 
 namespace magda {
 
@@ -87,12 +88,14 @@ class ProjectSerializer {
      * @param info Project metadata
      * @return true on success, false on error
      */
-    static bool saveToFile(const juce::File& file, const ProjectInfo& info);
+    static bool saveToFile(const juce::File& file, const ProjectInfo& info,
+                           const ProjectFileStamp* expected = nullptr);
 
     /** Encode serializeProject() output as a gzipped .mgd file. Touches no shared state, so
         any thread may call it on a tree no other thread can reach. */
     static bool writeProjectJson(const juce::File& file, const juce::var& json,
-                                 int compressionLevel, juce::String& error);
+                                 int compressionLevel, juce::String& error,
+                                 const ProjectFileStamp* expected = nullptr);
 
     /**
      * @brief Load entire project from .mgd file

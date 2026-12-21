@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include <map>
 
 #include <atomic>
 #include <cstddef>
@@ -235,12 +236,18 @@ class RemoteApiService {
      */
     struct ExecutionState {
         std::mutex mutex;
+        std::map<juce::String, std::vector<Callback>> pendingSaves;
         RemoteApiService* service = nullptr;
         /// The revision at the moment this state was retired. Work that arrives
         /// afterwards reports it rather than zero, so a cancellation never moves
         /// a client's cursor backwards.
         Revision revisionAtRetirement = INITIAL_REVISION;
     };
+
+    bool deferLiveSave(const std::shared_ptr<ExecutionState>& state, const RequestContext& context,
+                       Callback reply);
+    static void completeLiveSave(const std::shared_ptr<ExecutionState>& state, const juce::String& key,
+                                 Callback reply, bool saved, const juce::String& error);
 
     /// Runs @p operation and shapes its reply as the request asked.
     Response execute(const OperationDescriptor& operation, const juce::var& input,

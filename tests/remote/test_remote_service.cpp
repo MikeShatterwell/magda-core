@@ -3107,6 +3107,38 @@ TEST_CASE("Device mods and macros are discoverable and respect the parameter all
     REQUIRE(api.devices_.devices[path].mods.empty());
 }
 
+TEST_CASE("Ruin collisions refuse only the conflicting request and release paused clients",
+          "[remote][live-edits]") {
+    LiveEdits queue;
+    queue.cooperative = true;
+    queue.editing[&queue].insert(1);
+    std::vector<int> completed;
+    auto submit = [&](int id) {
+        queue.enqueue({"tracks.update", "writer", object({{"trackId", id}}), {},
+                       [&, id](std::optional<Error> error) { completed.push_back(error ? -id : id); }});
+    };
+    auto describe = [&](const LiveEdits::Edit& edit) {
+        return queue.accept({static_cast<int>(edit.input["trackId"])});
+    };
+    submit(1);
+    submit(2);
+    queue.tick(false, describe);
+    queue.tick(false, describe);
+    CHECK(completed == std::vector<int>{-1, 2});
+    CHECK(queue.mode == LiveEdits::Mode::running);
+    submit(3);
+    queue.tick(true, describe);
+    submit(4);
+    queue.control("pause");
+    submit(5);
+    CHECK(completed == std::vector<int>{-1, 2, -3, -4, -5});
+    queue.control("resume");
+    queue.editing.clear();
+    submit(1);
+    queue.tick(false, describe);
+    CHECK(completed.back() == 1);
+}
+
 TEST_CASE("Live edits yield between gestures, protect local work and stop exactly once",
           "[remote][live-edits]") {
     LiveEdits queue;

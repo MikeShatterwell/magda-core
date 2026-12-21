@@ -69,6 +69,12 @@ class ProjectApi {
     virtual juce::File saveTargetFor(const juce::File& requested) const = 0;
     /** Save to the existing target. Never opens a file chooser. */
     virtual bool saveProject() = 0;
+    // Invoked by live client dispatch on the message thread. The live adapter
+    // captures the current edit and releases the dispatcher during file I/O.
+    virtual void saveProjectInBackground(std::function<void(bool, const juce::String&)> done) {
+        const bool saved = saveProject();
+        done(saved, saved ? juce::String{} : juce::String("Project save failed"));
+    }
     /** Never opens a dialog; dirty projects require explicit discard. */
     virtual bool newProject(bool discardUnsavedChanges) = 0;
     /** Never opens a dialog; dirty projects require explicit discard. */

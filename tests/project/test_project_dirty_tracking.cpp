@@ -221,6 +221,48 @@ TEST_CASE("Opening a project drops the previous project's undo history", "[proje
     undoManager.clearHistory();
 }
 
+TEST_CASE("Repeated saves coalesce and protect a newer disk version", "[project][undo]") {
+    auto& pm = magda::ProjectManager::getInstance();
+    auto& undo = magda::UndoManager::getInstance();
+    TempProject original;
+    TempProject copy;
+    const auto file = saveToCleanState(original.file());
+    undo.clearHistory();
+    undo.executeCommand(std::make_unique<NoOpCommand>());
+    int calls = 0;
+    auto done = [&](bool ok, const juce::String&) {
+        CHECK(ok);
+        ++calls;
+    };
+    pm.saveProjectInBackground(done);
+    undo.executeCommand(std::make_unique<NoOpCommand>());
+    pm.saveProjectInBackground(done);
+    pm.saveProjectInBackground(done);
+    CHECK(calls == 0);
+    undo.executeCommand(std::make_unique<NoOpCommand>());
+    pm.finishPendingSave();
+    CHECK(calls == 3);
+    CHECK(pm.isDirty());
+    REQUIRE(undo.undo());
+    CHECK_FALSE(pm.isDirty());
+
+    undo.executeCommand(std::make_unique<NoOpCommand>());
+    REQUIRE(file.replaceWithText("independent editor"));
+    pm.saveProjectInBackground([&](bool ok, const juce::String& error) {
+        CHECK_FALSE(ok);
+        CHECK(error.contains("Save As"));
+        ++calls;
+    });
+    pm.finishPendingSave();
+    CHECK(calls == 4);
+    CHECK_FALSE(pm.saveProject());
+    CHECK(pm.isDirty());
+    CHECK(file.loadFileAsString() == "independent editor");
+    saveToCleanState(copy.file());
+    CHECK(file.loadFileAsString() == "independent editor");
+    undo.clearHistory();
+}
+
 TEST_CASE("A background save keeps edits made during the write unsaved", "[project][undo]") {
     auto& projectManager = magda::ProjectManager::getInstance();
     auto& undoManager = magda::UndoManager::getInstance();

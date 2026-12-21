@@ -456,6 +456,47 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
             target.getParentDirectory().deleteRecursively();
         }
 
+        beginTest("Live saves release the dispatcher and report completion after writing");
+        {
+            Fixture fixture;
+            auto& pm = ProjectManager::getInstance();
+            expect(pm.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+            const auto target = ProjectManager::saveTargetFor(juce::File::createTempFile(".mgd"));
+            expect(pm.saveProjectAs(target));
+            pm.setTempo(123.);
+            LiveEditStrip strip;
+            auto& queue = *LiveEdits::active;
+            queue.cooperative = true;
+            auto ctx = fullyGrantedContext();
+            ctx.clientId = "live-save";
+            ctx.clientName = "Composer";
+            ctx.transport = "mcp";
+            ctx.requestId = "checkpoint";
+            ctx.expectedRevision = fixture.service.currentRevision();
+            std::vector<Response> replies;
+            auto send = [&] {
+                std::thread worker([&] {
+                    fixture.service.dispatch("project.save", object({}), ctx,
+                        [&](Response response) { replies.push_back(std::move(response)); });
+                });
+                worker.join();
+            };
+            send();
+            auto* loop = juce::MessageManager::getInstance();
+            for (int i = 0; i < 200 && replies.empty(); ++i)
+                loop->runDispatchLoopUntil(10);
+            expect(replies.size() == 1 && replies.front().ok);
+            expect(!pm.isDirty());
+            pm.setTempo(131.);
+            send();
+            for (int i = 0; i < 200 && replies.size() < 2; ++i)
+                loop->runDispatchLoopUntil(10);
+            expect(replies.size() == 2 && replies.back().ok);
+            expect(pm.isDirty());
+            expect(pm.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+            target.getParentDirectory().deleteRecursively();
+        }
+
         beginTest("Nested rack and chain operations are path-addressed and undoable");
         {
             Fixture fixture;
@@ -2567,6 +2608,35 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
                 mm->runDispatchLoopUntil(10);
             expect(completed.size() == 3 && completed.back().error.code == ErrorCode::Cancelled);
             expectEquals(tracks.getTrack(agent)->name, juce::String("Kit"));
+            queue.cooperative = true;
+            queue.editing[&strip].insert(local);
+            send(agent, "Kick");
+            for (int i = 0; i < 100 && completed.size() < 4; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 4 && completed.back().ok);
+            expect(queue.commits == 1);
+            queue.control("pause");
+            send(agent, "Paused");
+            for (int i = 0; i < 100 && completed.size() < 5; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 5 && completed.back().error.code == ErrorCode::Cancelled);
+            queue.control("resume");
+            send(local, "Collision");
+            for (int i = 0; i < 100 && completed.size() < 6; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 6 && completed.back().error.code == ErrorCode::Conflict);
+            expectEquals(tracks.getTrack(local)->name, juce::String("My bass"));
+            queue.control("allow");
+            queue.editing.clear();
+            send(agent, "Cymbals");
+            for (int i = 0; i < 100 && completed.size() < 7; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 7 && completed.back().ok);
+            auto desktop = fullyGrantedContext();
+            desktop.transport = "desktop";
+            expect(fixture.service.dispatchSync("tracks.update", object({{"trackId", local}, {"name", "Player bass"}}), desktop).ok);
+            expect(queue.protectedTracks.contains(local));
+            expect(queue.commits == 2);
             queue.stop();
         }
 

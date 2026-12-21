@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "../themes/RuinPaint.hpp"
 #include "../themes/ActiveTheme.hpp"
 #include "../themes/Ruin.hpp"
+#include "../themes/RuinPaint.hpp"
 #include "api/live_edits.hpp"
 #include "core/AutomationManager.hpp"
 #include "core/ClipManager.hpp"
@@ -20,7 +20,7 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
     juce::TextButton pause{"Pause"}, stop{"Stop"};
 
     // Resolve live IDs just before execution. Never keep a model pointer across frames.
-    bool describe(const Queue::Edit& edit) {
+    bool describe(const Queue::Edit& edit, bool local = false) {
         std::set<int> tracks;
         juce::String detail, position;
         auto collect = [&](const juce::var& args) {
@@ -63,6 +63,11 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
                 collect(step["params"]);
             if (!steps->isEmpty())
                 action = steps->getReference(0)["method"].toString();
+        }
+        if (local) {
+            for (const auto id : tracks)
+                edits.touched(id);
+            return true;
         }
         if (action == "clips.createMidi" || action.endsWith("MidiEvents"))
             action = "Writing MIDI";
@@ -111,7 +116,7 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
         const auto before = edits.activity;
         const auto mode = edits.mode;
         edits.tick(UndoManager::getInstance().isInCompoundOperation() ||
-                       isMouseButtonDownAnywhere(),
+                       (!edits.cooperative && isMouseButtonDownAnywhere()),
                    [this](const auto& edit) { return describe(edit); });
         if (before != edits.activity || mode != edits.mode || isVisible() != edits.visible())
             refresh();
@@ -141,6 +146,10 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
                 startTimerHz(60);
                 refresh();
             }
+        };
+        edits.refresh = [this] { refresh(); };
+        edits.localWrite = [this](const juce::var& input) {
+            describe({{}, {}, input, {}, {}}, true);
         };
         Queue::active = &edits;
     }

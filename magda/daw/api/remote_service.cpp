@@ -12,6 +12,7 @@
 #include <chrono>
 
 #include "magda_api.hpp"
+#include "project_api.hpp"
 #include "remote_diagnostics.hpp"
 #include "remote_engine_jobs.hpp"
 #include "remote_session_recordings.hpp"
@@ -315,7 +316,8 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     // below still has a way to complete the request.
     auto fallback = onComplete;
 
-    auto job = [state, operation, input, context, abandoned, onComplete = std::move(onComplete)](
+    const bool fromWorker = !juce::MessageManager::existsAndIsCurrentThread();
+    auto job = [state, operation, input, context, abandoned, fromWorker, onComplete = std::move(onComplete)](
                    std::optional<Error> refusal = {}) mutable {
         Response response;
         {
@@ -336,7 +338,14 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
             } else if (refusal) {
                 response = Response::failure(*refusal, state->service->currentRevision());
             } else {
-                response = state->service->execute(*operation, input, context);
+                auto& service = *state->service;
+                if (fromWorker && operation->name == "project.save" && LiveEdits::active &&
+                    LiveEdits::active->cooperative && LiveEdits::active->applying &&
+                    (context.transport == TRANSPORT_MCP || context.transport == "in-app") &&
+                    juce::MessageManager::existsAndIsCurrentThread() &&
+                    service.deferLiveSave(state, context, onComplete))
+                    return;
+                response = service.execute(*operation, input, context);
             }
         }
         // Deliberately outside the lock. A callback is free to shut the service
@@ -377,6 +386,70 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
                                    "message loop is shutting down; request not dispatched",
                                    revision));
     }
+}
+
+// Called under the execution lock. Capture on the message thread and release
+// the lock during compression and disk I/O. Retries share the captured write.
+bool RemoteApiService::deferLiveSave(const std::shared_ptr<ExecutionState>& state,
+                                     const RequestContext& context, Callback cb) {
+    const auto key = idempotencyKey(context);
+    Callback reply = [summary = context.reply == ReplyShape::Summary, cb = std::move(cb)](Response r) {
+        if (r.ok && summary)
+            r.result = summaryReply(r.result, r.revision);
+        cb(std::move(r));
+    };
+    if (auto pending = state->pendingSaves.find(key);
+        key.isNotEmpty() && pending != state->pendingSaves.end()) {
+        pending->second.push_back(std::move(reply));
+        return true;
+    }
+    // Replays and refusals use the same path as synchronous project.save.
+    if ((key.isNotEmpty() && cachedResponse(key)) || deadlinePassed(context) ||
+        (context.expectedRevision && *context.expectedRevision != currentRevision()) ||
+        !api_.project().hasSaveTarget())
+        return false;
+    if (key.isNotEmpty())
+        state->pendingSaves[key].push_back(std::move(reply));
+    api_.project().saveProjectInBackground(
+        [state, key, reply = std::move(reply)](bool saved, const juce::String& error) mutable {
+            // Even a synchronous adapter can finish while the lock is held.
+            juce::MessageManager::callAsync(
+                [state, key, reply = std::move(reply), saved, error]() mutable {
+                    completeLiveSave(state, key, std::move(reply), saved, error);
+                });
+        });
+    return true;
+}
+
+void RemoteApiService::completeLiveSave(const std::shared_ptr<ExecutionState>& state,
+                                        const juce::String& key, Callback reply,
+                                        bool saved, const juce::String& error) {
+    Response result;
+    std::vector<Callback> callbacks;
+    {
+        const std::scoped_lock guard(state->mutex);
+        if (key.isEmpty())
+            callbacks.push_back(std::move(reply));
+        else {
+            callbacks = std::move(state->pendingSaves.at(key));
+            state->pendingSaves.erase(key);
+        }
+        if (auto* owner = state->service) {
+            const auto current = owner->currentRevision();
+            if (saved) {
+                result = Response::success(handlers::projectGet(owner->api_, {}, {}).value, current);
+                if (key.isNotEmpty())
+                    owner->cacheResponse(key, result);
+            } else {
+                result = Response::failure(ErrorCode::InternalError, error, current);
+            }
+        } else {
+            result = Response::failure(ErrorCode::Cancelled, "Project closed while saving",
+                                       state->revisionAtRetirement);
+        }
+    }
+    for (auto& cb : callbacks)
+        cb(result);
 }
 
 Response RemoteApiService::dispatchSync(const juce::String& operationName, const juce::var& input,
@@ -501,6 +574,13 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
     const bool committed = isWrite && result.mutated && !isProjectLifecycle;
     if (committed) {
         revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (auto* live = LiveEdits::active; live && live->cooperative) {
+            if (live->applying && (context.transport == TRANSPORT_MCP || context.transport == "in-app"))
+                ++live->commits;
+            else if (context.transport == "desktop" && live->visible() && live->localWrite &&
+                     !selectionOnly(topicsFor(operation.name, input)))
+                live->localWrite(input);
+        }
         const auto topics = topicsFor(operation.name, input);
         if (!selectionOnly(topics))
             contentRevision_->fetch_add(1, std::memory_order_acq_rel);
