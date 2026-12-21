@@ -210,17 +210,7 @@ ExportAudioDialog::ExportAudioDialog() {
     exportButton_.onClick = [this]() {
         if (onExport) {
             auto settings = getSettings();
-            // Persist render preferences
-            auto& cfg = Config::getInstance();
-            cfg.setExportFormat(settings.format.toStdString());
-            if (isMp3Selected())
-                cfg.setExportMp3QualityId(bitrateComboBox_.getSelectedId());
-            else if (isLossyExportFormat(settings.format))
-                cfg.setExportBitrateKbps(settings.bitrateKbps);
-            else
-                cfg.setRenderBitDepth(settings.bitDepth);
-            cfg.setRenderSampleRate(settings.sampleRate);
-            cfg.save();
+            savePreferences(settings);
             onExport(settings);
         }
         if (auto* dw = findParentComponentOfClass<juce::DialogWindow>()) {
@@ -344,6 +334,21 @@ void ExportAudioDialog::resized() {
     cancelButton_.setBounds(buttonArea.removeFromRight(buttonWidth));
     buttonArea.removeFromRight(buttonSpacing);
     exportButton_.setBounds(buttonArea.removeFromRight(buttonWidth));
+}
+
+void ExportAudioDialog::savePreferences(const Settings& settings) {
+    auto& cfg = Config::getInstance();
+    cfg.setExportFormat(settings.format.toStdString());
+    if (settings.format == "MP3") {
+        cfg.setExportMp3QualityId(settings.vbrQuality ? kMp3VbrItemIdBase + *settings.vbrQuality
+                                                     : settings.bitrateKbps);
+    } else if (isLossyExportFormat(settings.format)) {
+        cfg.setExportBitrateKbps(settings.bitrateKbps);
+    } else {
+        cfg.setRenderBitDepth(settings.bitDepth);
+    }
+    cfg.setRenderSampleRate(settings.sampleRate);
+    cfg.save();
 }
 
 ExportAudioDialog::Settings ExportAudioDialog::getSettings() const {

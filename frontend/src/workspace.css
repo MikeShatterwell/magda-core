@@ -1,36 +1,50 @@
-/* MAGDA desktop. All dimensions passed from the editor are logical pixels. */
-body { width:100vw; height:100vh; overflow:hidden; margin:0; background:#10141b; color:#d9e0ee; font:13px Inter; }
+/* Logical pixels. Match OST Maker's Ruin studio controls. Mint marks
+   playback and toggles, amber marks navigation and primary actions. */
+body { width:100vw; height:100vh; overflow:hidden; margin:0; background:#0d141f; color:#e4ebf5; font:13px Inter; }
 div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .box { position:absolute; display:flex; align-items:center; }
-.bar { background:#171d27; border-bottom:1px solid #2c3440; }
-.brand { color:#8de7cc; font-size:17px; font-weight:800; letter-spacing:2px; }
+.bar { background:#172231; border-bottom:1px solid #314053; }
+.brand { color:#65eed1; font-size:17px; font-weight:800; letter-spacing:2px; }
 .title { font-weight:650; font-size:14px; }
-.muted { color:#8d9bad; font-size:11px; }
-.cap { color:#94a4bc; font-size:10px; font-weight:650; letter-spacing:1.4px; }
+.muted { color:#aab6c5; font-size:11px; }
+.cap { color:#b9c9df; font-size:10px; font-weight:650; letter-spacing:1.4px; }
 .control,.tab,.hot,.danger,.switch,.lit { justify-content:center; border-radius:5px; font-weight:600; font-size:12px; }
-.control,.switch { background:#283141; }
-.tab { color:#afbbcb; }
-.hot { background:#84e1c4; color:#102923; }
+.control,.switch { background:#253246; border:1px solid #3b4a60; }
+.tab { color:#afbed2; }
+.hot { background:#74e8ce; color:#102822; }
 .danger { background:#ff8293; color:#41151d; }
-.lit { color:#a1f4db; background:#254940; }
-.control:hover,.switch:hover,.tab:hover,.item:hover { background:#37475e; color:white; }
-.hot:hover,.lit:hover { background:#acf4de; color:#14382d; }
-.control:active,.hot:active,.switch:active { background:#d7fced; color:#10141b; }
-.row,.odd,.sel { border-bottom:1px solid #303847; }
-.row { background:#181f2a; }
-.odd { background:#141a24; }
-.sel { background:#213738; }
-.item { background:#1f2734; border-radius:5px; padding:0 10px; }
-.grid { background:#303a49; pointer-events:none; }
-.tick { color:#9cabbf; font-size:11px; padding-left:5px; border-left:1px solid #384457; pointer-events:none; }
+.lit { color:#83f1d9; background:#163833; border:1px solid #37746a; }
+.control:hover,.switch:hover,.tab:hover,.item:hover { background:#2d4056; color:white; }
+.hot:hover,.lit:hover { background:#a2ffea; color:#14382d; }
+.control:active,.hot:active,.switch:active { background:#d7fced; color:#0d141f; }
+.row,.odd,.sel { border-bottom:1px solid #28364a; }
+.row { background:#192331; }
+.odd { background:#111b28; }
+.sel { background:#193b3b; }
+.item { background:#1d2939; border-radius:5px; padding:0 10px; }
+.grid { background:#314053; pointer-events:none; }
+.tick { color:#afbed2; font-size:11px; padding-left:5px; border-left:1px solid #354357; pointer-events:none; }
 .clip,.note { color:#12212d; border-radius:4px; font-size:11px; font-weight:700; padding:0 6px; border:1px solid #00000028; }
 .clip { align-items:flex-start; padding-top:4px; }
 .note { padding:0; border-radius:2px; }
 .chosen { border:2px solid white; }
 .clip:hover,.note:hover { border:1px solid #fff; }
-.dot { border-radius:50%; background:#8de7cc; }
+.dot { border-radius:50%; background:#65eed1; }
 .nohit { pointer-events:none; }
-#cursor { position:absolute; background:#f8c779; pointer-events:none; }
-#counter { color:#9be8d0; font-weight:650; font-size:15px; }
-#status { color:#e5c085; font-size:12px; }
+#cursor { position:absolute; background:#f3bf6c; pointer-events:none; }
+#counter { color:#83f1d9; font-weight:650; font-size:15px; }
+#status { color:#b9c9df; font-size:12px; }
 #ghost { position:absolute; pointer-events:none; border-radius:4px; border:1px solid white; background:#c5fff044; }
+.sheet { background:#16202e; border:1px solid #3b4a60; border-radius:12px; }
+.sheetTitle { color:#f1f4f8; font-size:18px; font-weight:700; }
+.fieldLabel { color:#bfcadd; font-size:12px; font-weight:600; }
+.entryFocus { background:#0d1520; border:1px solid #74e8ce; color:#adf2de; border-radius:5px; padding:0 9px; }
+.formError { background:#16202e; color:#ff99a7; font-size:12px; }
+
+.transport { background:linear-gradient(180deg,#202e40,#16202e); }
+.tab.on { color:#ffbc92; background:#402d25; border:1px solid #945739; border-bottom:2px solid #ff995c; }
+.tab.on:hover { background:#583a2b; color:#ffe1c9; }
+#formApply,#formOlder { background:#ff9e64; color:#22160f; border:1px solid #ffc598; }
+#formApply:hover,#formOlder:hover { background:#ffb987; }
+#formApply:active,#formOlder:active { background:#ffcfad; }
+#status.notice { color:#f3bf6c; }

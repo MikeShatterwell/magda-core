@@ -6,6 +6,7 @@
 #include "../../api/remote_subscriptions.hpp"
 #include "../../audio/AudioThumbnailManager.hpp"
 #include "MainWindow.hpp"
+#include "RuinProject.hpp"
 #include "SamuraiPanel.hpp"
 
 namespace magda {
@@ -31,6 +32,7 @@ class RuinHost final : public juce::Component,
     juce::Image buffer;
     bool busy = false;
     bool failed = false;
+    juce::String settingsAtOpen;
 
     using Object = juce::DynamicObject;
     static juce::var message(const juce::String& type) {
@@ -89,6 +91,48 @@ class RuinHost final : public juce::Component,
             return;
         if (op == "workspace.classic")
             return showWorkspace(false);
+        if (op == "workspace.range") {
+            if (displayed == service.currentRevision() &&
+                displayed ==
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+                window.selectWorkspaceRange({{static_cast<double>(action["args"]["start"])},
+                                             {static_cast<double>(action["args"]["end"])}});
+            }
+            displayed.reset();
+            timerCallback();
+            return;
+        }
+        if (op == "workspace.form" || op == "workspace.submit") {
+            juce::var response;
+            {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                const bool settings = action["args"]["form"].toString() == "settings";
+                // Classic and imported projects can change metadata outside the edit revision.
+                const bool staleSettings =
+                    settings && op == "workspace.submit" &&
+                    settingsAtOpen !=
+                        juce::JSON::toString(
+                            ruin_project::settings(
+                                ProjectManager::getInstance().getCurrentProjectInfo()),
+                            true);
+                if (staleSettings || displayed != service.currentRevision() ||
+                    displayed != static_cast<remote::Revision>(
+                                     static_cast<juce::int64>(action["revision"]))) {
+                    response = message("formResult");
+                    response.getDynamicObject()->setProperty("error",
+                                                             "Project changed. Reopen the panel.");
+                } else {
+                    response = window.projectForm(action["args"], op == "workspace.submit");
+                    if (settings && op == "workspace.form")
+                        settingsAtOpen = juce::JSON::toString(response["values"], true);
+                }
+            }
+            deliver(response);
+            if (op == "workspace.submit")
+                displayed.reset();
+            timerCallback();
+            return;
+        }
         if (op == "workspace.routing") {
             namespace h = remote::handlers;
             auto& api = engine.getMagdaApi();
@@ -128,10 +172,15 @@ class RuinHost final : public juce::Component,
             SamuraiPanel::show();
             return;
         }
+        if (op == "workspace.copy") {
+            juce::SystemClipboard::copyTextToClipboard(action["args"]["text"].toString());
+            return;
+        }
         if (op == "workspace.paste") {
             auto pasted = message("paste");
             pasted.getDynamicObject()->setProperty(
-                "text", juce::SystemClipboard::getTextFromClipboard().substring(0, 256));
+                "text", juce::SystemClipboard::getTextFromClipboard().substring(
+                            0, static_cast<bool>(action["args"]["long"]) ? 65536 : 256));
             deliver(pasted);
             return;
         }
@@ -156,7 +205,8 @@ class RuinHost final : public juce::Component,
                 reply.getDynamicObject()->setProperty("error", response.error.message);
             else if (op == "devices.setParameter" || op == "devices.listParameters" ||
                      op == "devices.catalog" || op == "clips.loadSample" ||
-                     op == "clips.createMidi" || op == "tracks.create" || op == "clips.duplicate")
+                     op == "clips.createMidi" || op == "clips.addMidiEvents" ||
+                     op == "tracks.create" || op == "clips.duplicate")
                 reply.getDynamicObject()->setProperty("value", response.result);
         }
         deliver(reply);
@@ -220,6 +270,9 @@ class RuinHost final : public juce::Component,
         if (displayed != rev) {
             obj.setProperty("revision", static_cast<juce::int64>(rev));
             obj.setProperty("project", h::projectGet(api, {}, context).value);
+            const auto selection = window.exportTimeSelection();
+            obj.setProperty("rangeStart", selection.start.value);
+            obj.setProperty("rangeEnd", selection.end.value);
             obj.setProperty("tracks", h::tracksList(api, {}, context).value);
             auto clips = h::clipsList(api, {}, context).value;
             addPeaks(clips);

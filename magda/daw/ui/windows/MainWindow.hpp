@@ -82,6 +82,9 @@ class MainWindow : public juce::DocumentWindow,
     /** Restore a selected recovery snapshot as the current project. */
     bool recoverProject(const RecoveryEntry& entry);
     void showRecoveryBrowser();
+    BeatRange exportTimeSelection() const;
+    void selectWorkspaceRange(BeatRange range);
+    juce::var projectForm(const juce::var& data, bool submit);
     void offerRecovery(const RecoveryEntry& entry);
 
     /** Import a .dawproject interchange archive as a new unsaved project. */
@@ -156,6 +159,7 @@ class MainWindow : public juce::DocumentWindow,
     std::unique_ptr<ThemeFileWatcher> themeWatcher_;
     juce::File activeThemeFile_;
 
+    void browseOlderAutosave();
     void setupMenuBar();
     void setupMenuCallbacks();
 

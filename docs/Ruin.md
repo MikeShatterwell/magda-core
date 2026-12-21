@@ -2,17 +2,20 @@
 
 The packaged Windows x64 application opens the Rust workspace by default. [frontend](../frontend) links Ruin directly at revision `5423bc18f19992c1ce69d5bcfdc6d842a300a064`. [RuinHost](../magda/daw/ui/windows/RuinHost.hpp) provides the native window surface and forwards input, model snapshots, transport position, meter levels and decoded audio peaks. The Rust library owns the document, view state, drawing, hit testing, gestures, keyboard bindings and command search. It returns a borrowed opaque BGRA frame. The host copies it before calling Rust again. All calls run on the message thread. No listener, token or second MAGDA process is required.
 
-[Input](../frontend/src/input.rs) sends operations through MAGDA?s in-process service with the displayed project revision. A stale gesture is cancelled. File and application commands reuse the installed command handlers. The [stylesheet](../frontend/src/workspace.css) is compiled into the Rust library. [View code](../frontend/src/view.rs) generates a document on structural changes and updates the counter, playhead and meters in place during playback.
+[Input](../frontend/src/input.rs) sends operations through MAGDA's in-process service with the displayed project revision. A stale gesture is cancelled. File and application commands reuse the installed command handlers. The [stylesheet](../frontend/src/workspace.css) is compiled into the Rust library. [View code](../frontend/src/view.rs) generates a document on structural changes and updates the counter, playhead and meters in place during playback.
 
 ## Using the workspace
 
 - Click MAGDA or press Ctrl+K to search commands. Use arrows and Enter to choose. Escape cancels a gesture or closes an editor field.
 - F1 opens Session, F2 Arrange, F3 Mixer, F6 Steps, F7 Piano roll, F8 the device catalogue and F10 the device chain. Space toggles playback. Click the tempo to enter BPM.
-- In Arrange, scroll tracks, Shift+scroll through time and Ctrl+scroll to zoom around the pointer. Drag the ruler to define the loop, then enable Loop. Double-click a lane for a MIDI clip. Drop an audio file to import it. Move clips across lanes, Alt+drag to copy, or drag an edge to trim. Right-click for clip and track actions. Drag gain and fade values vertically in the audio inspector.
+- In Arrange, scroll tracks, Shift+scroll through time and Ctrl+scroll to zoom around the pointer. Drag the ruler to define the loop, then enable Loop. Shift+drag the ruler to select a time range for export. Shift+click the ruler to clear it. Double-click a lane for a MIDI clip. Drop an audio file to import it. Move clips across lanes, Alt+drag to copy, or drag an edge to trim. Right-click for clip and track actions. Drag gain and fade values vertically in the audio inspector.
+- Drag across empty lanes or Ctrl+click clips to select a group. Ctrl+A selects the arrangement. Move, trim, Alt+drag to copy, duplicate, split or delete the group in one undo step. Ctrl+J joins adjacent clips on one track. The inspector and right-click menu show group actions.
 - Double-click a MIDI clip for the piano roll. Double-click an empty row for a note. Drag to move, trim at the edges or Shift+drag vertically for velocity. Steps toggles notes at the selected division. Choose Velocity, CC, Bend or Pressure below the piano roll. Click CC again to choose a controller number. Double-click for a new controller event, drag to edit or Alt+click to remove it.
+- In the piano roll, drag a rectangle or Ctrl+click to select notes. Use the arrow keys to nudge or transpose, Shift+Up or Down for octaves, Q to quantize, Ctrl+D to duplicate and Alt+drag to copy. Ctrl+C, X and V use a workspace note clipboard. Click an empty lane to place the paste marker. With no marker, paste starts at the playhead. Edits that exceed the clip length or pitch range are rejected as a group.
 - Double-click an absolute automation lane to add a point or a clip-based lane to create a region. Drag a region or its edges to move or resize it. Double-click inside the region to add a local point. The preview draws step and linear segments and approximates curved segments with straight lines.
 - Mixer I/O lists available audio and MIDI destinations and sends. Drag a send level vertically, toggle the send, or switch it between pre-fader and post-fader. A route change closes the picker when MAGDA publishes its new revision.
-- Use F4 to switch to Classic and back without opening another session. Classic still supplies the full dock layout, advanced sidechain and editing tools, detailed instrument and effect panels, detached panels, custom keyboard mappings and accessibility support. Settings, export and recovery dialogs, the OST Maker panel and other secondary windows still use the original host components. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
+- The Project page and command search open Ruin panels for project format, metadata, audio and MIDI export, and autosave browsing. Use Tab between metadata fields and Shift+Enter for a comment line break. Apply commits the draft and Cancel discards it. Audio export includes WAV, FLAC, Opus, MP3, presets, dither, stems and selected tracks. The destination chooser, overwrite checks, rendering, recovery confirmation and older autosave chooser use the existing host services.
+- Use F4 to switch to Classic and back without opening another session. Classic still supplies the full dock layout, advanced sidechain and editing tools, detailed instrument and effect panels, detached panels, custom keyboard mappings and accessibility support. Preferences, audio device setup, export progress and secondary windows still use host components. OST Maker normally opens its existing Python workbench with Ruin surfaces. The original Samurai panel is still available as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
 
 If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
 
@@ -61,6 +64,12 @@ foreach ($mode in '1', '0') {
 }
 Remove-Item Env:MAGDA_RUIN
 ```
+
+## Release review
+
+Keep development builds separate from the installed studio until the remaining Classic workflows above have been migrated and reviewed. F4 is a fallback during development. A passing build alone does not establish release readiness.
+
+Before packaging, compare Arrange, Session, Mixer, piano roll, Automation, Devices, Steps and Project with OST Maker's Graph, Song, production and review surfaces. Check the shared studio palette, type scale, control sizing, selected and disabled states, readable meters and timeline contrast. Exercise pointer capture, keyboard focus, shortcuts, menus, scroll position and feedback during playback at compact and wide sizes and fractional Windows scaling. Verify export, recovery and plug-in editor round trips on disposable projects before updating the installation.
 
 ## Update an existing installation
 

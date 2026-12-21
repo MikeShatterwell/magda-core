@@ -161,6 +161,7 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/core/ClipManager.hpp"
     #include "magda/daw/core/TrackManager.hpp"
     #include "magda/daw/core/UndoManager.hpp"
+    #include "magda/daw/ui/windows/RuinProject.hpp"
 
 namespace {
 class RustDesktopTest final : public juce::UnitTest {
@@ -258,6 +259,110 @@ class RustDesktopTest final : public juce::UnitTest {
             expectEquals(clips[0]["notes"].size(), 1);
         }
         expect(UndoManager::getInstance().canUndo());
+        beginTest("Piano roll duplicates and transposes only the pasted selection");
+        event(R"({"kind":"key","key":"a","ctrl":true})");
+        auto duplicate = event(R"({"kind":"key","key":"d","ctrl":true})");
+        expectEquals(duplicate["op"].toString(), juce::String("clips.addMidiEvents"));
+        if (duplicate["op"].toString() == "clips.addMidiEvents") {
+            auto updated = run("clips.addMidiEvents", duplicate["args"]);
+            expectEquals(updated["midiEvents"].size(), 2);
+            auto reply = juce::JSON::parse(R"({"kind":"reply","op":"clips.addMidiEvents"})");
+            reply.getDynamicObject()->setProperty("value", updated);
+            event(juce::JSON::toString(reply, true));
+            snapshot();
+            auto transpose = event(R"({"kind":"key","key":"up"})");
+            expectEquals(transpose["op"].toString(), juce::String("clips.updateMidiEvents"));
+            expectEquals(transpose["args"]["events"].size(), 1);
+            if (transpose["op"].toString() == "clips.updateMidiEvents") {
+                auto result = run("clips.updateMidiEvents", transpose["args"]);
+                expectEquals(static_cast<int>(result["midiEvents"][1]["note"]),
+                             static_cast<int>(result["midiEvents"][0]["note"]) + 1);
+                snapshot();
+            }
+        }
+        beginTest("An arrangement group duplicates in one undo step");
+        event(R"({"kind":"key","key":"F2"})");
+        auto copyArgs =
+            juce::JSON::parse(R"({"destination":{"view":"arrangement","startBeat":7}})");
+        copyArgs.getDynamicObject()->setProperty("clipId", clips[0]["id"]);
+        copyArgs["destination"].getDynamicObject()->setProperty("trackId", clips[0]["trackId"]);
+        run("clips.duplicate", copyArgs);
+        snapshot();
+        auto all = event(R"({"kind":"key","key":"a","ctrl":true})");
+        expectEquals(all["op"].toString(), juce::String("selection.set"));
+        if (all["op"].toString() == "selection.set") {
+            auto selected = run("selection.set", all["args"]);
+            expectEquals(selected["clipIds"].size(), 2);
+            snapshot();
+            auto group = event(R"({"kind":"key","key":"d","ctrl":true})");
+            expectEquals(group["op"].toString(), juce::String("batch.apply"));
+            if (group["op"].toString() == "batch.apply") {
+                run("batch.apply", group["args"]);
+                snapshot();
+                expectEquals(run("clips.list", empty).size(), 4);
+                expect(UndoManager::getInstance().undo());
+                snapshot();
+                expectEquals(run("clips.list", empty).size(), 2);
+            }
+        }
+        beginTest("Project settings survive a release DLL round trip and reject partial edits");
+        ProjectInfo info;
+        info.timelineLengthBars = 160;
+        info.metadata.artist = "Strings & Keys";
+        info.metadata.comment = "First line\nSecond line";
+        auto form = juce::JSON::parse(R"({"kind":"form","form":"settings"})");
+        form.getDynamicObject()->setProperty("values", ruin_project::settings(info));
+        event(juce::JSON::toString(form, true));
+        expect(pixels(ui.get(), 1280, 760) != nullptr);
+        auto answer = event(R"({"kind":"key","key":"return"})");
+        expectEquals(answer["op"].toString(), juce::String("workspace.submit"));
+        auto data = answer["args"];
+        ProjectInfo copy;
+        expect(ruin_project::applySettings(data, copy));
+        expectEquals(copy.timelineLengthBars, 160);
+        expectEquals(copy.metadata.artist, info.metadata.artist);
+        expectEquals(copy.metadata.comment, info.metadata.comment);
+        if (data.isObject() && data["fields"].size() == 13) {
+            data.getDynamicObject()->setProperty("bars", 256);
+            data["fields"][12].getDynamicObject()->setProperty("key", "wrong");
+            expect(!ruin_project::applySettings(data, copy));
+            expectEquals(copy.timelineLengthBars, 160);
+        }
+
+        beginTest("Audio export captures the selection and validates the encoder options");
+        event(
+            R"({"kind":"form","form":"audio","rate":96000,"format":"MP3","mp3":1000,"tracks":[2,4],"start":1.25,"end":3.75})");
+        auto output = event(R"({"kind":"key","key":"return"})")["args"];
+        const BeatRange selection{{1.25}, {3.75}};
+        auto audio = ruin_project::audio(output, selection, false, {2, 4});
+        expect(audio.has_value());
+        if (audio) {
+            expectEquals(audio->sampleRate, 48000.);
+            expect(audio->vbrQuality && *audio->vbrQuality == 0);
+            expect(audio->dither == OfflineRenderDither::None);
+            expect(audio->stemTrackIds.empty());
+            auto& fields = *output.getDynamicObject();
+            fields.setProperty("range", "selection");
+            fields.setProperty("stems", true);
+            audio = ruin_project::audio(output, selection, false, {2, 4});
+            expect(audio && audio->stemTrackIds == std::vector<TrackId>{2, 4});
+            expect(!ruin_project::audio(output, selection, false, {2}));
+            expect(!ruin_project::audio(output, {}, false, {2, 4}));
+            fields.setProperty("mp3", 1001);
+            expect(!ruin_project::audio(output, selection, false, {2, 4}));
+            fields.setProperty("format", "FLAC");
+            fields.setProperty("depth", 32);
+            expect(!ruin_project::audio(output, selection, false, {2, 4}));
+            fields.setProperty("depth", 24);
+            fields.setProperty("range", "loop");
+            expect(!ruin_project::audio(output, selection, false, {2, 4}));
+            expect(ruin_project::audio(output, selection, true, {2, 4}).has_value());
+        }
+        event(R"({"kind":"form","form":"midi","loop":true})");
+        auto midi = event(R"({"kind":"key","key":"return"})")["args"];
+        expect(static_cast<bool>(midi["multi"]));
+        expect(ruin_project::range<ExportMidiDialog::ExportRange>(midi, {}, true) ==
+               ExportMidiDialog::ExportRange::EntireSong);
         ClipManager::getInstance().clearAllClips();
         TrackManager::getInstance().clearAllTracks();
         UndoManager::getInstance().clearHistory();

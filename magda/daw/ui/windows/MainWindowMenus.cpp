@@ -23,6 +23,7 @@
 #include "../views/MixerView.hpp"
 #include "MainWindow.hpp"
 #include "MenuManager.hpp"
+#include "RuinProject.hpp"
 #include "audio/FourOscMigration.hpp"
 #include "core/Config.hpp"
 #include "core/StringTable.hpp"
@@ -495,6 +496,153 @@ void MainWindow::offerRecovery(const RecoveryEntry& entry) {
     }
 }
 
+void MainWindow::browseOlderAutosave() {
+    auto safeThis = juce::Component::SafePointer<MainWindow>(this);
+    if (safeThis->fileChooser_)
+        return;
+    safeThis->fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Open Older Autosave",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.autosave");
+    safeThis->fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (!safeThis)
+                return;
+            const auto file = chooser.getResult();
+            safeThis->fileChooser_.reset();
+            const auto entry = ProjectManager::inspectLegacyRecovery(file);
+            if (entry.snapshot.existsAsFile())
+                safeThis->offerRecovery(entry);
+        });
+}
+
+// Read when an export dialog opens (#3211). As for bounce, an automation-only
+// selection is not an arrangement range.
+BeatRange MainWindow::exportTimeSelection() const {
+    if (!mainComponent || !mainComponent->mainView)
+        return {};
+    const auto& selection =
+        mainComponent->mainView->getTimelineController().getState().selection;
+    if (!selection.isVisuallyActive() || selection.automationOnly)
+        return {};
+    return {{selection.startBeats}, {selection.endBeats}};
+}
+
+void MainWindow::selectWorkspaceRange(BeatRange range) {
+    if (!mainComponent || !mainComponent->mainView)
+        return;
+    auto& timeline = mainComponent->mainView->getTimelineController();
+    if (range.isValid() && range.start.value >= 0)
+        timeline.dispatch(SetTimeSelectionBeatsEvent::allTracks(range.start.value, range.end.value));
+    else
+        timeline.dispatch(ClearTimeSelectionEvent{});
+}
+
+juce::var MainWindow::projectForm(const juce::var& data, bool submit) {
+    const auto form = data["form"].toString();
+    auto& pm = ProjectManager::getInstance();
+    juce::var reply(new juce::DynamicObject());
+    auto& obj = *reply.getDynamicObject();
+    obj.setProperty("kind", submit ? "formResult" : "form");
+    obj.setProperty("form", form);
+    auto error = [&](const juce::String& reason) {
+        obj.setProperty("error", reason);
+        return reply;
+    };
+    if (form == "settings") {
+        if (!submit) {
+            obj.setProperty("values", ruin_project::settings(pm.getCurrentProjectInfo()));
+            return reply;
+        }
+        if (!ruin_project::applySettings(data, pm.getMutableProjectInfo()))
+            return error("Check the timeline length and project format.");
+        pm.markDirty();
+        if (auto* tc = TimelineController::getCurrent())
+            tc->dispatch(SetTimelineLengthBeatsEvent{
+                pm.getCurrentProjectInfo().timelineLengthBars * tc->getState().tempo.beatsPerBar()});
+        return reply;
+    }
+    if (fileChooser_)
+        return error("Finish the current file operation first.");
+    if (form == "recovery") {
+        if (submit && static_cast<bool>(data["browse"])) {
+            browseOlderAutosave();
+            return reply;
+        }
+        juce::Array<juce::var> entries;
+        for (const auto& entry : pm.getRecoveryEntries()) {
+            if (entry.running)
+                continue;
+            if (submit) {
+                if (data["path"].toString() == entry.snapshot.getFullPathName() &&
+                    static_cast<juce::int64>(data["saved"]) == entry.saved.toMilliseconds() &&
+                    entry.snapshot.existsAsFile()) {
+                    offerRecovery(entry);
+                    return reply;
+                }
+                continue;
+            }
+            juce::var row(new juce::DynamicObject());
+            auto& item = *row.getDynamicObject();
+            item.setProperty("name", entry.name);
+            item.setProperty("path", entry.snapshot.getFullPathName());
+            item.setProperty("saved", entry.saved.toMilliseconds());
+            item.setProperty("date", entry.saved.toString(true, true));
+            item.setProperty("version", entry.version);
+            item.setProperty("tracks", entry.tracks);
+            item.setProperty("clips", entry.clips);
+            entries.add(row);
+        }
+        if (submit)
+            return error("The autosave changed. Reopen recovery to refresh the list.");
+        obj.setProperty("entries", entries);
+        return reply;
+    }
+    if (form != "audio" && form != "midi")
+        return error("Unknown project action.");
+    auto* engine = mainComponent ? mainComponent->getAudioEngine() : nullptr;
+    if (form == "audio" && (!engine || !engine->hasActiveEdit()))
+        return error(tr("dialogs.error.export_no_edit"));
+    const auto selection = exportTimeSelection();
+    const bool looping = engine && engine->isLooping();
+    const auto& selected = SelectionManager::getInstance().getSelectedTracks();
+    std::vector<TrackId> tracks(selected.begin(), selected.end());
+    std::sort(tracks.begin(), tracks.end());
+    auto& cfg = Config::getInstance();
+    if (!submit) {
+        juce::Array<juce::var> ids;
+        for (const auto track : tracks)
+            ids.add(track);
+        obj.setProperty("tracks", ids);
+        obj.setProperty("start", selection.start.value);
+        obj.setProperty("end", selection.end.value);
+        obj.setProperty("loop", looping);
+        obj.setProperty("format", normaliseExportFormat(cfg.getExportFormat()));
+        obj.setProperty("mp3", cfg.getExportMp3QualityId());
+        obj.setProperty("opus", cfg.getExportBitrateKbps());
+        obj.setProperty("depth", pm.getCurrentProjectInfo().renderBitDepth);
+        obj.setProperty("rate", pm.getCurrentProjectInfo().sampleRate);
+        return reply;
+    }
+    if (form == "midi") {
+        auto region = ruin_project::range<ExportMidiDialog::ExportRange>(data, selection, looping);
+        if (!region || !data["multi"].isBool())
+            return error("Check the MIDI format and selected range.");
+        ExportMidiDialog::Settings settings;
+        settings.exportRange = *region;
+        settings.midiFormat = static_cast<bool>(data["multi"]) ? 1 : 0;
+        performMidiExport(settings, selection);
+    } else {
+        const auto settings = ruin_project::audio(data, selection, looping, tracks);
+        if (!settings)
+            return error("Check the export format, range and selected tracks.");
+        ExportAudioDialog::savePreferences(*settings);
+        performExport(*settings, engine, selection);
+    }
+    return reply;
+}
+
+
 void MainWindow::showRecoveryBrowser() {
     const auto entries = ProjectManager::getInstance().getRecoveryEntries();
     juce::PopupMenu menu;
@@ -519,22 +667,7 @@ void MainWindow::showRecoveryBrowser() {
         if (!safeThis || result <= 0)
             return;
         if (result == browseId) {
-            if (safeThis->fileChooser_)
-                return;
-            safeThis->fileChooser_ = std::make_unique<juce::FileChooser>(
-                "Open Older Autosave",
-                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.autosave");
-            safeThis->fileChooser_->launchAsync(
-                juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [safeThis](const juce::FileChooser& chooser) {
-                    if (!safeThis)
-                        return;
-                    const auto file = chooser.getResult();
-                    safeThis->fileChooser_.reset();
-                    const auto entry = ProjectManager::inspectLegacyRecovery(file);
-                    if (entry.snapshot.existsAsFile())
-                        safeThis->offerRecovery(entry);
-                });
+            safeThis->browseOlderAutosave();
         } else if (result <= static_cast<int>(entries.size())) {
             safeThis->offerRecovery(entries[static_cast<size_t>(result - 1)]);
         }
@@ -815,19 +948,7 @@ void MainWindow::setupMenuCallbacks() {
         (new CollectFilesProgressWindow(std::move(plan)))->launchThread();
     };
 
-    // Read when an export dialog opens (#3211). As for bounce, an automation-only
-    // selection is not an arrangement range.
-    auto exportTimeSelection = [this]() -> BeatRange {
-        if (!mainComponent || !mainComponent->mainView)
-            return {};
-        const auto& selection =
-            mainComponent->mainView->getTimelineController().getState().selection;
-        if (!selection.isVisuallyActive() || selection.automationOnly)
-            return {};
-        return {{selection.startBeats}, {selection.endBeats}};
-    };
-
-    callbacks.onExportAudio = [this, exportTimeSelection]() {
+    callbacks.onExportAudio = [this]() {
         // Prevent multiple simultaneous exports
         if (fileChooser_ != nullptr) {
             return;  // Export already in progress
@@ -857,7 +978,7 @@ void MainWindow::setupMenuCallbacks() {
             std::vector<TrackId>(selectedTracks.begin(), selectedTracks.end()));
     };
 
-    callbacks.onExportMidi = [this, exportTimeSelection]() {
+    callbacks.onExportMidi = [this]() {
         if (fileChooser_ != nullptr)
             return;
 

@@ -8,7 +8,10 @@ use std::{
     ffi::{CStr, CString, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
 };
+mod arrangement;
 mod input;
+mod notes;
+mod project;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -86,6 +89,7 @@ struct Press {
     edge: i8,
     clicks: i64,
     alt: bool,
+    ctrl: bool,
 }
 pub struct Workspace {
     doc: Document,
@@ -98,7 +102,8 @@ pub struct Workspace {
     page: Page,
     track: i64,
     clip: i64,
-    note: i64,
+    group: std::collections::BTreeSet<i64>,
+    notes: notes::NoteEditor,
     expression: usize,
     cc: i64,
     start: f64,
@@ -111,6 +116,7 @@ pub struct Workspace {
     status: String,
     query: String,
     editing: Option<String>,
+    form: Option<project::Form>,
     route: V,
     route_field: usize,
     route_scroll: usize,
@@ -140,7 +146,8 @@ impl Workspace {
             page: Arrange,
             track: -1,
             clip: -1,
-            note: -1,
+            group: Default::default(),
+            notes: notes::NoteEditor::default(),
             expression: 0,
             cc: 1,
             start: 0.,
@@ -153,6 +160,7 @@ impl Workspace {
             status: String::new(),
             query: String::new(),
             editing: None,
+            form: None,
             route: V::Null,
             route_field: 0,
             route_scroll: 0,
@@ -239,6 +247,8 @@ impl Workspace {
         let changed = self.model["project"]["path"] != data["project"]["path"]
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
+            self.form = None;
+            self.notes.reset();
             self.switch(Arrange);
             self.zoom = 24.;
             if self.w > 0 {
@@ -267,6 +277,9 @@ impl Workspace {
         if self.model["revision"] != data["revision"] {
             self.context = None;
             self.route = V::Null;
+            if self.form.take().is_some() {
+                self.status = "Project changed. Reopen the panel to continue.".into();
+            }
         }
         if self.model["revision"] != data["revision"] && self.editing.is_some() {
             self.editing = None;
@@ -274,18 +287,48 @@ impl Workspace {
         }
         self.model = data;
         let sel = &self.model["selection"];
-        let cid = id(&sel["clipId"]);
+        let mut cid = id(&sel["clipId"]);
+        let previous_group = self.group.len() > 1;
+        self.group = rows(&sel["clipIds"]).iter().map(id).collect();
+        if self.group.len() > 1 {
+            self.group = rows(&self.model["clips"])
+                .iter()
+                .filter(|c| c["view"] != "session")
+                .map(|c| id(&c["id"]))
+                .filter(|key| self.group.contains(key))
+                .collect();
+            cid = if self.group.contains(&self.clip) {
+                self.clip
+            } else {
+                self.group.first().copied().unwrap_or(-1)
+            };
+        } else if previous_group && cid < 0 {
+            self.clip = -1;
+            self.notes.reset();
+        }
+
         if cid < 0 && id(&sel["trackId"]) >= 0 && id(&sel["trackId"]) != self.track {
             self.clip = -1;
-            self.note = -1;
+            self.notes.reset();
         }
         if cid >= 0 && cid != self.clip && !find(&self.model["clips"], cid).is_null() {
-            self.note = -1;
+            self.notes.reset();
             self.clip = cid;
         }
         if self.clip().is_null() {
             self.clip = -1;
-            self.note = -1;
+            self.notes.reset();
+        }
+        if !self.notes.selected.is_empty() {
+            let events = rows(&find(&self.model["clips"], self.clip)["midiEvents"]);
+            let mut valid = std::collections::BTreeSet::new();
+            for event in events {
+                let k = id(&event["id"]);
+                if event["type"] == "note" && self.notes.selected.contains(&k) {
+                    valid.insert(k);
+                }
+            }
+            self.notes.selected = valid;
         }
         let tid = id(&sel["trackId"]);
         if tid >= 0 {
@@ -346,6 +389,7 @@ impl Workspace {
                 self.rebuild = true;
                 self.choice = 0;
             }
+            "form" | "formResult" => self.receive_form(data),
             "routing" => {
                 if data["current"].is_object() {
                     self.route = data;
@@ -364,6 +408,9 @@ impl Workspace {
                 self.rebuild = true;
             }
             "reply" => {
+                if data["op"] == "clips.addMidiEvents" {
+                    self.notes.added(&data["value"]);
+                }
                 if let Some(e) = data["error"].as_str() {
                     self.status = e.into();
                 } else {
@@ -380,6 +427,8 @@ impl Workspace {
                         "devices.catalog" => self.catalog = data["value"].take(),
                         "devices.listParameters" => self.params = data["value"].take(),
                         "clips.createMidi" | "clips.duplicate" | "clips.loadSample" => {
+                            self.group.clear();
+                            self.notes.reset();
                             self.clip = id(&data["value"]["id"])
                         }
                         "tracks.create" => self.track = id(&data["value"]["id"]),

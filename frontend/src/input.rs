@@ -164,6 +164,13 @@ impl Workspace {
     fn key(&mut self, e: &V) -> V {
         let key = s(&e["key"]).to_lowercase();
         if key == "escape" {
+            if self.page == Notes
+                && self.editing.is_none()
+                && self.context.is_none()
+                && self.press.is_none()
+            {
+                self.notes.reset();
+            }
             self.route = V::Null;
             self.press = None;
             self.context = None;
@@ -214,12 +221,27 @@ impl Workspace {
         }
         if yes(&e["ctrl"]) {
             return match key.as_str() {
+                "a" if self.page == Notes => self.note_action("allnotes"),
+                "c" if self.page == Notes => self.note_action("copynotes"),
+                "x" if self.page == Notes => self.note_action("cutnotes"),
+                "v" if self.page == Notes => self.note_action("pastenotes"),
+                "d" if self.page == Notes => self.note_action("duplicatenotes"),
                 "k" => self.action("menu"),
                 "s" => cmd(if yes(&e["shift"]) { 4 } else { 3 }),
                 "o" => cmd(2),
                 "n" => cmd(1),
                 "z" => cmd(if yes(&e["shift"]) { 0x1001 } else { 0x1000 }),
                 "y" => cmd(0x1001),
+                "a" if self.page == Arrange => self.select_clips(
+                    rows(&self.model["clips"])
+                        .iter()
+                        .filter(|c| c["view"] != "session")
+                        .map(|c| id(&c["id"]))
+                        .collect(),
+                ),
+                "j" if self.page == Arrange && self.group.len() > 1 => {
+                    self.edit_group("join", 0., 0)
+                }
                 "d" if self.page == Arrange => self.action("duplicate"),
                 "e" if self.page == Arrange => self.action("split"),
                 _ => V::Null,
@@ -249,12 +271,23 @@ impl Workspace {
             "h" | "+" | "=" => self.action("plus"),
             "g" | "-" => self.action("minus"),
             "q" if self.clip >= 0 => self.action("quantize"),
-            "delete" | "backspace" if self.page == Notes && self.note >= 0 => op(
-                "clips.deleteMidiEvents",
-                json!({"clipId":self.clip,"eventIds":[self.note]}),
-            ),
+            "delete" | "backspace" if self.page == Notes => self.note_action("deletenote"),
+            "up" | "cursor up" | "down" | "cursor down" | "left" | "cursor left" | "right"
+            | "cursor right"
+                if self.page == Notes && !self.notes.selected.is_empty() =>
+            {
+                self.rebuild = true;
+                let amount = if yes(&e["shift"]) { 12 } else { 1 };
+                let (beat, pitch) = match key.as_str() {
+                    "up" | "cursor up" => (0., amount),
+                    "down" | "cursor down" => (0., -amount),
+                    "left" | "cursor left" => (-self.step, 0),
+                    _ => (self.step, 0),
+                };
+                self.move_notes(0, beat, pitch, None, false)
+            }
             "delete" | "backspace" if self.page == Arrange && self.clip >= 0 => {
-                op("clips.delete", json!({"clipId":self.clip}))
+                self.action("deleteclip")
             }
             _ => V::Null,
         }
@@ -264,6 +297,14 @@ impl Workspace {
         let pt = Pointer::mouse(x as f32, y as f32);
         let u = User::FIRST;
         let kind = s(&e["kind"]);
+        if self.form.is_some() {
+            match kind {
+                "wheel" | "key" | "paste" => return self.form_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        }
         match kind {
             "key" => return self.key(e),
             "drop"
@@ -334,6 +375,9 @@ impl Workspace {
                             _ => KEY,
                         } as f64;
                         top = GRID as f64 + ((y - GRID as f64) / height).floor() * height;
+                    } else if matches!(what, "pitch" | "lane") {
+                        top = p.y.min(y);
+                        height = (y - p.y).abs().max(2.);
                     } else if what == "ruler" {
                         top = 96.;
                         height = (self.h - 127) as f64;
@@ -375,18 +419,22 @@ impl Workspace {
                         let (what, k) = split(&target);
                         match what {
                             "clip" => {
+                                if !self.group.contains(&k) {
+                                    self.group.clear();
+                                }
                                 self.clip = k;
-                                self.note = -1;
+                                self.notes.reset();
                                 self.track = id(&self.clip()["trackId"]);
                                 self.context = Some((x as i32, y as i32));
                             }
                             "lane" | "track" => {
                                 self.track = k;
+                                self.group.clear();
                                 self.clip = -1;
                                 self.context = Some((x as i32, y as i32));
                             }
                             "note" => {
-                                self.note = k;
+                                self.notes.select(k, false, true);
                                 self.context = Some((x as i32, y as i32));
                             }
                             _ => self.context = None,
@@ -433,6 +481,7 @@ impl Workspace {
                     revision: id(&self.model["revision"]),
                     clicks: id(&e["count"]),
                     alt: yes(&e["alt"]),
+                    ctrl: yes(&e["ctrl"]),
                 });
             }
             "up" => {
@@ -466,6 +515,16 @@ impl Workspace {
         match what {
             "ruler" => {
                 let a = self.snap(self.beat(p.x));
+                if shift && self.page == Arrange {
+                    return op(
+                        "workspace.range",
+                        if drag && a != b {
+                            json!({"start":a.min(b),"end":a.max(b)})
+                        } else {
+                            json!({"start":0.,"end":0.})
+                        },
+                    );
+                }
                 if drag && a != b {
                     return op(
                         "project.setLoopRange",
@@ -483,6 +542,25 @@ impl Workspace {
                         || x >= self.end() as f64
                     {
                         return V::Null;
+                    }
+                    if self.group.len() > 1 && self.group.contains(&k) {
+                        if p.edge != 0 {
+                            return self.edit_group(
+                                if p.edge < 0 { "trimleft" } else { "trimright" },
+                                delta,
+                                0,
+                            );
+                        }
+                        let row = (y as i32 - GRID) / TRACK;
+                        let prior = (p.y as i32 - GRID) / TRACK;
+                        if row == prior && delta == 0. {
+                            return V::Null;
+                        }
+                        return self.edit_group(
+                            if p.alt { "copy" } else { "move" },
+                            delta,
+                            (row - prior) as isize,
+                        );
                     }
                     let a = n(&c["startBeat"]);
                     let len = n(&c["lengthBeats"]);
@@ -516,8 +594,12 @@ impl Workspace {
                         json!({"clipId":k,"destination":place(id(&dest["id"]),(a+delta).max(0.))}),
                     );
                 }
+                if p.ctrl {
+                    return self.toggle_clip(k);
+                }
+                self.group.clear();
                 self.clip = k;
-                self.note = -1;
+                self.notes.reset();
                 self.track = id(&c["trackId"]);
                 if p.clicks >= 2 && c["type"] == "midi" {
                     self.switch(Notes);
@@ -549,7 +631,10 @@ impl Workspace {
                 };
                 return op("clips.updateAudio", json!({"clipId":self.clip,(key):value}));
             }
+            "lane" if drag && self.page == Arrange => return self.select_area(&p, x, y),
             "lane" if !drag => {
+                self.group.clear();
+                self.notes.reset();
                 self.track = k;
                 self.clip = -1;
                 if p.clicks >= 2 {
@@ -560,49 +645,33 @@ impl Workspace {
                 }
                 return select(Some(k), None);
             }
-            "pitch" if !drag => {
-                self.note = -1;
-                let len = self.step.min(n(&self.clip()["lengthBeats"]) - b);
-                if p.clicks >= 2 && len > 0. {
-                    return op(
-                        "clips.addMidiNote",
-                        json!({"clipId":self.clip,"startBeat":b,"lengthBeats":len,"velocity":100,"note":k}),
-                    );
+            "pitch" => {
+                if drag {
+                    self.select_rect(&p, x, y);
+                } else {
+                    self.notes.reset();
+                    self.notes.paste_at = Some(b);
+                    let len = self.step.min(n(&self.clip()["lengthBeats"]) - b);
+                    if p.clicks >= 2 && len > 0. {
+                        self.notes.paste_at = None;
+                        return op(
+                            "clips.addMidiNote",
+                            json!({"clipId":self.clip,"startBeat":b,"lengthBeats":len,"velocity":100,"note":k}),
+                        );
+                    }
                 }
             }
             "note" => {
-                self.note = k;
-                if !drag {
-                    return V::Null;
+                self.notes.select(k, p.ctrl && !drag, drag);
+                if drag {
+                    return self.move_notes(
+                        p.edge,
+                        delta,
+                        -(dy / KEY as f64).round() as i64,
+                        shift.then_some(-(dy as i64)),
+                        p.alt && !shift && p.edge == 0,
+                    );
                 }
-                let mut v = find(&self.clip()["midiEvents"], k).clone();
-                if v.is_null() {
-                    return V::Null;
-                }
-                let a = n(&v["beat"]);
-                let len = n(&v["lengthBeats"]);
-                if shift {
-                    v["velocity"] = json!((id(&v["velocity"]) - dy as i64).clamp(1, 127));
-                } else if p.edge == -1 {
-                    let d = delta.max(-a);
-                    v["beat"] = json!(a + d);
-                    v["lengthBeats"] = json!(len - d);
-                } else if p.edge == 1 {
-                    v["lengthBeats"] = json!(len + delta);
-                } else {
-                    v["beat"] = json!((a + delta).max(0.));
-                    v["note"] =
-                        json!((id(&v["note"]) - (dy / KEY as f64).round() as i64).clamp(0, 127));
-                }
-                if n(&v["lengthBeats"]) <= 0.
-                    || n(&v["beat"]) + n(&v["lengthBeats"]) > n(&self.clip()["lengthBeats"]) + 1e-7
-                {
-                    return V::Null;
-                }
-                return op(
-                    "clips.updateMidiEvents",
-                    json!({"clipId":self.clip,"events":[v]}),
-                );
             }
             "expression" | "value" => {
                 if self.expression_height() == 0 || x < self.left() as f64 {
@@ -617,7 +686,7 @@ impl Workspace {
                         return V::Null;
                     }
                     if self.expression == 0 {
-                        self.note = k;
+                        self.notes.select(k, false, true);
                     }
                     if p.alt && self.expression != 0 {
                         return op(
@@ -629,7 +698,13 @@ impl Workspace {
                         return V::Null;
                     }
                     if self.expression == 0 {
-                        event["velocity"] = json!(value.max(1));
+                        return self.move_notes(
+                            0,
+                            0.,
+                            0,
+                            Some(value.max(1) - id(&event["velocity"])),
+                            false,
+                        );
                     } else {
                         event["value"] = json!(value);
                         if dx.abs() > 3. {
@@ -798,6 +873,15 @@ impl Workspace {
         self.context = None;
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
+        if self.form.is_some() {
+            return self.form_action(what, k as usize);
+        }
+        if self.page == Arrange
+            && self.group.len() > 1
+            && matches!(what, "deleteclip" | "duplicate" | "split" | "join")
+        {
+            return self.edit_group(what, 0., 0);
+        }
         let t = find(&self.model["tracks"], k);
         let d = &self.model["devices"][k as usize];
         match what {
@@ -858,12 +942,8 @@ impl Workspace {
                 );
             }
             "deleteclip" => return op("clips.delete", json!({"clipId":self.clip})),
-            "deletenote" => {
-                return op(
-                    "clips.deleteMidiEvents",
-                    json!({"clipId":self.clip,"eventIds":[self.note]}),
-                );
-            }
+            "deletenote" | "cutnotes" | "copynotes" | "pastenotes" | "duplicatenotes"
+            | "allnotes" | "snapnotes" => return self.note_action(what),
             "freeze" => {
                 return op(
                     if yes(&self.track()["frozen"]) {
@@ -880,6 +960,10 @@ impl Workspace {
                 let item = &self.menu[k as usize];
                 let code = id(&item["id"]);
                 match code {
+                    111 => return project::open("audio"),
+                    112 => return project::open("midi"),
+                    116 => return project::open("settings"),
+                    117 => return project::open("recovery"),
                     330 => self.switch(Arrange),
                     331 => self.switch(Steps),
                     332 => self.switch(Notes),
@@ -957,7 +1041,15 @@ impl Workspace {
                     json!({"clipId":self.clip,"startBeat":beat,"lengthBeats":self.step.min(n(&self.clip()["lengthBeats"])-beat),"velocity":100,"note":k}),
                 );
             }
-            "cmd" => return cmd(k as i32),
+            "cmd" => {
+                return match k {
+                    5 => project::open("audio"),
+                    7 => project::open("settings"),
+                    9 => project::open("midi"),
+                    _ => cmd(k as i32),
+                };
+            }
+            "recover" => return project::open("recovery"),
             "classic" => return op("workspace.classic", json!({})),
             "ost" => return op("workspace.ost", json!({})),
             "save" => return cmd(3),
@@ -1060,9 +1152,10 @@ impl Workspace {
                 }
             }
             "track" => {
+                self.group.clear();
                 self.track = k;
                 self.clip = -1;
-                self.note = -1;
+                self.notes.reset();
                 self.side_scroll = 0;
                 self.params = V::Null;
                 self.device = V::Null;
@@ -1092,6 +1185,9 @@ impl Workspace {
                     "clips.split",
                     json!({"clipId":self.clip,"beats":[self.transport["positionBeats"]]}),
                 );
+            }
+            "quantize" if self.page == Notes && !self.notes.selected.is_empty() => {
+                return self.note_action("snapnotes");
             }
             "quantize" if self.clip >= 0 => {
                 return op(
