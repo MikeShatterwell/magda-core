@@ -5,6 +5,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "MainWindow.hpp"
+#include "RuinPrompts.hpp"
 #include "core/AppPaths.hpp"
 #include "project/ProjectManager.hpp"
 #include "project/serialization/ProjectSerializer.hpp"
@@ -2634,6 +2635,13 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                juce::Process::openDocument("pythonw.exe", script.getFullPathName().quoted());
     }
     static void show() {
+        if (ruin_prompts::enabled) {
+            if (!launchWorkbench())
+                ruin_prompts::post("OST Maker",
+                                   "Could not start the workbench. Check SAMURAI_OST and the Python installation.",
+                                   "Close");
+            return;
+        }
         if (!juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown() && launchWorkbench())
             return;
 

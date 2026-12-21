@@ -103,9 +103,21 @@ impl Workspace {
             );
         }
         let start = (w - 660).clamp(115, 445);
+        let scope = s(&self.model["ost"]["title"]);
+        let scoped = !scope.is_empty() && !self.docks.detached;
+        let wide_scope = scoped && start >= 270;
+        if wide_scope {
+            b.add(
+                "songScope",
+                "item lit",
+                (121, 27, start - 135, 21),
+                scope,
+                "font-size:11px",
+            );
+        }
         b.text(
             "title",
-            (121, 0, start - 132, 54),
+            (121, 0, start - 132, if wide_scope { 28 } else { 54 }),
             &format!(
                 "{}{}",
                 s(&p["name"]),
@@ -258,12 +270,28 @@ impl Workspace {
             Steps => self.steps(&mut b),
         }
         b.rect("bar", (0, h - 31, w, 31));
-        if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
+        if scoped && !wide_scope && self.status.is_empty() {
+            let x = if matches!(self.page, Arrange | Notes) {
+                171
+            } else {
+                14
+            };
+            let width = w - x - if self.page == Arrange { 376 } else { 345 };
+            b.add(
+                "songScope",
+                "item lit",
+                (x, h - 28, width.max(75), 24),
+                scope,
+                "font-size:11px;padding:0 4px",
+            );
+        } else if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
             b.add("status",if self.status.is_empty(){""}else{"notice"},(if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{512}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag a channel fader or pan control. Double-click to reset.",
      Automation=>"Double-click to add a point or region. Right-click for curves and loop options.",
+     Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
+     Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
      Devices if self.rack.panel.open=>"Double-click a control to reset it.",
      Devices=>"Drag a parameter to adjust it. Click its value to type or choose Auto to add an automation lane.",
      Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",

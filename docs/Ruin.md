@@ -48,6 +48,8 @@ The Windows x64 development build renders startup information in a private Rust 
 
 ### Remaining coverage
 
+When OST Maker selects a section, Arrange fits its beat range once. Repeated engine snapshots preserve later manual scrolling. Other editors stay open. Click the scope badge to return to the section and review which edits affect the song.
+
 Preferences > Downloads manages local assistant, speech, command, sample tagging, beat tracking and separation models. It uses the saved paths. Transfers continue when the panel closes. Downloads, removal and load changes require a second click.
 
 Audio and MIDI > Controllers manages registered controller profiles, device inputs and outputs, global bindings and Lua script assignments. Profile and script changes require confirmation. MIDI input conflicts are rejected, and a controller with project bindings cannot be removed from this panel.

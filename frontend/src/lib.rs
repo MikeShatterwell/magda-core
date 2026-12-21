@@ -132,6 +132,7 @@ pub struct Workspace {
     w: i32,
     h: i32,
     model: V,
+    song_pending: bool,
     transport: V,
     meters: V,
     page: Page,
@@ -203,6 +204,7 @@ impl Workspace {
             w: 0,
             h: 0,
             model: V::Null,
+            song_pending: false,
             transport: V::Null,
             meters: V::Null,
             page: Arrange,
@@ -314,6 +316,37 @@ impl Workspace {
         }
         String::new()
     }
+    fn song_view(&self) -> Option<(f64, f64)> {
+        let scope = &self.model["ost"];
+        let (a, b) = (n(&scope["first"]), n(&scope["last"]));
+        if !(a >= 0. && b > a && b < 10000000.) {
+            return None;
+        }
+        let pad = (b - a) * 0.12;
+        let start = (a - pad).max(0.);
+        Some((
+            start,
+            ((self.end() - self.left() - 8).max(1) as f64 / (b + pad - start)).clamp(2., 512.),
+        ))
+    }
+    fn follow_song(&mut self) {
+        if !self.song_pending
+            || self.docks.detached
+            || self.w <= 0
+            || self.press.is_some()
+            || self.editing.is_some()
+            || self.page != Arrange
+            || self.docks.manager
+        {
+            return;
+        }
+        self.song_pending = false;
+        if let Some((start, zoom)) = self.song_view() {
+            self.start = start;
+            self.zoom = zoom;
+            self.rebuild = true;
+        }
+    }
     fn snapshot(&mut self, data: V) {
         let changed = self.model["project"]["path"] != data["project"]["path"]
             || self.model["project"]["open"] != data["project"]["open"];
@@ -403,6 +436,14 @@ impl Workspace {
             let count = next.as_ref().map_or(0, |v| rows(v).len());
             self.rack.panel.map.index = self.rack.panel.map.index.min(count.saturating_sub(1));
         }
+        let scoped = data["ost"].is_object() && !self.docks.detached;
+        let new_scope =
+            scoped && (changed || self.model["ost"]["generation"] != data["ost"]["generation"]);
+        if !scoped {
+            self.song_pending = false;
+        } else if new_scope || self.model["ost"]["focus"] != data["ost"]["focus"] {
+            self.song_pending = true;
+        }
         self.model = data;
         let sel = &self.model["selection"];
         let mut cid = id(&sel["clipId"]);
@@ -466,6 +507,12 @@ impl Workspace {
             })
         {
             self.wave = Default::default();
+        }
+        if new_scope {
+            let track = id(&self.model["ost"]["track"]);
+            if track >= 0 && self.track == track && self.editing.is_none() && self.press.is_none() {
+                self.switch(Devices);
+            }
         }
         self.validate_graph();
         if !rows(&self.model["devices"])
@@ -586,6 +633,9 @@ impl Workspace {
                 }
             }
             "size" => {
+                if self.page == Arrange && self.song_view() == Some((self.start, self.zoom)) {
+                    self.song_pending = true;
+                }
                 self.w = id(&data["width"]) as i32;
                 self.h = id(&data["height"]) as i32;
                 if self.page == Devices && self.rack.panel.open {
@@ -771,6 +821,7 @@ impl Workspace {
             }
             _ => response = self.interact(&data),
         }
+        self.follow_song();
         if self.w > 0 && self.h > 0 {
             let viewport = Viewport {
                 width: self.w as f32,

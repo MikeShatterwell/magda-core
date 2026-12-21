@@ -7,6 +7,7 @@
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
+#include "magda/daw/ui/windows/RuinSong.hpp"
 
 namespace {
 namespace r = magda::ruin;
@@ -16,6 +17,21 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest("OST focus cannot leak into another song or accept a reversed range");
+        {
+            magda::ruin_song::Scope scope;
+            auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+            auto project = dir.getChildFile("Test.mgd"), other = dir.getChildFile("Other.mgd");
+            scope.set(project, "Song", "Global");
+            const int initial = scope.focus;
+            scope.select(other, 4., 8., "Wrong", true);
+            scope.select(project, 8., 4., "Invalid", true);
+            expectEquals(scope.focus, initial);
+            scope.select(project, 4., 8., "Bridge", true);
+            expectEquals(scope.snapshot(project)["title"].toString(),
+                         juce::String("SONG  /  Bridge"));
+            expect(scope.snapshot(other).isVoid());
+        }
         beginTest(
             "Mono and poly sequencer edits preserve unrelated steps and refuse duplicate pitches");
         {

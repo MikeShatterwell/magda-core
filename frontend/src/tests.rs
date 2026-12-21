@@ -1690,3 +1690,31 @@ fn internal_pattern_edits_and_impulse_response_use_the_selected_path() {
     assert_eq!(cmd["args"]["devicePath"], a.device);
     assert_eq!(cmd["args"]["path"], "C:/Hall.wav");
 }
+
+#[test]
+fn ost_section_focus_happens_once_and_reopens_in_arrange() {
+    let mut a = ui();
+    let mut song = example();
+    song["ost"] = json!({"title":"SONG  /  Chorus","first":48,"last":64,"track":-1,"focus":14,"generation":1});
+    song["rangeStart"] = json!(48);
+    song["rangeEnd"] = json!(64);
+    a.event(song.clone());
+    assert!(a.at(48.) > a.left() as f64 && a.at(64.) < a.end() as f64);
+    check_frame(&mut a, "SongScope");
+    a.start = 8.;
+    a.event(song.clone());
+    assert_eq!(a.start, 8.);
+    click(&mut a, "page2");
+    song["ost"]["focus"] = json!(15);
+    a.event(song);
+    assert_eq!(a.page, Mix);
+    assert_eq!(click(&mut a, "songScope")["op"], "workspace.scope");
+    assert_eq!(a.page, Arrange);
+    assert!((a.start - 46.08).abs() < 0.001);
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    assert!(a.at(64.) < a.end() as f64);
+    check_frame(&mut a, "SmallScope");
+    center(&a, "songScope");
+    a.event(example());
+    assert!(a.doc.element_by_id("songScope").is_none());
+}

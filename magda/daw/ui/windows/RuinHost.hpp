@@ -28,6 +28,7 @@
 #include "RuinPrompts.hpp"
 #include "RuinSampler.hpp"
 #include "RuinSettings.hpp"
+#include "RuinSong.hpp"
 #include "RuinWave.hpp"
 #include "SamuraiPanel.hpp"
 
@@ -53,6 +54,7 @@ class RuinHost final : public juce::Component,
     std::optional<remote::Revision> displayed;
     juce::Image buffer;
     std::unique_ptr<ruin_analysis::Reader> analyzer;
+    int songFocus = -1;
     int analysisMode = -1, analysisTick = 0, analysisSeconds = 8;
     bool analysisHold = false;
     std::unique_ptr<MonolithRecorder> recorder;
@@ -1040,14 +1042,15 @@ class RuinHost final : public juce::Component,
             }
             return;
         }
-        if (op == "workspace.ost") {
-            if (!SamuraiPanel::launchWorkbench())
-                ruin_prompts::post(
-                    "OST Maker",
-                    "Could not start the workbench. Check SAMURAI_OST and the Python installation.",
-                    "Close");
+        if (op == "workspace.scope") {
+            const auto scope =
+                ruin_song::current.snapshot(ProjectManager::getInstance().getCurrentProjectFile());
+            if (scope.isObject())
+                ruin_prompts::post(scope["title"].toString(), scope["detail"].toString(), "Close");
             return;
         }
+        if (op == "workspace.ost")
+            return SamuraiPanel::show();
         if (op == "workspace.copy") {
             juce::SystemClipboard::copyTextToClipboard(action["args"]["text"].toString());
             return;
@@ -1267,6 +1270,10 @@ class RuinHost final : public juce::Component,
         namespace h = remote::handlers;
         auto& api = engine.getMagdaApi();
         auto rev = service.currentRevision();
+        if (songFocus != ruin_song::current.focus) {
+            songFocus = ruin_song::current.focus;
+            displayed.reset();
+        }
         if (lastViewRevision != *viewRevision) {
             lastViewRevision = *viewRevision;
             displayed.reset();
@@ -1300,6 +1307,8 @@ class RuinHost final : public juce::Component,
         if (displayed != rev) {
             obj.setProperty("revision", static_cast<juce::int64>(rev));
             obj.setProperty("project", h::projectGet(api, {}, context).value);
+            obj.setProperty("ost", ruin_song::current.snapshot(
+                                       ProjectManager::getInstance().getCurrentProjectFile()));
             const auto selection = window.exportTimeSelection();
             auto& config = Config::getInstance();
             obj.setProperty("preferences", ruin_settings::preferences(config));

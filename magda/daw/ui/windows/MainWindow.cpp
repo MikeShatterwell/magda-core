@@ -5,6 +5,7 @@
 #include "../themes/RuinControls.hpp"
 #include "MainWindow.hpp"
 #include "RuinPrompts.hpp"
+#include "RuinSong.hpp"
 
 #include "AnalyzerWidgetWindow.hpp"
 #include "PluginGalleryWindow.hpp"
@@ -684,6 +685,10 @@ void MainWindow::rememberSongRevision() {
             title = "SONG  /  GLOBAL";
             detail = "Instrument, FX and mixer: all sections on this track     |     MIDI: clip     |     Automation: lane range     |     Master: entire song";
         }
+        const int target = scope.getProperty("track", -1);
+        if (ruin_song::current.file != file || ruin_song::current.title != title ||
+            ruin_song::current.detail != detail || ruin_song::current.track != target)
+            ruin_song::current.set(file, title, detail, target);
         mainComponent->studioBar_->setEditScope(title, detail);
         mainComponent->resized();
     }
@@ -703,7 +708,7 @@ void MainWindow::followOSTSelection() {
     if (current == juce::File{} || current.withFileExtension(".ost-focus.json") != focusFile_)
         return;
     auto& timeline = mainComponent->mainView->getTimelineController();
-    if (mainComponent->mainView->getWidth() <= 0)
+    if (!ruin_prompts::enabled && mainComponent->mainView->getWidth() <= 0)
         return;
     focusStamp_ = stamp;
     if (focusFile_.getSize() > 4096)
@@ -713,6 +718,8 @@ void MainWindow::followOSTSelection() {
     const double last = focus.getProperty("last", -1.0);
     if (!StudioBar::focusSection(timeline, first, last))
         return;
+    ruin_song::current.select(current, first, last, focus.getProperty("section", "").toString(),
+                              linkedSong_ != juce::File{});
     if (linkedSong_ != juce::File{}) {
         const auto label = focus.getProperty("section", "").toString().substring(0, 45);
         mainComponent->studioBar_->setEditScope("SONG  /  " + label,
@@ -764,7 +771,8 @@ void MainWindow::projectOpened(const ProjectInfo&) {
         const auto id = static_cast<int>(scope.getProperty("track", -1));
         if (id >= 0 && TrackManager::getInstance().getTrack(id)) {
             mainComponent->studioBar_->onTrackChosen(id);
-            mainComponent->getCommandManager().invokeDirectly(CommandIDs::showTrackChain, true);
+            if (!ruin_prompts::enabled)
+                mainComponent->getCommandManager().invokeDirectly(CommandIDs::showTrackChain, true);
         }
     }
     updateWindowTitle();
@@ -799,6 +807,7 @@ void MainWindow::projectSaved(const ProjectInfo&) {
 }
 
 void MainWindow::projectClosed() {
+    ruin_song::current.set({}, {}, {});
     linkedSong_ = juce::File{};
     reloadable_ = juce::File{};
     focusFile_ = juce::File{};

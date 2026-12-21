@@ -1565,6 +1565,13 @@ impl Workspace {
                 }
                 self.folded = !self.folded;
             }
+            "songScope" => {
+                if self.page != Arrange {
+                    self.switch(Arrange);
+                }
+                self.song_pending = true;
+                return op("workspace.scope", json!({}));
+            }
             "menu" => return op("workspace.menu", json!({})),
             "invoke" => {
                 self.editing = None;
