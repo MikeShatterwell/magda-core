@@ -8,6 +8,12 @@ pub(super) struct Navigation {
     pub hover_ticks: u8,
     pub mouse: (i32, i32),
 }
+fn read_only(name: &str) -> bool {
+    matches!(
+        name.trim_end_matches(|c: char| c.is_ascii_digit()),
+        "vol" | "pan" | "fader" | "entry"
+    )
+}
 impl Workspace {
     pub(super) fn visible_control(&self, name: &str) -> bool {
         let Some(r) = self
@@ -34,10 +40,9 @@ impl Workspace {
         let y = rect.y.floor().max(0.) as i32;
         let w = ((rect.x + rect.w).ceil() as i32).min(self.w) - x;
         let h = ((rect.y + rect.h).ceil() as i32).min(self.h) - y;
-        let control = name.trim_end_matches(|c: char| c.is_ascii_digit());
         Some(
             json!({"id":name,"title":self.control_label(name,label),"x":x,"y":y,"w":w,"h":h,
-            "readOnly":matches!(control,"vol"|"pan"|"fader"),
+            "readOnly":read_only(name),
             "revision":self.model["revision"],"notice":self.notices.data["id"],"page":self.page as usize}),
         )
     }
@@ -70,7 +75,7 @@ impl Workspace {
         self.activate_control(name)
     }
     fn activate_control(&mut self, name: &str) -> V {
-        if self.press.is_some() || !self.visible_control(name) {
+        if self.press.is_some() || read_only(name) || !self.visible_control(name) {
             return V::Null;
         }
         if let Some(i) = name
@@ -141,6 +146,7 @@ impl Workspace {
             ("solo", "Solo"),
             ("arm", "Arm recording"),
             ("vol", "Volume"),
+            ("fader", "Volume"),
             ("pan", "Pan"),
             ("route", "Routing"),
         ] {
@@ -148,19 +154,46 @@ impl Workspace {
                 .strip_prefix(prefix)
                 .and_then(|v| v.parse::<i64>().ok())
             {
-                return format!(
-                    "{}   /   {action}",
-                    s(&find(&self.model["tracks"], track)["name"])
-                );
+                let row = find(&self.model["tracks"], track);
+                let flag = |field: &str| if yes(&row[field]) { "on" } else { "off" };
+                let value = match prefix {
+                    "vol" | "fader" => view::db(n(&row["volume"])),
+                    "pan" => format!("{:+.0}", n(&row["pan"]) * 100.),
+                    "mute" => flag("muted").into(),
+                    "solo" => flag("soloed").into(),
+                    "arm" => flag("recordArmed").into(),
+                    _ => String::new(),
+                };
+                let scope = match (self.track == track, self.agent_track(track)) {
+                    (true, true) => "You and agent",
+                    (true, false) => "You",
+                    (false, true) => "Agent",
+                    _ => "",
+                };
+                return format!("{} / {action} {value} {scope}", s(&row["name"]))
+                    .trim()
+                    .into();
             }
         }
         match name {
             "menu" => "Search commands   /   Ctrl + K".into(),
             "home" => "Return to start".into(),
-            "agentJump" | "agentLocate" => format!(
-                "Locate without changing selection   /   {}",
-                s(&self.activity["activity"])
-            ),
+            "agentJump" | "agentLocate" => {
+                let target = self
+                    .agent_destination()
+                    .map(|(index, _, _)| s(&self.model["tracks"][index]["name"]))
+                    .unwrap_or_default();
+                [
+                    "Locate agent",
+                    s(&self.activity["client"]),
+                    s(&self.activity["operation"]),
+                    target,
+                ]
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join(" / ")
+            }
             "gainOpen" => "Measure device peaks and review output trims".into(),
             "cfgOpen" => "Configure visible, Mini FX and agent parameters".into(),
             "libScan" => "Index this folder and its subfolders".into(),

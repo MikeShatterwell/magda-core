@@ -1458,6 +1458,8 @@ impl Workspace {
                 "",
                 "background:linear-gradient(90deg,#0a111b,#101c2b,#0a121d);border:1px solid #2d4054",
             );
+            // The rail is drawn without a text node. Register its accessible value separately.
+            b.controls.push((format!("fader{k}"), db(n(&t["volume"]))));
             let v = n(&t["volume"]).clamp(0., 2.).sqrt() / 2f64.sqrt();
             let cap_y = 249 + ((1. - v) * (h - 12) as f64).round() as i32;
             b.add(
@@ -1928,6 +1930,17 @@ impl Workspace {
             "background:#0f151e;color:#acead9",
         );
         let items = self.matches();
+        let count = match items.len() {
+            0 => "No results".into(),
+            1 => "1 result".into(),
+            n => format!("{n} results"),
+        };
+        let description = ["Search commands", self.query.as_str(), &count]
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        b.controls.push(("entry".into(), description));
         let first = self.choice.saturating_sub(visible - 1);
         for (row, (i, v)) in items.iter().skip(first).take(visible).enumerate() {
             let ty = y + 75 + row as i32 * 36;
@@ -1942,6 +1955,10 @@ impl Workspace {
                 "",
                 "",
             );
+            b.controls.push((
+                format!("invoke{i}"),
+                format!("{} / {}", s(&v["group"]), s(&v["title"])),
+            ));
             b.text("muted", (x + 25, ty, 148, 34), s(&v["group"]));
             b.text("title", (x + 177, ty, width - 205, 34), s(&v["title"]));
         }
@@ -2112,7 +2129,7 @@ impl Workspace {
         }
     }
 }
-fn db(v: f64) -> String {
+pub(super) fn db(v: f64) -> String {
     if v <= 0.0001 {
         "-inf dB".into()
     } else {

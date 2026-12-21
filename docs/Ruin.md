@@ -95,7 +95,7 @@ Import theme validates a local JSON file and adds it to the Themes folder. Save 
 
 F4 restores Classic in the main window. Native file pickers, audio driver panels and vendor editors still use the host or operating system. The original Samurai panel remains in Classic. OST Maker launches its Ruin workbench from the desktop. Ruin presents device parameters through shared controls and dedicated editors for supported instruments. A loaded instrument can have additional vendor-specific controls in its own editor.
 
-Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need screen-reader review. Before release, verify device-specific editors, driver changes, scanning and external AI requests in an interactive studio session. Automated tests use synthetic data and temporary files.
+Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need screen-reader review. The Windows release checks below exercise a real output device, installed scanner, vendor editor and external process boundary. The optional live provider test creates a real conversation and needs its own authorization.
 
 If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
 
@@ -146,6 +146,28 @@ Remove-Item Env:MAGDA_RUIN
 ```
 
 For a repeatable 1920 x 1080 synthetic rendering exercise, run `cargo +1.93.0 test --release --locked --lib measure_streamed_frames -- --ignored --nocapture` from `frontend`. This measures Rust event processing and drawing, excluding native projection, monitor presentation, hardware and audio latency.
+
+### Windows release checks
+
+Run the following with the DAW closed. These opt-in suites exercise the staged front end in the test executable. The audio test opens the default shared WASAPI output twice with silence and no input. Set MAGDA_VERIFY_LOW_LATENCY to 1 to exercise the low-latency shared driver between those opens. Set the VST3 path to a trusted installed effect that has an editor and supports state restoration. The device test uses the installed MAGDA scanner without rescanning the library. The bridge test uses a temporary local launcher with a known reply, without contacting a model or passing project data. Remote WebSocket Live exercises the remote API through a loopback client.
+
+```powershell
+$test = '.\build-release\tests\magda_juce_tests_artefacts\Release\magda_juce_tests.exe'
+$env:MAGDA_VERIFY_AUDIO = '1'
+$env:MAGDA_VERIFY_VST3 = 'C:\Program Files\Common Files\VST3\OTT.vst3'
+$env:MAGDA_VERIFY_BRIDGE = '1'
+$env:MAGDA_VERIFY_WINDOW = '60'
+try {
+    foreach ($suite in 'Remote WebSocket Live', 'Engine Offline Render Tests', 'Ruin release agent', 'Ruin release devices', 'Ruin release window') {
+        & $test $suite
+        if ($LASTEXITCODE) { throw "$suite failed" }
+    }
+} finally {
+    Remove-Item Env:MAGDA_VERIFY_AUDIO, Env:MAGDA_VERIFY_VST3, Env:MAGDA_VERIFY_BRIDGE, Env:MAGDA_VERIFY_WINDOW
+}
+```
+
+The review window displays a disposable piano and cello arrangement for up to the requested seconds (maximum 180). It checks Ctrl+Tab, Return and Escape through the native key handler. Inspect the command results and mixer in Windows UI Automation. Confirm that the two faders report their values, the correct edit owners and the agent's location. Press Close after dismissing the palette. Controls in this window cannot edit an installed session.
 
 ## Release review
 

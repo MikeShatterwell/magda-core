@@ -790,10 +790,9 @@ fn keyboard_focus_is_scoped_to_visible_controls() {
     let tab = json!({"kind":"key","key":"tab","ctrl":true});
     let label = a.event(tab.clone());
     assert!(s(&label["focus"]).contains("Search commands"));
-    assert_eq!(
-        a.event(json!({"kind":"key","key":"return"}))["op"],
-        "workspace.menu"
-    );
+    let menu = a.event(json!({"kind":"key","key":"return"}));
+    assert_eq!(menu["op"], "workspace.menu");
+    assert_eq!(menu["focus"], "MAGDA");
     a.event(json!({"kind":"studio","mode":"help"}));
     assert_eq!(a.event(tab.clone())["focus"], "Close");
     check_frame(&mut a, "Focus");
@@ -2286,4 +2285,47 @@ fn track_palette_and_theme_import_stay_in_the_draft_until_apply() {
             assert_eq!(action["args"]["applyPalette"], true);
         }
     }
+}
+
+#[test]
+fn mixer_accessibility_exposes_values_and_live_ownership_without_moving_faders() {
+    let mut a = ui();
+    let mut model = example();
+    model["live"] = json!({"mode":0,"track":1,"operation":"Writing MIDI","client":"Composer"});
+    model["tracks"][1]["pan"] = json!(0.12);
+    a.event(model);
+    click(&mut a, "page2");
+    let result = a.event(json!({"kind":"accessibility"}));
+    let item = |name: &str| {
+        rows(&result["controls"])
+            .iter()
+            .find(|v| v["id"] == name)
+            .unwrap()
+            .clone()
+    };
+    let fader = item("fader0");
+    assert!(yes(&fader["readOnly"]));
+    assert_eq!(fader["title"], "Felt piano / Volume -1.4 dB You");
+    assert_eq!(item("pan1")["title"], "Cello ensemble / Pan +12 Agent");
+    assert_eq!(
+        item("agentLocate")["title"],
+        "Locate agent / Composer / Writing MIDI / Cello ensemble"
+    );
+    a.event(json!({"kind":"accessFocus","control":fader}));
+    assert!(a.event(json!({"kind":"key","key":"return"}))["op"].is_null());
+    assert!(a.press.is_none());
+}
+
+#[test]
+fn command_results_are_exposed_and_keyboard_focus_stays_inside_the_palette() {
+    let mut a = ui();
+    a.event(json!({"kind":"menu","entries":[{"id":334,"title":"Mixer","group":"View"}]}));
+    let result = a.event(json!({"kind":"accessibility"}));
+    let items = rows(&result["controls"]);
+    assert_eq!(items.len(), 2);
+    assert!(yes(&items[0]["readOnly"]));
+    assert_eq!(items[0]["title"], "Search commands / 1 result");
+    assert_eq!(items[1]["title"], "View / Mixer");
+    a.event(json!({"kind":"accessPress","control":items[1]}));
+    assert_eq!(a.page, Mix);
 }

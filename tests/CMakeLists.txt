@@ -982,6 +982,7 @@ target_sources(magda_juce_tests PRIVATE
     # The plugin gallery's sections, keyboard loading and painting
     ui/test_plugin_gallery_juce.cpp
     ui/test_ruin_workspace_juce.cpp
+    ui/test_ruin_release_juce.cpp
     ../magda/daw/ui/panels/content/PluginGalleryView.cpp
     ../magda/daw/ui/panels/content/SearchTextEditor.cpp
     ../magda/daw/ui/windows/PluginThumbnails.cpp

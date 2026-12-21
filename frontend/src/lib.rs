@@ -569,6 +569,7 @@ impl Workspace {
         self.rebuild = true;
     }
     fn event(&mut self, mut data: V) -> V {
+        let had_focus = self.nav.current.is_some();
         let prior_edits = self.edit_tracks();
         let streaming = (data["kind"] == "snapshot" && self.concurrent(&data))
             || (data["kind"] == "tick" && (self.activity.is_object() || data["live"].is_object()));
@@ -991,6 +992,9 @@ impl Workspace {
             if self.dirty || self.visuals.dirty {
                 response["paint"] = json!(true);
             }
+        }
+        if had_focus && self.nav.current.is_none() {
+            response["focus"] = json!("MAGDA");
         }
         if response["op"].is_string() {
             response["revision"] = self.model["revision"].clone();
