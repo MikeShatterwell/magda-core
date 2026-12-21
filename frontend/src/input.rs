@@ -503,6 +503,38 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.plugins.data.is_object() {
+            match kind {
+                "key" | "wheel" => {
+                    self.rebuild = true;
+                    return self.plugins.input(e);
+                }
+                "drop" | "paste" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.parameter_draft.data.is_object() {
+            match kind {
+                "key" | "paste" | "wheel" => {
+                    self.rebuild = true;
+                    return self
+                        .parameter_draft
+                        .input(e, parameters::Parameters::capacity(self.h));
+                }
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.gain.visible {
+            match kind {
+                "key" | "wheel" => {
+                    self.rebuild = true;
+                    return self.gain.input(e, yes(&self.transport["playing"]));
+                }
+                "drop" | "paste" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.models.data.is_object() {
             match kind {
                 "key" | "wheel" => {
@@ -1388,6 +1420,34 @@ impl Workspace {
         let (what, k) = split(name);
         if self.notices.data.is_object() {
             return self.notice_action(name);
+        }
+        if self.plugins.data.is_object() || what == "pluginOpen" {
+            return self.plugins.action(what, k as usize);
+        }
+        if self.parameter_draft.data.is_object() {
+            return self.parameter_draft.action(
+                what,
+                k as usize,
+                parameters::Parameters::capacity(self.h),
+            );
+        }
+        if what == "cfgOpen" && self.device.is_object() {
+            return op(
+                "workspace.parameters",
+                json!({"mode":"open","devicePath":self.device}),
+            );
+        }
+        if self.gain.visible {
+            return self
+                .gain
+                .action(what, k as usize, yes(&self.transport["playing"]));
+        }
+        if what == "gainOpen" {
+            return op("workspace.gain", json!({"mode":"open","track":self.track}));
+        }
+        if matches!(what, "agentLocate" | "agentJump") {
+            self.locate_agent();
+            return V::Null;
         }
         if let Some(command) = what.strip_prefix("live")
             && self.activity.is_object()

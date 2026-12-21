@@ -197,7 +197,7 @@ impl Workspace {
         if catalog || self.device.is_null() {
             b.text(
                 "cap",
-                (x, y, w - 104, 27),
+                (x, y, w - if catalog { 193 } else { 104 }, 27),
                 if self.rack.replace {
                     "REPLACE DEVICE"
                 } else if self.graph.parent.is_object() {
@@ -207,6 +207,12 @@ impl Workspace {
                 } else {
                     "DEVICE EDITOR"
                 },
+            );
+            b.button(
+                "pluginOpen",
+                (x + w - if catalog { 184 } else { 87 }, y, 85, 27),
+                "Plug-ins",
+                false,
             );
             if !catalog {
                 b.text(
@@ -273,7 +279,13 @@ impl Workspace {
             }
             y += 39;
             if tab == 0 && self.rack.confirm.is_none() {
-                b.button("panelOpen", (x, y, w, 27), "Expand controls", false);
+                b.button("panelOpen", (x, y, w / 2 - 3, 27), "Expand controls", false);
+                b.button(
+                    "cfgOpen",
+                    (x + w / 2 + 3, y, w / 2 - 3, 27),
+                    "Configure",
+                    false,
+                );
                 y += 35;
             }
         }

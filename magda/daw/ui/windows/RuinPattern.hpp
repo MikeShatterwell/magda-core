@@ -128,7 +128,10 @@ class Editor {
                 if (!path)
                     continue;
                 auto* device = TrackManager::getInstance().getDeviceInChainByPath(*path);
-                if (!device || device->format != PluginFormat::Internal)
+                if (!device)
+                    continue;
+                put(item, "controlStyle", device->controlStyle);
+                if (device->format != PluginFormat::Internal)
                     continue;
                 if (device->pluginId == "stepsequencer")
                     put(item, "pattern", encode(currentMonoPattern(*path)));

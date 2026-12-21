@@ -102,6 +102,14 @@ bool selectionOnly(const Topics& topics) {
            std::ranges::all_of(topics, [](Topic topic) { return topic == Topic::Selection; });
 }
 
+template <typename Topics>
+bool affectsSignalPath(const Topics& topics) {
+    return std::ranges::any_of(topics, [](Topic topic) {
+        return topic == Topic::Devices || topic == Topic::Tracks || topic == Topic::Project ||
+               topic == Topic::Automation;
+    });
+}
+
 bool deadlinePassed(const RequestContext& context) {
     return context.deadline && std::chrono::steady_clock::now() > *context.deadline;
 }
@@ -575,13 +583,23 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
     if (committed) {
         revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
         if (auto* live = LiveEdits::active; live && live->cooperative) {
-            if (live->applying && (context.transport == TRANSPORT_MCP || context.transport == "in-app"))
+            if (live->applying &&
+                (context.transport == TRANSPORT_MCP || context.transport == "in-app")) {
                 ++live->commits;
-            else if (context.transport == "desktop" && live->visible() && live->localWrite &&
+                // Newly allocated IDs do not exist until the write succeeds.
+                if (operation.name == "tracks.create" && result.value["id"].isInt()) {
+                    live->highlight = static_cast<int>(result.value["id"]);
+                    live->targetTracks.insert(*live->highlight);
+                }
+                if (operation.name.startsWith("clips.create") && result.value["id"].isInt())
+                    live->targetClips.insert(static_cast<int>(result.value["id"]));
+            } else if (context.transport == "desktop" && live->visible() && live->localWrite &&
                      !selectionOnly(topicsFor(operation.name, input)))
                 live->localWrite(input);
         }
         const auto topics = topicsFor(operation.name, input);
+        if (affectsSignalPath(topics))
+            signalPathRevision_.store(revision, std::memory_order_release);
         if (!selectionOnly(topics))
             contentRevision_->fetch_add(1, std::memory_order_acq_rel);
         for (const auto topic : topics)
@@ -679,6 +697,7 @@ void RemoteApiService::projectReplaced() {
     // reading is sampled, not invalidated.
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
     contentRevision_->fetch_add(1, std::memory_order_acq_rel);
+    signalPathRevision_.store(revision, std::memory_order_release);
     changes_.discardPending();
     for (std::size_t index = 0; index < TOPIC_COUNT; ++index) {
         const auto topic = static_cast<Topic>(index);
@@ -725,6 +744,8 @@ void RemoteApiService::noteModelChanged(std::initializer_list<Topic> topics) {
     }
 
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (affectsSignalPath(topics))
+        signalPathRevision_.store(revision, std::memory_order_release);
     if (!selectionOnly(topics))
         contentRevision_->fetch_add(1, std::memory_order_acq_rel);
     for (const auto topic : topics)

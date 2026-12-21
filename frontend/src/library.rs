@@ -187,6 +187,20 @@ impl Workspace {
     pub(super) fn library_action(&mut self, key: &str, i: usize) -> V {
         self.rebuild = true;
         let lib = &mut self.library;
+        if self.indexer.open {
+            if key == "scanIndex" && !self.indexer.running() {
+                self.indexer.open = false;
+                lib.query.clear();
+                lib.offset = 0;
+                lib.seed = -1;
+                return lib.search();
+            }
+            return self.indexer.action(key, i, &lib.path);
+        }
+        if key == "libScan" && !lib.waiting && lib.metadata.is_none() {
+            self.indexer.open = true;
+            return request("stop", "", 0);
+        }
         if let Some(editor) = lib.metadata.as_mut() {
             match key {
                 "libDiscard" | "libClose" => lib.metadata = None,
@@ -383,6 +397,9 @@ impl Workspace {
         self.rebuild = true;
         let lib = &mut self.library;
         let key = s(&e["key"]).to_lowercase();
+        if self.indexer.open {
+            return self.indexer.keyboard(e, &key);
+        }
         if let Some(editor) = lib.metadata.as_mut() {
             if e["kind"] == "wheel" {
                 return V::Null;
@@ -469,6 +486,9 @@ impl Workspace {
             "background:#050a13b8",
         );
         b.add("libBody", "sheet", (x, y, w, h), "", "");
+        if self.indexer.open {
+            return self.indexer.draw(b, (x, y, w, h), &lib.path);
+        }
         if let Some(editor) = &lib.metadata {
             editor.draw(b, x, y, w, h, s(&lib.current()["name"]));
             return;
@@ -503,7 +523,17 @@ impl Workspace {
                 },
                 yes(&lib.data["favorite"]),
             );
-            b.text("muted", (x + 385, y + 10, w - 470, 33), &lib.path);
+            b.button(
+                "libScan",
+                (x + 384, y + 13, 92, 27),
+                if self.indexer.running() {
+                    "Scanning"
+                } else {
+                    "Index folder"
+                },
+                self.indexer.running(),
+            );
+            b.text("muted", (x + 484, y + 10, w - 569, 33), &lib.path);
         }
         b.button("libExit", (end - 76, y + 13, 60, 27), "Close", false);
         if lib.indexed {

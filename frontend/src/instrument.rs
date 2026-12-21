@@ -8,6 +8,7 @@ pub(super) struct Panel {
     pub map: sampler::Map,
     pub seq: pattern::Sequencer,
     pub section: usize,
+    pub filter: usize,
     pub draft: Option<(usize, f64)>,
 }
 const LABELS: [&str; 7] = [
@@ -127,19 +128,33 @@ impl Workspace {
             .clamp(a, z),
         )
     }
+    fn panel_filter(&self, p: &V) -> bool {
+        match self.rack.panel.filter {
+            1 => yes(&p["visible"]),
+            2 => yes(&p["miniMixer"]),
+            3 => yes(&p["aiAgentEnabled"]),
+            _ => true,
+        }
+    }
     fn bank(&self) -> Vec<usize> {
         rows(&self.params)
             .iter()
             .enumerate()
             .filter(|(_, v)| {
-                self.rack.panel.section == 0 || self.rack.panel.section == group(s(&v["name"]))
+                self.panel_filter(v)
+                    && (self.rack.panel.section == 0
+                        || self.rack.panel.section == group(s(&v["name"])))
             })
             .map(|(i, _)| i)
             .collect()
     }
     fn geometry(&self) -> (i32, i32, i32) {
-        let columns = (self.w / 255).clamp(2, 6);
-        let bands = ((self.h - 259) / 109).clamp(1, 6);
+        let density = self.model["preferences"]["DensityPercent"]
+            .as_i64()
+            .unwrap_or(100)
+            .clamp(60, 140) as i32;
+        let columns = (self.w / (255 * density / 100).max(248)).clamp(2, 6);
+        let bands = ((self.h - 259) / (109 * density / 100).max(108)).clamp(1, 6);
         (columns, bands, ((self.h - 259) / bands).min(144))
     }
     pub(super) fn panel_scroll(&mut self, delta: i32) {
@@ -156,6 +171,11 @@ impl Workspace {
                 self.rack.panel = Default::default();
                 self.side_scroll = 0;
             }
+            "panelFilter" => {
+                self.rack.panel.filter = (self.rack.panel.filter + 1) % 4;
+                self.rack.panel.section = 0;
+                self.side_scroll = 0;
+            }
             "panelPrev" => self.panel_scroll(-self.geometry().1),
             "panelNext" => self.panel_scroll(self.geometry().1),
             "panelSection" => {
@@ -164,6 +184,7 @@ impl Workspace {
             }
             "panelAll" | "panelOpen" => {
                 self.rack.panel.open = true;
+                self.rack.panel.filter = 0;
                 self.rack.panel.section = 0;
                 self.side_scroll = 0;
                 return op(
@@ -236,8 +257,15 @@ impl Workspace {
         if sampler {
             b.button("zoneOpen", (r - 85, 145, 85, 28), "Map", false);
         }
+        b.button(
+            "panelFilter",
+            (14, self.h - 68, 108, 27),
+            ["All controls", "Visible", "Mini FX", "Agent"][self.rack.panel.filter],
+            self.rack.panel.filter != 0,
+        );
+        b.button("cfgOpen", (129, self.h - 68, 95, 27), "Configure", false);
         let mut counts = [0; 7];
-        for p in rows(&self.params) {
+        for p in rows(&self.params).iter().filter(|p| self.panel_filter(p)) {
             counts[group(s(&p["name"]))] += 1;
             counts[0] += 1;
         }
@@ -270,7 +298,7 @@ impl Workspace {
             b.text(
                 "muted",
                 (16, 192, r - 135, 32),
-                "No matching controls. Refresh to show all parameters.",
+                "No matching controls. Change the filter or use Configure.",
             );
             if compact {
                 b.button("panelAll", (r - 105, 192, 105, 30), "Show all", true);
@@ -301,13 +329,17 @@ impl Workspace {
                 (value - a) / (z - a)
             };
             let ww = w - 34;
+            let style = s(&d["controlStyle"]);
+            let dial = !matches!(style, "text" | "sliders");
+            let size = (h - 57).clamp(42, 76);
+            let value_label = display(v, value, draft.is_some());
             let bar = y + (h - 8) / 2 - 4;
             b.add(
                 &format!("param{k}"),
                 "module",
                 (x, y, w - 8, h - 8),
                 s(&v["name"]),
-                "",
+                &format!("padding-right:{}px", if dial { size + 23 } else { 12 }),
             );
             b.add(
                 "",
@@ -316,22 +348,47 @@ impl Workspace {
                 "",
                 &format!("background:{colour};border-radius:2px"),
             );
-            b.add(
-                "",
-                "nohit",
-                (x + 13, bar, ww, 5),
-                "",
-                "background:#0b111b;border-radius:3px",
-            );
-            let amount = (norm.clamp(0., 1.) * ww as f64).round() as i32;
-            b.add(
-                "",
-                "nohit",
-                (x + 13, bar, amount, 5),
-                "",
-                &format!("background:{colour};border-radius:3px"),
-            );
-            b.rect("faderCap nohit", (x + 10 + amount, bar - 4, 7, 13));
+            if dial || style == "text" {
+                if dial {
+                    b.dials.push(visuals::Dial {
+                        key: format!("param{k}"),
+                        x: x + w - 20 - size,
+                        y: y + 5,
+                        size,
+                        value: norm.clamp(0., 1.) as f32,
+                        group: g,
+                    });
+                }
+                b.add(
+                    "",
+                    "nohit",
+                    (
+                        x + 22,
+                        y + 30,
+                        w - 49 - if dial { size } else { 0 },
+                        (h - 80).max(22),
+                    ),
+                    &value_label,
+                    &format!("font-size:17px;font-weight:650;color:{colour}"),
+                );
+            } else {
+                b.add(
+                    "",
+                    "nohit",
+                    (x + 13, bar, ww, 5),
+                    "",
+                    "background:#0b111b;border-radius:3px",
+                );
+                let amount = (norm.clamp(0., 1.) * ww as f64).round() as i32;
+                b.add(
+                    "",
+                    "nohit",
+                    (x + 13, bar, amount, 5),
+                    "",
+                    &format!("background:{colour};border-radius:3px"),
+                );
+                b.rect("faderCap nohit", (x + 10 + amount, bar - 4, 7, 13));
+            }
             let top = y + h - 46;
             b.button(
                 &format!("panelStep{}", k * 2),
@@ -342,7 +399,11 @@ impl Workspace {
             b.button(
                 &format!("rackValue{k}"),
                 (x + 39, top, w - 185, 27),
-                &display(v, value, draft.is_some()),
+                if dial || style == "text" {
+                    "Edit value"
+                } else {
+                    &value_label
+                },
                 false,
             );
             b.button(
@@ -367,12 +428,17 @@ impl Workspace {
         let y = self.h - 68;
         b.text(
             "muted",
-            (16, y, r - 173, 27),
+            (235, y, r - 396, 27),
             &format!(
-                "{} - {} of {} controls     /     Shift-drag for fine control",
+                "{} - {} of {} controls{}",
                 offset + 1,
                 (offset + size).min(bank.len()),
-                bank.len()
+                bank.len(),
+                if self.w > 820 {
+                    "     /     Shift-drag for fine control"
+                } else {
+                    ""
+                }
             ),
         );
         if offset > 0 {

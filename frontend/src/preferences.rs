@@ -7,7 +7,15 @@ use view::PageMarkup;
 const SECTIONS: &[&str] = &[
     "General", "Editing", "Engine", "Projects", "Credits", "Browser", "Files", "Panels",
 ];
-const ADVANCED: &[&str] = &["Models", "Library", "Sync", "Services", "OSC", "Playback"];
+const ADVANCED: &[&str] = &[
+    "Models",
+    "Library",
+    "Sync",
+    "Services",
+    "OSC",
+    "Playback",
+    "Appearance",
+];
 const IO: &[&str] = &["Audio", "Inputs", "Outputs", "MIDI in", "MIDI out"];
 const ROW: i32 = 41;
 type Field = (&'static str, &'static str, i64, i64, i64);
@@ -232,6 +240,13 @@ const FIELDS: &[&[Field]] = &[
             0,
         ),
     ],
+    &[
+        ("Theme", "Theme", 0, 0, -2),
+        ("FontPercent", "Text size (%)", 80, 150, 5),
+        ("DensityPercent", "Device spacing (%)", 60, 140, 5),
+        ("FullTrackColour", "Tint track headers", 0, 0, 0),
+        ("CycleClipColour", "Cycle new clip colours", 0, 0, 0),
+    ],
 ];
 const AUDIO: [(&str, &str); 5] = [
     ("backend", "Driver"),
@@ -247,6 +262,7 @@ pub(super) fn request(mode: &str) -> V {
 #[derive(Default)]
 pub(super) struct Preferences {
     mode: String,
+    pub themes: V,
     values: V,
     patch: BTreeMap<String, V>,
     section: usize,
@@ -447,6 +463,25 @@ impl Preferences {
             "prefValue" | "prefMinus" | "prefPlus" => {
                 let (key, _, min, max, step) = FIELDS[self.section][k];
                 let value = self.value(key);
+                if key == "Theme" {
+                    if let Some(options) = self.themes.as_object()
+                        && !options.is_empty()
+                    {
+                        let index = options.keys().position(|id| id == s(value)).unwrap_or(0);
+                        let jump = if what == "prefMinus" {
+                            options.len() - 1
+                        } else {
+                            1
+                        };
+                        let theme = options
+                            .keys()
+                            .nth((index + jump) % options.len())
+                            .unwrap()
+                            .clone();
+                        self.set(key, json!(theme));
+                    }
+                    return V::Null;
+                }
                 if step == 0 {
                     self.set(key, json!(!yes(value)));
                 } else if what == "prefValue" {
@@ -553,7 +588,11 @@ impl Preferences {
                     &format!("prefTab{i}"),
                     if i == self.section { "tab on" } else { "tab" },
                     (l + j as i32 * tw, y + 54, tw - 4, 32),
-                    t,
+                    if *t == "Appearance" && tw < 94 {
+                        "Look"
+                    } else {
+                        t
+                    },
                     "",
                 );
             }
@@ -648,7 +687,17 @@ impl Preferences {
                     (l, top, middle - l - 6, 33),
                     label,
                 );
-                if step == 0 {
+                if key == "Theme" {
+                    let label = s(&self.themes[s(v)]);
+                    b.button(&format!("prefMinus{i}"), (middle, top, 36, 33), "<", false);
+                    b.button(
+                        &format!("prefValue{i}"),
+                        (middle + 41, top, r - middle - 82, 33),
+                        if label.is_empty() { s(v) } else { label },
+                        false,
+                    );
+                    b.button(&format!("prefPlus{i}"), (r - 36, top, 36, 33), ">", false);
+                } else if step == 0 {
                     b.button(
                         &format!("prefValue{i}"),
                         (r - 96, top, 96, 33),
@@ -692,6 +741,10 @@ impl Preferences {
             b.button("prefBack", (start, bottom, 77, 32), "Back", false);
             start += 87;
         }
+        if !keys && !io && self.section == SECTIONS.len() + 1 {
+            b.button("pluginOpen", (start, bottom, 89, 32), "Plug-ins", false);
+            start += 96;
+        }
         let note = if !self.error.is_empty() {
             self.error.clone()
         } else if io {
@@ -708,6 +761,8 @@ impl Preferences {
             "Click a shortcut to remove it. Changes save immediately.".into()
         } else if self.confirm {
             "Confirm enabling the selected features.".into()
+        } else if self.section == FIELDS.len() - 1 {
+            "Apply to update the workspace.".into()
         } else if self.section >= SECTIONS.len() {
             format!(
                 "{} changes   /   Restart MAGDA after Apply.",
@@ -828,5 +883,63 @@ impl Workspace {
             _ => {}
         }
         V::Null
+    }
+}
+
+impl Workspace {
+    // The choice comes from MAGDA's resolved theme. Only numeric RGB values
+    // cross into the stylesheet, including for user-supplied JSON themes.
+    pub(super) fn workspace_style(&self) -> String {
+        use std::fmt::Write;
+        let prefs = &self.model["preferences"];
+        let theme = s(&prefs["Theme"]);
+        let palette = &self.model["appearance"];
+        let mut css = String::new();
+        if !matches!(theme, "" | "dark") && palette.is_object() {
+            let rgb = |key: &str| format!("#{:06x}", id(&palette[key]) & 0xffffff);
+            let (base, panel, surface, hover) =
+                (rgb("base"), rgb("panel"), rgb("surface"), rgb("hover"));
+            let (text, muted, button, line, accent) = (
+                rgb("text"),
+                rgb("muted"),
+                rgb("button"),
+                rgb("line"),
+                rgb("accent"),
+            );
+            write!(
+                css,
+                "
+            body,.odd{{background:{base};color:{text}}}
+            .row,.bar,.sheet,.transport{{background:{panel};color:{text};border-color:{line}}}
+            .item,.entry,.emptySlot{{background:{surface};color:{text};border-color:{line}}}
+            .control,.switch{{background:{button};color:{text};border-color:{line}}}
+            .control:hover,.switch:hover,.item:hover,.tab:hover{{background:{hover};color:{text}}}
+            .tab,.muted,.cap,.fieldLabel,.tick{{color:{muted}}}
+            .sheetTitle{{color:{text}}}
+            .grid,.splitter{{background:{line}}}
+            .homeInk{{background:{text}}}
+            .brand,.changed{{color:{accent}}}
+            .sel{{background:#193b3b;color:#edfff8}}
+            .sel .muted,.module,.scale,.seq{{color:#dfebf9}}
+            .tab.on{{color:#ffbc92}}
+            #status{{color:{muted}}}
+            .entryFocus{{color:#abfbe6}}
+            .formError{{background:{panel};color:#dc4255}}"
+            )
+            .unwrap();
+            let base = id(&palette["base"]);
+            if ((base >> 16) & 255) * 3 + ((base >> 8) & 255) * 6 + (base & 255) > 1400 {
+                css.push_str(".sel{background:#c7ece4;color:#132b2b}.row,.odd,.sel{border-bottom:1px solid #bacbd9}.tick{border-color:#9baaba}.title.agentInfo{color:#f3ebff}.muted.agentInfo{color:#d6c4f3}.agentFind{color:#f1e8ff}.formError{color:#962438}");
+            }
+            if theme == "high-contrast" {
+                css.push_str(".agentBadge,.agentFind,.youBadge,.control,.tab,.item,.switch{border:1px solid #bdcde2}.grid{background:#647991}.chosen{border:3px solid #ffffff}");
+            }
+        }
+        let percent = prefs["FontPercent"].as_i64().unwrap_or(100).clamp(80, 150);
+        if percent != 100 {
+            let px = |base: i64| (base * percent + 50) / 100;
+            write!(css,"body,.item,.entry,.entryFocus{{font-size:{}px}} .muted,.cap,.fieldLabel{{font-size:{}px}} .title,.module{{font-size:{}px}} .control,.tab,.switch,.hot,.lit{{font-size:{}px}}",px(13),px(11),px(14),px(12)).unwrap();
+        }
+        css
     }
 }

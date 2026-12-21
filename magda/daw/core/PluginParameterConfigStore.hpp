@@ -82,6 +82,11 @@ std::optional<PluginParameterConfig> load(const juce::String& uniqueId);
 
 bool save(const juce::String& uniqueId, const PluginParameterConfig& config);
 
+/// Asynchronous editors must not overwrite a newer file from another window or client.
+/// A missing file is distinct from an existing file with no bytes.
+bool saveIfUnchanged(const juce::String& uniqueId, const PluginParameterConfig& config,
+                     const std::optional<juce::MemoryBlock>& expected);
+
 /// Delete @p uniqueId's config. True when none is left.
 bool remove(const juce::String& uniqueId);
 

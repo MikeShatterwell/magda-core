@@ -17,7 +17,9 @@ mod controllers;
 mod curve;
 mod devices;
 mod docks;
+mod gain;
 mod graph;
+mod indexer;
 mod input;
 mod instrument;
 mod library;
@@ -29,7 +31,9 @@ mod music;
 mod navigation;
 mod notes;
 mod notices;
+mod parameters;
 mod pattern;
+mod plugins;
 mod preferences;
 mod project;
 mod recent;
@@ -137,6 +141,7 @@ pub struct Workspace {
     song_pending: bool,
     transport: V,
     visuals: visuals::Visuals,
+    dials: Vec<visuals::Dial>,
     external: V,
     activity: V,
     meters: V,
@@ -179,6 +184,10 @@ pub struct Workspace {
     recent: recent::Recent,
     recorder: monolith::Recorder,
     modulation: modulation::Modulation,
+    plugins: plugins::Plugins,
+    parameter_draft: parameters::Parameters,
+    gain: gain::Gain,
+    indexer: indexer::Indexer,
     library: library::Library,
     lane_menu: automation::LaneMenu,
     folded: bool,
@@ -212,6 +221,7 @@ impl Workspace {
             song_pending: false,
             transport: V::Null,
             visuals: visuals::Visuals::new(),
+            dials: Vec::new(),
             external: V::Null,
             activity: V::Null,
             meters: V::Null,
@@ -254,6 +264,10 @@ impl Workspace {
             recent: Default::default(),
             recorder: Default::default(),
             modulation: Default::default(),
+            plugins: Default::default(),
+            parameter_draft: Default::default(),
+            gain: Default::default(),
+            indexer: Default::default(),
             library: Default::default(),
             lane_menu: Default::default(),
             folded: false,
@@ -578,6 +592,50 @@ impl Workspace {
                 self.rebuild = true;
             }
             "notice" => self.receive_notice(data),
+            "plugins" | "pluginReport" => {
+                if !self.plugins.data.is_object() {
+                    self.press = None;
+                }
+                self.plugins.receive(data);
+                self.rebuild = true;
+            }
+            "pluginClosed" if self.catalog.is_array() => {
+                response = op("devices.catalog", json!({}));
+            }
+            "parameterDetection" => {
+                self.parameter_draft.detected(&data);
+                self.rebuild = true;
+            }
+            "themeChoices" => {
+                if let Some(p) = self.prefs.as_mut() {
+                    p.themes = data["options"].take();
+                    self.rebuild = true;
+                }
+            }
+            "parameterDraft" => {
+                self.press = None;
+                self.parameter_draft.receive(data);
+                self.rebuild = true;
+            }
+            "parameterSaved" => {
+                if self.parameter_draft.saved(&data) {
+                    self.status = "Plug-in settings saved.".into();
+                    if self.device.is_object() {
+                        response = op(
+                            "devices.listParameters",
+                            json!({"devicePath":self.device,"assignedOnly":true}),
+                        );
+                    }
+                }
+                self.rebuild = true;
+            }
+            "gains" => {
+                if !self.gain.visible {
+                    self.press = None;
+                }
+                self.gain.receive(data);
+                self.rebuild = true;
+            }
             "models" => {
                 self.models.receive(data);
                 self.rebuild = true;
@@ -618,6 +676,10 @@ impl Workspace {
                 self.rebuild = true;
             }
             "studio" => self.receive_studio(data),
+            "indexProgress" => {
+                self.indexer.receive(data);
+                self.rebuild |= self.library.open;
+            }
             "library" => {
                 self.library.receive(data);
                 self.rebuild = true;
@@ -894,6 +956,7 @@ impl Workspace {
                 {
                     self.nav.current = None;
                 }
+                self.dials = page.dials;
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
                 self.doc = Document::from_html("workspace.html", &page.html);
@@ -955,6 +1018,9 @@ impl Workspace {
             for p in self.frame.chunks_exact_mut(4) {
                 p.swap(0, 2);
             }
+        }
+        if self.dirty && !self.dials.is_empty() {
+            self.shade_dials();
         }
         if self.dirty || self.visuals.dirty {
             self.shade();

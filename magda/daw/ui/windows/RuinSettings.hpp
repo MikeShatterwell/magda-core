@@ -78,6 +78,25 @@ inline Value preferences(Config& c, const Value& edits = {}, bool apply = false)
     bind(                                                                                          \
         #Key, c.get##Key(),                                                                        \
         [&](const Value& v) { c.set##Key(static_cast<decltype(c.get##Key())>(v)); }, Test)
+    bind(
+        "Theme", String(c.getTheme()),
+        [&](const Value& v) { c.setTheme(v.toString().toStdString()); },
+        [](const Value& v) {
+            return v.isString() && v.toString().isNotEmpty() &&
+                   !v.toString().containsAnyOf("/\\:") && v.toString().length() < 256;
+        });
+    bind(
+        "FullTrackColour", c.getTrackColourStyle() == "full",
+        [&](const Value& v) { c.setTrackColourStyle(bool(v) ? "full" : "spine"); }, flag);
+    bind(
+        "CycleClipColour", c.getClipColourMode() == 1,
+        [&](const Value& v) { c.setClipColourMode(bool(v) ? 1 : 0); }, flag);
+    bind(
+        "FontPercent", juce::roundToInt(c.getUIFontScale() * 100),
+        [&](const Value& v) { c.setUIFontScale(double(v) * 0.01); }, number(80, 150));
+    bind(
+        "DensityPercent", juce::roundToInt(c.getUIDensityScale() * 100),
+        [&](const Value& v) { c.setUIDensityScale(double(v) * 0.01); }, number(60, 140));
     RUIN_PREF(AutoSaveEnabled, flag);
     RUIN_PREF(AutoSaveIntervalSeconds, number(10, 300));
     RUIN_PREF(DefaultZoomViewBars, number(4, 128));

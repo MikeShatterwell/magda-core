@@ -111,6 +111,11 @@ class RemoteApiService {
 
     Revision currentRevision() const;
 
+    /// Staged device readings survive playback, changing the selection and clip edits.
+    Revision signalPathRevision() const {
+        return signalPathRevision_.load(std::memory_order_acquire);
+    }
+
     /// Cancel queued work and stop accepting new requests.
     void shutdown();
     bool isShutdown() const;
@@ -288,6 +293,7 @@ class RemoteApiService {
     /// does not depend on the selection survives a click in the UI.
     std::shared_ptr<std::atomic<Revision>> contentRevision_ =
         std::make_shared<std::atomic<Revision>>(INITIAL_REVISION);
+    std::atomic<Revision> signalPathRevision_{INITIAL_REVISION};
     std::atomic<bool> shutdown_{false};
     std::atomic<bool> projectReplacementInProgress_{false};
 

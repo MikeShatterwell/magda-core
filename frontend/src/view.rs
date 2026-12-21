@@ -9,6 +9,7 @@ pub(super) struct PageMarkup {
     pub html: String,
     pub targets: Vec<String>,
     pub controls: Vec<(String, String)>,
+    pub dials: Vec<visuals::Dial>,
 }
 type Bounds = (i32, i32, i32, i32);
 impl PageMarkup {
@@ -63,6 +64,20 @@ pub(super) fn tint(v: &V) -> String {
     let c = |shift: u32| ((rgb >> shift) & 255) * 2 / 3 + 81;
     format!("#{:02x}{:02x}{:02x}", c(16), c(8), c(0))
 }
+// Keep the track hue while separating the clip title from its performance.
+fn clip_ink(base: &str) -> String {
+    let rgb = u32::from_str_radix(base.trim_start_matches('#'), 16).unwrap_or(0x80d4ba);
+    let shade = |gain: u32, lift: u32| {
+        let channel = |shift: u32| ((((rgb >> shift) & 255) * gain / 100) + lift).min(255);
+        format!("#{:02x}{:02x}{:02x}", channel(16), channel(8), channel(0))
+    };
+    format!(
+        "linear-gradient(180deg,{} 0%,{} 32%,{base} 33%,{} 100%)",
+        shade(75, 62),
+        shade(84, 38),
+        shade(84, 4)
+    )
+}
 fn tone(pitch: i32) -> String {
     format!(
         "{}{}",
@@ -75,9 +90,14 @@ fn tone(pitch: i32) -> String {
 impl Workspace {
     pub(super) fn page_markup(&self) -> PageMarkup {
         let mut b = PageMarkup {
-            html: format!("<style>{}</style><body>", include_str!("workspace.css")),
+            html: format!(
+                "<style>{}{}</style><body>",
+                include_str!("workspace.css"),
+                self.workspace_style()
+            ),
             targets: vec![],
             controls: vec![],
+            dials: vec![],
         };
         let (w, h) = (self.w, self.h);
         if self.startup.is_object() {
@@ -143,21 +163,15 @@ impl Workspace {
         );
         b.button("home", (start, 11, 42, 31), "", false);
         b.controls.push(("home".into(), "Return to start".into()));
-        b.add(
-            "",
-            "nohit",
-            (start + 13, 20, 2, 13),
-            "",
-            "background:#dce6f3",
-        );
+        b.add("", "homeInk nohit", (start + 13, 20, 2, 13), "", "");
         for i in 0..9 {
             let half = i * 6 / 8;
             b.add(
                 "",
-                "nohit",
+                "homeInk nohit",
                 (start + 17 + i, 26 - half, 1, 1 + 2 * half),
                 "",
-                "background:#dce6f3",
+                "",
             );
         }
         let play = yes(&t["playing"]);
@@ -572,6 +586,16 @@ impl Workspace {
         if self.clients.data.is_object() {
             self.draw_clients(&mut b);
         }
+        if self.gain.visible {
+            self.gain
+                .draw(&mut b, w, h, yes(&self.transport["playing"]));
+        }
+        if self.parameter_draft.data.is_object() {
+            self.parameter_draft.draw(&mut b, w, h);
+        }
+        if self.plugins.data.is_object() {
+            self.plugins.draw(&mut b, w, h);
+        }
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
         }
@@ -677,6 +701,15 @@ impl Workspace {
                 false,
             );
         }
+        if self.page == Notes && self.activity.is_object() {
+            b.add(
+                "",
+                "youBadge nohit",
+                (5, 103, if left >= 112 { 36 } else { 16 }, 16),
+                if left >= 112 { "YOU" } else { "Y" },
+                "",
+            );
+        }
         b.add("ruler", "", (left, 96, end - left, 32), "", "");
         let bar = self.bar();
         let mut skip = bar;
@@ -778,9 +811,9 @@ impl Workspace {
                     (0, y, left - 1, row),
                     &tone(pitch),
                     if dark {
-                        "background:#11141c;padding-left:18px"
+                        "background:#11141c;color:#cad4e3;padding-left:18px"
                     } else {
-                        "background:#2b3544;padding-left:18px"
+                        "background:#2b3544;color:#cad4e3;padding-left:18px"
                     },
                 );
             } else if let Some(t) = data.get(index) {
@@ -807,20 +840,37 @@ impl Workspace {
                         "",
                         &format!("background:{}", tint(t)),
                     );
-                    if self.activity["track"] == k {
+                    if yes(&self.model["preferences"]["FullTrackColour"]) && self.track != k {
                         b.add(
                             "",
                             "nohit",
                             (4, y, left - 5, row - 1),
                             "",
-                            "background:#63edcf12;border-left:3px solid #74e8ce",
+                            &format!(
+                                "background:linear-gradient(90deg,{}38,{}19)",
+                                tint(t),
+                                tint(t)
+                            ),
                         );
+                    }
+                    if self.agent_track(k) {
+                        b.add("","nohit",(4,y,end-4,row-1),"","background:linear-gradient(90deg,#b18aff30,#805df613);border-left:3px solid #b097ff;border-bottom:1px solid #a886fc66");
+                    }
+                    if self.track == k && self.activity.is_object() {
+                        b.add("", "nohit", (0, y, 4, row - 1), "", "background:#64f2d1");
                     }
                     b.text("muted", (12, y + 5, 24, 21), &format!("{:02}", index + 1));
                     if left < 100 {
                         continue;
                     }
-                    b.text("title", (38, y + 5, left - 46, 21), s(&t["name"]));
+                    let reserve = self.presence(
+                        b,
+                        k,
+                        left - 9,
+                        y + 8,
+                        left < 175 || (self.agent_track(k) && self.track == k && left < 246),
+                    );
+                    b.text("title", (38, y + 5, left - 46 - reserve, 21), s(&t["name"]));
                     self.switches(b, t, 13, y + 31);
                     write!(b.html,"<div class='box nohit' style='left:13px;top:{}px;width:{}px;height:2px;background:#0b141f'><div id='signal{k}'></div></div>",y+57,left-25).unwrap();
                     b.add(
@@ -926,8 +976,14 @@ impl Workspace {
                     (l, y, (r - l - 1).max(2), TRACK - 7),
                     s(&c["name"]),
                     &format!(
-                        "background:{color};opacity:{}",
-                        if c["enabled"] == false { "0.42" } else { "1" }
+                        "background:{};opacity:{};padding-right:{}px",
+                        clip_ink(&color),
+                        if c["enabled"] == false { "0.42" } else { "1" },
+                        if self.agent_clip(k) && r - l >= 89 {
+                            55
+                        } else {
+                            5
+                        }
                     ),
                 );
                 // MIDI preview, bounded by the number of pixels in the visible clip.
@@ -977,14 +1033,46 @@ impl Workspace {
                         "nohit",
                         (x, y + 22 + row, stop - x, 2),
                         "",
-                        "background:#16263699",
+                        &format!(
+                            "background:#102538{:02x};border-radius:1px",
+                            80 + note["velocity"].as_i64().unwrap_or(88).clamp(0, 127)
+                        ),
                     );
+                }
+                let width = (r - l - 1).max(2);
+                if self.agent_clip(k) {
+                    b.rect("agentFrame nohit", (l, y, width, TRACK - 7));
+                    if width >= 88 {
+                        b.add(
+                            "",
+                            "agentBadge nohit",
+                            (l + width - 53, y + 3, 49, 15),
+                            "AGENT",
+                            "",
+                        );
+                    }
                 }
             }
             if self.side() > 0 {
                 self.inspector(b, end);
             }
         } else if self.page == Notes {
+            if self.agent_clip(self.clip) {
+                b.add(
+                    "",
+                    "nohit",
+                    (left, GRID, end - left, 3),
+                    "",
+                    "background:#bc9aff",
+                );
+                b.add(
+                    "",
+                    "agentBadge nohit",
+                    (end - 130, 100, 122, 21),
+                    "AGENT IN CLIP",
+                    "",
+                );
+            }
             if let Some(beat) = self.notes.paste_at {
                 let x = self.at(beat) as i32;
                 if x >= left && x < end {
@@ -1017,7 +1105,7 @@ impl Workspace {
                     },
                     (x, y + 1, (r - x).max(2), KEY - 2),
                     "",
-                    &format!("background:rgb(105,{},193)", 125 + id(&e["velocity"])),
+                    &format!("background:linear-gradient(180deg,rgb(130,{},218),rgb(78,{},175));border-left:2px solid #c7fff1", (147+id(&e["velocity"])).min(255),104+id(&e["velocity"])) ,
                 );
             }
         } else if !self.folded {
@@ -1211,6 +1299,9 @@ impl Workspace {
         b.rect("bar", (x, 96, self.side(), self.h - 96));
         let x = x + 15;
         b.text("cap", (x, 108, 210, 22), "INSPECTOR");
+        if self.activity.is_object() {
+            b.add("", "youBadge nohit", (x + 165, 111, 39, 17), "YOU", "");
+        }
         b.text("title", (x, 134, 210, 26), s(&self.track()["name"]));
         b.button("rename", (x, 168, 95, 26), "Rename", false);
         b.button("chain", (x + 100, 168, 105, 26), "Devices", false);
@@ -1289,6 +1380,7 @@ impl Workspace {
         } else {
             221
         };
+        y = self.agent_inspector(b, x, y);
         b.text("cap", (x, y, 200, 24), "DEVICE CHAIN");
         y += 32;
         for (i, d) in rows(&self.model["devices"])
@@ -1302,7 +1394,17 @@ impl Workspace {
     }
 
     fn mixer(&self, b: &mut PageMarkup) {
-        b.text("cap", (16, 101, 315, 25), "CHANNELS     /     VOLUME & PAN");
+        b.text(
+            "cap",
+            (16, 101, (self.w - 424).min(315), 25),
+            "CHANNELS     /     VOLUME & PAN",
+        );
+        b.button(
+            "gainOpen",
+            (self.w - 397, 100, 132, 24),
+            self.gain.caption(),
+            self.gain.caption() != "Gain staging",
+        );
         if !self.docks.detached {
             b.button(
                 "monitorOpen",
@@ -1337,7 +1439,11 @@ impl Workspace {
                 "",
                 &format!("background:{}", tint(t)),
             );
-            b.text("title", (x + 10, 139, 113, 29), s(&t["name"]));
+            let reserve = self.presence(b, k, x + 125, 146, true);
+            if self.agent_track(k) {
+                b.add("","nohit",(x,135,132,h+173+27*self.mixer_fx()),"","background:linear-gradient(180deg,#b18aff24,#8a64f309);border:1px solid #ad8eff88");
+            }
+            b.text("title", (x + 10, 139, 113 - reserve, 29), s(&t["name"]));
             self.switches(b, t, x + 18, 177);
             b.button(
                 &format!("pan{k}"),
@@ -1350,7 +1456,7 @@ impl Workspace {
                 "item",
                 (x + 18, 249, 70, h),
                 "",
-                "background:#0e141d",
+                "background:linear-gradient(90deg,#0a111b,#101c2b,#0a121d);border:1px solid #2d4054",
             );
             let v = n(&t["volume"]).clamp(0., 2.).sqrt() / 2f64.sqrt();
             let cap_y = 249 + ((1. - v) * (h - 12) as f64).round() as i32;
@@ -1378,6 +1484,13 @@ impl Workspace {
                 b.add("", "nohit", (x + 56, py, 6, 1), "", "background:#6e829c");
                 b.text("scale", (x + 64, py - 7, 23, 14), &db.to_string());
             }
+            b.add(
+                "",
+                "nohit",
+                (x + 21, cap_y + 5, 46, 12),
+                "",
+                "background:#030812aa;border-radius:5px",
+            );
             b.add("", "nohit faderCap", (x + 23, cap_y, 42, 12), "", "");
             b.add(
                 "",
@@ -1385,6 +1498,23 @@ impl Workspace {
                 (x + 24, cap_y + 5, 40, 2),
                 "",
                 "background:#344359",
+            );
+            // A live pan position marker keeps the balance legible at a glance.
+            let px = x + 65 + (n(&t["pan"]).clamp(-1., 1.) * 46.).round() as i32;
+            b.add("", "nohit", (x + 18, 232, 94, 2), "", "background:#0c1927");
+            b.add(
+                "",
+                "nohit",
+                (px.min(x + 65), 232, (px - x - 65).abs() + 2, 2),
+                "",
+                &format!("background:{}", tint(t)),
+            );
+            b.add(
+                "",
+                "nohit",
+                (px - 1, 230, 4, 5),
+                "",
+                &format!("background:{};border-radius:2px", tint(t)),
             );
             for (offset, channel) in [(95, "L"), (105, "R")] {
                 write!(b.html,"<div class='box nohit' style='left:{}px;top:249px;width:8px;height:{h}px;background:#0a121b;border-radius:2px'><div id='peak{channel}{k}'><div style='position:absolute;bottom:0;width:100%;height:{h}px;background:linear-gradient(0deg,#278b9b 0%,#74e8ce 80%,#ffbc72 94%,#ff8293 100%)'></div></div></div>",x+offset).unwrap();
@@ -1564,8 +1694,9 @@ impl Workspace {
                     if self.track == k { "lit" } else { "item" },
                     (14, y, mid - 24, 30),
                     s(&t["name"]),
-                    "",
+                    if self.agent_track(k){"background:linear-gradient(90deg,#342a50,#252139);border-left:3px solid #b69aff;padding-right:103px"}else{""},
                 );
+                self.presence(b, k, mid - 18, y + 7, false);
                 y += 34;
             }
             index += 1;
@@ -1644,13 +1775,30 @@ impl Workspace {
                 break;
             }
             let tid = id(&t["id"]);
+            let reserve = if self.activity.is_object() {
+                20 * (i32::from(self.agent_track(tid)) + i32::from(self.track == tid))
+            } else {
+                0
+            };
             b.add(
                 &format!("stoptrack{tid}"),
                 "item",
                 (x, 145, 151, 32),
                 s(&t["name"]),
-                &format!("padding-left:26px;border-top:2px solid {}", tint(t)),
+                &format!(
+                    "padding-left:26px;padding-right:{}px;border-top:2px solid {}",
+                    reserve + 5,
+                    if self.agent_track(tid) {
+                        "#b598ff".to_string()
+                    } else {
+                        tint(t)
+                    }
+                ),
             );
+            self.presence(b, tid, x + 144, 153, true);
+            if self.agent_track(tid) || (self.activity.is_object() && tid == self.track) {
+                b.add("","nohit",(x,179,151,self.h-214),"",if self.agent_track(tid){"background:linear-gradient(180deg,#ae83ff26,#ae83ff02);border-top:2px solid #bc9afe"}else{"background:linear-gradient(180deg,#67e8d020,#67e8d003);border-top:2px solid #67e8d0"});
+            }
             b.add(
                 "",
                 "nohit",
@@ -1723,6 +1871,9 @@ impl Workspace {
                             if playing { "55" } else { "23" }
                         ),
                     );
+                    if self.agent_clip(k) {
+                        b.rect("agentFrame nohit", (x, y, 151, 52));
+                    }
                     b.add(
                         "",
                         "nohit",

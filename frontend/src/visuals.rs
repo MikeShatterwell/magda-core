@@ -362,3 +362,111 @@ impl Workspace {
         }
     }
 }
+
+pub(super) struct Dial {
+    pub key: String,
+    pub x: i32,
+    pub y: i32,
+    pub size: i32,
+    pub value: f32,
+    pub group: usize,
+}
+impl Canvas<'_> {
+    fn dial(&mut self, value: f32, accent: Ink) {
+        use std::f32::consts::PI;
+        let radius = self.w as f32 * 0.5;
+        let sweep = 1.5 * PI;
+        let angle = (value - 0.5) * sweep;
+        let (sin, cos) = angle.sin_cos();
+        // Sample a chamfered cap, recessed track and antialiased value arc.
+        for y in 0..self.h {
+            let dy = (y as f32 + 0.5 - radius) / radius;
+            for x in 0..self.w {
+                let dx = (x as f32 + 0.5 - radius) / radius;
+                let r = (dx * dx + dy * dy).sqrt();
+                if r > 1. {
+                    continue;
+                }
+                let edge = |d: f32| (0.5 - d * radius).clamp(0., 1.);
+                let theta = dx.atan2(-dy);
+                if theta.abs() <= sweep * 0.5 {
+                    let light = if theta <= angle { 1. } else { 0. };
+                    let ring = (r - 0.83).abs();
+                    self.blend(x, y, accent, light * 0.19 * (1. - ring * 6.).max(0.));
+                    self.blend(
+                        x,
+                        y,
+                        mix([58., 76., 97.], accent, light),
+                        edge(ring - 0.046),
+                    );
+                }
+                if r < 0.72 {
+                    let highlight = (0.46 - dy * 0.65 - dx * 0.32).clamp(0., 1.);
+                    let metal = mix([19., 29., 43.], [72., 91., 116.], highlight);
+                    self.blend(x, y, [6., 11., 20.], edge(r - 0.68));
+                    self.blend(
+                        x,
+                        y,
+                        mix([33., 43., 58.], [138., 155., 179.], highlight),
+                        edge(r - 0.61),
+                    );
+                    self.blend(x, y, metal, edge(r - 0.56));
+                    let along = dx * sin - dy * cos;
+                    let across = dx * cos + dy * sin;
+                    let end = along - along.clamp(0.19, 0.48);
+                    let dist = (across * across + end * end).sqrt();
+                    self.blend(x, y, mix(accent, [255.; 3], 0.35), edge(dist - 0.045));
+                }
+            }
+        }
+    }
+}
+impl Workspace {
+    pub(super) fn shade_dials(&mut self) {
+        if self.frame.len() != self.w as usize * self.h as usize * 4 {
+            return;
+        }
+        let hint = self
+            .doc
+            .element_by_id("hint")
+            .and_then(|k| self.doc.element_rect(k));
+        for d in &self.dials {
+            let (x, y, w) = (d.x, d.y, d.size);
+            if x < 0
+                || y < 0
+                || x + w > self.w
+                || y + w > self.h
+                || !d.value.is_finite()
+                || self.target((x + w / 2) as f64, (y + w / 2) as f64) != d.key
+                || hint.is_some_and(|r| {
+                    r.w > 0.
+                        && r.h > 0.
+                        && r.x < (x + w) as f32
+                        && r.x + r.w > x as f32
+                        && r.y < (y + w) as f32
+                        && r.y + r.h > y as f32
+                })
+            {
+                continue;
+            }
+            let stride = self.w as usize * 4;
+            let offset = y as usize * stride + x as usize * 4;
+            let mut c = Canvas {
+                frame: &mut self.frame[offset..],
+                stride,
+                w,
+                h: w,
+            };
+            let ink = [
+                MINT,
+                ICE,
+                MINT,
+                GOLD,
+                [197., 163., 255.],
+                [255., 218., 132.],
+                [164., 189., 220.],
+            ][d.group];
+            c.dial(d.value, ink);
+        }
+    }
+}

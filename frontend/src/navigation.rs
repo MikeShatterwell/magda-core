@@ -157,6 +157,13 @@ impl Workspace {
         match name {
             "menu" => "Search commands   /   Ctrl + K".into(),
             "home" => "Return to start".into(),
+            "agentJump" | "agentLocate" => format!(
+                "Locate without changing selection   /   {}",
+                s(&self.activity["activity"])
+            ),
+            "gainOpen" => "Measure device peaks and review output trims".into(),
+            "cfgOpen" => "Configure visible, Mini FX and agent parameters".into(),
+            "libScan" => "Index this folder and its subfolders".into(),
             "miniScope" => "Master peaks   /   Open monitor".into(),
             "samples" => "Browse samples   /   F12".into(),
             "ost" => "Open Samurai OST Maker".into(),

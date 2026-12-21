@@ -65,3 +65,22 @@ TEST_CASE("A reattached engine does not inherit the previous one's queued discov
 
     service.forgetEngineList();
 }
+
+TEST_CASE("Plug-in discovery owns its slot until the worker returns or its engine detaches",
+          "[plugin-service][ruin]") {
+    // No registered formats, scanner launch or installed plug-in access.
+    juce::AudioPluginFormatManager formats;
+    juce::KnownPluginList list;
+    auto& service = magda::PluginService::getInstance();
+    service.useEngineList(formats, list);
+    service.startScan({});
+    CHECK(service.isScanRunning());
+    int started = 0;
+    service.detectNewPlugins([&](auto, const auto&) { ++started; }, {});
+    CHECK(started == 0);
+    service.abortScan();
+    CHECK(service.isScanRunning());
+    service.forgetEngineList();
+    CHECK_FALSE(service.isScanRunning());
+    CHECK(service.knownList() == nullptr);
+}

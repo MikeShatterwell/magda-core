@@ -613,3 +613,26 @@ TEST_CASE("A hosted device that mirrors no parameters can still be configured",
     tm.setAudioEngine(previous);
     tm.clearAllTracks();
 }
+
+TEST_CASE("An open parameter editor cannot overwrite another client's changes",
+          "[param-config-store][ruin]") {
+    TempDataDir temp;
+    const auto device = makeExternalDevice();
+    auto draft = store::fromDevice(device);
+    const auto key = device.uniqueId;
+    REQUIRE(store::saveIfUnchanged(key, draft, std::nullopt));
+    CHECK_FALSE(store::saveIfUnchanged(key, draft, std::nullopt));
+    juce::MemoryBlock snapshot;
+    REQUIRE(store::configFileFor(key).loadFileAsData(snapshot));
+    auto agent = draft;
+    agent.aiPrompt = "Use the gentle filter";
+    REQUIRE(store::save(key, agent));
+    draft.entries[1].miniMixer = true;
+    CHECK_FALSE(store::saveIfUnchanged(key, draft, snapshot));
+    const auto latest = store::load(key);
+    REQUIRE(latest.has_value());
+    CHECK(latest->aiPrompt == agent.aiPrompt);
+    CHECK_FALSE(latest->entries[1].miniMixer);
+    REQUIRE(store::remove(key));
+    CHECK_FALSE(store::saveIfUnchanged(key, draft, snapshot));
+}

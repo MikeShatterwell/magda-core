@@ -1954,3 +1954,299 @@ fn live_stream_keeps_keyboard_navigation_and_settings_drafts() {
         "Draft credits"
     );
 }
+
+#[test]
+fn agent_badges_and_locate_never_take_over_the_local_selection() {
+    let mut a = ui();
+    let mut data = example();
+    data["live"] = json!({"mode":0,"operation":"Writing MIDI","client":"Composer","track":1,"tracks":[1,3],"clips":[13,15]});
+    a.event(data.clone());
+    assert!(a.agent_track(1) && a.agent_track(3) && !a.agent_track(0));
+    assert!(a.agent_clip(13) && !a.agent_clip(12));
+    check_frame(&mut a, "AgentArrange");
+    assert_eq!(
+        a.target(center(&a, "clip13").0 as f64, center(&a, "clip13").1 as f64),
+        "clip13"
+    );
+    click(&mut a, "page2");
+    check_frame(&mut a, "AgentMix");
+    click(&mut a, "page1");
+    check_frame(&mut a, "AgentSession");
+    click(&mut a, "page0");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "AgentCompact");
+    let selection = (a.track, a.clip);
+    data["live"]["clips"] = json!([22]);
+    data["live"]["tracks"] = json!([10]);
+    data["live"]["track"] = json!(10);
+    data["clips"][10]["startBeat"] = json!(72.);
+    a.event(data.clone());
+    assert!(click(&mut a, "agentLocate")["op"].is_null());
+    assert_eq!((a.track, a.clip), selection);
+    assert!(a.scroll > 0 && a.start > 0.);
+    center(&a, "clip22");
+    data["live"]["refused"] = json!(true);
+    a.event(data);
+    assert!(!a.agent_track(10) && !a.agent_clip(22));
+    assert!(a.doc.element_by_id("agentLocate").is_none());
+}
+
+#[test]
+fn background_indexing_requires_confirmation_and_can_be_hidden_and_cancelled() {
+    let mut a = ui();
+    click(&mut a, "samples");
+    a.event(json!({"kind":"library","path":"D:/Samples","roots":[],"entries":[]}));
+    click(&mut a, "libScan");
+    click(&mut a, "scanPolicy2");
+    click(&mut a, "scanFlag1");
+    a.event(json!({"kind":"paste","text":"drums, kit"}));
+    assert!(click(&mut a, "scanRun")["op"].is_null());
+    check_frame(&mut a, "LibraryScan");
+    let request = click(&mut a, "scanRun");
+    assert_eq!(request["op"], "workspace.scan");
+    assert_eq!(request["args"]["tags"], "drums, kit");
+    assert_eq!(request["args"]["folders"], true);
+    assert_eq!(request["args"]["policy"], 2);
+    assert_eq!(request["args"]["confirm"], true);
+    a.event(json!({"kind":"indexProgress","running":true,"done":47,"total":120,"phase":1,"folder":"D:/Samples"}));
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "LibraryProgress");
+    click(&mut a, "scanBack");
+    click(&mut a, "libScan");
+    assert_eq!(click(&mut a, "scanCancel")["args"]["mode"], "cancel");
+    a.event(
+        json!({"kind":"indexProgress","running":false,"result":"Stopped","folder":"D:/Samples"}),
+    );
+    check_frame(&mut a, "LibraryStopped");
+    assert_eq!(click(&mut a, "scanIndex")["args"]["mode"], "database");
+}
+
+#[test]
+fn gain_staging_review_is_bound_to_the_capture_and_never_auto_applies() {
+    let mut a = ui();
+    click(&mut a, "page2");
+    let open = click(&mut a, "gainOpen");
+    assert_eq!(open["args"]["track"], 0);
+    let mut data = json!({"kind":"gains","phase":"idle","track":0,"name":"Felt piano","visible":true,"version":0,"target":-12.0});
+    a.event(data.clone());
+    click(&mut a, "gainSet2");
+    click(&mut a, "gainStep0");
+    check_frame(&mut a, "GainSetup");
+    let start = click(&mut a, "gainStart");
+    assert_eq!(start["args"]["target"], -9.5);
+    assert_eq!(start["args"]["mode"], "start");
+    data["phase"] = json!("capture");
+    data["version"] = json!(1);
+    data["target"] = json!(-9.5);
+    data["entries"] = json!([{"name":"Piano","peak":-18.4,"gain":-6.0,"proposal":2.9},{"name":"Utility","peak":-8.2,"gain":4.0,"proposal":-6.2},{"name":"Tape","peak":0.6,"gain":3.0,"proposal":-5.8},{"name":"Room","peak":-100.0,"gain":0.0}]);
+    a.event(data.clone());
+    check_frame(&mut a, "GainMeters");
+    assert_eq!(click(&mut a, "gainPlay")["op"], "transport.play");
+    assert_eq!(click(&mut a, "gainReview")["args"]["send"], false);
+    data["phase"] = json!("review");
+    data["version"] = json!(2);
+    assert!(a.event(data.clone())["op"].is_null());
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "GainReview");
+    assert_eq!(
+        click(&mut a, "gainApply")["args"],
+        json!({"track":0,"mode":"apply","version":2,"target":-9.5,"ai":false,"send":false})
+    );
+    data["phase"] = json!("capture");
+    data["ai"] = json!(true);
+    data["version"] = json!(3);
+    a.event(data);
+    assert!(a.doc.element_by_id("gainReview").is_none());
+    assert_eq!(click(&mut a, "gainSend")["args"]["send"], true);
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"escape"}))["args"]["mode"],
+        "hide"
+    );
+}
+
+#[test]
+fn parameter_configuration_preserves_untouched_rows_and_requires_explicit_save() {
+    let mut a = ui();
+    click(&mut a, "page5");
+    click(&mut a, "device0");
+    assert_eq!(
+        click(&mut a, "cfgOpen")["args"]["devicePath"]["topLevelDeviceId"],
+        1
+    );
+    let mut draft = json!({"kind":"parameterDraft","name":"Aurora","token":17,"style":"knobs","prompt":"Keep the low end open.","entries":[]});
+    for (i, name) in [
+        "Cutoff",
+        "Drive",
+        "Resonance",
+        "Mix",
+        "Room",
+        "Pre-delay",
+        "High cut",
+        "Low cut",
+        "Sustain",
+        "Attack",
+        "Release",
+        "Modulation",
+    ]
+    .iter()
+    .enumerate()
+    {
+        draft["entries"].as_array_mut().unwrap().push(json!({"name":name,"mini":i<2,"visible":i<6,"agent":i%2==0,"unit":"Hz","min":10,"max":20000,"center":1000,"scale":"logarithmic"}));
+    }
+    a.event(draft.clone());
+    check_frame(&mut a, "ParameterConfig");
+    click(&mut a, "cfgToggle5");
+    click(&mut a, "cfgField2");
+    a.event(json!({"kind":"paste","text":"24000"}));
+    assert!(click(&mut a, "cfgSave")["op"].is_null());
+    click(&mut a, "cfgField2");
+    a.event(json!({"kind":"paste","text":"2400"}));
+    click(&mut a, "cfgField6");
+    a.event(json!({"kind":"paste","text":"cut"}));
+    a.event(json!({"kind":"key","key":"return"}));
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "ParameterCompact");
+    assert!(click(&mut a, "cfgSave")["op"].is_null());
+    let save = click(&mut a, "cfgSave");
+    assert_eq!(
+        save["args"]["changes"],
+        json!([{"index":0,"min":10,"center":2400.0,"max":20000},{"index":1,"agent":true}])
+    );
+    assert_eq!(save["args"]["token"], 17);
+    a.event(json!({"kind":"parameterSaved","ok":false,"token":17}));
+    center(&a, "cfgSave");
+    click(&mut a, "cfgCancel");
+    draft["internal"] = json!(true);
+    a.event(draft);
+    assert!(
+        a.doc.element_by_id("cfgToggle0").is_none() && a.doc.element_by_id("cfgToggle2").is_none()
+    );
+    click(&mut a, "cfgToggle1");
+    click(&mut a, "cfgSave");
+    assert_eq!(
+        click(&mut a, "cfgSave")["args"]["changes"],
+        json!([{"index":0,"mini":false}])
+    );
+}
+
+#[test]
+fn shared_track_keeps_both_identities_and_session_locator_finds_the_scene() {
+    let mut a = ui();
+    let mut data = example();
+    data["live"] = json!({"mode":0,"operation":"Writing MIDI","client":"Composer","track":0,"tracks":[0],"clips":[12]});
+    a.event(data.clone());
+    check_frame(&mut a, "AgentShared");
+    click(&mut a, "page3");
+    check_frame(&mut a, "AgentNotes");
+    click(&mut a, "page5");
+    check_frame(&mut a, "AgentDevices");
+    click(&mut a, "page0");
+    data["session"]["scenes"] = json!(
+        (0..18)
+            .map(|i| json!({"sceneIndex":i,"name":format!("Scene {i}")}))
+            .collect::<Vec<_>>()
+    );
+    data["session"]["slots"][0]["sceneIndex"] = json!(16);
+    data["clips"][0]["view"] = json!("session");
+    a.event(data);
+    click(&mut a, "agentLocate");
+    assert_eq!(a.page, Page::Session);
+    assert_eq!(a.side_scroll, 15);
+    center(&a, "fire12");
+    check_frame(&mut a, "AgentScene");
+}
+
+#[test]
+fn plugin_management_requires_consent_and_cannot_stop_another_scan() {
+    let mut a = ui();
+    click(&mut a, "page5");
+    assert_eq!(click(&mut a, "pluginOpen")["op"], "workspace.plugins");
+    let mut data = json!({"kind":"plugins","run":0,"count":74,"running":false,"entries":[{"path":"D:/Synth/Instrument.vst3","reason":"timeout","timestamp":"2026-10-01"}],"paths":["C:/Program Files/Common Files/VST3","D:/Synth"]});
+    a.event(data.clone());
+    click(&mut a, "pluginTab1");
+    assert!(click(&mut a, "pluginRestore0")["op"].is_null());
+    assert_eq!(click(&mut a, "pluginRestore0")["args"]["reason"], "timeout");
+    assert!(click(&mut a, "pluginAll")["op"].is_null());
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "PluginManager");
+    assert_eq!(click(&mut a, "pluginAll")["args"]["confirm"], true);
+    data["running"] = json!(true);
+    data["run"] = json!(1);
+    a.event(data.clone());
+    assert!(a.doc.element_by_id("pluginStop").is_none());
+    data["canStop"] = json!(true);
+    data["text"] = json!("Scanning    /    Instrument.vst3");
+    data["percent"] = json!(48);
+    a.event(data);
+    check_frame(&mut a, "PluginProgress");
+    assert_eq!(click(&mut a, "pluginStop")["args"]["run"], 1);
+    assert_eq!(click(&mut a, "pluginClose")["args"]["mode"], "close");
+}
+
+#[test]
+fn parameter_detection_is_scoped_and_discardable() {
+    let mut a = ui();
+    a.event(json!({"kind":"parameterDraft","name":"Reverb","token":8,"style":"","entries":[{"name":"Room","visible":true,"unit":"%","min":0.0,"center":0.5,"max":1.0},{"name":"Locked","visible":false,"agent":false},{"name":"Pre-delay","agent":true}]}));
+    assert!(click(&mut a, "cfgAi")["op"].is_null());
+    let request = click(&mut a, "cfgAi");
+    assert_eq!(request["args"]["indices"], json!([0, 2]));
+    assert_eq!(request["args"]["confirm"], true);
+    assert_eq!(click(&mut a, "cfgStop")["args"]["mode"], "stop");
+    let result = json!({"kind":"parameterDetection","token":8,"entries":[{"index":0,"scale":"linear","min":0.0,"center":500.0,"max":1000.0,"unit":"ms"}]});
+    a.event(result.clone());
+    assert_eq!(a.parameter_draft.data["entries"][0]["unit"], "%");
+    assert_eq!(click(&mut a, "cfgDetect")["args"]["ai"], false);
+    a.event(result);
+    assert_eq!(a.parameter_draft.data["entries"][0]["unit"], "ms");
+    click(&mut a, "cfgUndo");
+    assert_eq!(a.parameter_draft.data["entries"][0]["unit"], "%");
+}
+#[test]
+fn configured_knobs_and_assignments_keep_the_original_parameter_addresses() {
+    let mut a = ui();
+    click(&mut a, "page5");
+    click(&mut a, "device0");
+    click(&mut a, "panelOpen");
+    let data = json!({"kind":"reply","op":"devices.listParameters","value":[
+        {"index":7,"name":"Cutoff","visible":true,"minValue":20,"maxValue":20000,"normalizedValue":0.55,"currentValue":440.0,"unit":"Hz"},
+        {"index":16,"name":"Drive","miniMixer":true,"aiAgentEnabled":true,"minValue":0,"maxValue":1,"normalizedValue":0.75,"currentValue":0.75,"defaultValue":0.5}]});
+    a.event(data.clone());
+    assert_eq!(a.dials.len(), 2);
+    click(&mut a, "panelFilter");
+    assert_eq!(a.dials.len(), 1);
+    center(&a, "param0");
+    click(&mut a, "panelFilter");
+    assert_eq!(click(&mut a, "rackReset1")["args"]["parameterIndex"], 16);
+    click(&mut a, "panelFilter");
+    center(&a, "param1");
+    a.model["devices"][0]["controlStyle"] = json!("sliders");
+    a.event(data);
+    assert!(a.dials.is_empty());
+    center(&a, "param1");
+}
+
+#[test]
+fn appearance_uses_installed_theme_ids_and_preserves_the_draft() {
+    let mut a = ui();
+    let mut model = example();
+    model["live"] =
+        json!({"mode":0,"track":1,"clips":[13],"operation":"Writing MIDI","client":"Composer"});
+    model["appearance"] = json!({"base":0xe4eaf1,"panel":0xf9fafc,"surface":0xdce3eb,"hover":0xc6dbe5,"text":0x1c3144,"muted":0x405974,"accent":0x0a6b66,"button":0xe5edf6,"line":0xb4c3d2});
+    model["preferences"] = json!({"Theme":"light","FontPercent":105,"DensityPercent":100,"FullTrackColour":true,"CycleClipColour":false});
+    a.event(model.clone());
+    check_frame(&mut a, "LightArrange");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    a.event(json!({"kind":"preferences","mode":"general","values":model["preferences"]}));
+    a.event(json!({"kind":"themeChoices","options":{"dark":"Studio dark","light":"Light","high-contrast":"High contrast"}}));
+    click(&mut a, "prefMore");
+    click(&mut a, "prefTab14");
+    check_frame(&mut a, "Appearance");
+    click(&mut a, "prefMinus0");
+    click(&mut a, "prefPlus1");
+    click(&mut a, "prefValue3");
+    let patch = click(&mut a, "prefSave");
+    assert_ne!(patch["args"]["patch"]["Theme"], "light");
+    assert_eq!(patch["args"]["patch"]["FontPercent"], 110);
+    assert_eq!(patch["args"]["patch"]["FullTrackColour"], false);
+    assert_eq!(a.model["preferences"]["Theme"], "light");
+}

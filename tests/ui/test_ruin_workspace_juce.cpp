@@ -6,8 +6,11 @@
 #include "magda/daw/ui/themes/RuinPaint.hpp"
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
 #include "magda/daw/ui/windows/RuinClips.hpp"
+#include "magda/daw/ui/windows/RuinGain.hpp"
+#include "magda/daw/ui/windows/RuinParameters.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
+#include "magda/daw/ui/windows/RuinScan.hpp"
 #include "magda/daw/ui/windows/RuinSong.hpp"
 #include "magda/daw/ui/windows/RuinSurface.hpp"
 
@@ -592,6 +595,91 @@ class RustDesktopTest final : public juce::UnitTest {
             expect(bus::pending.empty());
             bus::waitForChoice = std::move(oldWait);
         }
+        beginTest("Ruin indexes a disposable sound folder with explicit confirmation");
+        {
+            juce::TemporaryFile scratch;
+            const auto dir = scratch.getFile();
+            expect(dir.createDirectory().wasOk());
+            const auto folder = dir.getChildFile("Sounds");
+            expect(folder.createDirectory().wasOk());
+            auto file = folder.getChildFile("Tone.wav");
+            auto stream = file.createOutputStream();
+            juce::WavAudioFormat format;
+            auto writer = std::unique_ptr<juce::AudioFormatWriter>(
+                format.createWriterFor(stream.get(), 44100, 1, 16, {}, 0));
+            if (writer) {
+                stream.release();
+                juce::AudioBuffer<float> buffer(1, 4410);
+                buffer.clear();
+                expect(writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()));
+                writer.reset();
+            } else
+                expect(false);
+            auto args = juce::JSON::parse(R"({"policy":0,"tags":"Test,Kit","folders":true})");
+            magda::ruin_media::IndexRun job;
+            job.folder = folder.getFullPathName();
+            args.getDynamicObject()->setProperty("folder", job.folder);
+            expect(!job.valid(args));
+            args.getDynamicObject()->setProperty("confirm", true);
+            expect(job.valid(args));
+            const std::filesystem::path path(
+                dir.getChildFile("media.db").getFullPathName().toWideCharPointer());
+            job.run(args, path);
+            expect(!job.running);
+            expect(job.result.contains("1 new"), job.result);
+            auto bad = args.clone();
+            bad.getDynamicObject()->setProperty("policy", 3);
+            expect(!job.valid(bad));
+            magda::ruin_media::IndexRun repeat;
+            repeat.folder = job.folder;
+            repeat.run(args, path);
+            expect(repeat.result.contains("1 unchanged"), repeat.result);
+        }
+        beginTest(
+            "Ruin preserves parameter identities, unrelated values and internal restrictions");
+        {
+            magda::ruin_params::Draft draft;
+            draft.config.entries.resize(2);
+            draft.config.entries[0].id = "cutoff";
+            draft.config.entries[1].id = "drive";
+            auto saved = draft.config;
+            std::swap(saved.entries[0], saved.entries[1]);
+            saved.entries[0].miniMixer = true;
+            saved.entries[0].valueTable = std::vector<juce::String>{"a", "b"};
+            draft.merge(saved);
+            expect(bool(draft.describe()["entries"][1]["mini"]));
+            magda::PluginParameterConfig next;
+            auto args = juce::JSON::parse(
+                R"({"confirm":true,"token":0,"changes":[{"index":0,"agent":true,"mini":true,"min":0,"max":100,"center":25}]})");
+            expect(draft.edit(args, next));
+            expect(next.entries[0].aiAgent && next.entries[0].rangeCenter == 25.f);
+            expect(next.entries[1].valueTable == saved.entries[0].valueTable);
+            draft.internal = true;
+            expect(draft.edit(args, next));
+            expect(!next.entries[0].aiAgent && next.entries[0].miniMixer);
+            draft.internal = false;
+            args["changes"][0].getDynamicObject()->setProperty("center", 110);
+            expect(!draft.edit(args, next));
+            args.getDynamicObject()->setProperty("token", 1);
+            expect(!draft.edit(args, next));
+        }
+        beginTest("Gain staging rejects stale actions and drops unrelated agent replies");
+        {
+            magda::ruin_gain::Pass pass;
+            auto args = juce::JSON::parse(R"({"mode":"start","track":0,"version":0,"target":-12})");
+            pass.request(args, 1, false);
+            expect(!pass.active);
+            pass.request(juce::JSON::parse(R"({"mode":"start","track":0,"version":0,"target":42})"),
+                         1, true);
+            expect(!pass.active);
+            pass.pending = std::make_shared<magda::ruin_gain::Proposal>();
+            auto stale = pass.pending;
+            pass.clear("Cancelled");
+            stale->ready = true;
+            pass.poll(1);
+            expect(!pass.active && !pass.pending && pass.moves.empty());
+            expect(pass.status(0)["note"].toString() == "Cancelled");
+        }
         beginTest("Sample browsing skips unsupported files and drops stale folder requests");
         {
             juce::TemporaryFile scratch;
@@ -665,6 +753,17 @@ class RustDesktopTest final : public juce::UnitTest {
         beginTest("Preferences use a private draft and reject stale or malformed edits");
         auto draft = Config::getInstance().clone();
         const auto baseline = ruin_settings::preferences(*draft);
+        auto appearanceDraft = Config::getInstance().clone();
+        expect(ruin_settings::update(
+            *appearanceDraft, baseline,
+            juce::JSON::parse(
+                R"({"Theme":"light","FontPercent":110,"FullTrackColour":true,"DensityPercent":120})")));
+        expect(appearanceDraft->getTheme() == "light" &&
+               appearanceDraft->getTrackColourStyle() == "full");
+        expectWithinAbsoluteError(appearanceDraft->getUIFontScale(), 1.1, 0.0001);
+        expect(
+            !ruin_settings::update(*appearanceDraft, ruin_settings::preferences(*appearanceDraft),
+                                   juce::JSON::parse(R"({"Theme":"../bad","FontPercent":200})")));
         const auto initial = draft->getAutoSaveEnabled();
         auto prefs = juce::JSON::parse(R"({"kind":"preferences","mode":"general"})");
         prefs.getDynamicObject()->setProperty("values", baseline);
@@ -819,6 +918,48 @@ class RustDesktopTest final : public juce::UnitTest {
         expect(edit(R"({"mode":"move","index":0,"before":0.55,"source":0.7,"gain":-4.0})"));
         expect(!edit(R"({"mode":"remove","index":0,"before":0.55,"source":0.7})"));
         expect(edit(R"({"mode":"remove","index":0,"before":0.7,"source":0.7})"));
+        beginTest("A reviewed Ruin gain proposal applies once and undo restores both devices");
+        {
+            auto& tm = TrackManager::getInstance();
+            auto& manager = GainStagingManager::getInstance();
+            DeviceInfo device;
+            device.pluginId = "test-gain";
+            device.name = "Dry";
+            device.gainDb = -1.f;
+            tm.addDeviceToTrack(track, device);
+            device.name = "Wet";
+            tm.addDeviceToTrack(track, device);
+            ruin_gain::Pass pass;
+            auto args = juce::JSON::parse(R"({"mode":"start","target":-12,"version":0})");
+            args.getDynamicObject()->setProperty("track", track);
+            pass.request(args, 2, true);
+            expect(pass.owns() && manager.isCollecting());
+            expectEquals(pass.status(track)["entries"].size(), 2);
+            // Simulate a completed proposal with known trims. No provider or audio device.
+            pass.capture = manager.finishCaptureForAi();
+            pass.reasons.resize(pass.capture.size());
+            for (const auto& d : pass.capture)
+                pass.moves.emplace_back(d.path, -6.f);
+            args.getDynamicObject()->setProperty("mode", "apply");
+            pass.request(args, 2, true);
+            expect(pass.active);
+            args.getDynamicObject()->setProperty("version", pass.version);
+            auto get = [&](const auto& path) { return tm.getDeviceInChainByPath(path)->gainDb; };
+            const auto frozen = pass.capture;
+            pass.request(args, 2, true);
+            expect(!pass.active);
+            for (const auto& d : frozen)
+                expectWithinAbsoluteError(get(d.path), -6.f, 0.001f);
+            expect(UndoManager::getInstance().undo());
+            for (const auto& d : frozen)
+                expectWithinAbsoluteError(get(d.path), -1.f, 0.001f);
+            args.getDynamicObject()->setProperty("mode", "start");
+            args.getDynamicObject()->setProperty("version", pass.version);
+            pass.request(args, 3, true);
+            expect(manager.isCollecting());
+            pass.poll(4);
+            expect(!manager.isCollecting() && !pass.active);
+        }
         ClipManager::getInstance().clearAllClips();
         TrackManager::getInstance().clearAllTracks();
         UndoManager::getInstance().clearHistory();

@@ -110,6 +110,13 @@ impl Workspace {
                 .enumerate()
                 .all(|(i, t)| t["id"] == next["tracks"][i]["id"])
         };
+        if (self.parameter_draft.data.is_object() && name.starts_with("cfg"))
+            || (self.plugins.data.is_object() && name.starts_with("plugin"))
+            || (self.gain.visible && name.starts_with("gain"))
+            || (self.indexer.open && name.starts_with("scan"))
+        {
+            return true;
+        }
         match name {
             "clip" => {
                 same("clips", k) && stable_rows() && self.group.iter().all(|&i| same("clips", i))
@@ -117,8 +124,8 @@ impl Workspace {
             "note" | "pitch" | "value" | "expression" => same("clips", self.clip),
             "vol" | "pan" | "fader" | "mute" | "solo" | "arm" => same("tracks", k) && stable_rows(),
             "point" | "curve" => same("lanes", k) && self.model["lanes"] == next["lanes"],
-            "livePause" | "liveStop" | "liveAllow" | "liveResume" | "play" | "home" | "loop"
-            | "scrollTime" | "scrollRows" => true,
+            "agentJump" | "agentLocate" | "livePause" | "liveStop" | "liveAllow" | "liveResume"
+            | "play" | "home" | "loop" | "scrollTime" | "scrollRows" => true,
             "page" | "menu" | "tempo" | "newtrack" | "samples" | "ost" | "miniScope"
             | "monitorOpen" | "history" | "layouts" | "guide" | "plus" | "minus" | "step"
             | "studioTools" | "musicOpen" => true,
@@ -148,11 +155,164 @@ impl Workspace {
             _ => false,
         }
     }
+    pub(super) fn agent_track(&self, tid: i64) -> bool {
+        tid >= 0
+            && !yes(&self.activity["refused"])
+            && id(&self.activity["mode"]) == 0
+            && (self.activity["track"] == tid
+                || rows(&self.activity["tracks"]).iter().any(|v| *v == tid))
+    }
+    pub(super) fn agent_clip(&self, cid: i64) -> bool {
+        cid >= 0
+            && !yes(&self.activity["refused"])
+            && id(&self.activity["mode"]) == 0
+            && rows(&self.activity["clips"]).iter().any(|v| *v == cid)
+    }
+    pub(super) fn agent_destination(&self) -> Option<(usize, Option<f64>, bool)> {
+        let tracks = rows(&self.model["tracks"]);
+        let clip = rows(&self.model["clips"])
+            .iter()
+            .find(|c| self.agent_clip(id(&c["id"])));
+        let index = tracks.iter().position(|t| {
+            clip.map_or_else(
+                || self.agent_track(id(&t["id"])),
+                |c| c["trackId"] == t["id"],
+            )
+        })?;
+        Some((
+            index,
+            clip.map(|c| n(&c["startBeat"])),
+            clip.is_some_and(|c| c["view"] == "session"),
+        ))
+    }
+    pub(super) fn locate_agent(&mut self) {
+        let Some((index, beat, session)) = self.agent_destination() else {
+            return;
+        };
+        if !self.docks.detached
+            && (session || !matches!(self.page, Arrange | Mix) || self.docks.manager)
+        {
+            self.switch(if session { Session } else { Arrange });
+        }
+        if self.page == Arrange {
+            let rows = ((self.bottom() - view::GRID) / view::TRACK).max(1) as usize;
+            self.scroll = index.saturating_sub(rows / 2).min(
+                super::rows(&self.model["tracks"])
+                    .len()
+                    .saturating_sub(rows),
+            ) as i32;
+            if let Some(start) = beat {
+                self.start = (start - self.bar()).max(0.);
+            }
+        } else if matches!(self.page, Session | Mix) {
+            self.scroll = index.saturating_sub(1) as i32;
+            if self.page == Session
+                && session
+                && let Some(slot) = rows(&self.model["session"]["slots"])
+                    .iter()
+                    .find(|slot| self.agent_clip(id(&slot["clipId"])))
+                && let Some(scene) = rows(&self.model["session"]["scenes"])
+                    .iter()
+                    .position(|row| row["sceneIndex"] == slot["sceneIndex"])
+            {
+                self.side_scroll = scene.saturating_sub(1) as i32;
+            }
+        }
+        self.rebuild = true;
+    }
+    // Labels and placement distinguish presence even without colour vision.
+    pub(super) fn presence(
+        &self,
+        b: &mut PageMarkup,
+        tid: i64,
+        right: i32,
+        y: i32,
+        compact: bool,
+    ) -> i32 {
+        if !self.activity.is_object() {
+            return 0;
+        }
+        let mut offset = 0;
+        for (on, label, short, class, w) in [
+            (self.agent_track(tid), "AGENT", "A", "agentBadge nohit", 51),
+            (self.track == tid, "YOU", "Y", "youBadge nohit", 36),
+        ] {
+            if on {
+                let width = if compact { 16 } else { w };
+                offset += width;
+                b.add(
+                    "",
+                    class,
+                    (right - offset, y, width, 16),
+                    if compact { short } else { label },
+                    "",
+                );
+                offset += 4;
+            }
+        }
+        offset
+    }
+    pub(super) fn agent_inspector(&self, b: &mut PageMarkup, x: i32, top: i32) -> i32 {
+        let Some((idx, beat, session)) = self.agent_destination() else {
+            return top;
+        };
+        if self.h - top < 218 || self.side() < 222 {
+            return top;
+        }
+        let track = &self.model["tracks"][idx];
+        let label = s(&self.activity["client"]);
+        let title = if label.is_empty() {
+            "Live edits"
+        } else {
+            label
+        };
+        b.add("","nohit",(x,top,205,116),"","background:linear-gradient(110deg,#31284d,#211e35);border:1px solid #635084;border-radius:7px");
+        b.add(
+            "",
+            "agentBadge nohit",
+            (x + 10, top + 10, 52, 17),
+            "AGENT",
+            "",
+        );
+        b.text("title agentInfo", (x + 70, top + 6, 124, 25), title);
+        b.add(
+            "",
+            "nohit",
+            (x + 10, top + 37, 185, 20),
+            s(&self.activity["operation"]),
+            "color:#dabfff;font-weight:600",
+        );
+        b.text(
+            "title agentInfo",
+            (x + 10, top + 58, 185, 22),
+            &format!("{:02}   {}", idx + 1, s(&track["name"])),
+        );
+        let count = rows(&self.activity["tracks"]).len();
+        let caption = if count > 1 {
+            format!("{count} tracks")
+        } else if session {
+            "Session".to_owned()
+        } else if let Some(start) = beat {
+            format!("Bar {}", (start / self.bar()).floor() as i64 + 1)
+        } else {
+            "Mixer".to_owned()
+        };
+        b.text("muted agentInfo", (x + 10, top + 84, 97, 23), &caption);
+        b.add(
+            "agentJump",
+            "agentFind",
+            (x + 111, top + 82, 84, 25),
+            "Locate",
+            "",
+        );
+        top + 133
+    }
     pub(super) fn draw_activity(&self, b: &mut PageMarkup) {
         let (w, h) = (self.w, self.h);
         let mode = id(&self.activity["mode"]);
         let (badge, action, title) = match mode {
-            0 => ("LIVE EDITS", "livePause", "Pause"),
+            0 if yes(&self.activity["refused"]) => ("PROTECTED", "livePause", "Pause"),
+            0 => ("AGENT", "livePause", "Pause"),
             1 => ("PAUSED", "liveResume", "Resume"),
             2 => ("STOPPED", "liveAllow", "Allow edits"),
             _ => ("PROTECTED", "liveAllow", "Allow edits"),
@@ -168,27 +328,63 @@ impl Workspace {
             108
         };
         let at = end - if mode < 2 { 140 } else { 95 };
-        let accent = if mode == 0 { "#74e8ce" } else { "#ffb678" };
+        let active = mode == 0 && !yes(&self.activity["refused"]);
+        let locate = self.agent_destination().is_some()
+            && (!self.docks.detached || matches!(self.page, Arrange | Session | Mix));
+        let badge_w = if active { 62 } else { 92 };
+        let left = x + badge_w + 10;
         b.add(
             "",
-            "nohit",
-            (x, h - 19, 7, 7),
-            "",
-            &format!("background:{accent};border-radius:50%"),
-        );
-        b.add(
-            "",
-            "cap nohit",
-            (x + 14, h - 31, 93, 31),
+            if active {
+                "agentBadge nohit"
+            } else {
+                "agentPaused nohit"
+            },
+            (x, h - 25, badge_w, 19),
             badge,
-            &format!("color:{accent}"),
+            "",
         );
-        let msg = if self.status.is_empty() {
-            s(&self.activity["activity"])
+        let client = s(&self.activity["client"]);
+        let op = s(&self.activity["operation"]);
+        let target = find(&self.model["tracks"], id(&self.activity["track"]));
+        let detail = if !self.status.is_empty() {
+            self.status.clone()
+        } else if !active || op.is_empty() {
+            s(&self.activity["activity"]).to_string()
         } else {
-            &self.status
+            [client, op, s(&target["name"])]
+                .into_iter()
+                .filter(|v| !v.is_empty())
+                .collect::<Vec<_>>()
+                .join("    /    ")
         };
-        b.text("title", (x + 109, h - 31, at - x - 117, 31), msg);
+        let end = at - if locate { 72 } else { 5 };
+        if locate
+            && end - left < 125
+            && self.status.is_empty()
+            && let Some((idx, _, _)) = self.agent_destination()
+        {
+            b.add(
+                "agentLocate",
+                "agentFind",
+                (left, h - 28, at - left - 6, 24),
+                &format!("Locate track {:02}", idx + 1),
+                "",
+            );
+            b.button(action, (at, h - 28, 75, 24), title, mode != 0);
+            b.button("liveStop", (at + 80, h - 28, 57, 24), "Stop", false);
+            return;
+        }
+        if locate {
+            b.add(
+                "agentLocate",
+                "agentFind",
+                (at - 71, h - 28, 65, 24),
+                "Locate",
+                "",
+            );
+        }
+        b.text("title", (left, h - 31, end - left - 4, 31), &detail);
         b.button(
             action,
             (at, h - 28, if mode < 2 { 75 } else { 92 }, 24),

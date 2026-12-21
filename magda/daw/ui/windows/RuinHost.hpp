@@ -19,6 +19,7 @@
 #include "../../music/ChordEnums.hpp"
 #include "../panels/content/AIChatConsoleContent.hpp"
 #include "../state/TimelineController.hpp"
+#include "../themes/UserTheme.hpp"
 #include "MainWindow.hpp"
 #include "MonolithRecorder.hpp"
 #include "RuinAccessibility.hpp"
@@ -26,12 +27,16 @@
 #include "RuinClips.hpp"
 #include "RuinControllers.hpp"
 #include "RuinCurve.hpp"
+#include "RuinGain.hpp"
 #include "RuinMedia.hpp"
 #include "RuinModels.hpp"
+#include "RuinParameters.hpp"
 #include "RuinPattern.hpp"
+#include "RuinPlugins.hpp"
 #include "RuinProject.hpp"
 #include "RuinPrompts.hpp"
 #include "RuinSampler.hpp"
+#include "RuinScan.hpp"
 #include "RuinSettings.hpp"
 #include "RuinSong.hpp"
 #include "RuinSurface.hpp"
@@ -115,6 +120,95 @@ class RuinHost final : public juce::Component,
     }
     std::shared_ptr<std::shared_ptr<ruin_models::Store>> models =
         std::make_shared<std::shared_ptr<ruin_models::Store>>();
+    std::shared_ptr<ruin_media::Scanner> scanner = std::make_shared<ruin_media::Scanner>();
+    std::shared_ptr<ruin_gain::Pass> gain = std::make_shared<ruin_gain::Pass>();
+    TrackId gainTrack = INVALID_TRACK_ID;
+    bool gainVisible = false;
+    juce::String gainShown;
+    int gainVersion = 0;
+    void sendGain() {
+        gain->poll(service.signalPathRevision());
+        if (gainVersion == gain->version &&
+            (!gainVisible || (gain->active && !gainShown.isEmpty() &&
+                              !GainStagingManager::getInstance().isCollecting())))
+            return;
+        gainVersion = gain->version;
+        auto data = gain->status(gainTrack);
+        ruin_settings::put(data, "visible", gainVisible);
+        const auto key = juce::JSON::toString(data, true);
+        if (key != gainShown) {
+            gainShown = key;
+            deliver(data);
+        }
+    }
+    juce::String scanShown;
+    int scanPoll = 0;
+    void sendScan() {
+        if (!scanner->current)
+            return;
+        auto status = scanner->current->status();
+        const auto key = juce::JSON::toString(status, true);
+        if (key != scanShown) {
+            scanShown = key;
+            deliver(status);
+        }
+    }
+    std::shared_ptr<ruin_plugins::Scan> plugins = std::make_shared<ruin_plugins::Scan>();
+    bool pluginsVisible = false, pluginsRunning = false;
+    juce::String pluginsShown;
+    void sendPlugins(bool details = false) {
+        auto& service = PluginService::getInstance();
+        if (!pluginsVisible || (!details && !pluginsRunning && !service.isScanRunning()))
+            return;
+        pluginsRunning = service.isScanRunning();
+        auto data = plugins->snapshot(details || !pluginsRunning);
+        auto key = juce::JSON::toString(data, true);
+        if (details || key != pluginsShown) {
+            pluginsShown = key;
+            deliver(data);
+        }
+    }
+    void pluginAction(const juce::var& args) {
+        auto mode = args["mode"].toString();
+        if (mode == "close") {
+            pluginsVisible = false;
+            deliver(message("pluginClosed"));
+            return;
+        }
+        if (mode == "open")
+            pluginsVisible = true;
+        if (!pluginsVisible)
+            return;
+        if (mode == "report") {
+            auto file = PluginService::getInstance().scanReportFile();
+            if (!mediaWorker)
+                mediaWorker = std::make_unique<juce::ThreadPool>(1);
+            mediaWorker->addJob([self = SafePointer<RuinHost>(this), file] {
+                juce::FileInputStream stream(file);
+                juce::StringArray lines;
+                if (stream.openedOk()) {
+                    // Bound both the file read and the reply.
+                    juce::MemoryBlock bytes;
+                    stream.readIntoMemoryBlock(bytes, 512 * 1024);
+                    lines.addLines(juce::String::fromUTF8(static_cast<const char*>(bytes.getData()),
+                                                          int(bytes.getSize())));
+                    if (!stream.isExhausted())
+                        lines.add("Report truncated at 512 KiB");
+                }
+                if (lines.isEmpty())
+                    lines.add("No scan report available.");
+                auto reply = message("pluginReport");
+                ruin_settings::put(reply, "lines", lines);
+                juce::MessageManager::callAsync([self, reply] {
+                    if (self && self->pluginsVisible)
+                        self->deliver(reply);
+                });
+            });
+            return;
+        }
+        plugins->request(args);
+        sendPlugins(true);
+    }
     bool modelsVisible = false;
     int modelTick = 0;
     juce::String modelDisplay;
@@ -126,6 +220,136 @@ class RuinHost final : public juce::Component,
         if (display != modelDisplay) {
             modelDisplay = display;
             deliver(data);
+        }
+    }
+    std::shared_ptr<ruin_params::Draft> configDraft;
+    int configToken = 0;
+    std::shared_ptr<std::atomic<bool>> detectCancel;
+    void cancelDetection() {
+        if (detectCancel)
+            *detectCancel = true;
+        detectCancel.reset();
+    }
+    void detectParameters(const juce::var& args) {
+        const auto draft = configDraft;
+        if (!draft || draft->internal || int(args["token"]) != draft->token || detectCancel)
+            return;
+        const bool ai = args["ai"].isBool() && bool(args["ai"]) && bool(args["confirm"]);
+        if (ai && Config::getInstance().getAgentLLMConfig("command").provider.empty()) {
+            auto reply = draft->detected({});
+            ruin_settings::put(reply, "error", "Choose a command provider before AI detection.");
+            deliver(reply);
+            return;
+        }
+        detectCancel = std::make_shared<std::atomic<bool>>(false);
+        mediaWorker->addJob([self = SafePointer<RuinHost>(this), draft, args, ai,
+                             flag = detectCancel] {
+            std::vector<ParameterScanInput> inputs;
+            if (const auto* indices = args["indices"].getArray())
+                for (const auto& index : *indices)
+                    if (index.isInt() && int(index) >= 0 &&
+                        size_t(int(index)) < draft->sources.size())
+                        inputs.push_back(draft->sources[size_t(int(index))]);
+            auto results = ParameterDetector::detect(inputs);
+            if (*flag)
+                return;
+            auto done = [self, draft, flag](const std::vector<DetectedParameterInfo>& detected) {
+                if (*flag)
+                    return;
+                auto reply = draft->detected(detected);
+                juce::MessageManager::callAsync([self, draft, flag, reply] {
+                    if (!*flag && self && self->configDraft == draft) {
+                        self->detectCancel.reset();
+                        self->deliver(reply);
+                    }
+                });
+            };
+            if (!ai) {
+                done(results);
+                return;
+            }
+            juce::MessageManager::callAsync([self, draft, flag, done, inputs = std::move(inputs),
+                                             results = std::move(results)] {
+                if (!self || *flag)
+                    return;
+                ParameterDetector::detectWithAI(
+                    draft->name, inputs, results, 0.5f, flag, [](int, int) {}, done);
+            });
+        });
+    }
+    void parameters(const juce::var& args, bool fresh) {
+        const auto mode = args["mode"].toString();
+        if (mode == "detect")
+            return detectParameters(args);
+        if (mode == "stop")
+            return cancelDetection();
+        if (mode == "close") {
+            cancelDetection();
+            ++configToken;
+            configDraft.reset();
+            return;
+        }
+        if (!mediaWorker)
+            mediaWorker = std::make_unique<juce::ThreadPool>(1);
+        if (mode == "open") {
+            const auto path =
+                remote::toChainNodePath(remote::devicePathFromJson(args["devicePath"]));
+            auto* device =
+                path && fresh ? engine.getMagdaApi().devices().getDevice(*path) : nullptr;
+            if (!device)
+                return ruin_prompts::toast("Select the device again.", 2500);
+            cancelDetection();
+            auto draft = std::make_shared<ruin_params::Draft>();
+            draft->token = ++configToken;
+            draft->name = device->name;
+            draft->internal = device->format == PluginFormat::Internal;
+            DeviceInfo described;
+            described.uniqueId = device->uniqueId;
+            described.pluginId = device->pluginId;
+            described.visibleParameters = device->visibleParameters;
+            described.miniMixerParameters = device->miniMixerParameters;
+            described.aiSoundDesignerParameters = device->aiSoundDesignerParameters;
+            described.aiSoundDesignerPrompt = device->aiSoundDesignerPrompt;
+            described.controlStyle = device->controlStyle;
+            described.parameters = draft->internal
+                                       ? device->parameters
+                                       : engine.describeDeviceParameters(*path).parameters;
+            draft->config = PluginParameterConfigStore::fromDevice(described);
+            configDraft.reset();
+            mediaWorker->addJob([self = SafePointer<RuinHost>(this), draft] {
+                auto data = draft->load() ? draft->describe() : juce::var();
+                juce::MessageManager::callAsync([self, draft, data] {
+                    if (!self || self->configToken != draft->token)
+                        return;
+                    if (!data.isObject())
+                        return ruin_prompts::toast(
+                            "No editable parameters or unreadable configuration.", 3500);
+                    self->configDraft = draft;
+                    self->deliver(data);
+                });
+            });
+        } else if (mode == "save" && configDraft && int(args["token"]) == configToken) {
+            const auto draft = std::move(configDraft);
+            mediaWorker->addJob([self = SafePointer<RuinHost>(this), draft, args] {
+                PluginParameterConfig next;
+                const bool ok = draft->edit(args, next) &&
+                                PluginParameterConfigStore::saveIfUnchanged(next.pluginId, next,
+                                                                            draft->original);
+                juce::MessageManager::callAsync([self, draft, ok] {
+                    if (ok)
+                        PluginParameterConfigStore::refreshLiveDevices(draft->config.pluginId);
+                    if (!self || self->configToken != draft->token)
+                        return;
+                    auto reply = message("parameterSaved");
+                    ruin_settings::put(reply, "ok", ok);
+                    ruin_settings::put(reply, "token", draft->token);
+                    if (!ok)
+                        self->configDraft = draft;
+                    else
+                        self->displayed.reset();
+                    self->deliver(reply);
+                });
+            });
         }
     }
     ruin_controllers::Session controllers;
@@ -440,6 +664,9 @@ class RuinHost final : public juce::Component,
             }
             view->viewRevision = viewRevision;
             view->models = models;
+            view->scanner = scanner;
+            view->plugins = plugins;
+            view->gain = gain;
             panel->setContentOwned(view.release(), false);
             panel->centreAroundComponent(&window, juce::jlimit(640, 1240, getWidth() - 50),
                                          juce::jlimit(410, 780, getHeight() - 60));
@@ -497,6 +724,50 @@ class RuinHost final : public juce::Component,
     }
     std::optional<AudioIOSettings> openHardware;
     juce::var openPreferences;
+    int themeGeneration = 0;
+    juce::var themeChoices;
+    void listThemes() {
+        if (!mediaWorker)
+            mediaWorker = std::make_unique<juce::ThreadPool>(1);
+        mediaWorker->addJob([self = SafePointer<RuinHost>(this), ticket = ++themeGeneration] {
+            auto options = ruin_settings::object();
+            ruin_settings::put(options, "dark", "Studio dark");
+            ruin_settings::put(options, "light", "Light");
+            ruin_settings::put(options, "high-contrast", "High contrast");
+            for (const auto& t : factoryThemes())
+                ruin_settings::put(options, juce::Identifier(juce::String(t.id)),
+                                   juce::String(t.name));
+            for (const auto& t : scanUserThemes())
+                if (!t.id.empty() && !ThemeManager::isBuiltInTheme(t.id))
+                    ruin_settings::put(options, juce::Identifier(juce::String(t.id)),
+                                       juce::String(t.name));
+            juce::MessageManager::callAsync([self, ticket, options] {
+                if (!self || ticket != self->themeGeneration)
+                    return;
+                self->themeChoices = options;
+                auto reply = message("themeChoices");
+                ruin_settings::put(reply, "options", options);
+                self->deliver(reply);
+            });
+        });
+    }
+    static juce::var appearance() {
+        auto v = ruin_settings::object();
+        using T = ActiveTheme;
+        auto color = [&](const char* key, auto role) {
+            ruin_settings::put(v, key, int(T::getColour(role).getARGB() & 0xffffffu));
+        };
+        color("base", T::BACKGROUND);
+        color("panel", T::PANEL_BACKGROUND);
+        color("surface", T::SURFACE);
+        color("hover", T::SURFACE_HOVER);
+        color("button", T::BUTTON_NORMAL);
+        color("line", T::BUTTON_STROKE);
+        color("text", T::TEXT_PRIMARY);
+        color("muted", T::TEXT_SECONDARY);
+        color("accent", T::ACCENT_PRIMARY);
+        return v;
+    }
     void providerList(const juce::String& status = {}) {
         auto data = message("providers");
         ruin_settings::put(data, "entries", ruin_settings::keyList([](const char* id) {
@@ -624,11 +895,16 @@ class RuinHost final : public juce::Component,
             return reply;
         }
         if (args.hasProperty("patch")) {
-            if (!update(cfg, openPreferences, args["patch"])) {
+            const auto theme = args["patch"]["Theme"].toString();
+            if ((args["patch"].hasProperty("Theme") &&
+                 (theme.isEmpty() || !themeChoices.hasProperty(juce::Identifier(theme)))) ||
+                !update(cfg, openPreferences, args["patch"])) {
                 put(reply, "error",
                     "Invalid or changed preferences. Review your edits or reopen this panel.");
                 return reply;
             }
+            if (theme.isNotEmpty())
+                applyThemeById(cfg.getTheme());
             cfg.save();
             ProjectManager::getInstance().setAutoSaveEnabled(cfg.getAutoSaveEnabled(),
                                                              cfg.getAutoSaveIntervalSeconds());
@@ -636,6 +912,8 @@ class RuinHost final : public juce::Component,
             window.applyLayoutFromConfig();
             put(reply, "saved", true);
         }
+        if (!args.hasProperty("patch"))
+            listThemes();
         openPreferences = preferences(cfg);
         put(reply, "values", openPreferences);
         return reply;
@@ -944,6 +1222,39 @@ class RuinHost final : public juce::Component,
             return providerAction(action["args"]);
         if (op == "workspace.clients")
             return clients(action["args"]);
+        if (op == "workspace.plugins")
+            return pluginAction(action["args"]);
+        if (op == "workspace.parameters") {
+            parameters(action["args"],
+                       displayed == service.currentRevision() &&
+                           displayed == static_cast<remote::Revision>(
+                                            static_cast<juce::int64>(action["revision"])));
+            return;
+        }
+        if (op == "workspace.gain") {
+            const auto& args = action["args"];
+            const auto mode = args["mode"].toString();
+            if (mode == "open" && args["track"].isInt()) {
+                gainTrack = int(args["track"]);
+                gainVisible = true;
+            } else if (mode == "hide") {
+                gainVisible = false;
+            } else if (gainVisible) {
+                gain->request(args, service.signalPathRevision(),
+                              displayed == service.currentRevision() &&
+                                  displayed == static_cast<remote::Revision>(
+                                                   static_cast<juce::int64>(action["revision"])));
+            }
+            gainShown.clear();
+            sendGain();
+            return;
+        }
+        if (op == "workspace.scan") {
+            scanner->request(action["args"]);
+            scanShown.clear();
+            sendScan();
+            return;
+        }
         if (op == "workspace.media")
             return media(action["args"]);
         if (op == "workspace.live") {
@@ -1311,6 +1622,12 @@ class RuinHost final : public juce::Component,
             }
             return;
         }
+        if (++scanPoll >= 6) {
+            scanPoll = 0;
+            sendScan();
+            sendGain();
+            sendPlugins();
+        }
         if (modelsVisible && ++modelTick >= 10) {
             modelTick = 0;
             showModels();
@@ -1366,6 +1683,17 @@ class RuinHost final : public juce::Component,
                 auto live = ruin_settings::object();
                 ruin_settings::put(live, "mode", static_cast<int>(stream->mode));
                 ruin_settings::put(live, "activity", stream->activity);
+                ruin_settings::put(live, "client", stream->client);
+                ruin_settings::put(live, "operation", stream->operation);
+                ruin_settings::put(live, "refused", stream->refused);
+                auto ids = [](const auto& values) {
+                    juce::Array<juce::var> items;
+                    for (int id : values)
+                        items.add(id);
+                    return juce::var(items);
+                };
+                ruin_settings::put(live, "tracks", ids(stream->targetTracks));
+                ruin_settings::put(live, "clips", ids(stream->targetClips));
                 if (stream->highlight)
                     ruin_settings::put(live, "track", *stream->highlight);
                 obj.setProperty("live", live);
@@ -1397,6 +1725,7 @@ class RuinHost final : public juce::Component,
             const auto selection = window.exportTimeSelection();
             auto& config = Config::getInstance();
             obj.setProperty("preferences", ruin_settings::preferences(config));
+            obj.setProperty("appearance", appearance());
             obj.setProperty("leftWidth", config.getLeftPanelWidth());
             obj.setProperty("rightWidth", config.getRightPanelWidth());
             obj.setProperty("lowerHeight", config.getBottomPanelHeight());
@@ -1608,6 +1937,7 @@ class RuinHost final : public juce::Component,
         juce::Logger::writeToLog("[Ruin] Rust workspace attached");
     }
     ~RuinHost() override {
+        cancelDetection();
         stopTimer();
         if (auto* stream = remote::LiveEdits::active) {
             stream->editing.erase(this);

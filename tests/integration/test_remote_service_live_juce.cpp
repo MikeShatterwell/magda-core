@@ -2555,6 +2555,20 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
             expect(response.ok);
         }
 
+        beginTest("Gain review survives playback and independent MIDI work, not chain changes");
+        {
+            Fixture fixture;
+            auto& service = fixture.service;
+            const auto initial = service.signalPathRevision();
+            service.noteModelChanged({Topic::Transport, Topic::Selection, Topic::Clips});
+            expect(service.signalPathRevision() == initial);
+            service.noteModelChanged(Topic::Devices);
+            const auto edited = service.signalPathRevision();
+            expect(edited > initial);
+            service.projectReplaced();
+            expect(service.signalPathRevision() > edited);
+        }
+
         beginTest("Background MCP edits yield to the player and stop on a touched track");
         {
             Fixture fixture;
@@ -2615,6 +2629,9 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
                 mm->runDispatchLoopUntil(10);
             expect(completed.size() == 4 && completed.back().ok);
             expect(queue.commits == 1);
+            expect(queue.targetTracks.contains(agent));
+            expectEquals(queue.client, juce::String("Composer"));
+            expectEquals(queue.operation, juce::String("Mixing"));
             queue.control("pause");
             send(agent, "Paused");
             for (int i = 0; i < 100 && completed.size() < 5; ++i)
@@ -2625,6 +2642,7 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
             for (int i = 0; i < 100 && completed.size() < 6; ++i)
                 mm->runDispatchLoopUntil(10);
             expect(completed.size() == 6 && completed.back().error.code == ErrorCode::Conflict);
+            expect(queue.refused);
             expectEquals(tracks.getTrack(local)->name, juce::String("My bass"));
             queue.control("allow");
             queue.editing.clear();

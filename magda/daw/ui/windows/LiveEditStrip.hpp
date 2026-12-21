@@ -21,7 +21,7 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
 
     // Resolve live IDs just before execution. Never keep a model pointer across frames.
     bool describe(const Queue::Edit& edit, bool local = false) {
-        std::set<int> tracks;
+        std::set<int> tracks, clips;
         juce::String detail, position;
         auto collect = [&](const juce::var& args) {
             auto add = [&](const juce::var& id) {
@@ -41,13 +41,22 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
             if (const auto* writes = args["writes"].getArray())
                 for (const auto& write : *writes)
                     add(write["devicePath"]["trackId"]);
-            if (args["clipId"].isInt() || args["clipId"].isInt64()) {
-                if (auto* clip =
-                        ClipManager::getInstance().getClip(static_cast<int>(args["clipId"]))) {
+            auto clipTarget = [&](const juce::var& id) {
+                if (!id.isInt() && !id.isInt64())
+                    return;
+                if (auto* clip = ClipManager::getInstance().getClip(static_cast<int>(id))) {
+                    clips.insert(clip->id);
                     tracks.insert(clip->trackId);
                     detail = clip->name;
                 }
-            }
+            };
+            clipTarget(args["clipId"]);
+            if (const auto* ids = args["clipIds"].getArray())
+                for (const auto& id : *ids)
+                    clipTarget(id);
+            if (const auto* ids = args["trackIds"].getArray())
+                for (const auto& id : *ids)
+                    add(id);
             if (args["laneId"].isInt() || args["laneId"].isInt64()) {
                 if (auto* lane =
                         AutomationManager::getInstance().getLane(static_cast<int>(args["laneId"])))
@@ -83,6 +92,10 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
             action = "Adding track";
         else if (action == "tracks.update")
             action = "Mixing";
+        edits.targetClips = std::move(clips);
+        edits.client = edit.client.substring(0, 40);
+        edits.operation = action;
+        edits.refused = false;
         if (tracks.size() == 1) {
             if (auto* track = TrackManager::getInstance().getTrack(*tracks.begin()))
                 action += "   /   " + track->name;

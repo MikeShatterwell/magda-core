@@ -30,6 +30,17 @@ class LiveEdits {
     static inline thread_local LiveEdits* active = nullptr;
     Mode mode = Mode::running;
     std::optional<int> highlight;
+    std::set<int> targetTracks, targetClips;
+    juce::String client, operation;
+    bool refused = false;
+    void clearTargets() {
+        highlight.reset();
+        targetTracks.clear();
+        targetClips.clear();
+        client.clear();
+        operation.clear();
+        refused = false;
+    }
     std::set<int> protectedTracks;
     juce::String activity;
     Clock::time_point showUntil{};
@@ -80,6 +91,7 @@ class LiveEdits {
     }
 
     bool accept(const std::set<int>& tracks) {
+        targetTracks = tracks;
         highlight = tracks.size() == 1 ? std::optional<int>(*tracks.begin()) : std::nullopt;
         for (auto id : tracks) {
             if (protectedTracks.contains(id))
@@ -103,13 +115,14 @@ class LiveEdits {
 
     void stop(Mode reason = Mode::stopped) {
         mode = reason;
-        highlight.reset();
+        clearTargets();
         auto waiting = std::exchange(pending, {});
         for (auto& edit : waiting)
             edit.finish(cancelled());
     }
 
     void unlock() {
+        clearTargets();
         protectedTracks.clear();
         activity.clear();
         showUntil = {};
@@ -122,7 +135,7 @@ class LiveEdits {
         if (applying)
             return;
         if (!visible()) {
-            highlight.reset();
+            clearTargets();
             protectedTracks.clear();
             activity.clear();
         }
@@ -150,6 +163,7 @@ class LiveEdits {
                     // clients or cancel unrelated tracks behind it.
                     auto edit = std::move(front);
                     pending.pop_front();
+                    refused = true;
                     activity = "Protected local edit   /   " + activity;
                     edit.finish(Error{ErrorCode::Conflict,
                                       "Local edit on this track. Refresh before continuing."});

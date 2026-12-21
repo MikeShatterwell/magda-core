@@ -371,7 +371,10 @@ std::optional<PluginParameterConfig> load(const juce::String& uniqueId) {
     return config;
 }
 
-bool save(const juce::String& uniqueId, const PluginParameterConfig& config) {
+// Contention fails a write instead of stalling a client or the message thread.
+namespace {
+std::mutex configWriter;
+bool writeConfig(const juce::String& uniqueId, const PluginParameterConfig& config) {
     if (uniqueId.isEmpty())
         return false;
 
@@ -382,12 +385,37 @@ bool save(const juce::String& uniqueId, const PluginParameterConfig& config) {
     // A rewrite can land in the same millisecond at the same size, which the
     // stamp cannot tell apart.
     const auto file = configFileFor(uniqueId);
-    const auto written = toXml(uniqueId, config).writeTo(file);
+    juce::TemporaryFile temp(file);
+    const auto written = toXml(uniqueId, config).writeTo(temp.getFile()) &&
+                         temp.overwriteTargetFileWithTemporary();
     forget(file);
     return written;
 }
 
+}  // namespace
+
+bool save(const juce::String& uniqueId, const PluginParameterConfig& config) {
+    const std::unique_lock lock(configWriter, std::try_to_lock);
+    return lock && writeConfig(uniqueId, config);
+}
+
+bool saveIfUnchanged(const juce::String& uniqueId, const PluginParameterConfig& config,
+                     const std::optional<juce::MemoryBlock>& expected) {
+    const std::unique_lock lock(configWriter, std::try_to_lock);
+    if (!lock || uniqueId.isEmpty())
+        return false;
+    const auto file = configFileFor(uniqueId);
+    juce::MemoryBlock current;
+    if (file.existsAsFile() != expected.has_value() ||
+        (expected && (!file.loadFileAsData(current) || current != *expected)))
+        return false;
+    return writeConfig(uniqueId, config);
+}
+
 bool remove(const juce::String& uniqueId) {
+    const std::unique_lock lock(configWriter, std::try_to_lock);
+    if (!lock)
+        return false;
     if (uniqueId.isEmpty())
         return false;
 

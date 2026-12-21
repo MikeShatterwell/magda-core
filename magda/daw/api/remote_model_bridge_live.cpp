@@ -221,7 +221,9 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
     void projectTeardown() override {
         if (auto* live = LiveEdits::active) {
             live->protectedTracks.clear();
-            live->highlight.reset();
+            live->clearTargets();
+            live->editing.clear();
+            live->activity.clear();
         }
         service_.projectReplacementStarted();
     }

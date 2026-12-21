@@ -8,6 +8,8 @@ The Windows x64 development build renders startup information in a private Rust 
 
 Use the in-app agent or MCP connection to edit the open project. A live activity strip shows the operation, client and affected track when available. Use Pause to refuse queued and new edits, Resume to accept new work or Stop to block the stream until Allow edits is selected. Completed edits remain in Undo history. A rejected request must be refreshed before retrying.
 
+Mint YOU marks the selected track. Violet AGENT identifies the tracks and clips addressed by the current or most recent live operation. Both badges can appear on the same track. Compact headers use Y and A. A track or clip mark describes the scope of a request, not the remote pointer position. A rejected request shows Protected and clears the visible target. Locate scrolls to the target, including a Session scene outside the current viewport. It preserves your selection. The Arrange inspector shows the client, operation and destination when there is room.
+
 A held pointer in Ruin no longer pauses the whole queue. Active clip and track edits protect their tracks. Unrelated requests can still proceed after a collision. The workspace preserves the local selection, compatible clip and note drags, mixer changes, naming fields, project settings drafts and keyboard focus across agent revisions. Unknown revisions and incompatible changes still cancel stale gestures. The service rechecks the expected revision when applying an edit.
 
 Agent and interactive saves capture the model on the message thread and compress and replace an existing project in the background. Repeated interactive saves coalesce while a write is underway. Live save replies wait for completion and retain the existing response shape and request ID semantics. Project switches, media migration, plug-in initialization and the model changes themselves can still take time on the message thread. A synchronous HTTP client can still wait for its own response.
@@ -72,9 +74,24 @@ Internal step sequencers have a Pattern view. Drag up or down for mono pitch or 
 
 In the sampler instrument view, Map opens a key and velocity editor. Drag a zone to move its root and ranges, drag its edges to trim, or click a field for precise values. Drop a file onto a key to add a zone. Click the source name to preview a replacement in Samples. Changing a range keeps the source and markers.
 
-### Remaining coverage
+### Appearance
 
-F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, library and advanced settings workflow. Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need a screen-reader review. Some project and plug-in dialogs still run in JUCE. OST Maker launches the Python workbench with Ruin surfaces. Launch failure shows an error. The original Samurai panel is available only through Classic. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
+In Preferences > Advanced, choose Appearance (Look at compact widths). The arrows cycle through built-in, factory and installed user themes. Studio dark uses the shared OST Maker palette. Other themes use MAGDA's resolved surface, text and control colours. The mint local and violet agent badges retain their labels and colours. Adjust text size, device spacing, full track tint and the colour policy for new clips. Apply saves the draft. Cancel leaves the workspace unchanged.
+
+### Gain staging, plug-ins and media
+
+- In Mixer, select a channel and open Gain staging. Set the target peak and choose Match target or Agent proposal. Measure peaks while playing a representative passage. Hide leaves capture running. The meter shows the loudest level seen, with an amber target and red clipping indication. Silent devices keep their gain.
+- Review trims freezes the capture. Send to agent explicitly sends measured levels, device names and internal settings to the configured agent. Review the current and proposed gains before applying. Apply trims makes one undo step. Discard ignores late replies. Playback, selection and independent clip edits can continue. Changes to the project, tracks, devices or automation invalidate the capture.
+- In Devices, choose Configure for a loaded device. Assign parameters to Visible, Mini FX or Agent. Column buttons act on the filtered set. Internal devices expose Mini FX assignments. Expanded controls can cycle between the assignments and all controls. Their dial arcs follow the parameter value and live drag preview. Text and slider styles are also available.
+- For hosted devices, edit units, limits, center, scale and labels. Separate choice labels with a vertical bar. Detect uses the loaded parameter descriptions. AI detect requires confirmation before sending ambiguous parameter details to the configured provider. Detection updates the draft. Revert restores the opened values. Confirming Save settings updates instances across projects. A changed file or concurrent writer rejects the save.
+- From Devices or Preferences > Advanced > Library, open Plug-ins. Save custom folder changes first. Scan new checks the saved paths and skips exclusions. Rescan all retries previously failed plug-ins and clears the exclusions after discovery. Both actions require confirmation. Allow retry removes a single exclusion. Last report reads up to 512 KiB. Discovery runs on a worker before MAGDA starts its existing out-of-process scanner. Stop during discovery discards pending results after traversal.
+- In Samples, navigate to a folder below a drive root and choose Index folder. Choose new and changed, only new, or re-index all. Optional tags, folder names, tempo measurement and local similarity analysis apply to the index. Confirm before scanning. Hide to keep editing. Stop leaves completed entries in place.
+
+### Development fallback and release checks
+
+F4 restores Classic in the main window. Native file pickers, audio driver panels and vendor editors still use the host or operating system. The original Samurai panel remains in Classic. OST Maker launches its Ruin workbench from the desktop. Ruin presents device parameters through shared controls and dedicated editors for supported instruments. A loaded instrument can have additional vendor-specific controls in its own editor.
+
+Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need screen-reader review. Before release, verify device-specific editors, driver changes, scanning and external AI requests in an interactive studio session. Automated tests use synthetic data and temporary files.
 
 If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
 
@@ -128,7 +145,7 @@ For a repeatable 1920 x 1080 synthetic rendering exercise, run `cargo +1.93.0 te
 
 ## Release review
 
-Keep development builds separate from the installed studio until the remaining Classic workflows above have been migrated and reviewed. F4 is a fallback during development. A passing build alone does not establish release readiness.
+Keep development builds separate from the installed studio until the interactive release checks above pass. F4 is a fallback during development. A passing build alone does not establish release readiness.
 
 Before packaging, compare Arrange, Session, Mixer, piano roll, Automation, Devices, Steps and Project with OST Maker's Graph, Song, production and review surfaces. Check the shared studio palette, type scale, control sizing, selected and disabled states, readable meters and timeline contrast. Exercise pointer capture, keyboard focus, shortcuts, menus, scroll position and feedback during playback at compact and wide sizes and fractional Windows scaling. Verify export, recovery and plug-in editor round trips on disposable projects before updating the installation.
 

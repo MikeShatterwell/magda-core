@@ -85,3 +85,18 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .seq { color:#a7b9d0; background:#1b293c; border:1px solid #33435a; border-radius:5px; align-items:flex-start; padding:4px; font-size:11px; }
 .seq:hover { background:#253851; }
 .seq.current { background:#392d29; color:#ffcbac; border-color:#ff9e64; }
+
+.agentBadge,.agentPaused,.youBadge,.agentFind { justify-content:center; font-size:10px; font-weight:750; border-radius:4px; letter-spacing:0.6px; }
+.agentBadge { background:#412e62; color:#ebdfff; border:1px solid #b69aff; }
+.agentFind { background:#372c50; color:#e3d6ff; border:1px solid #71589f; font-size:11px; }
+.agentFind:hover { background:#60468e; color:#ffffff; }
+.agentPaused { background:#402d25; color:#ffca98; border:1px solid #895a3e; }
+.youBadge { background:#103d39; color:#95ffe3; border:1px solid #5cceb7; }
+.agentFrame { border:2px solid #c4a4ff; border-radius:4px; }
+
+.entry { background:#101a29; color:#d7e5f6; border:1px solid #384c64; border-radius:5px; }
+.item.on { background:#173e40; color:#adf5e5; border-left:3px solid #71ebd2; }
+
+.homeInk { background:#dce6f3; }
+.title.agentInfo { color:#f3ebff; }
+.muted.agentInfo { color:#d6c4f3; }
