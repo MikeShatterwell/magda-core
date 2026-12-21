@@ -28,6 +28,7 @@ mod music;
 mod navigation;
 mod notes;
 mod notices;
+mod pattern;
 mod preferences;
 mod project;
 mod recent;

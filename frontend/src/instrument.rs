@@ -6,6 +6,7 @@ use view::PageMarkup;
 pub(super) struct Panel {
     pub open: bool,
     pub map: sampler::Map,
+    pub seq: pattern::Sequencer,
     pub section: usize,
     pub draft: Option<(usize, f64)>,
 }
@@ -216,6 +217,18 @@ impl Workspace {
             b.button("panelAll", (r - 385, 106, 94, 30), "Refresh", false);
         }
         let sampler = yes(&d["sampler"]);
+        let seq = d["pattern"].is_object();
+        let ir = yes(&d["impulse"]);
+        if seq && self.rack.panel.seq.open {
+            self.draw_pattern(b);
+            return;
+        }
+        if seq {
+            b.button("seqOpen", (r - 85, 145, 85, 28), "Pattern", false);
+        }
+        if ir {
+            b.button("loadIR", (r - 85, 145, 85, 28), "Load IR", false);
+        }
         if sampler && self.rack.panel.map.open {
             self.draw_zones(b);
             return;
@@ -229,7 +242,7 @@ impl Workspace {
             counts[0] += 1;
         }
         let visible = counts.iter().filter(|c| **c > 0).count().max(1) as i32;
-        let tw = ((self.w - 21 - if sampler { 94 } else { 0 }) / visible).min(157);
+        let tw = ((self.w - 21 - if sampler || seq || ir { 94 } else { 0 }) / visible).min(157);
         let mut x = 14;
         for (i, label) in LABELS.iter().enumerate() {
             if i > 0 && counts[i] == 0 {

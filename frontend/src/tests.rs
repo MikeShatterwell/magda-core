@@ -1650,3 +1650,43 @@ fn model_operations_require_a_current_choice_and_confirmation() {
     assert_eq!(cancel["args"]["index"], 2);
     assert_eq!(click(&mut a, "modelClose")["args"]["mode"], "close");
 }
+
+#[test]
+fn internal_pattern_edits_and_impulse_response_use_the_selected_path() {
+    let mut a = ui();
+    let mut m = example();
+    let d = &mut m["devices"][0];
+    d["name"] = json!("Poly sequencer");
+    d["format"] = json!("internal");
+    d["instrument"] = json!(true);
+    d["pattern"] = json!({"poly":true,"length":16,"steps":(0..32).map(|i|json!({"gate":i%4!=3,"chance":99,"velocity":48+i*4%72,"notes":[{"pitch":60,"level":0},{"pitch":67,"level":86}]})).collect::<Vec<_>>()});
+    a.event(m.clone());
+    a.event(json!({"kind":"key","key":"F11","command":0x4010}));
+    click(&mut a, "seqOpen");
+    let pt = center(&a, "seqStep2");
+    let result = gesture(&mut a, pt, 0, -30, 1);
+    assert_eq!(result["args"]["value"], 76);
+    assert_eq!(result["args"]["field"], "velocity");
+    check_frame(&mut a, "PolySteps");
+    click(&mut a, "seqNote1");
+    click(&mut a, "seqField5");
+    assert_eq!(a.seq_submit("99")["args"]["note"], 1);
+    assert!(a.seq_submit("128").is_null());
+    a.event(json!({"kind":"key","key":"escape"}));
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallPolySteps");
+    assert!(click(&mut a, "seqRandom")["op"].is_null());
+    assert_eq!(click(&mut a, "seqRandom")["args"]["field"], "random");
+    click(&mut a, "seqClose");
+    m["devices"][0]["pattern"] = V::Null;
+    m["devices"][0]["impulse"] = json!(true);
+    a.event(m);
+    click(&mut a, "loadIR");
+    a.event(
+        json!({"kind":"library","path":"C:/","entries":[{"path":"C:/Hall.wav","name":"Hall.wav"}]}),
+    );
+    let cmd = click(&mut a, "libUse");
+    assert_eq!(cmd["args"]["field"], "ir");
+    assert_eq!(cmd["args"]["devicePath"], a.device);
+    assert_eq!(cmd["args"]["path"], "C:/Hall.wav");
+}

@@ -20,7 +20,7 @@ pub(super) struct Map {
     pub preview: Option<(usize, V)>,
     field: usize,
 }
-fn note(i: i64) -> String {
+pub(super) fn note(i: i64) -> String {
     format!(
         "{}{}",
         [

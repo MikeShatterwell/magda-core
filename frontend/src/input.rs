@@ -201,6 +201,9 @@ impl Workspace {
                 && self.press.is_none()
                 && self.context.is_none()
             {
+                if self.rack.panel.seq.open {
+                    return self.seq_action("seqClose", 0);
+                }
                 if self.rack.panel.map.open {
                     self.rebuild = true;
                     return self.zone_action("zoneClose", 0);
@@ -682,6 +685,7 @@ impl Workspace {
             "blur" => {
                 self.rack.panel.draft = None;
                 self.rack.panel.map.preview = None;
+                self.rack.panel.seq.preview = None;
                 self.press = None;
                 self.rebuild = true;
             }
@@ -701,6 +705,12 @@ impl Workspace {
                         return V::Null;
                     }
                     let (what, k) = split(&p.target);
+                    if what == "seqStep" {
+                        let (_, v) = self.seq_drag(k as usize, y - p.y);
+                        self.rack.panel.seq.preview = Some((k as usize, v));
+                        self.rebuild = true;
+                        return V::Null;
+                    }
                     if what == "zoneBox" {
                         self.rack.panel.map.preview =
                             self.zone_drag(p, k as usize, x, y).map(|z| (k as usize, z));
@@ -896,6 +906,7 @@ impl Workspace {
             "up" => {
                 self.rack.panel.draft = None;
                 self.rack.panel.map.preview = None;
+                self.rack.panel.seq.preview = None;
                 self.doc.input(
                     u,
                     Input::PointerUp {
@@ -928,6 +939,7 @@ impl Workspace {
                 self.move_bar(&p, x, y);
                 return V::Null;
             }
+            "seqStep" => return self.seq_release(k as usize, dy, p.clicks >= 2),
             "zoneBox" => return self.zone_move(&p, k as usize, x, y),
             "monoWave" if self.recorder.visible() => return self.recorder.pick(x, self.w),
             "musicOffset" => {
@@ -1448,6 +1460,12 @@ impl Workspace {
         if what.starts_with("node") {
             return self.graph_action(what, k as usize);
         }
+        if what == "loadIR" && self.rack.panel.open {
+            return self.library_action("loadIR", 0);
+        }
+        if what.starts_with("seq") && self.rack.panel.open {
+            return self.seq_action(what, k as usize);
+        }
         if what.starts_with("zone") && self.rack.panel.open {
             return self.zone_action(what, k as usize);
         }
@@ -1801,6 +1819,13 @@ impl Workspace {
                             self.status = "Check the automation value and range.".into();
                         }
                         return action;
+                    }
+                    Some("Pattern value") => {
+                        let result = self.seq_submit(q);
+                        if result.is_null() {
+                            self.status = "Enter a valid step value.".into();
+                        }
+                        return result;
                     }
                     Some("Sample zone value") => {
                         let cmd = self.zone_submit(q);

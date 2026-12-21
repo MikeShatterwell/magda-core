@@ -76,3 +76,7 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .mapzone { background:#385879a8; border:1px solid #8db5e7; border-radius:3px; }
 .mapzone.active { background:#20675fac; border:2px solid #74e8ce; }
 .mapzone:hover { border-color:#ffbf93; }
+
+.seq { color:#a7b9d0; background:#1b293c; border:1px solid #33435a; border-radius:5px; align-items:flex-start; padding:4px; font-size:11px; }
+.seq:hover { background:#253851; }
+.seq.current { background:#392d29; color:#ffcbac; border-color:#ff9e64; }

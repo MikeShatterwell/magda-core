@@ -5,6 +5,7 @@
 #include "magda/daw/ui/themes/RuinInput.hpp"
 #include "magda/daw/ui/themes/RuinPaint.hpp"
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
+#include "magda/daw/ui/windows/RuinPattern.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
 
 namespace {
@@ -15,6 +16,27 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest(
+            "Mono and poly sequencer edits preserve unrelated steps and refuse duplicate pitches");
+        {
+            magda::step_pattern::MonoPattern mono;
+            magda::step_pattern::PolyPattern poly;
+            using magda::ruin_pattern::edit;
+            auto args = juce::JSON::parse(R"({"index":1,"note":0,"field":"add","value":60})");
+            expect(edit(poly, args));
+            expect(!edit(poly, args));
+            expectEquals(poly.steps[1].noteCount, 1);
+            expectEquals(poly.steps[0].noteCount, 0);
+            args.getDynamicObject()->setProperty("field", "level");
+            expect(edit(poly, args));
+            expectEquals(poly.steps[1].notes[0].velocity, 60);
+            args.getDynamicObject()->setProperty("field", "accent");
+            expect(edit(mono, args));
+            expect(mono.steps[1].accent && !mono.steps[0].accent);
+            args.getDynamicObject()->setProperty("index", 32);
+            expect(!edit(mono, args));
+            expectEquals(magda::ruin_pattern::encode(poly)["steps"].size(), 32);
+        }
         beginTest("Zone edits validate ranges and preserve the underlying file and sample markers");
         {
             magda::ruin_sampler::Zone z;

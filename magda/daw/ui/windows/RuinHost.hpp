@@ -23,6 +23,7 @@
 #include "RuinCurve.hpp"
 #include "RuinMedia.hpp"
 #include "RuinModels.hpp"
+#include "RuinPattern.hpp"
 #include "RuinProject.hpp"
 #include "RuinPrompts.hpp"
 #include "RuinSampler.hpp"
@@ -102,6 +103,7 @@ class RuinHost final : public juce::Component,
     }
     ruin_controllers::Session controllers;
     ruin_sampler::Map samplerMap;
+    ruin_pattern::Editor patterns;
     ruin_access::Tree accessibility;
     bool accessibilityDirty = true;
     int accessibilityTick = 0;
@@ -781,6 +783,23 @@ class RuinHost final : public juce::Component,
             }
             return monolith(args);
         }
+        if (op == "workspace.pattern") {
+            if (action["args"]["field"] == "ir")
+                stopPreview();
+            bool ok = false;
+            if (displayed == service.currentRevision() &&
+                displayed ==
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                ok = patterns.apply(action["args"]);
+            }
+            if (!ok)
+                ruin_prompts::toast(
+                    "Device changed or value unavailable. Check the current settings.", 3000);
+            ++*viewRevision;
+            timerCallback();
+            return;
+        }
         if (op == "workspace.zones") {
             if (action["args"]["mode"] == "replace")
                 stopPreview();
@@ -1296,6 +1315,7 @@ class RuinHost final : public juce::Component,
             obj.setProperty("selection", h::selectionGet(api, {}, context).value);
             const auto graph = h::devicesList(api, {}, context).value;
             samplerMap.annotate(graph["devices"]);
+            patterns.annotate(graph["devices"]);
             for (auto key : {"devices", "racks", "chains", "pads"})
                 obj.setProperty(key, graph[key]);
             obj.setProperty("markers", markers());

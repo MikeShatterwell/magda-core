@@ -235,9 +235,11 @@ impl Workspace {
             }
             return V::Null;
         }
-        if matches!(key, "samples" | "sampler" | "zoneSource") {
+        if matches!(key, "samples" | "sampler" | "zoneSource" | "loadIR") {
             lib.revision = id(&self.model["revision"]);
-            lib.destination = if key == "zoneSource" {
+            lib.destination = if key == "loadIR" {
+                json!({"field":"ir","devicePath":self.device})
+            } else if key == "zoneSource" {
                 json!({"devicePath":self.device,"index":self.rack.panel.map.index,"mode":"replace"})
             } else if key == "sampler" {
                 if self.graph.active && self.graph.chain && self.graph.path.is_object() {
@@ -345,6 +347,10 @@ impl Workspace {
                 lib.open = false;
                 if lib.destination.is_object() {
                     let mut args = lib.destination.take();
+                    if args["field"] == "ir" {
+                        args["path"] = path;
+                        return op("workspace.pattern", args);
+                    }
                     if args["mode"] == "replace" {
                         args["path"] = path;
                         return op("workspace.zones", args);
@@ -679,6 +685,8 @@ impl Workspace {
                 (end - 192, bottom - 48, 176, 30),
                 if dir {
                     "Open folder"
+                } else if lib.destination["field"] == "ir" {
+                    "Load impulse response"
                 } else if lib.destination["mode"] == "replace" {
                     "Replace zone sample"
                 } else if lib.destination.is_object() {

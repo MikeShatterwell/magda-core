@@ -54,6 +54,8 @@ Audio and MIDI > Controllers manages registered controller profiles, device inpu
 
 In Samples, open Media index and choose Metadata to edit family, shape, tempo, key, scale and tags. Save applies only the changed fields. Replacing tags requires a second click. A row changed by another writer is rejected inside the database transaction.
 
+Internal step sequencers have a Pattern view. Drag up or down for mono pitch or poly velocity. Double-click a step to toggle the gate. Select a note to set its pitch or velocity. Randomize requires confirmation. Copy MIDI uses the clip clipboard. Convolution devices use Load IR to select a file through Samples.
+
 In the sampler instrument view, Map opens a key and velocity editor. Drag a zone to move its root and ranges, drag its edges to trim, or click a field for precise values. Drop a file onto a key to add a zone. Click the source name to preview a replacement in Samples. Changing a range keeps the source and markers.
 
 F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, library and advanced settings workflow. Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need a screen-reader review. Some project and plug-in dialogs still run in JUCE. OST Maker launches the Python workbench with Ruin surfaces. Launch failure shows an error. The original Samurai panel is available only through Classic. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
