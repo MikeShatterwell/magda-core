@@ -64,6 +64,7 @@
 #include "custom_ui/SpectrumAnalyzerUI.hpp"
 #include "custom_ui/StepSequencerUI.hpp"
 #include "custom_ui/StruckInstrumentUI.hpp"
+#include "drum_grid/DrumGridOpeningPad.hpp"
 #include "drum_grid/DrumGridUI.hpp"
 #include "engine/AudioEngine.hpp"
 #include "engine/PluginService.hpp"
@@ -1804,6 +1805,11 @@ bool DeviceCustomUIManager::createDrumGridUI(const magda::DeviceInfo& device,
 
     parent.addAndMakeVisible(*drumGridUI_);
     update(device);
+
+    // Choose a starting page only when opening the grid. A later model refresh
+    // must leave the user free to browse empty pages and load new samples.
+    if (const auto pad = drumGridOpeningPad(device))
+        drumGridUI_->setSelectedPad(*pad);
     return true;
 }
 

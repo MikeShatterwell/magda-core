@@ -1540,7 +1540,11 @@ void DeviceSlotComponent::devicePropertyChanged(const magda::ChainNodePath& devi
 
     // This also fires per tick of a gain drag, so only a changed insert reloads the slot (#3212).
     const auto* live = magda::TrackManager::getInstance().getDeviceInChainByPath(nodePath_);
-    if (live == nullptr || live->insert == device_.insert)
+    if (live == nullptr)
+        return;
+    if (live->presetName != device_.presetName)
+        refreshPresetLabel();
+    if (live->insert == device_.insert)
         return;
 
     auto device = *live;

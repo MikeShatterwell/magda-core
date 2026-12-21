@@ -34,6 +34,7 @@
 #include "magda/daw/audio/plugins/engine/PluginAssignments.hpp"
 #include "magda/daw/engine/host/EngineRuntimeFactory.hpp"
 #include "magda/daw/engine/host/ExternalPluginLoader.hpp"
+#include "magda/daw/engine/host/SerumPresetName.hpp"
 #include "param/ParamBlock.hpp"
 #include "transport/TempoMap.hpp"
 
@@ -59,6 +60,30 @@ namespace {
 
 namespace adapter = magda::daw::audio::engine_adapter;
 namespace host = magda::daw::engine_host;
+
+TEST_CASE("Serum 2 controller metadata follows patch changes", "[serum-preset]") {
+    auto makeState = [](juce::String json, int padding = 0) {
+        juce::MemoryOutputStream blob;
+        blob.writeString("XferJson");
+        blob.writeInt64(json.getNumBytesAsUTF8() + padding);
+        blob.writeText(json, false, false, nullptr);
+        juce::XmlElement xml("VST3PluginState");
+        xml.createNewChildElement("IEditController")->addTextElement(
+            blob.getMemoryBlock().toBase64Encoding());
+        juce::MemoryBlock state;
+        juce::AudioProcessor::copyXmlToBinary(xml, state);
+        return state;
+    };
+    const auto json = R"({"product":"Serum2","presetName":"LD - Sawblade Rush"})";
+    const auto name = host::serumPresetName(makeState(json));
+    CHECK(name == "LD - Sawblade Rush");
+    CHECK(host::serumPresetName(makeState(json, 1)).isEmpty());
+    CHECK(host::serumPresetName(makeState(R"({"product":"Other","presetName":"wrong"})")).isEmpty());
+    CHECK(host::serumPresetName({}).isEmpty());
+    CHECK(host::followSerumName("Synth / Keys Koto", "Keys Koto", name) == "Synth / " + name);
+    CHECK(host::followSerumName("My lead", "Keys Koto", name) == "My lead");
+    CHECK(host::followSerumName("Synth / " + name, name, "Next") == "Synth / Next");
+}
 
 /**
  * @brief One parameter of the stub, automatable or not.
