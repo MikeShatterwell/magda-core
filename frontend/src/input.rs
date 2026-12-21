@@ -520,6 +520,11 @@ impl Workspace {
                 _ => {}
             }
         } else if self.modulation.open {
+            if self.modulation.curve.is_some()
+                && let Some(reply) = self.curve_input(e)
+            {
+                return reply;
+            }
             match kind {
                 "key" | "wheel" | "paste" => return self.modulation_input(e),
                 "drop" => return V::Null,

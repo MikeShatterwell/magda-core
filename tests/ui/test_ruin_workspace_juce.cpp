@@ -161,6 +161,7 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/core/ClipManager.hpp"
     #include "magda/daw/core/TrackManager.hpp"
     #include "magda/daw/core/UndoManager.hpp"
+    #include "magda/daw/ui/windows/RuinCurve.hpp"
     #include "magda/daw/ui/windows/RuinMedia.hpp"
     #include "magda/daw/ui/windows/RuinProject.hpp"
     #include "magda/daw/ui/windows/RuinPrompts.hpp"
@@ -309,6 +310,23 @@ class RustDesktopTest final : public juce::UnitTest {
                 snapshot();
                 expectEquals(run("clips.list", empty).size(), 2);
             }
+        }
+        beginTest("Modulation curves preserve handles and sample the engine evaluator");
+        {
+            namespace curve = magda::ruin_curve;
+            const std::vector<magda::CurvePointData> points{
+                {0, 0, 0, 0, 0, 0, 0.1f, 0.2f}, {0.5f, 1, 0, 2}, {1, 0}};
+            auto data = curve::encode(points);
+            expect(curve::decode(data) == points);
+            const auto preview = curve::preview(points);
+            expectEquals(preview.size(), 257);
+            expectWithinAbsoluteError(double(preview[192]), 1., 0.001);
+            data[1][0] = 0;
+            expect(!curve::decode(data));
+            data[1][0] = 0.5;
+            data[1][3] = 5;
+            expect(!curve::decode(data));
+            expect(!curve::decode(juce::JSON::parse("[[0,1],[1,0]]")));
         }
         beginTest("Notice IDs isolate callbacks and worker cancellation is cooperative");
         {

@@ -1313,3 +1313,31 @@ fn locate_is_immediate_and_conversion_choices_are_per_notice() {
         json!({"id":100,"choice":1,"checked":false})
     );
 }
+
+#[test]
+fn lfo_curve_preview_is_local_and_apply_keeps_source_identity() {
+    let mut a = ui();
+    click(&mut a, "page5");
+    click(&mut a, "device0");
+    a.event(json!({"kind":"reply","op":"mods.list","devicePath":a.device,"modelRevision":a.model["revision"],"sources":[{"modId":3,"name":"Drift","type":"lfo","waveform":"custom"}]}));
+    assert_eq!(click(&mut a, "modNew4")["args"]["waveform"], "custom");
+    assert_eq!(click(&mut a, "modCurve")["args"]["mode"], "open");
+    a.event(json!({"kind":"reply","op":"workspace.curve","mode":"open","before":[],"preset":0}));
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    let r = click(&mut a, "curvePreset1");
+    assert_eq!(r["args"]["mode"], "preview");
+    let p = center(&a, "curveNode1");
+    let upd = gesture(&mut a, p, 40, 50, 1);
+    assert_eq!(upd["args"]["mode"], "preview");
+    assert!(n(&upd["args"]["points"][1][1]) < 0.9);
+    click(&mut a, "curveMode");
+    check_frame(&mut a, "SmallCurve");
+    let apply = click(&mut a, "curveApply");
+    assert_eq!(apply["args"]["mode"], "apply");
+    assert_eq!(apply["args"]["modId"], 3);
+    assert_eq!(apply["args"]["devicePath"], a.device);
+    assert_eq!(apply["args"]["points"][1][3], 2);
+    assert_eq!(apply["args"]["before"], json!([]));
+    assert!(click(&mut a, "curveCancel")["op"].is_null());
+    center(&a, "modCurve");
+}

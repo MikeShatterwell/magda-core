@@ -17,6 +17,7 @@
 #include "../state/TimelineController.hpp"
 #include "MainWindow.hpp"
 #include "RuinAnalysis.hpp"
+#include "RuinCurve.hpp"
 #include "RuinMedia.hpp"
 #include "RuinProject.hpp"
 #include "RuinPrompts.hpp"
@@ -643,6 +644,44 @@ class RuinHost final : public juce::Component,
         }
         if (!ruin_prompts::pending.empty())
             return;
+        if (op == "workspace.curve") {
+            auto result = message("reply");
+            auto& out = *result.getDynamicObject();
+            out.setProperty("op", op);
+            const auto& args = action["args"];
+            const auto path =
+                remote::toChainNodePath(remote::devicePathFromJson(args["devicePath"]));
+            bool ok = false;
+            if (path && args["modId"].isInt() && displayed == service.currentRevision() &&
+                displayed ==
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                const auto mods = engine.getMagdaApi().devices().getDeviceMods(*path);
+                if (auto* m = ruin_curve::source(mods, args["modId"])) {
+                    if (args["mode"] == "open") {
+                        out.setProperty("before", ruin_curve::encode(m->curvePoints));
+                        out.setProperty("preset", static_cast<int>(m->curvePreset));
+                        if (!m->curvePoints.empty())
+                            out.setProperty("samples", ruin_curve::preview(m->curvePoints));
+                        ok = true;
+                    } else if (auto points = ruin_curve::decode(args["points"])) {
+                        if (args["mode"] == "preview") {
+                            out.setProperty("samples", ruin_curve::preview(*points));
+                            ok = true;
+                        } else if (args["mode"] == "apply") {
+                            ok = ruin_curve::apply(*path, *m, args, std::move(*points));
+                            if (ok)
+                                ++*viewRevision;
+                        }
+                    }
+                }
+            }
+            out.setProperty("mode", args["mode"]);
+            if (!ok)
+                out.setProperty("error", "Curve changed or invalid. Reopen the modulator.");
+            deliver(result);
+            return;
+        }
         if (op == "workspace.wave") {
             bool ok = false;
             if (displayed == service.currentRevision() &&

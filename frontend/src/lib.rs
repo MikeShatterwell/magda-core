@@ -12,6 +12,7 @@ mod arrangement;
 mod automation;
 mod clients;
 mod console;
+mod curve;
 mod devices;
 mod docks;
 mod graph;
@@ -635,6 +636,7 @@ impl Workspace {
                             }
                             self.status = "Changes applied.".into();
                         }
+                        "workspace.curve" => response = self.curve_reply(&data),
                         key if key.starts_with("mods.") || key.starts_with("macros.") => {
                             if data["devicePath"] == self.device {
                                 self.modulation.receive(&mut data);

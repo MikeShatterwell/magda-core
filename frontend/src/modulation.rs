@@ -4,7 +4,7 @@ use project::Edit;
 use view::PageMarkup;
 
 const TYPES: [&str; 4] = ["lfo", "envelope", "random", "follower"];
-const WAVES: [&str; 5] = ["sine", "triangle", "square", "saw", "reverse_saw"];
+const WAVES: [&str; 6] = ["sine", "triangle", "square", "saw", "reverse_saw", "custom"];
 const SYNC: [(i64, &str); 20] = [
     (1600, "16 bars"),
     (800, "8 bars"),
@@ -40,6 +40,7 @@ const FIELDS: [&str; 8] = [
 #[derive(Default)]
 pub(super) struct Modulation {
     pub open: bool,
+    pub curve: Option<curve::Curve>,
     pub revision: i64,
     data: V,
     macros: bool,
@@ -52,6 +53,11 @@ pub(super) struct Modulation {
     pub status: String,
 }
 impl Modulation {
+    pub fn curve_request(&self, path: &V, mut args: V) -> V {
+        args["devicePath"] = path.clone();
+        args["modId"] = self.source()["modId"].clone();
+        op("workspace.curve", args)
+    }
     fn key(&self) -> &str {
         if self.macros { "macroIndex" } else { "modId" }
     }
@@ -77,6 +83,7 @@ impl Modulation {
             self.slot = 0;
             self.scroll = 0;
         }
+        self.curve = None;
         self.macros = macros;
         self.open = true;
         self.edit = None;
@@ -143,6 +150,9 @@ impl Workspace {
     }
     pub(super) fn modulation_action(&mut self, key: &str, k: usize) -> V {
         self.rebuild = true;
+        if self.modulation.curve.is_some() {
+            return self.curve_action(key, k);
+        }
         let path = &self.device;
         let m = &mut self.modulation;
         let source = m.source();
@@ -164,6 +174,12 @@ impl Workspace {
             return V::Null;
         }
         match key {
+            "modCurve" if source["waveform"] == "custom" => {
+                return m.curve_request(path, json!({"mode":"open"}));
+            }
+            "modNew" if k == 4 && !m.macros => {
+                return m.request(path, "create", json!({"type":"lfo","waveform":"custom"}));
+            }
             "modPrev" | "modNext" => {
                 let count = rows(&m.data).len().max(1);
                 m.slot = (m.slot + if key == "modPrev" { count - 1 } else { 1 }) % count;
@@ -274,6 +290,10 @@ impl Workspace {
             "",
             "background:#040911cf",
         );
+        if let Some(curve) = &m.curve {
+            curve.draw(b, self.w, self.h, &m.status);
+            return;
+        }
         b.add("modBody", "sheet", (x - 14, y - 5, w + 28, h + 10), "", "");
         b.text("sheetTitle", (x, y, w - 329, 38), "Modulation");
         b.button(
@@ -290,13 +310,13 @@ impl Workspace {
         );
         b.button("modClose", (x + w - 84, y + 4, 84, 29), "Close", false);
         if !m.macros {
-            for (i, label) in ["+ LFO", "+ Envelope", "+ Random", "+ Follower"]
+            for (i, label) in ["+ LFO", "+ Envelope", "+ Random", "+ Follower", "+ Curve"]
                 .iter()
                 .enumerate()
             {
                 b.button(
                     &format!("modNew{i}"),
-                    (x + i as i32 * (w + 6) / 4, y + 45, (w + 6) / 4 - 6, 28),
+                    (x + i as i32 * (w + 6) / 5, y + 45, (w + 6) / 5 - 6, 28),
                     label,
                     false,
                 );
@@ -363,10 +383,18 @@ impl Workspace {
                     field(b, i + 2, x + cell * i as i32, top, cell - 6, label);
                 }
             } else {
+                let custom = source["waveform"] == "custom" && source["type"] == "lfo";
+                if custom {
+                    b.button("modCurve", (x, top, cell - 44, 28), "Edit curve", true);
+                }
                 b.button(
                     "modWave",
-                    (x, top, cell - 6, 28),
-                    s(&source["waveform"]),
+                    if custom {
+                        (x + cell - 38, top, 32, 28)
+                    } else {
+                        (x, top, cell - 6, 28)
+                    },
+                    if custom { ">" } else { s(&source["waveform"]) },
                     false,
                 );
                 b.button(
