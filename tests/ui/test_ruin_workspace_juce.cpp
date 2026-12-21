@@ -485,6 +485,28 @@ class RustDesktopTest final : public juce::UnitTest {
             *draft, edited,
             juce::JSON::parse(
                 R"({"artist":"New artist","RenderSampleRate":96000,"RenderBitDepth":24})")));
+        auto advanced = ruin_settings::preferences(*draft);
+        expect(!advanced.hasProperty("LocalServerApiKey"));
+        expect(!advanced.hasProperty("LocalServerUrl"));
+        expect(!ruin_settings::update(*draft, advanced,
+                                      juce::JSON::parse(R"({"LocalLlamaPort":65536})")));
+        expect(!ruin_settings::update(*draft, advanced,
+                                      juce::JSON::parse(R"({"PreviewOutputChannel":3})")));
+        expect(!ruin_settings::update(
+            *draft, advanced, juce::JSON::parse(R"({"CustomPluginPaths":"relative/path"})")));
+        expect(!ruin_settings::update(
+            *draft, advanced,
+            juce::JSON::parse(R"({"AbletonLinkEnabled":true,"MidiClockInput":"Clock A"})")));
+        expect(!ruin_settings::update(
+            *draft, advanced,
+            juce::JSON::parse(
+                R"({"RemoteApiWebSocketEnabled":true,"RemoteApiMcpEnabled":true,"RemoteApiPort":4500,"RemoteApiMcpPort":4500})")));
+        expect(ruin_settings::update(
+            *draft, advanced,
+            juce::JSON::parse(
+                R"({"AbletonLinkEnabled":false,"MidiClockInput":"Clock A","MidiClockOutputs":"A | B | A","PreviewOutputChannel":2})")));
+        expectEquals(int(draft->getMidiClockOutputs().size()), 2);
+        expectEquals(draft->getPreviewOutputChannel(), 2);
         expectEquals(draft->getRenderSampleRate(), 96000.);
         expectEquals(ruin_settings::preferences(*draft)["artist"].toString(),
                      juce::String("New artist"));

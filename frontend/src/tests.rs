@@ -1452,3 +1452,24 @@ fn monolith_capture_is_explicit_and_slice_targets_follow_the_map() {
     a.event(json!({"kind":"monolith","visible":true,"recording":true}));
     assert_eq!(click(&mut a, "monoStop")["args"]["mode"], "stop");
 }
+
+#[test]
+fn service_changes_stay_in_draft_until_confirmed_and_link_excludes_midi_clock() {
+    let mut a = ui();
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    a.event(json!({"kind":"preferences","mode":"general","values":{"RemoteApiWebSocketEnabled":false,"RemoteApiMcpEnabled":true,"RemoteApiPort":9999,"RemoteApiMcpPort":9999,"MidiClockInput":"Clock A","AbletonLinkEnabled":false}}));
+    click(&mut a, "prefMore");
+    click(&mut a, "prefTab10");
+    click(&mut a, "prefValue0");
+    check_frame(&mut a, "SmallSync");
+    click(&mut a, "prefTab11");
+    click(&mut a, "prefValue0");
+    assert!(click(&mut a, "prefSave")["op"].is_null());
+    click(&mut a, "prefPlus1");
+    assert!(click(&mut a, "prefSave")["op"].is_null());
+    let req = click(&mut a, "prefSave");
+    assert_eq!(
+        req["args"]["patch"],
+        json!({"RemoteApiPort":10000,"RemoteApiWebSocketEnabled":true,"MidiClockInput":"","AbletonLinkEnabled":true})
+    );
+}

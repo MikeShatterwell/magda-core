@@ -127,6 +127,26 @@ inline Value preferences(Config& c, const Value& edits = {}, bool apply = false)
                 return true;
         return false;
     });
+    RUIN_PREF(SkipFourOscConversionPrompt, flag);
+    RUIN_PREF(AgentToolLoopEnabled, flag);
+    RUIN_PREF(LoadModelOnStartup, flag);
+    RUIN_PREF(LoadSampleTaggerOnStartup, flag);
+    RUIN_PREF(LocalLlamaPort, number(1, 65535));
+    RUIN_PREF(LocalLlamaContextSize, number(128, 1048576));
+    RUIN_PREF(LocalLlamaGpuLayers, number(-1, 1000));
+    RUIN_PREF(AbletonLinkEnabled, flag);
+    RUIN_PREF(AbletonLinkStartStopSync, flag);
+    RUIN_PREF(AbletonLinkLatencyOffsetMs, number(-500, 500));
+    RUIN_PREF(OscEnabled, flag);
+    RUIN_PREF(OscReceivePort, number(1, 65535));
+    RUIN_PREF(OscFeedbackPort, number(1, 65535));
+    RUIN_PREF(RemoteApiWebSocketEnabled, flag);
+    RUIN_PREF(RemoteApiMcpEnabled, flag);
+    RUIN_PREF(RemoteApiPort, number(0, 65535));
+    RUIN_PREF(RemoteApiMcpPort, number(0, 65535));
+    RUIN_PREF(PreviewOutputChannel,
+              [&](const Value& v) { return number(0, 254)(v) && int(v) % 2 == 0; });
+    RUIN_PREF(PersistMixerAnalysis, flag);
 #undef RUIN_PREF
 #define RUIN_TEXT(Key)                                                                             \
     bind(                                                                                          \
@@ -138,7 +158,51 @@ inline Value preferences(Config& c, const Value& edits = {}, bool apply = false)
     RUIN_TEXT(CaptureDir);
     RUIN_TEXT(ExternalAudioEditorPath);
     RUIN_TEXT(BrowserDefaultDirectory);
+    RUIN_TEXT(SampleTaggerModelsDir);
+    RUIN_TEXT(CommandModelModelsDir);
+    RUIN_TEXT(SpeechModelDir);
+    RUIN_TEXT(MediaDbDir);
+    RUIN_TEXT(LocalModelPath);
+    RUIN_TEXT(LocalServerModel);
+    RUIN_TEXT(MidiClockInput);
 #undef RUIN_TEXT
+    // Only paths and device names cross the UI boundary. Neither server URLs
+    // with embedded credentials nor API keys belong in workspace snapshots.
+    auto list = [&](const char* name, const auto& source, auto setter, bool folders) {
+        juce::StringArray entries;
+        for (const auto& item : source)
+            entries.add(String(item));
+        auto split = [](const Value& v) {
+            auto parts = juce::StringArray::fromTokens(v.toString(), "|", "");
+            parts.trim();
+            parts.removeEmptyStrings();
+            parts.removeDuplicates(false);
+            return parts;
+        };
+        bind(
+            name, entries.joinIntoString(" | "),
+            [&](const Value& v) {
+                std::vector<std::string> values;
+                for (const auto& part : split(v))
+                    values.push_back(part.toStdString());
+                setter(values);
+            },
+            [&](const Value& v) {
+                if (!text(v))
+                    return false;
+                const auto parts = split(v);
+                return parts.size() <= 256 &&
+                       (!folders || std::ranges::all_of(parts, [](const String& item) {
+                           return juce::File::isAbsolutePath(item);
+                       }));
+            });
+    };
+    list(
+        "CustomPluginPaths", c.getCustomPluginPaths(),
+        [&](const auto& paths) { c.setCustomPluginPaths(paths); }, true);
+    list(
+        "MidiClockOutputs", c.getMidiClockOutputs(),
+        [&](const auto& names) { c.setMidiClockOutputs(names); }, false);
     auto credits = c.getProjectMetadataDefaults();
     for (const auto& field : kProjectMetadataFields) {
         if (!field.seededFromDefaults)
@@ -171,6 +235,26 @@ inline bool update(Config& config, const Value& baseline, const Value& patch) {
     for (const auto& item : patch.getDynamicObject()->getProperties())
         if (!baseline.hasProperty(item.name) || baseline[item.name] != current[item.name])
             return false;
+    auto proposed = [&](const char* name) {
+        return patch.hasProperty(name) ? patch[name] : current[name];
+    };
+    auto stable = [&](const char* name) {
+        return baseline.hasProperty(name) && baseline[name] == current[name];
+    };
+    if (patch.hasProperty("MidiClockInput") || patch.hasProperty("AbletonLinkEnabled")) {
+        if (!stable("MidiClockInput") || !stable("AbletonLinkEnabled") ||
+            (bool(proposed("AbletonLinkEnabled")) &&
+             proposed("MidiClockInput").toString().trim().isNotEmpty()))
+            return false;
+    }
+    if (patch.hasProperty("RemoteApiPort") || patch.hasProperty("RemoteApiMcpPort") ||
+        patch.hasProperty("RemoteApiWebSocketEnabled") ||
+        patch.hasProperty("RemoteApiMcpEnabled")) {
+        if (bool(proposed("RemoteApiWebSocketEnabled")) && bool(proposed("RemoteApiMcpEnabled")) &&
+            int(proposed("RemoteApiPort")) > 0 &&
+            int(proposed("RemoteApiPort")) == int(proposed("RemoteApiMcpPort")))
+            return false;
+    }
     preferences(config, patch, true);
     return true;
 }

@@ -7,6 +7,7 @@ use view::PageMarkup;
 const SECTIONS: &[&str] = &[
     "General", "Editing", "Engine", "Projects", "Credits", "Browser", "Files", "Panels",
 ];
+const ADVANCED: &[&str] = &["Models", "Library", "Sync", "Services", "OSC", "Playback"];
 const IO: &[&str] = &["Audio", "Inputs", "Outputs", "MIDI in", "MIDI out"];
 const ROW: i32 = 41;
 type Field = (&'static str, &'static str, i64, i64, i64);
@@ -149,6 +150,88 @@ const FIELDS: &[&[Field]] = &[
             0,
         ),
     ],
+    &[
+        ("LocalModelPath", "Model file", 0, 0, -1),
+        ("LoadModelOnStartup", "Load at startup", 0, 0, 0),
+        ("LocalLlamaPort", "Local inference port", 1, 65535, 1),
+        ("LocalLlamaGpuLayers", "GPU layers (-1 auto)", -1, 1000, 1),
+        ("LocalLlamaContextSize", "Context size", 128, 1048576, 128),
+        ("LocalServerModel", "Server model", 0, 0, -1),
+        ("AgentToolLoopEnabled", "Enable agent tool loop", 0, 0, 0),
+    ],
+    &[
+        (
+            "CustomPluginPaths",
+            "Plug-in folders (use | between paths)",
+            0,
+            0,
+            -1,
+        ),
+        ("MediaDbDir", "Media index folder", 0, 0, -1),
+        ("SampleTaggerModelsDir", "Sample tagger models", 0, 0, -1),
+        (
+            "LoadSampleTaggerOnStartup",
+            "Load sample tagger at startup",
+            0,
+            0,
+            0,
+        ),
+        ("CommandModelModelsDir", "Command models", 0, 0, -1),
+        ("SpeechModelDir", "Speech model folder", 0, 0, -1),
+    ],
+    &[
+        ("AbletonLinkEnabled", "Ableton Link", 0, 0, 0),
+        ("AbletonLinkStartStopSync", "Share start and stop", 0, 0, 0),
+        (
+            "AbletonLinkLatencyOffsetMs",
+            "Latency offset in ms",
+            -500,
+            500,
+            1,
+        ),
+        ("MidiClockInput", "Follow MIDI device", 0, 0, -1),
+        (
+            "MidiClockOutputs",
+            "Send clock to (separate with |)",
+            0,
+            0,
+            -1,
+        ),
+    ],
+    &[
+        ("RemoteApiWebSocketEnabled", "WebSocket listener", 0, 0, 0),
+        ("RemoteApiPort", "WebSocket port (0 auto)", 0, 65535, 1),
+        ("RemoteApiMcpEnabled", "MCP listener", 0, 0, 0),
+        ("RemoteApiMcpPort", "MCP port (0 auto)", 0, 65535, 1),
+    ],
+    &[
+        ("OscEnabled", "OSC control surfaces", 0, 0, 0),
+        ("OscReceivePort", "Receive port", 1, 65535, 1),
+        ("OscFeedbackPort", "Feedback port", 1, 65535, 1),
+    ],
+    &[
+        (
+            "PreviewOutputChannel",
+            "Preview channel offset (stereo)",
+            0,
+            254,
+            2,
+        ),
+        (
+            "PersistMixerAnalysis",
+            "Keep mixer analysis devices",
+            0,
+            0,
+            0,
+        ),
+        (
+            "SkipFourOscConversionPrompt",
+            "Skip engine conversion prompt",
+            0,
+            0,
+            0,
+        ),
+    ],
 ];
 const AUDIO: [(&str, &str); 5] = [
     ("backend", "Driver"),
@@ -173,12 +256,22 @@ pub(super) struct Preferences {
     filter: String,
     record: Option<usize>,
     picker: Option<usize>,
+    confirm: bool,
 }
 impl Preferences {
     fn value(&self, key: &str) -> &V {
         self.patch.get(key).unwrap_or(&self.values[key])
     }
     fn set(&mut self, key: &str, v: V) {
+        self.confirm = false;
+        if key == "AbletonLinkEnabled" && yes(&v) && !s(self.value("MidiClockInput")).is_empty() {
+            self.set("MidiClockInput", json!(""));
+        } else if key == "MidiClockInput"
+            && !s(&v).is_empty()
+            && yes(self.value("AbletonLinkEnabled"))
+        {
+            self.set("AbletonLinkEnabled", json!(false));
+        }
         if v == self.values[key] {
             self.patch.remove(key);
         } else {
@@ -194,6 +287,7 @@ impl Preferences {
             } else if let Ok(v) = text.parse::<i64>()
                 && (min..=max).contains(&v)
                 && (step != 16 || v % 16 == 0)
+                && (key != "PreviewOutputChannel" || v % 2 == 0)
                 && (key != "RenderSampleRate" || [44100, 48000, 88200, 96000, 192000].contains(&v))
                 && (!key.ends_with("BitDepth") || [16, 24, 32].contains(&v))
             {
@@ -259,6 +353,15 @@ impl Preferences {
         }
         self.record = None;
         match what {
+            "prefMore" => {
+                self.section = if self.section < SECTIONS.len() {
+                    SECTIONS.len()
+                } else {
+                    0
+                };
+                self.offset = 0;
+                self.confirm = false;
+            }
             "prefTab" => {
                 self.section = k;
                 self.picker = None;
@@ -266,6 +369,32 @@ impl Preferences {
             }
             "prefPage" => self.scroll(h, if k == 0 { -1 } else { 1 } * Self::capacity(h) as isize),
             "prefSave" => {
+                if yes(self.value("RemoteApiWebSocketEnabled"))
+                    && yes(self.value("RemoteApiMcpEnabled"))
+                    && id(self.value("RemoteApiPort")) > 0
+                    && self.value("RemoteApiPort") == self.value("RemoteApiMcpPort")
+                {
+                    self.error = "Assign different ports or use 0 for automatic.".into();
+                    self.section = 11;
+                    self.offset = 0;
+                    return V::Null;
+                }
+                if !self.confirm
+                    && [
+                        "OscEnabled",
+                        "AgentToolLoopEnabled",
+                        "RemoteApiWebSocketEnabled",
+                        "RemoteApiMcpEnabled",
+                        "AbletonLinkEnabled",
+                        "LoadModelOnStartup",
+                        "LoadSampleTaggerOnStartup",
+                    ]
+                    .iter()
+                    .any(|k| self.patch.get(*k) == Some(&V::Bool(true)))
+                {
+                    self.confirm = true;
+                    return V::Null;
+                }
                 return op(
                     "workspace.preferences",
                     json!({"mode":"general","patch":self.patch}),
@@ -372,10 +501,20 @@ impl Preferences {
         b.add("prefsPanel", "sheet", (x, y, w, h), "", "");
         b.text(
             "sheetTitle",
-            (l, y + 10, if keys || io { w - 60 } else { w - 300 }, 38),
+            (l, y + 10, if keys || io { w - 60 } else { w - 400 }, 38),
             title,
         );
         if !keys && !io {
+            b.button(
+                "prefMore",
+                (r - 350, y + 14, 94, 28),
+                if self.section < SECTIONS.len() {
+                    "Advanced"
+                } else {
+                    "Basic"
+                },
+                false,
+            );
             b.button("providerOpen", (r - 250, y + 14, 98, 28), "API keys", false);
             b.button(
                 "clientOpen",
@@ -395,13 +534,21 @@ impl Preferences {
                 },
             );
         } else {
-            let tabs = if io { IO } else { SECTIONS };
+            let advanced = !io && self.section >= SECTIONS.len();
+            let tabs = if io {
+                IO
+            } else if advanced {
+                ADVANCED
+            } else {
+                SECTIONS
+            };
             let tw = (w - 40) / tabs.len() as i32;
-            for (i, t) in tabs.iter().enumerate() {
+            for (j, t) in tabs.iter().enumerate() {
+                let i = j + if advanced { SECTIONS.len() } else { 0 };
                 b.add(
                     &format!("prefTab{i}"),
                     if i == self.section { "tab on" } else { "tab" },
-                    (l + i as i32 * tw, y + 54, tw - 4, 32),
+                    (l + j as i32 * tw, y + 54, tw - 4, 32),
                     t,
                     "",
                 );
@@ -555,6 +702,13 @@ impl Preferences {
             )
         } else if keys {
             "Click a shortcut to remove it. Changes save immediately.".into()
+        } else if self.confirm {
+            "Confirm enabling the selected features.".into()
+        } else if self.section >= SECTIONS.len() {
+            format!(
+                "{} changes   /   Restart MAGDA after Apply.",
+                self.patch.len()
+            )
         } else {
             format!("{} pending changes", self.patch.len())
         };
@@ -575,7 +729,12 @@ impl Preferences {
             false,
         );
         if !live {
-            b.button("prefSave", (r - 103, bottom, 103, 32), "Apply", true);
+            b.button(
+                "prefSave",
+                (r - 103, bottom, 103, 32),
+                if self.confirm { "Confirm" } else { "Apply" },
+                true,
+            );
         }
     }
 }

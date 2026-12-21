@@ -44,6 +44,8 @@ The Windows x64 development build renders startup information in a private Rust 
 
 - Find Monolith Recorder in command search. Record master requires confirmation. Hide leaves capture running and the toolbar shows its state. Stop and build runs the existing slice processor. Click a waveform region to preview it. Change the mapping, octave and slice before adding an undoable sampler track. The native recorder supplies capture, map parsing and preview. The Rust surface owns the visible controls.
 
+- Advanced in Preferences adds models, library paths, MIDI clock and Link, WebSocket and MCP listeners, OSC and playback defaults. These are saved startup settings. Restart to pick up changes. Enabling background features needs confirmation. Use | between plug-in folders or MIDI clock output names. Link and external MIDI clock input are mutually exclusive.
+
 ### Remaining coverage
 
 F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, local model management, library and advanced settings workflow. Its keyboard navigation does not expose a full native accessibility tree. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
