@@ -139,6 +139,10 @@ impl Edit {
     }
 }
 impl Form {
+    pub(super) fn settings(&self) -> bool {
+        self.data["form"] == "settings"
+    }
+
     pub(super) fn new(mut data: V) -> Self {
         let form = data["form"].take();
         if form == "settings" {

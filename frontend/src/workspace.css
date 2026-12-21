@@ -12,6 +12,7 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .control,.switch { background:#253246; border:1px solid #3b4a60; }
 .tab { color:#afbed2; }
 .hot { background:#74e8ce; color:#102822; }
+.mutedSwitch { background:#ffba7f;color:#432510;justify-content:center;border-radius:5px;font-weight:700;font-size:12px; }
 .danger { background:#ff8293; color:#41151d; }
 .lit { color:#83f1d9; background:#163833; border:1px solid #37746a; }
 .control:hover,.switch:hover,.tab:hover,.item:hover { background:#2d4056; color:white; }
@@ -31,7 +32,11 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .clip:hover,.note:hover { border:1px solid #fff; }
 .dot { border-radius:50%; background:#65eed1; }
 .nohit { pointer-events:none; }
-#cursor { position:absolute; background:#f3bf6c; pointer-events:none; }
+#cursor { position:absolute; pointer-events:none; background:linear-gradient(90deg,#ffae6000,#ffbe651a,#ffae6000); }
+.cursorLine { position:absolute; pointer-events:none; top:0; bottom:0; left:5px; width:2px; background:#ffd188; }
+.cursorHandle { position:absolute; pointer-events:none; left:0; top:0; width:12px; height:7px; background:#ffbc78; border-radius:0 0 6px 6px; }
+#miniScope { background:#0b1623; border-color:#374961; }
+#miniScope:hover { background:#193b3b; border-color:#68d2bb; }
 #counter { color:#83f1d9; font-weight:650; font-size:15px; }
 #status { color:#b9c9df; font-size:12px; }
 #ghost { position:absolute; pointer-events:none; border-radius:4px; border:1px solid white; background:#c5fff044; }
@@ -59,7 +64,7 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .marker:hover { background:#815538; }
 
 #record { padding-left:9px; }
-#play { border:1px solid #afffeb; font-weight:700; }
+#play { border:1px solid #afffeb; font-weight:700; padding-left:13px; }
 #counter { background:#0d1520; border:1px solid #324355; border-radius:5px; justify-content:center; }
 .scale { font-size:10px; color:#aab6c5; }
 .faderCap { background:linear-gradient(180deg,#e3effa,#8ca4bf); border:1px solid #c6d6ea; border-radius:3px; }

@@ -2,6 +2,8 @@
 #pragma once
 #include <juce_core/juce_core.h>
 
+#include "../../project/ProjectFileStamp.hpp"
+
 namespace magda::ruin_song {
 // UI-thread projection of the existing OST Maker handoff. The project owner
 // validates the sidecar path and reads it once for both views.
@@ -49,4 +51,27 @@ struct Scope {
     }
 };
 inline Scope current;
+
+// Keep pending disk updates separate from the agent edits already in memory.
+// Only an explicit Reload can replace a clean song.
+struct DiskWatch {
+    juce::File file;
+    ProjectFileStamp baseline, seen;
+    int generation = 0;
+    void reset(const juce::File& path) {
+        file = path;
+        baseline = seen = path == juce::File{} ? ProjectFileStamp{} : ProjectFileStamp::read(path);
+        ++generation;
+    }
+    bool changed() const {
+        return file != juce::File{} && seen != baseline;
+    }
+    void observe(int ticket, ProjectFileStamp stamp) {
+        if (ticket == generation && stamp != seen) {
+            seen = stamp;
+            ++generation;
+        }
+    }
+};
+inline DiskWatch disk;
 }  // namespace magda::ruin_song

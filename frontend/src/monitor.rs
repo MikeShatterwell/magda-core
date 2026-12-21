@@ -4,7 +4,7 @@ use view::PageMarkup;
 pub(super) struct Monitor {
     pub mode: usize,
     pub data: V,
-    hold: bool,
+    pub hold: bool,
     seconds: usize,
     offset: usize,
     detail: Option<i64>,
@@ -140,7 +140,7 @@ impl Monitor {
                 self.hold = false;
                 self.data = V::Null;
             }
-            "monitorTab" if k < 3 => {
+            "monitorTab" if k < 4 => {
                 self.hold = false;
                 self.mode = k;
                 self.data = V::Null;
@@ -155,14 +155,15 @@ impl Monitor {
         }
         self.request(key == "monitorReset")
     }
-    pub fn draw(&self, b: &mut PageMarkup, w: i32, h: i32) {
+    pub fn draw(&self, b: &mut PageMarkup, w: i32, h: i32, visuals: &visuals::Visuals) {
         let data = &self.data;
         b.rect("bar transport", (0, 0, w, 55));
-        for (i, title) in ["Spectrum", "History", "CPU"].iter().enumerate() {
+        for (i, title) in ["Spectrum", "History", "CPU", "Visuals"].iter().enumerate() {
+            let step = if w < 700 { 76 } else { 90 };
             b.add(
                 &format!("monitorTab{i}"),
                 if self.mode == i { "tab on" } else { "tab" },
-                (12 + i as i32 * 90, 11, 85, 32),
+                (12 + i as i32 * step, 11, step - 4, 32),
                 title,
                 "",
             );
@@ -185,6 +186,58 @@ impl Monitor {
             self.hold,
         );
         b.button("monitorClose", (w - 80, 11, 68, 32), "Close", false);
+        if self.mode == 3 {
+            b.text(
+                "cap",
+                (24, 63, w - 255, 36),
+                "MASTER    /    SPECTRAL TRAILS",
+            );
+            b.button(
+                "visualWave",
+                (w - 236, 66, 116, 29),
+                "Stereo trace",
+                visuals.scope,
+            );
+            b.button("visualDim", (w - 112, 66, 96, 29), "Dim", visuals.dim);
+            b.rect("sheet", (14, 105, w - 28, h - 158));
+            if visuals.active() {
+                b.add("visualCanvas", "nohit", (16, 107, w - 32, h - 162), "", "");
+            } else {
+                b.add(
+                    "",
+                    "nohit",
+                    (30, 105, w - 60, h - 158),
+                    "Waiting for master audio",
+                    "justify-content:center;color:#aab6c5",
+                );
+            }
+            b.text(
+                "muted",
+                (24, h - 47, w / 2, 36),
+                if self.hold {
+                    "HELD     /     Last captured spectrum"
+                } else {
+                    "20 Hz     /     Bass to treble     /     Newest in front"
+                },
+            );
+            if visuals.scope {
+                b.add(
+                    "",
+                    "nohit",
+                    (w - 226, h - 47, 110, 36),
+                    "Left channel",
+                    "color:#74e8ce;font-size:12px",
+                );
+                b.add(
+                    "",
+                    "nohit",
+                    (w - 116, h - 47, 108, 36),
+                    "Right channel",
+                    "color:#ffaf76;font-size:12px",
+                );
+            }
+            return;
+        }
         let cpu = self.mode == 2;
         let health = &data["health"];
         let cards = if cpu {

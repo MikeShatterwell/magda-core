@@ -11,6 +11,7 @@ use std::{
 mod arrangement;
 mod automation;
 mod clients;
+mod collaboration;
 mod console;
 mod controllers;
 mod curve;
@@ -40,6 +41,7 @@ mod studio;
 mod tests;
 mod timeline;
 mod view;
+mod visuals;
 mod wave;
 
 fn rows(v: &V) -> &[V] {
@@ -134,6 +136,9 @@ pub struct Workspace {
     model: V,
     song_pending: bool,
     transport: V,
+    visuals: visuals::Visuals,
+    external: V,
+    activity: V,
     meters: V,
     page: Page,
     track: i64,
@@ -206,6 +211,9 @@ impl Workspace {
             model: V::Null,
             song_pending: false,
             transport: V::Null,
+            visuals: visuals::Visuals::new(),
+            external: V::Null,
+            activity: V::Null,
             meters: V::Null,
             page: Arrange,
             track: -1,
@@ -347,7 +355,17 @@ impl Workspace {
             self.rebuild = true;
         }
     }
-    fn snapshot(&mut self, data: V) {
+    fn snapshot(&mut self, mut data: V) {
+        self.retain_events(&mut data);
+        let concurrent = self.concurrent(&data);
+        if concurrent {
+            data["selection"] = self.model["selection"].clone();
+            if self.compatible_press(&data)
+                && let Some(p) = self.press.as_mut()
+            {
+                p.revision = id(&data["revision"]);
+            }
+        }
         let changed = self.model["project"]["path"] != data["project"]["path"]
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
@@ -405,11 +423,18 @@ impl Workspace {
                 self.music = Default::default();
                 self.status = "Project changed. Reopen Music to review the current content.".into();
             }
-            if self.form.take().is_some() {
+            // Project settings have an independent host-side draft guard. Keep
+            // the draft and selection intact while unrelated agent edits arrive.
+            if !(concurrent && self.form.as_ref().is_some_and(project::Form::settings))
+                && self.form.take().is_some()
+            {
                 self.status = "Project changed. Reopen the panel to continue.".into();
             }
         }
-        if self.model["revision"] != data["revision"] && self.editing.is_some() {
+        if self.model["revision"] != data["revision"]
+            && self.editing.is_some()
+            && !(concurrent && self.compatible_field(&data))
+        {
             self.editing = None;
             self.status = "Project changed. Reopen the field to continue.".into();
         }
@@ -530,6 +555,10 @@ impl Workspace {
         self.rebuild = true;
     }
     fn event(&mut self, mut data: V) -> V {
+        let prior_edits = self.edit_tracks();
+        let streaming = (data["kind"] == "snapshot" && self.concurrent(&data))
+            || (data["kind"] == "tick" && (self.activity.is_object() || data["live"].is_object()));
+        let telemetry = matches!(s(&data["kind"]), "snapshot" | "tick");
         let mut response = V::Null;
         match s(&data["kind"]) {
             "accessibility" => return self.accessibility(),
@@ -606,8 +635,16 @@ impl Workspace {
                 if let Some(m) = self.monitor.as_mut()
                     && data["mode"] == m.mode
                 {
-                    m.receive(data);
-                    self.rebuild = true;
+                    if m.mode == 3 {
+                        if !m.hold {
+                            let had_signal = self.visuals.active();
+                            self.visuals.read(&data);
+                            self.rebuild |= had_signal != self.visuals.active();
+                        }
+                    } else {
+                        m.receive(data);
+                        self.rebuild = true;
+                    }
                 }
             }
             "detached" => {
@@ -653,6 +690,17 @@ impl Workspace {
                 let moved = self.transport["positionBeats"] != data["transport"]["positionBeats"];
                 self.transport = data["transport"].take();
                 self.meters = data["meters"].take();
+                if !self.docks.detached && self.w >= 1050 {
+                    self.visuals.meter(&self.meters["master"]);
+                }
+                if self.external != data["external"] {
+                    self.external = data["external"].take();
+                    self.rebuild = true;
+                }
+                if self.activity != data["live"] {
+                    self.activity = data["live"].take();
+                    self.rebuild = true;
+                }
                 if snapshot {
                     self.snapshot(data);
                 } else if data["session"].is_object() {
@@ -821,6 +869,10 @@ impl Workspace {
             }
             _ => response = self.interact(&data),
         }
+        let edits = self.edit_tracks();
+        if prior_edits != edits {
+            response["editingTracks"] = json!(edits);
+        }
         self.follow_song();
         if self.w > 0 && self.h > 0 {
             let viewport = Viewport {
@@ -828,13 +880,22 @@ impl Workspace {
                 height: self.h as f32,
                 auto_height: false,
             };
+            let update_live = self.rebuild || telemetry;
             if self.rebuild {
                 let page = self.page_markup();
                 response["consoleVisible"] = json!(self.console.data.is_object());
                 response["sessionVisible"] = json!(self.page == Session);
+                if !streaming
+                    || !self.nav.current.as_ref().is_some_and(|name| {
+                        let before = self.nav.items.iter().find(|(key, _)| key == name);
+                        before.is_some()
+                            && before == page.controls.iter().find(|(key, _)| key == name)
+                    })
+                {
+                    self.nav.current = None;
+                }
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
-                self.nav.current = None;
                 self.doc = Document::from_html("workspace.html", &page.html);
                 self.targets = page
                     .targets
@@ -844,14 +905,27 @@ impl Workspace {
                 self.rebuild = false;
                 self.dirty = true;
             }
-            self.live();
+            if update_live && self.monitor.is_none() {
+                self.live();
+            }
+            if streaming && self.nav.current.is_some() && self.dirty {
+                self.doc.update(viewport);
+                if !self
+                    .nav
+                    .current
+                    .as_ref()
+                    .is_some_and(|name| self.visible_control(name))
+                {
+                    self.nav.current = None;
+                }
+            }
             self.draw_navigation();
             let damage = self.doc.update(viewport);
             if damage != Damage::None {
                 self.damage = if self.dirty { Damage::Full } else { damage };
                 self.dirty = true;
             }
-            if self.dirty {
+            if self.dirty || self.visuals.dirty {
                 response["paint"] = json!(true);
             }
         }
@@ -881,7 +955,10 @@ impl Workspace {
             for p in self.frame.chunks_exact_mut(4) {
                 p.swap(0, 2);
             }
-
+        }
+        if self.dirty || self.visuals.dirty {
+            self.shade();
+            self.visuals.dirty = false;
             self.dirty = false;
         }
         Some(&self.frame)

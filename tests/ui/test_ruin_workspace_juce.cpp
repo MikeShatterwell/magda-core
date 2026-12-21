@@ -5,9 +5,11 @@
 #include "magda/daw/ui/themes/RuinInput.hpp"
 #include "magda/daw/ui/themes/RuinPaint.hpp"
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
+#include "magda/daw/ui/windows/RuinClips.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
 #include "magda/daw/ui/windows/RuinSong.hpp"
+#include "magda/daw/ui/windows/RuinSurface.hpp"
 
 namespace {
 namespace r = magda::ruin;
@@ -17,6 +19,43 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest("Only unchanged MIDI arrays are reused between desktop frames");
+        {
+            magda::RuinClips cache;
+            magda::ClipInfo clip;
+            clip.id = 4;
+            clip.midiNotes.emplace_back().noteNumber = 63;
+            auto project = [&] {
+                auto entry = cache.append(clip, nullptr);
+                cache.finish();
+                return entry;
+            };
+            expectEquals(project()["notes"].size(), 1);
+            clip.name = "Edited";
+            const auto renamed = project();
+            expect(static_cast<bool>(renamed["retainMidi"]));
+            expectEquals(renamed["name"].toString(), juce::String("Edited"));
+            clip.midiNotes.front().noteNumber = 64;
+            expectEquals(static_cast<int>(project()["notes"][0]["note"]), 64);
+            clip.midiCCData.emplace_back().value = 70;
+            expectEquals(project()["midiEvents"].size(), 2);
+            cache.finish();
+            expectEquals(project()["midiEvents"].size(), 2);
+        }
+        beginTest("Late disk observations cannot attach to a different open project");
+        {
+            magda::ruin_song::DiskWatch watch;
+            const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+            watch.reset(dir.getChildFile("A.mgd"));
+            const auto ticket = watch.generation;
+            watch.reset(dir.getChildFile("B.mgd"));
+            watch.observe(ticket, {juce::Time(100), 10});
+            expect(!watch.changed());
+            watch.observe(watch.generation, {juce::Time(200), 50});
+            expect(watch.changed());
+            watch.observe(watch.generation, watch.baseline);
+            expect(!watch.changed());
+        }
         beginTest("OST focus cannot leak into another song or accept a reversed range");
         {
             magda::ruin_song::Scope scope;
@@ -305,6 +344,46 @@ class RustDesktopTest final : public juce::UnitTest {
             expect(reply && bool(juce::JSON::parse(juce::String::fromUTF8(reply))["startup"]));
             expect(pixels(startup.get(), 450, 446) != nullptr);
         }
+        beginTest(
+            "Background Ruin layout publishes ordered frames and actions on the message thread");
+        {
+            auto* loop = juce::MessageManager::getInstance();
+            int frames = 0, callbacks = 0;
+            juce::String lastOperation;
+            {
+                RuinSurface surface(create, destroy, send, pixels,
+                                    [&](juce::var reply, juce::Image image, bool success) {
+                                        expect(loop->isThisTheMessageThread());
+                                        expect(success);
+                                        ++callbacks;
+                                        if (image.isValid()) {
+                                            expectEquals(image.getWidth(), 1280);
+                                            expectEquals(image.getHeight(), 760);
+                                            ++frames;
+                                        }
+                                        if (reply.hasProperty("op"))
+                                            lastOperation = reply["op"].toString();
+                                    });
+                surface.post(juce::JSON::parse(
+                    R"({"kind":"snapshot","revision":1,"project":{"open":true,"path":"demo","name":"Test","tempo":100},"tracks":[],"clips":[]})"));
+                surface.post(juce::JSON::parse(R"({"kind":"size","width":1280,"height":760})"));
+                expect(!surface.canSample());
+                surface.post(juce::JSON::parse(R"({"kind":"down","x":340,"y":26,"count":1})"));
+                surface.post(juce::JSON::parse(R"({"kind":"up","x":340,"y":26,"count":1})"));
+                expectEquals(callbacks, 0);
+                for (int i = 0; i < 200 && callbacks < 4; ++i)
+                    loop->runDispatchLoopUntil(10);
+                expectEquals(callbacks, 4);
+                expect(frames > 0);
+                expectEquals(lastOperation, juce::String("workspace.detach"));
+                expect(surface.canSample());
+                for (int i = 0; i < 100; ++i)
+                    surface.post(juce::JSON::parse(R"({"kind":"move","x":100,"y":22})"));
+            }
+            loop->runDispatchLoopUntil(10);
+            expectEquals(callbacks, 4);
+        }
+        beginTest("Desktop operations preserve engine selection and undo");
         MagdaApiLive api;
         RemoteApiService service(api);
         ModelChangeBridge bridge(service);

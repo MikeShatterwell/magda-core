@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use view::{GRID, KEY, LANE, TRACK};
-fn split(t: &str) -> (&str, i64) {
+pub(super) fn split(t: &str) -> (&str, i64) {
     let i = t.find(|c: char| c.is_ascii_digit()).unwrap_or(t.len());
     (
         &t[..i],
@@ -405,7 +405,11 @@ impl Workspace {
                 "v" if self.page == Notes => self.note_action("pastenotes"),
                 "d" if self.page == Notes => self.note_action("duplicatenotes"),
                 "k" => self.action("menu"),
-                "s" => cmd(if yes(&e["shift"]) { 4 } else { 3 }),
+                "s" => cmd(if yes(&e["shift"]) || self.external.is_object() {
+                    4
+                } else {
+                    3
+                }),
                 "o" => cmd(2),
                 "n" => cmd(1),
                 "z" => cmd(if yes(&e["shift"]) { 0x1001 } else { 0x1000 }),
@@ -1385,6 +1389,12 @@ impl Workspace {
         if self.notices.data.is_object() {
             return self.notice_action(name);
         }
+        if let Some(command) = what.strip_prefix("live")
+            && self.activity.is_object()
+            && matches!(command, "Pause" | "Resume" | "Stop" | "Allow")
+        {
+            return op("workspace.live", json!({"command":command.to_lowercase()}));
+        }
         if self.models.data.is_object() || what == "modelOpen" {
             return self.models.action(what, k as usize);
         }
@@ -1404,9 +1414,15 @@ impl Workspace {
             return self.music_action(what, k as usize);
         }
         if let Some(m) = self.monitor.as_mut() {
+            match what {
+                "visualWave" => self.visuals.scope = !self.visuals.scope,
+                "visualDim" => self.visuals.dim = !self.visuals.dim,
+                "monitorReset" | "monitorTab" => self.visuals.clear(),
+                _ => {}
+            }
             return m.action(what, k as usize);
         }
-        if what == "monitorOpen" {
+        if matches!(what, "monitorOpen" | "miniScope") {
             return op(
                 "workspace.detach",
                 json!({"page":8,"title":"Master monitor"}),
@@ -1705,7 +1721,13 @@ impl Workspace {
             "recover" => return project::open("recovery"),
             "classic" => return op("workspace.classic", json!({})),
             "ost" => return op("workspace.ost", json!({})),
-            "save" => return cmd(3),
+            "save" | "saveCopy" => return cmd(if self.external.is_object() { 4 } else { 3 }),
+            "reloadDisk" if yes(&self.external["reload"]) => {
+                return op(
+                    "workspace.reload",
+                    json!({"generation":self.external["generation"]}),
+                );
+            }
             "undo" => return cmd(0x1000),
             "redo" => return cmd(0x1001),
             "home" => {

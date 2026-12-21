@@ -2,6 +2,9 @@
 #pragma once
 #include <map>
 
+#include "../../api/clip_api.hpp"
+#include "../../api/live_edits.hpp"
+#include "../../api/project_api.hpp"
 #include "../../api/remote_api_host.hpp"
 #include "../../api/remote_clients.hpp"
 #include "../../api/remote_diagnostics.hpp"
@@ -9,6 +12,7 @@
 #include "../../api/remote_jobs.hpp"
 #include "../../api/remote_service.hpp"
 #include "../../api/remote_subscriptions.hpp"
+#include "../../api/track_api.hpp"
 #include "../../audio/AudioThumbnailManager.hpp"
 #include "../../core/AppPaths.hpp"
 #include "../../core/UndoManager.hpp"
@@ -19,6 +23,7 @@
 #include "MonolithRecorder.hpp"
 #include "RuinAccessibility.hpp"
 #include "RuinAnalysis.hpp"
+#include "RuinClips.hpp"
 #include "RuinControllers.hpp"
 #include "RuinCurve.hpp"
 #include "RuinMedia.hpp"
@@ -29,6 +34,7 @@
 #include "RuinSampler.hpp"
 #include "RuinSettings.hpp"
 #include "RuinSong.hpp"
+#include "RuinSurface.hpp"
 #include "RuinWave.hpp"
 #include "SamuraiPanel.hpp"
 
@@ -47,14 +53,33 @@ class RuinHost final : public juce::Component,
     remote::RemoteApiService& service;
     std::unique_ptr<remote::DiagnosticsSource> diagnostics;
     juce::DynamicLibrary library;
-    void* state = nullptr;
-    void (*destroy)(void*) = nullptr;
-    const char* (*send)(void*, const char*) = nullptr;
-    const uint8_t* (*pixels)(void*, int, int) = nullptr;
+    std::unique_ptr<RuinSurface> surface;
     std::optional<remote::Revision> displayed;
+    RuinClips clipCache;
     juce::Image buffer;
     std::unique_ptr<ruin_analysis::Reader> analyzer;
     int songFocus = -1;
+    int diskTick = 0;
+    bool diskPending = false;
+    void sampleDisk() {
+        const auto& watch = ruin_song::disk;
+        if (floating || diskPending || watch.file == juce::File{} || ++diskTick < 24)
+            return;
+        diskTick = 0;
+        diskPending = true;
+        if (!mediaWorker)
+            mediaWorker = std::make_unique<juce::ThreadPool>(1);
+        mediaWorker->addJob(
+            [self = SafePointer<RuinHost>(this), ticket = watch.generation, file = watch.file] {
+                const auto stamp = ProjectFileStamp::read(file);
+                juce::MessageManager::callAsync([self, ticket, stamp] {
+                    if (!self)
+                        return;
+                    self->diskPending = false;
+                    ruin_song::disk.observe(ticket, stamp);
+                });
+            });
+    }
     int analysisMode = -1, analysisTick = 0, analysisSeconds = 8;
     bool analysisHold = false;
     std::unique_ptr<MonolithRecorder> recorder;
@@ -380,8 +405,11 @@ class RuinHost final : public juce::Component,
         }
     }
     void visibilityChanged() override {
-        if (!isShowing())
+        if (!isShowing()) {
             stopPreview();
+            if (auto* stream = remote::LiveEdits::active)
+                stream->editing.erase(this);
+        }
     }
     // Detached views share the engine, undo history and revision guard. Each
     // window owns only its Ruin document and frame, never another audio session.
@@ -406,7 +434,7 @@ class RuinHost final : public juce::Component,
         if (!panel) {
             panel = std::make_unique<FloatingPanel>("MAGDA / " + args["title"].toString());
             auto view = std::make_unique<RuinHost>(window, engine, service, panel.get());
-            if (!view->state) {
+            if (!view->surface) {
                 panel.reset();
                 return;
             }
@@ -724,18 +752,28 @@ class RuinHost final : public juce::Component,
         timerCallback();
     }
     void deliver(const juce::var& data) {
-        if (!state || failed || busy)
+        if (surface && !failed && !busy)
+            surface->post(data);
+    }
+    void receive(juce::var action, juce::Image frame, bool ok) {
+        if (failed)
             return;
-        auto result = send(state, juce::JSON::toString(data, true, 14).toRawUTF8());
-        if (!result)
+        if (!ok)
             return fail();
-        if (!*result)
-            return;
-        auto action = juce::JSON::parse(juce::String::fromUTF8(result));
-        if (!action.isObject())
-            return fail();
-        if (static_cast<bool>(action["paint"]))
+        if (frame.isValid() && frame.getBounds() == getLocalBounds()) {
+            buffer = std::move(frame);
             repaint();
+        }
+        if (!action.isObject() || !isVisible() || (floating && !floating->isVisible()))
+            return;
+        if (auto* stream = remote::LiveEdits::active;
+            stream && action.hasProperty("editingTracks")) {
+            stream->editing.erase(this);
+            if (auto* ids = action["editingTracks"].getArray())
+                for (const auto& id : *ids)
+                    stream->editing[this].insert(static_cast<int>(id));
+        }
+
         if (action.hasProperty("controls")) {
             accessibility.update(
                 *this, action["controls"],
@@ -908,13 +946,19 @@ class RuinHost final : public juce::Component,
             return clients(action["args"]);
         if (op == "workspace.media")
             return media(action["args"]);
+        if (op == "workspace.live") {
+            if (auto* stream = remote::LiveEdits::active)
+                stream->control(action["args"]["command"].toString());
+            timerCallback();
+            return;
+        }
         if (op == "workspace.analysis") {
             if (!floating)
                 return;
             const auto& args = action["args"];
             if (args["reset"] && analyzer)
                 analyzer->reset();
-            analysisMode = juce::jlimit(0, 2, static_cast<int>(args["mode"]));
+            analysisMode = juce::jlimit(0, 3, static_cast<int>(args["mode"]));
             analysisSeconds = args["seconds"];
             analysisHold = args["hold"];
             analysisTick = 12;
@@ -1039,6 +1083,23 @@ class RuinHost final : public juce::Component,
                 commands.clear();
                 ++*viewRevision;
                 fn();
+            }
+            return;
+        }
+        if (op == "workspace.reload") {
+            auto& pm = ProjectManager::getInstance();
+            const auto& watch = ruin_song::disk;
+            if (!floating && watch.changed() && watch.seen.bytes >= 0 &&
+                watch.generation == static_cast<int>(action["args"]["generation"]) &&
+                watch.file == pm.getCurrentProjectFile() && !pm.isDirty() &&
+                service.currentRevision() ==
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"])) &&
+                ProjectFileStamp::read(watch.file) == watch.seen) {
+                const auto file = watch.file;
+                window.openProjectFile(file);
+            } else {
+                ruin_prompts::toast("The song changed again. Check your edits before reloading.",
+                                    3500);
             }
             return;
         }
@@ -1218,7 +1279,7 @@ class RuinHost final : public juce::Component,
                 deliver(message("accessibility"));
             }
         }
-        if (showNotice() || deciding)
+        if (showNotice() || deciding || !surface || !surface->canSample())
             return;
         const auto text =
             ruin_prompts::toastUntil == 0. ||
@@ -1237,7 +1298,8 @@ class RuinHost final : public juce::Component,
             clients(args);
         }
         if (analysisMode >= 0) {
-            const int interval = analysisMode == 0 ? 2 : (analysisMode == 1 ? 6 : 12);
+            constexpr int intervals[] = {2, 6, 12, 1};
+            const int interval = intervals[analysisMode];
             if (!analysisHold && ++analysisTick >= interval) {
                 analysisTick = 0;
                 if (!analyzer)
@@ -1282,10 +1344,33 @@ class RuinHost final : public juce::Component,
             peakRetry = 0;
             displayed.reset();
         }
+        sampleDisk();
         auto frame = message(displayed == rev ? "tick" : "snapshot");
+        const auto& watch = ruin_song::disk;
+        if (watch.changed() &&
+            watch.file == ProjectManager::getInstance().getCurrentProjectFile()) {
+            auto changed = ruin_settings::object();
+            ruin_settings::put(changed, "generation", watch.generation);
+            ruin_settings::put(changed, "reload",
+                               !floating && watch.seen.bytes >= 0 &&
+                                   !ProjectManager::getInstance().isDirty());
+            ruin_settings::put(changed, "removed", watch.seen.bytes < 0);
+            frame.getDynamicObject()->setProperty("external", changed);
+        }
         auto& obj = *frame.getDynamicObject();
         remote::RequestContext context;
         context.diagnostics = diagnostics.get();
+        if (auto* stream = remote::LiveEdits::active) {
+            obj.setProperty("agentCommits", static_cast<juce::int64>(stream->commits));
+            if (stream->visible()) {
+                auto live = ruin_settings::object();
+                ruin_settings::put(live, "mode", static_cast<int>(stream->mode));
+                ruin_settings::put(live, "activity", stream->activity);
+                if (stream->highlight)
+                    ruin_settings::put(live, "track", *stream->highlight);
+                obj.setProperty("live", live);
+            }
+        }
         obj.setProperty("transport", h::transportGet(api, {}, context).value);
         obj.setProperty("meters", h::metersRead(api, {}, context).value);
         if (displayed != rev || (sessionVisible && ++sessionTick >= 5)) {
@@ -1318,7 +1403,14 @@ class RuinHost final : public juce::Component,
             obj.setProperty("rangeStart", selection.start.value);
             obj.setProperty("rangeEnd", selection.end.value);
             obj.setProperty("tracks", h::tracksList(api, {}, context).value);
-            auto clips = h::clipsList(api, {}, context).value;
+            juce::Array<juce::var> items;
+            const auto* tempo = api.project().tempoMap();
+            for (const auto& track : api.tracks().getTracks())
+                for (const auto id : api.clips().getClipsOnTrack(track.id))
+                    if (const auto* clip = api.clips().getClip(id))
+                        items.add(clipCache.append(*clip, tempo));
+            clipCache.finish();
+            juce::var clips(items);
             addPeaks(clips);
             obj.setProperty("clips", clips);
             obj.setProperty("selection", h::selectionGet(api, {}, context).value);
@@ -1347,11 +1439,16 @@ class RuinHost final : public juce::Component,
         if (!show)
             for (auto& p : panels)
                 p.second->setVisible(false);
-        if (show && (!state || failed))
+        if (show && (!surface || failed))
             return;
         window.setMenuBar(show ? nullptr : MenuManager::getInstance().getMenuBarModel());
         if (!show)
             ruin_prompts::declineReviews();
+        if (auto* stream = remote::LiveEdits::active) {
+            stream->cooperative = show;
+            if (!show)
+                stream->editing.clear();
+        }
         ruin_prompts::enabled = show;
         previous.setVisible(!show);
         previous.resized();
@@ -1463,28 +1560,10 @@ class RuinHost final : public juce::Component,
     void paint(juce::Graphics& g) override {
         if (getWidth() <= 0 || getHeight() <= 0 || failed)
             return;
-        if (busy && buffer.isValid()) {
-            g.drawImageAt(buffer, 0, 0);
-            return;
-        }
-        auto* src = pixels(state, getWidth(), getHeight());
-        if (!src) {
-            juce::MessageManager::callAsync([self = SafePointer<RuinHost>(this)] {
-                if (self)
-                    self->fail();
-            });
-            return;
-        }
         if (buffer.getBounds() != getLocalBounds())
-            buffer = juce::Image(juce::Image::ARGB, getWidth(), getHeight(), false,
-                                 juce::SoftwareImageType{});
-        {
-            juce::Image::BitmapData data(buffer, juce::Image::BitmapData::writeOnly);
-            for (int y = 0; y < data.height; ++y)
-                std::memcpy(data.getLinePointer(y), src + size_t(y) * data.width * 4,
-                            size_t(data.width) * 4);
-        }
-        g.drawImageAt(buffer, 0, 0);
+            g.fillAll(juce::Colour(0xff0d141f));
+        if (buffer.isValid())
+            g.drawImageAt(buffer, 0, 0);
     }
 
   public:
@@ -1496,11 +1575,16 @@ class RuinHost final : public juce::Component,
         if (!library.open(dir.getChildFile("magda_frontend.dll").getFullPathName()))
             return;
         auto create = reinterpret_cast<void* (*)(int)>(library.getFunction("magda_ui_create"));
-        destroy = reinterpret_cast<decltype(destroy)>(library.getFunction("magda_ui_destroy"));
-        send = reinterpret_cast<decltype(send)>(library.getFunction("magda_ui_event"));
-        pixels = reinterpret_cast<decltype(pixels)>(library.getFunction("magda_ui_pixels"));
-        if (!create || !destroy || !send || !pixels || !(state = create(2)))
+        auto destroy =
+            reinterpret_cast<RuinSurface::Destroy>(library.getFunction("magda_ui_destroy"));
+        auto send = reinterpret_cast<RuinSurface::Send>(library.getFunction("magda_ui_event"));
+        auto pixels = reinterpret_cast<RuinSurface::Pixels>(library.getFunction("magda_ui_pixels"));
+        if (!create || !destroy || !send || !pixels)
             return;
+        surface = std::make_unique<RuinSurface>(
+            create, destroy, send, pixels, [this](juce::var action, juce::Image image, bool ok) {
+                receive(std::move(action), std::move(image), ok);
+            });
         diagnostics = remote::makeLiveDiagnosticsSource(e, remote::makeLiveMeterSource(e));
         setTitle("MAGDA");
         setDescription("Ctrl + Tab focuses controls. Tab moves focus. Enter activates. Escape "
@@ -1525,12 +1609,17 @@ class RuinHost final : public juce::Component,
     }
     ~RuinHost() override {
         stopTimer();
+        if (auto* stream = remote::LiveEdits::active) {
+            stream->editing.erase(this);
+            if (!floating)
+                stream->cooperative = false;
+        }
         if (recorder)
             recorder->detachDesktop();
         recorder.reset();
         stopPreview();
         panels.clear();
-        if (state) {
+        if (surface) {
             if (!floating) {
                 ruin_prompts::enabled = false;
                 ruin_prompts::waitForChoice = {};
@@ -1542,7 +1631,7 @@ class RuinHost final : public juce::Component,
                 previous.removeComponentListener(this);
                 window.removeChildComponent(this);
             }
-            destroy(state);
+            surface.reset();
         }
     }
 };

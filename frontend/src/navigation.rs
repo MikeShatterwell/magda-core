@@ -9,7 +9,7 @@ pub(super) struct Navigation {
     pub mouse: (i32, i32),
 }
 impl Workspace {
-    fn visible_control(&self, name: &str) -> bool {
+    pub(super) fn visible_control(&self, name: &str) -> bool {
         let Some(r) = self
             .doc
             .element_by_id(name)
@@ -157,6 +157,7 @@ impl Workspace {
         match name {
             "menu" => "Search commands   /   Ctrl + K".into(),
             "home" => "Return to start".into(),
+            "miniScope" => "Master peaks   /   Open monitor".into(),
             "samples" => "Browse samples   /   F12".into(),
             "ost" => "Open Samurai OST Maker".into(),
             "popout" if !self.docks.detached => "Open this view in its own window".into(),

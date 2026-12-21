@@ -1019,6 +1019,8 @@ InvalidatedSendConnectionDto makeInvalidatedSendConnectionDto(
 ChordTrackDto makeChordTrackDto(const TrackInfo* track, ClipApi& clips);
 /// @p tempo places the clip's read in its file; null reports an empty read at the anchor.
 ClipDto makeClipDto(const ClipInfo& clip, const TempoMap* tempo);
+/// Desktop snapshot metadata for a clip whose event arrays are already on the client.
+ClipDto makeClipSummaryDto(const ClipInfo& clip, const TempoMap* tempo);
 std::vector<MidiEventDto> makeMidiEventDtos(const ClipInfo& clip);
 DeviceGraphDto makeDeviceGraphDto(const std::vector<TrackInfo>& tracks);
 /// A pad with a mixer channel in @p tracks reads its level, pan and switches off it (#3010).

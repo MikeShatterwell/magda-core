@@ -32,6 +32,7 @@ class Reader {
     RenderLoadShares shares;
     ProcessCpuMeter cpu;
     bool measuring = false;
+    size_t visualWrite = 0;
     int check = 0;
     void load(juce::var& msg, AudioEngine& engine) {
         using namespace ruin_settings;
@@ -72,6 +73,7 @@ class Reader {
     }
     void reset() {
         history.clear();
+        visualWrite = 0;
         levels.requestReset();
     }
     juce::var read(AudioEngine& engine, int mode, int seconds) {
@@ -109,12 +111,36 @@ class Reader {
             return msg;
         if (previous.lock() != stereo) {
             history.clear();
+            visualWrite = 0;
             previous = stereo;
         }
         history.setSeconds(seconds);
         const auto written = stereo->readLatestFrames(samples.data(), History::frames);
         if (!written)
             return msg;
+        if (mode == 3) {
+            // A stopped audio device can keep the last block indefinitely.
+            if (visualWrite == written)
+                return msg;
+            visualWrite = written;
+            // Phase-lock the scope to a rising mid-channel crossing, keeping
+            // both channels aligned. Send a bounded slice on the UI thread.
+            constexpr size_t count = 256;
+            size_t start = samples.size() - 2 * count;
+            for (size_t i = start; i > start - 1024; i -= 2) {
+                if (samples[i] + samples[i + 1] >= 0 && samples[i - 2] + samples[i - 1] < 0) {
+                    start = i;
+                    break;
+                }
+            }
+            juce::Array<Value> wave;
+            wave.ensureStorageAllocated(count * 2);
+            for (size_t i = start; i < start + 2 * count; ++i)
+                wave.add(juce::roundToInt(juce::jlimit(-1.f, 1.f, samples[i]) * 32767.f));
+            put(msg, "wave", wave);
+        } else {
+            visualWrite = 0;
+        }
         history.update(samples.data(), written / 2, spectrum.sampleRate());
         put(msg, "high", history.frequency(0));
         juce::Array<Value> values;
@@ -132,6 +158,10 @@ class Reader {
             for (int y = History::rows - 1; y > 0; y -= 2)
                 values.add(std::max(history.level(History::columns - 1, y),
                                     history.level(History::columns - 1, y - 1)));
+            if (mode == 3) {
+                put(msg, "values", values);
+                return msg;
+            }
             double ll = 0, lr = 0, rr = 0;
             juce::Array<Value> dots;
             for (size_t i = samples.size() - 2048; i < samples.size(); i += 2) {

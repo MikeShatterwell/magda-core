@@ -85,7 +85,7 @@ impl Workspace {
             return b;
         }
         if let Some(m) = &self.monitor {
-            m.draw(&mut b, w, h);
+            m.draw(&mut b, w, h, &self.visuals);
             b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
             return b;
         }
@@ -103,21 +103,38 @@ impl Workspace {
             );
         }
         let start = (w - 660).clamp(115, 445);
+        let space = w - start - 562 - 338;
+        let mut title_end = start;
+        if w >= 1050 && !self.docks.detached {
+            let (x, width) = if space >= 205 {
+                (start + 578, (space - 32).min(450))
+            } else {
+                title_end -= 165;
+                (title_end, 154)
+            };
+            b.add(
+                "miniScope",
+                "control",
+                (x, 9, width, 35),
+                "Master",
+                "justify-content:flex-start;padding-left:7px;font-size:11px;color:#a8bed4",
+            );
+        }
         let scope = s(&self.model["ost"]["title"]);
         let scoped = !scope.is_empty() && !self.docks.detached;
-        let wide_scope = scoped && start >= 270;
+        let wide_scope = scoped && title_end >= 254;
         if wide_scope {
             b.add(
                 "songScope",
                 "item lit",
-                (121, 27, start - 135, 21),
+                (121, 27, title_end - 135, 21),
                 scope,
                 "font-size:11px",
             );
         }
         b.text(
             "title",
-            (121, 0, start - 132, if wide_scope { 28 } else { 54 }),
+            (121, 0, title_end - 132, if wide_scope { 28 } else { 54 }),
             &format!(
                 "{}{}",
                 s(&p["name"]),
@@ -150,6 +167,26 @@ impl Workspace {
             if play { "Stop" } else { "Play" },
             true,
         );
+        if play {
+            b.add(
+                "",
+                "nohit",
+                (start + 59, 22, 9, 9),
+                "",
+                "background:#14382d;border-radius:1px",
+            );
+        } else {
+            for i in 0..9 {
+                let half = (8 - i) * 5 / 8;
+                b.add(
+                    "",
+                    "nohit",
+                    (start + 59 + i, 26 - half, 1, 1 + half * 2),
+                    "",
+                    "background:#14382d",
+                );
+            }
+        }
         b.add(
             "record",
             if yes(&t["recording"]) {
@@ -204,7 +241,16 @@ impl Workspace {
         if w - start >= 936 {
             b.button("guide", (w - 338, 11, 57, 31), "Help", false);
         }
-        b.button("save", (w - 82, 11, 66, 31), "Save", false);
+        b.button(
+            "save",
+            (w - 82, 11, 66, 31),
+            if self.external.is_object() {
+                "Save As"
+            } else {
+                "Save"
+            },
+            self.external.is_object(),
+        );
         b.rect("bar", (0, 54, w, 42));
         let mut x = 10;
         for (i, (page, title)) in PAGES.iter().enumerate() {
@@ -270,7 +316,41 @@ impl Workspace {
             Steps => self.steps(&mut b),
         }
         b.rect("bar", (0, h - 31, w, 31));
-        if scoped && !wide_scope && self.status.is_empty() {
+        if self.activity.is_object() {
+            self.draw_activity(&mut b);
+        } else if self.external.is_object() {
+            let start = if matches!(self.page, Arrange | Notes) {
+                170
+            } else {
+                14
+            };
+            let end = w - if self.page == Arrange && w >= 965 {
+                370
+            } else {
+                108
+            };
+            let reload = yes(&self.external["reload"]);
+            let msg = if yes(&self.external["removed"]) {
+                "File moved or deleted. Keep a copy."
+            } else if reload {
+                "Another editor changed this file."
+            } else {
+                "File changed on disk. Keep both versions."
+            };
+            b.add(
+                "",
+                "title nohit",
+                (start, h - 31, end - start - 94, 31),
+                msg,
+                "color:#ffbc88;font-size:12px",
+            );
+            b.button(
+                if reload { "reloadDisk" } else { "saveCopy" },
+                (end - 88, h - 28, 84, 24),
+                if reload { "Reload" } else { "Save As" },
+                false,
+            );
+        } else if scoped && !wide_scope && self.status.is_empty() {
             let x = if matches!(self.page, Arrange | Notes) {
                 171
             } else {
@@ -299,7 +379,7 @@ impl Workspace {
      Project=>"Ctrl + K opens commands. F12 opens Samples.",
     }},"");
         }
-        if self.page != Arrange {
+        if self.page != Arrange && !self.activity.is_object() && !self.external.is_object() {
             b.text(
                 "muted",
                 (w - 331, h - 31, 220, 31),
@@ -516,7 +596,8 @@ impl Workspace {
             let x = self.at(pos - self.origin()).round() as i32;
             let style = if x >= self.left() && x < self.end() {
                 format!(
-                    "left:{x}px;top:96px;width:2px;height:{}px",
+                    "left:{}px;top:96px;width:12px;height:{}px",
+                    x - 5,
                     self.bottom() - 96
                 )
             } else {
@@ -524,21 +605,47 @@ impl Workspace {
             };
             self.doc.set_attr(k, "style", Some(&style));
         }
-        if self.page == Mix {
-            for meter in rows(&self.meters["tracks"]) {
-                let tid = id(&meter["trackId"]);
-                for (channel, key) in [("L", "peakL"), ("R", "peakR")] {
-                    if let Some(k) = self.doc.element_by_id(&format!("peak{channel}{tid}")) {
-                        let peak = n(&meter[key]);
-                        let amount = ((peak.max(0.001).log10() + 3.) / 3.).clamp(0., 1.);
-                        let colour = if peak >= 1. {
+        if matches!(self.page, Mix | Arrange) {
+            let meters: std::collections::HashMap<_, _> = rows(&self.meters["tracks"])
+                .iter()
+                .filter(|m| m["available"] != false)
+                .map(|m| (id(&m["trackId"]), m))
+                .collect();
+            for t in rows(&self.model["tracks"]) {
+                let tid = id(&t["id"]);
+                let meter = meters.get(&tid).copied().unwrap_or(&V::Null);
+                let amount = |peak: f64| ((peak.max(0.001).log10() + 3.) / 3.).clamp(0., 1.) * 100.;
+                if self.page == Arrange {
+                    if let Some(k) = self.doc.element_by_id(&format!("signal{tid}")) {
+                        let peak = n(&meter["peakL"]).max(n(&meter["peakR"]));
+                        let color = if peak >= 1. {
                             "#ff8293"
                         } else if peak >= 0.707 {
                             "#ffbc92"
                         } else {
                             "#74e8ce"
                         };
-                        self.doc.set_attr(k,"style",Some(&format!("position:absolute;bottom:0;width:100%;height:{}%;background:{colour}",amount*100.)));
+                        self.doc.set_attr(
+                            k,
+                            "style",
+                            Some(&format!(
+                                "width:{:.1}%;height:2px;background:{color}",
+                                amount(peak)
+                            )),
+                        );
+                    }
+                } else {
+                    for (channel, key) in [("L", "peakL"), ("R", "peakR")] {
+                        if let Some(k) = self.doc.element_by_id(&format!("peak{channel}{tid}")) {
+                            self.doc.set_attr(
+                                k,
+                                "style",
+                                Some(&format!(
+                                    "position:absolute;bottom:0;width:100%;height:{:.1}%",
+                                    amount(n(&meter[key]))
+                                )),
+                            );
+                        }
                     }
                 }
             }
@@ -700,12 +807,22 @@ impl Workspace {
                         "",
                         &format!("background:{}", tint(t)),
                     );
+                    if self.activity["track"] == k {
+                        b.add(
+                            "",
+                            "nohit",
+                            (4, y, left - 5, row - 1),
+                            "",
+                            "background:#63edcf12;border-left:3px solid #74e8ce",
+                        );
+                    }
                     b.text("muted", (12, y + 5, 24, 21), &format!("{:02}", index + 1));
                     if left < 100 {
                         continue;
                     }
                     b.text("title", (38, y + 5, left - 46, 21), s(&t["name"]));
                     self.switches(b, t, 13, y + 31);
+                    write!(b.html,"<div class='box nohit' style='left:13px;top:{}px;width:{}px;height:2px;background:#0b141f'><div id='signal{k}'></div></div>",y+57,left-25).unwrap();
                     b.add(
                         &format!("vol{k}"),
                         "control",
@@ -936,7 +1053,9 @@ impl Workspace {
         if self.expression_height() > 0 {
             self.expression_lane(b);
         }
-        b.html.push_str("<div id='cursor'></div>");
+        b.html.push_str(
+            "<div id='cursor'><div class='cursorLine'></div><div class='cursorHandle'></div></div>",
+        );
     }
     fn expression_lane(&self, b: &mut PageMarkup) {
         let left = self.left();
@@ -1074,7 +1193,11 @@ impl Workspace {
             b.add(
                 &format!("{key}{}", id(&t["id"])),
                 if yes(&t[*field]) {
-                    if j == 2 { "danger" } else { "hot" }
+                    match j {
+                        0 => "mutedSwitch",
+                        2 => "danger",
+                        _ => "hot",
+                    }
                 } else {
                     "switch"
                 },
@@ -1264,7 +1387,7 @@ impl Workspace {
                 "background:#344359",
             );
             for (offset, channel) in [(95, "L"), (105, "R")] {
-                write!(b.html,"<div class='box nohit' style='left:{}px;top:249px;width:8px;height:{h}px;background:#0a121b;border-radius:2px'><div id='peak{channel}{k}'></div></div>",x+offset).unwrap();
+                write!(b.html,"<div class='box nohit' style='left:{}px;top:249px;width:8px;height:{h}px;background:#0a121b;border-radius:2px'><div id='peak{channel}{k}'><div style='position:absolute;bottom:0;width:100%;height:{h}px;background:linear-gradient(0deg,#278b9b 0%,#74e8ce 80%,#ffbc72 94%,#ff8293 100%)'></div></div></div>",x+offset).unwrap();
             }
             for db in [3, 6, 12, 18, 24, 36, 48] {
                 if h < 120 && db < 12 {

@@ -674,6 +674,7 @@ void collapseEmptyChildRows() {
 
 void MainWindow::rememberSongRevision() {
     const auto file = ProjectManager::getInstance().getCurrentProjectFile();
+    ruin_song::disk.reset(file);
     const bool linked = file.getFileName().equalsIgnoreCase("Song.mgd") &&
                         file.getParentDirectory().getFileName().equalsIgnoreCase("master");
     if (mainComponent && mainComponent->studioBar_ && (!linked || linkedSong_ != file)) {
@@ -728,6 +729,7 @@ void MainWindow::followOSTSelection() {
 }
 
 void MainWindow::checkSongRevision() {
+    if (ruin_prompts::enabled) return;
     if (reloadable_ == juce::File{} || !reloadable_.existsAsFile())
         return;
     const auto revision = reloadable_.getLastModificationTime();
@@ -807,6 +809,7 @@ void MainWindow::projectSaved(const ProjectInfo&) {
 }
 
 void MainWindow::projectClosed() {
+    ruin_song::disk.reset({});
     ruin_song::current.set({}, {}, {});
     linkedSong_ = juce::File{};
     reloadable_ = juce::File{};

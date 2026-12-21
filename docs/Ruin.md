@@ -1,8 +1,18 @@
 # MAGDA desktop on Windows
 
-The Windows x64 development build renders startup information in a private Rust surface before audio initialization, then opens the Rust workspace by default. [frontend](../frontend) links Ruin directly at revision `5423bc18f19992c1ce69d5bcfdc6d842a300a064`. [RuinHost](../magda/daw/ui/windows/RuinHost.hpp) provides the native window surface and forwards input, model snapshots, transport position, meter levels and decoded audio peaks. The Rust library owns the document, view state, drawing, hit testing, gestures, keyboard bindings and command search. It returns a borrowed opaque BGRA frame. The host copies it before calling Rust again. All calls run on the message thread. No listener, token or second MAGDA process is required.
+The Windows x64 development build renders startup information in a private Rust surface before audio initialization, then opens the Rust workspace by default. [frontend](../frontend) links Ruin directly at revision `5423bc18f19992c1ce69d5bcfdc6d842a300a064`. [RuinHost](../magda/daw/ui/windows/RuinHost.hpp) provides the native window surface and forwards input, model snapshots, transport position, meter levels and decoded audio peaks. The Rust library owns the document, view state, drawing, hit testing, gestures, keyboard bindings and command search. [RuinSurface](../magda/daw/ui/windows/RuinSurface.hpp) owns a serial worker per workspace window. That worker serializes snapshots, applies input to the Rust document, and copies the borrowed BGRA pixels before calling Rust again. The message thread handles the engine and presents complete images. Each window samples at up to 24 Hz, defers sampling under load and coalesces adjacent motion or size events. Ordered edits and replies stay in the queue. Unchanged MIDI arrays are retained per window across snapshots. No listener, token or second MAGDA process is required.
 
-[Input](../frontend/src/input.rs) sends operations through MAGDA's in-process service with the displayed project revision. A stale gesture is cancelled. File and application commands reuse the installed command handlers. The [stylesheet](../frontend/src/workspace.css) is compiled into the Rust library. [View code](../frontend/src/view.rs) generates a document on structural changes and updates the counter, playhead and meters in place during playback.
+[Input](../frontend/src/input.rs) sends operations through MAGDA's in-process service with the displayed project revision. A stale gesture is cancelled unless the intervening commits came from a live agent and the target and relevant layout still match. File and application commands reuse the installed command handlers. The [stylesheet](../frontend/src/workspace.css) is compiled into the Rust library. [View code](../frontend/src/view.rs) generates a document on structural changes and updates the counter, playhead and meters in place during playback.
+
+## Working alongside an agent
+
+Use the in-app agent or MCP connection to edit the open project. A live activity strip shows the operation, client and affected track when available. Use Pause to refuse queued and new edits, Resume to accept new work or Stop to block the stream until Allow edits is selected. Completed edits remain in Undo history. A rejected request must be refreshed before retrying.
+
+A held pointer in Ruin no longer pauses the whole queue. Active clip and track edits protect their tracks. Unrelated requests can still proceed after a collision. The workspace preserves the local selection, compatible clip and note drags, mixer changes, naming fields, project settings drafts and keyboard focus across agent revisions. Unknown revisions and incompatible changes still cancel stale gestures. The service rechecks the expected revision when applying an edit.
+
+Agent and interactive saves capture the model on the message thread and compress and replace an existing project in the background. Repeated interactive saves coalesce while a write is underway. Live save replies wait for completion and retain the existing response shape and request ID semantics. Project switches, media migration, plug-in initialization and the model changes themselves can still take time on the message thread. A synchronous HTTP client can still wait for its own response.
+
+A separate process writing the project file bypasses the live engine. A nonmodal disk notice offers Reload only for a clean session. Save As preserves both versions. The save path checks the last observed file size and modification time again before replacing an existing project. This is an optimistic check, with no automatic merge or exclusive file lock. Direct writes that preserve both metadata values may go undetected.
 
 ## Using the workspace
 
@@ -34,6 +44,8 @@ The Windows x64 development build renders startup information in a private Rust 
 - T and the lower-left tool button select pointer, pencil, eraser or arrangement split. Preferences includes pencil note editing, mixer effect slots and timeline scrollbar placement and auto-hide. Pencil mode draws to the end of a drag. Ctrl+drag still selects a region. Click a mixer effect slot to edit that device.
 - Startup recovery, missing-media relinking, engine conversion, update notifications and dirty project decisions use the same Ruin notice queue as export. Discard requires a second choice. A missing response cancels the operation. The OST Maker reload prompt checks the project, modification time and unsaved state again before accepting.
 
+- Click Master beside the project title on wide windows, or use Master monitor in the mixer. The toolbar shows roughly three seconds of stereo peaks with short peak holds. Mixer meters use a fixed level gradient. Thin meters below arrangement controls follow the same live track levels.
+- In the Master monitor, Visuals draws spectral trails with the newest reading in front. Stereo trace adds a phase-aligned 256-frame view of the left and right samples. Dim reduces brightness, Hold freezes the display and Reset clears it. The software shader uses existing telemetry, runs on the window worker and settles to idle without new audio.
 - Mixer opens a separate Ruin Master monitor. Spectrum and stereo use the engine's existing session-only analysis devices. History offers 4, 8 and 16 second windows. CPU shows callback load, process share, per-track and per-device load where available. Hold pauses updates, Reset clears the history and levels, and closing releases the reader. Adjust the display range and grid, latch peak readings, freeze the stereo field independently, scale the field automatically or select a trail length.
 - Preferences > Remote clients shows named grants and current connections without exposing tokens. Changing scopes, disconnecting and forgetting require confirmation. Requests from clients stay denied until a future request after approval. AI Chat's provider button selects MAGDA agents or an Ascend provider and model without sending a message.
 
@@ -46,7 +58,7 @@ The Windows x64 development build renders startup information in a private Rust 
 
 - Advanced in Preferences adds models, library paths, MIDI clock and Link, WebSocket and MCP listeners, OSC and playback defaults. These are saved startup settings. Restart to pick up changes. Enabling background features needs confirmation. Use | between plug-in folders or MIDI clock output names. Link and external MIDI clock input are mutually exclusive.
 
-### Remaining coverage
+### Song, media and device editors
 
 When OST Maker selects a section, Arrange fits its beat range once. Repeated engine snapshots preserve later manual scrolling. Other editors stay open. Click the scope badge to return to the section and review which edits affect the song.
 
@@ -59,6 +71,8 @@ In Samples, open Media index and choose Metadata to edit family, shape, tempo, k
 Internal step sequencers have a Pattern view. Drag up or down for mono pitch or poly velocity. Double-click a step to toggle the gate. Select a note to set its pitch or velocity. Randomize requires confirmation. Copy MIDI uses the clip clipboard. Convolution devices use Load IR to select a file through Samples.
 
 In the sampler instrument view, Map opens a key and velocity editor. Drag a zone to move its root and ranges, drag its edges to trim, or click a field for precise values. Drop a file onto a key to add a zone. Click the source name to preview a replacement in Samples. Changing a range keeps the source and markers.
+
+### Remaining coverage
 
 F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, library and advanced settings workflow. Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need a screen-reader review. Some project and plug-in dialogs still run in JUCE. OST Maker launches the Python workbench with Ruin surfaces. Launch failure shows an error. The original Samurai panel is available only through Classic. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
 
@@ -99,7 +113,7 @@ Run each mode in a fresh process. Setting `MAGDA_RUIN=1` makes the gallery test 
 $test = '.\build-release\tests\magda_juce_tests_artefacts\Release\magda_juce_tests.exe'
 foreach ($mode in '1', '0') {
     $env:MAGDA_RUIN = $mode
-    foreach ($suite in 'Rust desktop', 'Ruin workspace', 'Time ruler clicks', 'Timeline Extreme Zoom Paint Tests',
+    foreach ($suite in 'Rust desktop', 'Ruin workspace', 'Remote Service Live', 'Time ruler clicks', 'Timeline Extreme Zoom Paint Tests',
                        'Arrangement Row Alignment Tests', 'Arrangement Vertical Scroll Tests',
                        'Plugin Gallery Tests', 'Studio Bar Tests', 'Runtime Theme Tests',
                        'Transport Layout Fonts', 'Repaint invariance') {
@@ -109,6 +123,8 @@ foreach ($mode in '1', '0') {
 }
 Remove-Item Env:MAGDA_RUIN
 ```
+
+For a repeatable 1920 x 1080 synthetic rendering exercise, run `cargo +1.93.0 test --release --locked --lib measure_streamed_frames -- --ignored --nocapture` from `frontend`. This measures Rust event processing and drawing, excluding native projection, monitor presentation, hardware and audio latency.
 
 ## Release review
 

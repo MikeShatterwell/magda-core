@@ -130,6 +130,9 @@ impl Workspace {
         .into_iter()
         .enumerate()
         {
+            if (self.activity.is_object() || self.external.is_object()) && self.w < 965 {
+                continue;
+            }
             if (i == 1 && self.w < 960) || (i == 2 && self.h < 460) {
                 continue;
             }

@@ -1718,3 +1718,239 @@ fn ost_section_focus_happens_once_and_reopens_in_arrange() {
     a.event(example());
     assert!(a.doc.element_by_id("songScope").is_none());
 }
+
+#[test]
+fn live_background_writes_preserve_local_selection_and_safe_edits() {
+    let mut a = ui();
+    let (x, y) = center(&a, "clip12");
+    let down = a.event(json!({"kind":"down","x":x,"y":y}));
+    assert_eq!(down["editingTracks"], json!([0]));
+    let mut snap = example();
+    snap["revision"] = json!(8);
+    snap["agentCommits"] = json!(1);
+    snap["live"] = json!({"mode":0,"activity":"Writing MIDI   /   Bass   /   Composer","track":1});
+    snap["clips"][1]["name"] = json!("Agent take");
+    snap["selection"] = json!({"clipId":13,"trackId":1});
+    a.event(snap.clone());
+    assert_eq!(a.clip, 12);
+    assert_eq!(a.model["clips"][1]["name"], "Agent take");
+    let up = a.event(json!({"kind":"up","x":x+48,"y":y}));
+    assert_eq!(up["op"], "clips.move");
+    assert_eq!(up["revision"], 8);
+    assert_eq!(up["editingTracks"], json!([]));
+    check_frame(&mut a, "LiveEdits");
+    assert_eq!(click(&mut a, "livePause")["args"]["command"], "pause");
+    a.action("renameclip");
+    a.event(json!({"kind":"paste","text":"Player take"}));
+    snap["revision"] = json!(10);
+    snap["agentCommits"] = json!(3);
+    snap["live"]["mode"] = json!(1);
+    a.event(snap.clone());
+    assert_eq!(a.query, "Player take");
+    let write = click(&mut a, "accept");
+    assert_eq!(write["args"]["clipId"], 12);
+    assert_eq!(write["revision"], 10);
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallLive");
+    assert_eq!(click(&mut a, "liveResume")["args"]["command"], "resume");
+    assert_eq!(click(&mut a, "liveStop")["args"]["command"], "stop");
+    let (x, y) = center(&a, "clip12");
+    a.event(json!({"kind":"down","x":x,"y":y}));
+    snap["revision"] = json!(11);
+    snap["agentCommits"] = json!(4);
+    snap["clips"][0]["startBeat"] = json!(3);
+    snap["live"]["mode"] = json!(3);
+    a.event(snap);
+    assert!(a.event(json!({"kind":"up","x":x+48,"y":y}))["op"].is_null());
+    assert_eq!(click(&mut a, "liveAllow")["args"]["command"], "allow");
+}
+
+fn analysis_packet(i: usize) -> V {
+    let time = i as f64 * 0.19;
+    let values = (0..96)
+        .map(|k| {
+            let u = k as f64;
+            let ridge = |center: f64, width: f64| (-((u - center) / width).powi(2)).exp();
+            -78. + 46. * ridge(18. + 6. * time.sin(), 8.)
+                + 58. * ridge(36. + 5. * (time * 0.7).cos(), 6.)
+                + 37. * ridge(56. - 4. * time.cos(), 12.)
+                + 28. * ridge(78. + time.sin(), 5.)
+                + 9. * (u * 0.62 + time).sin()
+                + 6. * (u * 1.9 - time).cos()
+        })
+        .collect::<Vec<_>>();
+    let wave = (0..512)
+        .map(|j| {
+            let t = (j / 2) as f64 * 0.14 + time + (j % 2) as f64 * 0.69;
+            (16000. * t.sin() + 5400. * (2. * t).sin() + 2200. * (5. * t).sin()) as i32
+        })
+        .collect::<Vec<_>>();
+    json!({"kind":"analysis","mode":3,"values":values,"wave":wave})
+}
+#[test]
+fn master_visuals_use_only_live_data_and_respect_hold_and_reset() {
+    let mut a = ui();
+    let idle = a.render().unwrap().to_vec();
+    for i in 0..72 {
+        let peak = (i as f64 * 0.43).sin().powi(4);
+        a.event(json!({"kind":"tick","transport":example()["transport"],"meters":{"master":{"peakL":peak,"peakR":0.72*peak},"tracks":[{"trackId":0,"peakL":peak,"peakR":peak*0.5}]}}));
+    }
+    assert_ne!(a.render().unwrap(), idle);
+    check_frame(&mut a, "Reactive");
+    click(&mut a, "page2");
+    a.event(json!({"kind":"tick","transport":example()["transport"],"meters":{"tracks":(0..10).map(|i|json!({"trackId":i,"peakL":0.99/(1.+i as f64),"peakR":0.5/(1.+i as f64)})).collect::<Vec<_>>()}}));
+    check_frame(&mut a, "MeterMix");
+    assert_eq!(click(&mut a, "miniScope")["args"]["page"], 8);
+    a.event(json!({"kind":"detached","page":8}));
+    assert_eq!(click(&mut a, "monitorTab3")["args"]["mode"], 3);
+    check_frame(&mut a, "VisualIdle");
+    for i in 0..32 {
+        a.event(analysis_packet(i));
+    }
+    check_frame(&mut a, "Visuals");
+    let before = a.render().unwrap().to_vec();
+    assert_eq!(a.event(analysis_packet(40))["paint"], true);
+    assert!(!a.dirty);
+    assert_ne!(a.render().unwrap(), before);
+    assert_eq!(click(&mut a, "monitorHold")["args"]["hold"], true);
+    let held = a.render().unwrap().to_vec();
+    a.event(analysis_packet(41));
+    assert_eq!(a.render().unwrap(), held);
+    click(&mut a, "visualDim");
+    click(&mut a, "visualWave");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallVisuals");
+    assert_eq!(click(&mut a, "monitorReset")["args"]["reset"], true);
+    assert!(!a.visuals.active());
+    a.render().unwrap();
+    assert_ne!(a.event(json!({"kind":"analysis","mode":3}))["paint"], true);
+    a.event(analysis_packet(7));
+    for _ in 0..32 {
+        a.event(json!({"kind":"analysis","mode":3}));
+    }
+    assert!(!a.visuals.active());
+}
+
+#[test]
+fn retained_midi_survives_agent_updates_reorder_and_replacement() {
+    let mut a = ui();
+    let mut next = example();
+    let events = next["clips"][0]["midiEvents"].clone();
+    for c in next["clips"].as_array_mut().unwrap() {
+        c["retainMidi"] = json!(true);
+        c["notes"] = json!([]);
+        c["midiEvents"] = json!([]);
+    }
+    next["clips"].as_array_mut().unwrap().reverse();
+    next["revision"] = json!(8);
+    next["agentCommits"] = json!(1);
+    next["clips"][0]["name"] = json!("Updated");
+    let (x, y) = center(&a, "clip12");
+    a.event(json!({"kind":"down","x":x,"y":y}));
+    a.event(next.clone());
+    assert_eq!(a.clip()["midiEvents"], events);
+    assert_eq!(a.model["clips"][0]["name"], "Updated");
+    assert_eq!(
+        a.event(json!({"kind":"up","x":x+48,"y":y}))["op"],
+        "clips.move"
+    );
+    next["revision"] = json!(9);
+    next["clips"][11]["retainMidi"] = json!(false);
+    a.event(next);
+    assert_eq!(a.clip()["midiEvents"], json!([]));
+}
+#[test]
+#[ignore = "Release-mode UI timing exercise"]
+fn measure_streamed_frames() {
+    let mut a = ui();
+    a.event(json!({"kind":"size","width":1920,"height":1080}));
+    let mut sample = example();
+    let measure = |a: &mut Workspace, label: &str, packets: Vec<V>| {
+        let mut times = vec![];
+        for data in packets {
+            let serialized = serde_json::to_vec(&data).unwrap();
+            let start = std::time::Instant::now();
+            a.event(serde_json::from_slice(&serialized).unwrap());
+            std::hint::black_box(a.render().unwrap());
+            times.push(start.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        println!(
+            "{label} (microseconds) median {} p95 {}",
+            times[times.len() / 2],
+            times[times.len() * 95 / 100]
+        );
+    };
+    measure(
+        &mut a,
+        "Concurrent edits",
+        (0..90)
+            .map(|i| {
+                sample["revision"] = json!(8 + i);
+                sample["agentCommits"] = json!(1 + i);
+                sample["clips"][1]["name"] = json!(format!("Agent pass {i}"));
+                sample["live"] = json!({"mode":0,"activity":"Mixing","track":1});
+                sample.clone()
+            })
+            .collect(),
+    );
+    a.event(json!({"kind":"detached","page":8}));
+    click(&mut a, "monitorTab3");
+    measure(&mut a, "Monitor", (0..90).map(analysis_packet).collect());
+}
+
+#[test]
+fn disk_updates_are_nonmodal_and_never_replace_a_dirty_session() {
+    let mut a = ui();
+    let (x, y) = center(&a, "clip12");
+    a.event(json!({"kind":"down","x":x,"y":y}));
+    let change = |reload| json!({"kind":"tick","transport":example()["transport"],"external":{"generation":10,"reload":reload}});
+    let effect = a.event(change(false));
+    assert!(effect["op"].is_null());
+    assert_eq!(
+        a.event(json!({"kind":"up","x":x+48,"y":y}))["op"],
+        "clips.move"
+    );
+    assert_eq!(click(&mut a, "save")["args"]["id"], 4);
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"s","ctrl":true}))["args"]["id"],
+        4
+    );
+    assert!(a.action("reloadDisk").is_null());
+    a.event(change(true));
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "DiskNotice");
+    let action = click(&mut a, "reloadDisk");
+    assert_eq!(action["op"], "workspace.reload");
+    assert_eq!(action["args"]["generation"], 10);
+    assert_eq!(action["revision"], 7);
+    a.event(json!({"kind":"tick","transport":example()["transport"]}));
+    assert_eq!(click(&mut a, "save")["args"]["id"], 3);
+}
+
+#[test]
+fn live_stream_keeps_keyboard_navigation_and_settings_drafts() {
+    let mut a = ui();
+    a.event(json!({"kind":"key","key":"tab","ctrl":true}));
+    let focus = a.nav.current.clone();
+    assert!(focus.is_some());
+    let mut snap = example();
+    snap["revision"] = json!(8);
+    snap["agentCommits"] = json!(1);
+    snap["tracks"][2]["name"] = json!("Agent layer");
+    a.event(snap.clone());
+    assert_eq!(a.nav.current, focus);
+    a.event(json!({"kind":"key","key":"escape"}));
+    a.event(settings_form());
+    click(&mut a, "formTab1");
+    click(&mut a, "formEdit0");
+    a.event(json!({"kind":"paste","text":"Draft credits"}));
+    snap["revision"] = json!(9);
+    snap["agentCommits"] = json!(2);
+    snap["tracks"][2]["volume"] = json!(0.3);
+    a.event(snap);
+    assert_eq!(
+        click(&mut a, "formApply")["args"]["fields"][0]["text"],
+        "Draft credits"
+    );
+}
