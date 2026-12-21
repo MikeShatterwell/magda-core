@@ -22,6 +22,7 @@
 #include "../themes/UserTheme.hpp"
 #include "MainWindow.hpp"
 #include "MonolithRecorder.hpp"
+#include "PluginThumbnails.hpp"
 #include "RuinAccessibility.hpp"
 #include "RuinAnalysis.hpp"
 #include "RuinClips.hpp"
@@ -38,6 +39,7 @@
 #include "RuinSampler.hpp"
 #include "RuinScan.hpp"
 #include "RuinSettings.hpp"
+#include "RuinSlip.hpp"
 #include "RuinSong.hpp"
 #include "RuinSurface.hpp"
 #include "RuinWave.hpp"
@@ -678,6 +680,7 @@ class RuinHost final : public juce::Component,
         child->timerCallback();
         auto msg = message("detached");
         msg.getDynamicObject()->setProperty("page", page);
+        msg.getDynamicObject()->setProperty("visuals", args["visuals"]);
         child->deliver(msg);
         child->grabKeyboardFocus();
     }
@@ -1247,18 +1250,22 @@ class RuinHost final : public juce::Component,
             deliver(result);
             return;
         }
-        if (op == "workspace.wave") {
+        if (op == "workspace.wave" || op == "workspace.slip") {
             bool ok = false;
             if (displayed == service.currentRevision() &&
                 displayed ==
                     static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
                 juce::ScopedValueSetter<bool> guard(busy, true);
-                ok = ruin_wave::edit(action["args"]);
+                ok = op == "workspace.slip"
+                         ? ruin_slip::apply(action["args"], engine.getMagdaApi().project().tempoMap())
+                         : ruin_wave::edit(action["args"]);
             }
             if (!ok) {
                 auto result = message("reply");
                 result.getDynamicObject()->setProperty(
-                    "error", "This point cannot be edited here. Check the clip and source range.");
+                    "error", op == "workspace.slip"
+                                 ? "Cannot slip here. Check the source bounds and clip selection."
+                                 : "This point cannot be edited here. Check the clip and source range.");
                 deliver(result);
             }
             ++*viewRevision;
@@ -1531,6 +1538,20 @@ class RuinHost final : public juce::Component,
             if (op == "clips.loadSample" || op == "devices.addSampler")
                 stopPreview();
             auto response = service.dispatchSync(op, action["args"], ctx);
+            if (response.ok && op == "tracks.create") {
+                // Follow the track the person just created, even if a clip was
+                // previously selected. Keep selection out of the undo history.
+                auto selection = ruin_settings::object();
+                for (auto field : {"clipId", "automationLaneId", "automationClipId", "noteClipId"})
+                    ruin_settings::put(selection, field, juce::var{});
+                for (auto field : {"clipIds", "noteIndices"})
+                    ruin_settings::put(selection, field, juce::var(juce::Array<juce::var>{}));
+                ruin_settings::put(selection, "trackId", response.result["id"]);
+                ctx.expectedRevision = service.currentRevision();
+                const auto selected = service.dispatchSync("selection.set", selection, ctx);
+                if (selected.ok)
+                    ++*viewRevision;
+            }
             if (response.ok && op.startsWith("session."))
                 ++*viewRevision;
             reply.getDynamicObject()->setProperty("op", op);
@@ -1576,6 +1597,17 @@ class RuinHost final : public juce::Component,
                        op == "clips.addMidiEvents" || op == "tracks.create" ||
                        op == "clips.duplicate")
                 reply.getDynamicObject()->setProperty("value", response.result);
+            // Keep local editor pictures out of the public catalogue. Only resolve
+            // the paths here. Ruin loads visible cards on its thumbnail worker.
+            if (response.ok && op == "devices.catalog") {
+                if (const auto* entries = response.result.getArray()) {
+                    juce::Array<juce::var> files;
+                    files.ensureStorageAllocated(entries->size());
+                    for (const auto& entry : *entries)
+                        files.add(plugin_thumbs::fileFor(entry["name"].toString()).getFullPathName());
+                    reply.getDynamicObject()->setProperty("galleryFiles", juce::var(std::move(files)));
+                }
+            }
             if (response.ok && (op == "devices.addSampler" || op == "devices.add" ||
                                 op == "devices.replace" || op == "devices.applyPreset")) {
                 auto query = ruin_settings::object();
@@ -1814,8 +1846,19 @@ class RuinHost final : public juce::Component,
             const auto* tempo = api.project().tempoMap();
             for (const auto& track : api.tracks().getTracks())
                 for (const auto id : api.clips().getClipsOnTrack(track.id))
-                    if (const auto* clip = api.clips().getClip(id))
-                        items.add(clipCache.append(*clip, tempo));
+                    if (const auto* clip = api.clips().getClip(id)) {
+                        auto entry = clipCache.append(*clip, tempo);
+                        if (clip->isMidi()) {
+                            auto& out = *entry.getDynamicObject();
+                            out.setProperty("trimBeats", clip->loopEnabled ? clip->midiOffset
+                                                                          : clip->midiTrimOffset);
+                            if (clip->loopEnabled) {
+                                out.setProperty("periodBeats", clip->effectiveLoopLengthBeats());
+                                out.setProperty("loopBase", clip->loopStartBeats);
+                            }
+                        }
+                        items.add(entry);
+                    }
             clipCache.finish();
             juce::var clips(items);
             addPeaks(clips);

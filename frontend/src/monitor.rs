@@ -157,6 +157,25 @@ impl Monitor {
     }
     pub fn draw(&self, b: &mut PageMarkup, w: i32, h: i32, visuals: &visuals::Visuals) {
         let data = &self.data;
+        if self.mode == 3 && visuals.focus {
+            if visuals.active() {
+                b.add("visualCanvas", "nohit", (0, 0, w, h - 37), "", "");
+            } else {
+                b.text("title", (20, 30, w - 40, 34), "Waiting for master audio");
+            }
+            b.text(
+                "cap",
+                (18, h - 35, w - 145, 30),
+                "MASTER    /    ESC TO RETURN",
+            );
+            b.button(
+                "visualFocus",
+                (w - 110, h - 34, 97, 29),
+                "Show tools",
+                false,
+            );
+            return;
+        }
         b.rect("bar transport", (0, 0, w, 55));
         for (i, title) in ["Spectrum", "History", "CPU", "Visuals"].iter().enumerate() {
             let step = if w < 700 { 76 } else { 90 };
@@ -187,18 +206,24 @@ impl Monitor {
         );
         b.button("monitorClose", (w - 80, 11, 68, 32), "Close", false);
         if self.mode == 3 {
-            b.text(
-                "cap",
-                (24, 63, w - 255, 36),
-                "MASTER    /    SPECTRAL TRAILS",
-            );
+            let span = ((w - 306) / 4).clamp(50, 105);
+            for (i, title) in ["Trails", "Halo", "Heatmap", "Phase"].iter().enumerate() {
+                b.add(
+                    &format!("visualStyle{i}"),
+                    if visuals.style == i { "lit" } else { "tab" },
+                    (14 + i as i32 * span, 65, span - 4, 31),
+                    title,
+                    "",
+                );
+            }
+            b.button("visualFocus", (w - 295, 66, 69, 29), "Focus", false);
             b.button(
                 "visualWave",
-                (w - 236, 66, 116, 29),
+                (w - 219, 66, 112, 29),
                 "Stereo trace",
                 visuals.scope,
             );
-            b.button("visualDim", (w - 112, 66, 96, 29), "Dim", visuals.dim);
+            b.button("visualDim", (w - 101, 66, 85, 29), "Dim", visuals.dim);
             b.rect("sheet", (14, 105, w - 28, h - 158));
             if visuals.active() {
                 b.add("visualCanvas", "nohit", (16, 107, w - 32, h - 162), "", "");
@@ -217,7 +242,12 @@ impl Monitor {
                 if self.hold {
                     "HELD     /     Last captured spectrum"
                 } else {
-                    "20 Hz     /     Bass to treble     /     Newest in front"
+                    [
+                        "Bass to treble    /    Newest in front",
+                        "Bass at top    /    Treble at bottom",
+                        "Bass to treble    /    Newest at bottom",
+                        "Stereo width    /    Mid vertical, side horizontal",
+                    ][visuals.style]
                 },
             );
             if visuals.scope {

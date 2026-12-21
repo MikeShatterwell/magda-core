@@ -7,7 +7,6 @@ pub(super) struct Rack {
     pub panel: instrument::Panel,
     pub tab: usize,
     pub data: V,
-    pub replace: bool,
     pub confirm: Option<V>,
     pub source: usize,
     pub param: usize,
@@ -18,9 +17,6 @@ impl Workspace {
     pub(super) fn rack_count(&self) -> usize {
         if self.graph.active {
             return self.graph_count();
-        }
-        if !self.catalog.is_null() {
-            return rows(&self.catalog).len();
         }
         match self.rack.tab {
             1 => rows(&self.rack.data).len(),
@@ -76,7 +72,6 @@ impl Workspace {
                 self.rack.tab = k;
                 self.rack.data = V::Null;
                 self.rack.source = 0;
-                self.rack.replace = false;
                 self.catalog = V::Null;
                 return match k {
                     0 => op(
@@ -96,8 +91,12 @@ impl Workspace {
             }
             "rackReplace" => {
                 self.side_scroll = 0;
-                self.rack.replace = true;
-                return op("devices.catalog", json!({}));
+                if let Some(i) = rows(&self.model["devices"])
+                    .iter()
+                    .position(|d| d["devicePath"] == self.device)
+                {
+                    return self.request_gallery(0, Some(i));
+                }
             }
             "rackRemove" => {
                 self.rack.confirm = Some(op("devices.remove", json!({"devicePath":path})))
@@ -190,52 +189,14 @@ impl Workspace {
         }
     }
     pub(super) fn rack_view(&self, b: &mut PageMarkup, x: i32, w: i32) {
-        let catalog = !self.catalog.is_null();
         let tab = self.rack.tab;
         let d = &self.rack.data;
         let mut y = 106;
-        if catalog || self.device.is_null() {
-            b.text(
-                "cap",
-                (x, y, w - if catalog { 193 } else { 104 }, 27),
-                if self.rack.replace {
-                    "REPLACE DEVICE"
-                } else if self.graph.parent.is_object() {
-                    "ADD TO CHAIN"
-                } else if catalog {
-                    "ADD TO TRACK"
-                } else {
-                    "DEVICE EDITOR"
-                },
-            );
-            b.button(
-                "pluginOpen",
-                (x + w - if catalog { 184 } else { 87 }, y, 85, 27),
-                "Plug-ins",
-                false,
-            );
-            if !catalog {
-                b.text(
-                    "muted",
-                    (x, y + 44, w, 28),
-                    "Select a device to edit its controls.",
-                );
-                return;
-            }
-            b.button("search", (x + w - 92, y, 92, 27), "Search", false);
-            y += 38;
-            if self.graph.parent.is_object() {
-                b.button(
-                    "nodeBack",
-                    (x, y, w, 28),
-                    "Cancel and return to racks",
-                    false,
-                );
-                y += 36;
-            } else if self.rack.replace {
-                b.button("rackTab0", (x, y, w, 28), "Cancel replacement", false);
-                y += 36;
-            }
+        if self.device.is_null() {
+            b.text("cap", (x, y, w - 95, 27), "DEVICE CHAIN");
+            b.button("pluginOpen", (x + w - 90, y, 90, 27), "Plug-ins", false);
+            self.device_starter(b, x, y + 50, w);
+            return;
         } else {
             let have_pads = rows(&self.model["pads"])
                 .iter()
@@ -290,30 +251,18 @@ impl Workspace {
             }
         }
         if self.rack.confirm.is_some() {
-            b.text(
-                "title",
-                (x, y, w, 36),
-                if self.rack.replace {
-                    "Replace this device and its settings?"
-                } else {
-                    "Remove this device from the chain?"
-                },
-            );
+            b.text("title", (x, y, w, 36), "Remove this device from the chain?");
             b.button("rackCancel", (x, y + 46, 105, 32), "Cancel", false);
             b.add(
                 "rackConfirm",
                 "danger",
                 (x + 115, y + 46, 115, 32),
-                if self.rack.replace {
-                    "Replace"
-                } else {
-                    "Remove"
-                },
+                "Remove",
                 "",
             );
             return;
         }
-        if !catalog && tab == 3 {
+        if tab == 3 {
             let width = (w + 4) / 4;
             for i in 0..4 {
                 b.button(
@@ -393,7 +342,7 @@ impl Workspace {
             }
             return;
         }
-        if !catalog && tab == 2 {
+        if tab == 2 {
             let kinds = rows(&d["supportedTypes"]);
             if kinds.is_empty() {
                 b.text("muted", (x, y, w, 28), "No sidechain input on this device.");
@@ -471,13 +420,7 @@ impl Workspace {
             }
             return;
         }
-        let data = rows(if catalog {
-            &self.catalog
-        } else if tab == 1 {
-            d
-        } else {
-            &self.params
-        });
+        let data = rows(if tab == 1 { d } else { &self.params });
         if data.is_empty() {
             b.text("muted", (x, y, w, 30), "No matching entries.");
         }
@@ -485,17 +428,8 @@ impl Workspace {
             if y + 34 > self.h - 31 {
                 break;
             }
-            if catalog || tab == 1 {
-                let key = if catalog { "add" } else { "rackPreset" };
-                b.item(&format!("{key}{i}"), (x, y, w, 33), "");
-                b.text(
-                    "",
-                    (x + 10, y, w - if catalog && w > 420 { 174 } else { 20 }, 33),
-                    s(&v["name"]),
-                );
-                if catalog && w > 420 {
-                    b.text("muted", (x + w - 150, y, 142, 33), s(&v["manufacturer"]));
-                }
+            if tab == 1 {
+                b.item(&format!("rackPreset{i}"), (x, y, w, 33), s(&v["name"]));
                 y += 38;
             } else {
                 let small = w < 430;

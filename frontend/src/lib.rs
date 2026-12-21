@@ -18,6 +18,7 @@ mod curve;
 mod devices;
 mod docks;
 mod gain;
+mod gallery;
 mod graph;
 mod indexer;
 mod input;
@@ -43,6 +44,7 @@ mod startup;
 mod studio;
 #[cfg(test)]
 mod tests;
+mod thumbnails;
 mod timeline;
 mod view;
 mod visuals;
@@ -114,6 +116,7 @@ const PAGES: [(Page, &str); 8] = [
 ];
 #[derive(Clone)]
 struct Press {
+    preview: Option<f64>,
     scrollbar: Option<timeline::Bar>,
     target: String,
     x: f64,
@@ -162,6 +165,7 @@ pub struct Workspace {
     status: String,
     query: String,
     editing: Option<String>,
+    gain_track: Option<i64>,
     prefs: Option<preferences::Preferences>,
     form: Option<project::Form>,
     route: V,
@@ -171,6 +175,7 @@ pub struct Workspace {
     menu: V,
     choice: usize,
     catalog: V,
+    gallery: gallery::Gallery,
     params: V,
     docks: docks::Docks,
     graph: graph::Graph,
@@ -242,6 +247,7 @@ impl Workspace {
             status: String::new(),
             query: String::new(),
             editing: None,
+            gain_track: None,
             prefs: None,
             form: None,
             route: V::Null,
@@ -251,6 +257,7 @@ impl Workspace {
             menu: V::Null,
             choice: 0,
             catalog: V::Null,
+            gallery: Default::default(),
             params: V::Null,
             docks: Default::default(),
             graph: Default::default(),
@@ -390,10 +397,11 @@ impl Workspace {
             self.console = Default::default();
             self.recent = Default::default();
             self.studio.data = V::Null;
-            self.catalog = V::Null;
+            self.close_gallery();
             self.rack = Default::default();
             self.notes.reset();
             self.switch(Arrange);
+            self.timeline_ui.position = None;
             self.marker = -1;
             self.graph = Default::default();
             self.zoom = 24.;
@@ -553,15 +561,12 @@ impl Workspace {
                 self.switch(Devices);
             }
         }
+        self.check_gallery();
         self.validate_graph();
         if !rows(&self.model["devices"])
             .iter()
             .any(|d| d["devicePath"] == self.device && id(&d["trackId"]) == self.track)
         {
-            if self.rack.replace {
-                self.catalog = V::Null;
-                self.status = "Device changed. Replacement cancelled.".into();
-            }
             self.rack = Default::default();
             self.params = V::Null;
             self.device = V::Null;
@@ -725,7 +730,10 @@ impl Workspace {
                 if let Some((page, _)) = PAGES.get(id(&data["page"]) as usize) {
                     self.switch(*page);
                 } else if data["page"] == 8 {
-                    let monitor = monitor::Monitor::new();
+                    let mut monitor = monitor::Monitor::new();
+                    if yes(&data["visuals"]) {
+                        monitor.mode = 3;
+                    }
                     response = monitor.request(false);
                     self.monitor = Some(monitor);
                     self.rebuild = true;
@@ -746,6 +754,7 @@ impl Workspace {
                 self.press = None;
             }
             "snapshot" | "tick" => {
+                self.refresh_gallery();
                 let snapshot = data["kind"] == "snapshot";
                 let change = ["playing", "recording", "loopEnabled"]
                     .iter()
@@ -766,6 +775,14 @@ impl Workspace {
                 }
                 if snapshot {
                     self.snapshot(data);
+                    if let Some(track) = self.timeline_ui.after_create
+                        && track >= 0
+                    {
+                        self.timeline_ui.after_create = None;
+                        if self.track == track && !self.track().is_null() {
+                            response = self.action("quickInstrument");
+                        }
+                    }
                 } else if data["session"].is_object() {
                     for field in ["session", "recordings", "capture"] {
                         if data[field] != self.model[field] {
@@ -846,6 +863,12 @@ impl Workspace {
                 }
                 if let Some(e) = data["error"].as_str() {
                     self.status = e.into();
+                    if data["op"] == "tracks.create" {
+                        self.timeline_ui.after_create = None;
+                    }
+                    if matches!(s(&data["op"]), "devices.catalog" | "devices.add") {
+                        self.close_gallery();
+                    }
                     if self.music.open {
                         self.music.status = e.into();
                     }
@@ -909,7 +932,7 @@ impl Workspace {
                             if data["op"] != "devices.applyPreset" {
                                 self.device = data["value"]["devicePath"].take();
                             }
-                            self.catalog = V::Null;
+                            self.close_gallery();
                             self.rack = Default::default();
                             self.params = data["parameters"].take();
                             self.side_scroll = 0;
@@ -917,14 +940,29 @@ impl Workspace {
                                 self.status = "Select the device to refresh its controls.".into();
                             }
                         }
-                        "devices.catalog" => self.catalog = data["value"].take(),
+                        "devices.catalog" => self.gallery_reply(&mut data),
                         "devices.listParameters" => self.params = data["value"].take(),
                         "clips.createMidi" | "clips.duplicate" | "clips.loadSample" => {
                             self.group.clear();
                             self.notes.reset();
                             self.clip = id(&data["value"]["id"])
                         }
-                        "tracks.create" => self.track = id(&data["value"]["id"]),
+                        "tracks.create" => {
+                            self.track = id(&data["value"]["id"]);
+                            self.clip = -1;
+                            self.group.clear();
+                            self.notes.reset();
+                            if self.timeline_ui.after_create == Some(-1) {
+                                self.timeline_ui.after_create = Some(self.track);
+                            }
+                            let count = rows(&self.model["tracks"]).len() as i32;
+                            let capacity = match self.page {
+                                Mix => ((self.w - 8) / 138).max(1),
+                                Arrange => ((self.bottom() - view::GRID) / view::TRACK).max(1),
+                                _ => count + 1,
+                            };
+                            self.scroll = (count + 1 - capacity).max(0);
+                        }
                         _ => {}
                     }
                 }
@@ -945,6 +983,7 @@ impl Workspace {
             };
             let update_live = self.rebuild || telemetry;
             if self.rebuild {
+                self.refresh_gallery();
                 let page = self.page_markup();
                 response["consoleVisible"] = json!(self.console.data.is_object());
                 response["sessionVisible"] = json!(self.page == Session);
@@ -961,6 +1000,9 @@ impl Workspace {
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
                 self.doc = Document::from_html("workspace.html", &page.html);
+                if self.catalog.is_array() {
+                    self.gallery.pictures.attach(&mut self.doc);
+                }
                 self.targets = page
                     .targets
                     .into_iter()

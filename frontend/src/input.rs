@@ -22,6 +22,9 @@ impl Workspace {
         self.context = None;
         self.docks.manager = false;
         self.timeline_ui.palette = false;
+        if self.page == Arrange && page != Arrange {
+            self.timeline_ui.position = Some((self.start, self.zoom, self.scroll));
+        }
         self.page = page;
         self.rack.panel = Default::default();
         self.rebuild = true;
@@ -41,6 +44,21 @@ impl Workspace {
                     .min(127);
                 self.start = (beat - self.bar()).floor().max(0.);
             }
+        }
+        if page == Arrange
+            && let Some((start, zoom, scroll)) = self.timeline_ui.position.take()
+        {
+            self.start = start;
+            self.zoom = zoom;
+            self.scroll = scroll.min((rows(&self.model["tracks"]).len() as i32 - 1).max(0));
+        }
+        if page == Mix {
+            let index = rows(&self.model["tracks"])
+                .iter()
+                .position(|v| id(&v["id"]) == self.track)
+                .unwrap_or(0) as i32;
+            let channels = ((self.w - 8) / 138).max(1);
+            self.scroll = (index - channels + 1).max(0);
         }
         if page == Devices {
             self.scroll = rows(&self.model["tracks"])
@@ -193,6 +211,18 @@ impl Workspace {
     }
     fn key(&mut self, e: &V) -> V {
         let key = s(&e["key"]).to_lowercase();
+        if key == "escape"
+            && self.page == Arrange
+            && self.tool() != 0
+            && self.editing.is_none()
+            && self.context.is_none()
+            && self.route.is_null()
+            && self.press.is_none()
+        {
+            self.timeline_ui.arrange = 0;
+            self.rebuild = true;
+            return V::Null;
+        }
         if key == "escape" {
             self.rack.panel.draft = None;
             if self.page == Devices
@@ -345,10 +375,7 @@ impl Workspace {
                 0x400d => "page7",
                 0x400e => "notes",
                 0x400f => "chain",
-                0x4011 | 0x4014 => {
-                    self.switch(Devices);
-                    "browse"
-                }
+                0x4011 | 0x4014 => "browse",
                 0x4012 => "page4",
                 0x4017 => "menu",
                 0x4007 => "plus",
@@ -437,10 +464,7 @@ impl Workspace {
             "f3" => self.action("page2"),
             "f6" => self.action("page7"),
             "f7" => self.action("notes"),
-            "f8" => {
-                self.switch(Devices);
-                self.action("browse")
-            }
+            "f8" => self.action("browse"),
             "f10" => self.action("chain"),
             "f11" => self.action("instrument"),
             "f12" => self.action("samples"),
@@ -510,6 +534,13 @@ impl Workspace {
                     return self.plugins.input(e);
                 }
                 "drop" | "paste" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.catalog.is_array() {
+            match kind {
+                "key" | "paste" | "wheel" => return self.gallery_input(e),
+                "drop" => return V::Null,
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
@@ -600,6 +631,11 @@ impl Workspace {
                     return V::Null;
                 }
                 "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
+                    if m.mode == 3 && self.visuals.focus {
+                        self.visuals.focus = false;
+                        self.rebuild = true;
+                        return V::Null;
+                    }
                     return m.action("monitorClose", 0);
                 }
                 "key" | "paste" | "drop" => return V::Null,
@@ -741,6 +777,23 @@ impl Workspace {
                         return V::Null;
                     }
                     let (what, k) = split(&p.target);
+                    if what == "clip" && (self.tool() == 4 || p.alt && p.ctrl) {
+                        let raw = (x - p.x) / self.zoom;
+                        let shift = if yes(&e["shift"]) {
+                            raw
+                        } else {
+                            self.snap(raw)
+                        };
+                        self.press.as_mut().unwrap().preview = Some(shift);
+                        self.rebuild = true;
+                        return V::Null;
+                    }
+                    if matches!(what, "fader" | "pan" | "vol") {
+                        let value = self.mix_drag(p, x, y, yes(&e["shift"]));
+                        self.press.as_mut().unwrap().preview = Some(value);
+                        self.rebuild = true;
+                        return V::Null;
+                    }
                     if what == "seqStep" {
                         let (_, v) = self.seq_drag(k as usize, y - p.y);
                         self.rack.panel.seq.preview = Some((k as usize, v));
@@ -803,7 +856,8 @@ impl Workspace {
                             "clip" => TRACK,
                             _ => KEY,
                         } as f64;
-                        top = GRID as f64 + ((y - GRID as f64) / height).floor() * height;
+                        let lane_y = y;
+                        top = GRID as f64 + ((lane_y - GRID as f64) / height).floor() * height;
                     } else if matches!(what, "pitch" | "lane") {
                         top = p.y.min(y);
                         height = (y - p.y).abs().max(2.);
@@ -928,6 +982,7 @@ impl Workspace {
                     0
                 };
                 self.press = Some(Press {
+                    preview: None,
                     scrollbar: self.scrollbar(what),
                     target,
                     x,
@@ -967,7 +1022,6 @@ impl Workspace {
         let dy = y - p.y;
         let drag = dx.hypot(dy) > 3.;
         let (what, k) = split(&p.target);
-        let t = find(&self.model["tracks"], k);
         let b = self.snap(self.beat(x));
         let delta = self.snap(dx / self.zoom);
         match what {
@@ -1025,6 +1079,21 @@ impl Workspace {
             }
             "clip" => {
                 let c = find(&self.model["clips"], k);
+                if self.tool() == 4 || (drag && p.alt && p.ctrl) {
+                    if !drag
+                        || x < self.left() as f64
+                        || x >= self.end() as f64
+                        || y < GRID as f64
+                        || y >= self.bottom() as f64
+                    {
+                        return V::Null;
+                    }
+                    let beats = if shift { dx / self.zoom } else { delta };
+                    if beats.abs() < 1e-8 {
+                        return V::Null;
+                    }
+                    return op("workspace.slip", json!({"clipId":k,"deltaBeats":-beats}));
+                }
                 if !drag && self.tool() == 2 {
                     return op("clips.delete", json!({"clipId":k}));
                 }
@@ -1357,25 +1426,9 @@ impl Workspace {
                 }
             }
             "vol" | "fader" | "pan" if drag || p.clicks >= 2 => {
-                let reset = p.clicks >= 2;
-                if what == "pan" {
-                    let pan = if reset {
-                        0.
-                    } else {
-                        (n(&t["pan"]) + dx / 70.).clamp(-1., 1.)
-                    };
-                    return op("tracks.update", json!({"trackId":k,"pan":pan}));
-                }
-                let vol = if reset {
-                    1.
-                } else if what == "vol" {
-                    (n(&t["volume"]) - dy / 100.).clamp(0., 2.)
-                } else {
-                    2. * (1. - (y - 255.) / (self.mixer_height() - 12) as f64)
-                        .clamp(0., 1.)
-                        .powi(2)
-                };
-                return op("tracks.update", json!({"trackId":k,"volume":vol}));
+                let field = if what == "pan" { "pan" } else { "volume" };
+                let value = self.mix_drag(&p, x, y, shift);
+                return op("tracks.update", json!({"trackId":k,(field):value}));
             }
             "param" if p.clicks >= 2 => return self.rack_action("rackReset", k as usize),
             "param" if !drag && self.params[k as usize]["scale"] == "boolean" => {
@@ -1406,6 +1459,25 @@ impl Workspace {
         V::Null
     }
 
+    fn mix_drag(&self, p: &Press, x: f64, y: f64, shift: bool) -> f64 {
+        let (what, k) = split(&p.target);
+        let t = find(&self.model["tracks"], k);
+        if what == "pan" {
+            if p.clicks >= 2 {
+                return 0.;
+            }
+            return (n(&t["pan"]) + (x - p.x) / if shift { 350. } else { 70. }).clamp(-1., 1.);
+        }
+        if p.clicks >= 2 {
+            return 1.;
+        }
+        if what == "vol" || shift {
+            return (n(&t["volume"]) - (y - p.y) / if shift { 500. } else { 100. }).clamp(0., 2.);
+        }
+        2. * (1. - (y - 255.) / (self.mixer_height() - 12) as f64)
+            .clamp(0., 1.)
+            .powi(2)
+    }
     fn marker_op(&self, mode: &str, beat: f64, name: &str) -> V {
         let m = find(&self.model["markers"], self.marker);
         op(
@@ -1423,6 +1495,9 @@ impl Workspace {
         }
         if self.plugins.data.is_object() || what == "pluginOpen" {
             return self.plugins.action(what, k as usize);
+        }
+        if self.catalog.is_array() {
+            return self.gallery_action(what, k as usize);
         }
         if self.parameter_draft.data.is_object() {
             return self.parameter_draft.action(
@@ -1475,6 +1550,14 @@ impl Workspace {
         }
         if let Some(m) = self.monitor.as_mut() {
             match what {
+                "visualStyle" if (0..4).contains(&k) => {
+                    self.visuals.style = k as usize;
+                    return V::Null;
+                }
+                "visualFocus" => {
+                    self.visuals.focus = !self.visuals.focus;
+                    return V::Null;
+                }
                 "visualWave" => self.visuals.scope = !self.visuals.scope,
                 "visualDim" => self.visuals.dim = !self.visuals.dim,
                 "monitorReset" | "monitorTab" => self.visuals.clear(),
@@ -1482,14 +1565,20 @@ impl Workspace {
             }
             return m.action(what, k as usize);
         }
+        if what == "visualOpen" {
+            return op(
+                "workspace.detach",
+                json!({"page":8,"title":"Master monitor","visuals":true}),
+            );
+        }
         if matches!(what, "monitorOpen" | "miniScope") {
             return op(
                 "workspace.detach",
-                json!({"page":8,"title":"Master monitor"}),
+                json!({"page":8,"title":"Master monitor","visuals":self.w<950 && what=="monitorOpen"}),
             );
         }
-        if self.timeline_ui.palette {
-            if what == "editTool" && (0..=3).contains(&k) {
+        if self.timeline_ui.palette || what == "editTool" {
+            if what == "editTool" && (0..=4).contains(&k) {
                 if self.page == Notes {
                     self.timeline_ui.notes = Some(k.min(2) as usize);
                 } else {
@@ -1676,10 +1765,7 @@ impl Workspace {
                     330 => self.switch(Arrange),
                     331 => self.switch(Steps),
                     332 => self.switch(Notes),
-                    333 => {
-                        self.switch(Devices);
-                        return self.action("browse");
-                    }
+                    333 => return self.action("browse"),
                     334 => self.switch(Mix),
                     335 => self.switch(Devices),
                     503 => return self.action("musicOpen"),
@@ -1834,7 +1920,22 @@ impl Workspace {
                 self.query.clear();
                 self.editing = Some("Marker name".into());
             }
+            "gainEntry" if !t.is_null() => {
+                self.gain_track = Some(k);
+                self.query.clear();
+                self.editing = Some(format!("{}  /  Gain in dB", s(&t["name"])));
+            }
+            "trackKind" if (0..=2).contains(&k) => self.timeline_ui.track_type = k as usize,
+            "createInstrument" if self.editing.as_deref() == Some("New track") => {
+                self.timeline_ui.track_type = 0;
+                self.timeline_ui.after_create = Some(-1);
+                return self.action("accept");
+            }
             "tempo" | "rename" | "renameclip" | "search" | "newtrack" => {
+                if what == "newtrack" {
+                    self.timeline_ui.track_type = 0;
+                    self.timeline_ui.after_create = None;
+                }
                 self.query = String::new();
                 self.editing = Some(
                     match what {
@@ -1852,6 +1953,21 @@ impl Workspace {
             "accept" => {
                 let q = self.query.trim();
                 match self.editing.take().as_deref() {
+                    Some(label) if label.ends_with("  /  Gain in dB") => {
+                        if let Some(track) = self.gain_track.take()
+                            && !find(&self.model["tracks"], track).is_null()
+                            && let Ok(db) = q.parse::<f64>()
+                            && (-100.0..=6.021).contains(&db)
+                        {
+                            let v = if db <= -100. {
+                                0.
+                            } else {
+                                10f64.powf(db / 20.).min(2.)
+                            };
+                            return op("tracks.update", json!({"trackId":track,"volume":v}));
+                        }
+                        self.status = "Enter a gain from -100 to +6 dB.".into();
+                    }
                     Some("Controller number (0 - 127)") => {
                         if let Ok(cc) = q.parse::<i64>()
                             && (0..=127).contains(&cc)
@@ -1883,8 +1999,21 @@ impl Workspace {
                     Some("Track name") if !q.is_empty() => {
                         return op("tracks.update", json!({"trackId":self.track,"name":q}));
                     }
-                    Some("New track") if !q.is_empty() => {
-                        return op("tracks.create", json!({"type":"audio","name":q}));
+                    Some("New track") => {
+                        let kind = self.timeline_ui.track_type;
+                        let name = if q.is_empty() {
+                            format!(
+                                "{} {}",
+                                ["Track", "Group", "Aux"][kind],
+                                rows(&self.model["tracks"]).len() + 1
+                            )
+                        } else {
+                            q.to_string()
+                        };
+                        return op(
+                            "tracks.create",
+                            json!({"type":(["audio","group","aux"][kind]),"name":name}),
+                        );
                     }
                     Some(mode @ ("Rack name" | "Chain name" | "Rename chain" | "Zone value")) => {
                         let action = self.graph_submit(mode, q);
@@ -1932,14 +2061,10 @@ impl Workspace {
                     Some("Search") => {
                         self.rack.panel.section = 0;
                         self.side_scroll = 0;
-                        return if self.catalog.is_null() {
-                            op(
-                                "devices.listParameters",
-                                json!({"devicePath":self.device,"query":q,"assignedOnly":true}),
-                            )
-                        } else {
-                            op("devices.catalog", json!({"query":q}))
-                        };
+                        return op(
+                            "devices.listParameters",
+                            json!({"devicePath":self.device,"query":q,"assignedOnly":true}),
+                        );
                     }
                     _ => {}
                 }
@@ -2053,38 +2178,22 @@ impl Workspace {
                     json!({"devicePath":self.device,"assignedOnly":true}),
                 );
             }
-            "browse" => {
+            "browse" | "quickInstrument" | "quickEffect" => {
                 self.graph = Default::default();
-                self.catalog = V::Null;
-                self.rack = Default::default();
-                self.side_scroll = 0;
-                return op("devices.catalog", json!({}));
+                let slot = self.instrument_slot();
+                let (filter, replace) = match what {
+                    "quickInstrument" => (1, slot),
+                    "quickEffect" => (2, None),
+                    _ => (0, None),
+                };
+                return self.request_gallery(filter, replace);
             }
-            "add"
-                if self.graph.parent.is_object()
-                    && self.catalog[k as usize]["catalogId"].is_string() =>
-            {
-                return op(
-                    "devices.add",
-                    json!({"parentPath":self.graph.parent,"catalogId":self.catalog[k as usize]["catalogId"]}),
-                );
+            "quickTrack" | "startTrack" => return self.action("newtrack"),
+            "startInstrument" => {
+                self.action("newtrack");
+                return self.action("createInstrument");
             }
-            "add" if self.rack.replace && !self.device.is_null() => {
-                self.rack.confirm = Some(op(
-                    "devices.replace",
-                    json!({"devicePath":self.device,"catalogId":self.catalog[k as usize]["catalogId"]}),
-                ));
-            }
-            "add"
-                if !self.rack.replace
-                    && self.track >= 0
-                    && self.catalog[k as usize]["catalogId"].is_string() =>
-            {
-                return op(
-                    "devices.add",
-                    json!({"trackId":self.track,"catalogId":self.catalog[k as usize]["catalogId"]}),
-                );
-            }
+            "startSamples" => return self.action("samples"),
             "scene" => return op("session.createScene", json!({})),
             "launch" => return op("session.launchScene", json!({"sceneIndex":k})),
             "stoptrack" => return op("session.stopTrack", json!({"trackId":k})),

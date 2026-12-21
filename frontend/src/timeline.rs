@@ -63,6 +63,9 @@ pub(super) struct Timeline {
     pub fade: u8,
     pub palette: bool,
     pub arrange: usize,
+    pub position: Option<(f64, f64, i32)>,
+    pub track_type: usize,
+    pub after_create: Option<i64>,
     pub notes: Option<usize>,
 }
 impl Workspace {
@@ -78,7 +81,7 @@ impl Workspace {
     pub(super) fn tool_menu(&self, b: &mut PageMarkup) {
         b.controls.clear();
         let x = (self.nav.mouse.0 - 90).clamp(8, (self.w - 206).max(8));
-        let y = (self.nav.mouse.1 - 15).clamp(90, (self.h - 184).max(90));
+        let y = (self.nav.mouse.1 - 15).clamp(90, (self.h - 218).max(90));
         b.add(
             "toolOutside",
             "",
@@ -89,20 +92,30 @@ impl Workspace {
         b.add(
             "toolBox",
             "sheet",
-            (x, y, 196, if self.page == Arrange { 174 } else { 140 }),
+            (x, y, 196, if self.page == Arrange { 208 } else { 140 }),
             "",
             "",
         );
         b.text("cap", (x + 12, y + 4, 174, 23), "EDIT TOOLS");
-        for (i, label) in ["Select and move", "Pencil", "Erase", "Split"]
-            .iter()
-            .take(if self.page == Arrange { 4 } else { 3 })
-            .enumerate()
+        for (i, label) in [
+            "Select and move",
+            "Draw MIDI clip",
+            "Erase",
+            "Split",
+            "Slip content",
+        ]
+        .iter()
+        .take(if self.page == Arrange { 5 } else { 3 })
+        .enumerate()
         {
             b.button(
                 &format!("editTool{i}"),
                 (x + 10, y + 29 + 34 * i as i32, 176, 29),
-                label,
+                if self.page == Notes && i == 1 {
+                    "Draw notes"
+                } else {
+                    label
+                },
                 self.tool() == i,
             );
         }

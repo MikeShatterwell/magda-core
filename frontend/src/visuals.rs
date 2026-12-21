@@ -32,6 +32,8 @@ pub(super) struct Visuals {
     pub dirty: bool,
     pub dim: bool,
     pub scope: bool,
+    pub style: usize,
+    pub focus: bool,
 }
 impl Visuals {
     pub fn new() -> Self {
@@ -183,9 +185,19 @@ impl Visuals {
     fn panorama(&self, c: &mut Canvas) {
         c.ground(true);
         let strength = if self.dim { 0.48 } else { 1. };
-        let h = c.h as f32;
-        let width = c.w as f32;
         let floor = if self.scope { 0.70 } else { 0.94 };
+        match self.style {
+            1 => self.halo(c, floor, strength),
+            2 => self.heatmap(c, floor, strength),
+            3 => self.phase(c, floor, strength),
+            _ => self.trails(c, floor, strength),
+        }
+        if self.scope {
+            self.stereo(c, strength);
+        }
+    }
+    fn trails(&self, c: &mut Canvas, floor: f32, strength: f32) {
+        let (width, h) = (c.w as f32, c.h as f32);
         for (age, row) in self.history.iter().enumerate().rev() {
             let depth = age as f32 / 32.;
             let base = h * (floor - depth * 0.32);
@@ -220,23 +232,24 @@ impl Visuals {
                 prev = Some(y);
             }
         }
-        if self.scope {
-            let mid = h * 0.856;
-            for (i, ch) in self.samples.iter().enumerate() {
-                let mut prev = None;
-                for x in 0..c.w {
-                    let v = sample(ch, x as f32 / (width - 1.)).clamp(-1., 1.);
-                    let y = mid - v * h * 0.119;
-                    c.trace(
-                        x,
-                        prev.unwrap_or(y),
-                        y,
-                        if i == 0 { MINT } else { GOLD },
-                        strength * 0.9,
-                        6,
-                    );
-                    prev = Some(y);
-                }
+    }
+    fn stereo(&self, c: &mut Canvas, strength: f32) {
+        let (width, h) = (c.w as f32, c.h as f32);
+        let mid = h * 0.856;
+        for (i, ch) in self.samples.iter().enumerate() {
+            let mut prev = None;
+            for x in 0..c.w {
+                let v = sample(ch, x as f32 / (width - 1.)).clamp(-1., 1.);
+                let y = mid - v * h * 0.119;
+                c.trace(
+                    x,
+                    prev.unwrap_or(y),
+                    y,
+                    if i == 0 { MINT } else { GOLD },
+                    strength * 0.9,
+                    6,
+                );
+                prev = Some(y);
             }
         }
     }
@@ -467,6 +480,128 @@ impl Workspace {
                 [164., 189., 220.],
             ][d.group];
             c.dial(d.value, ink);
+        }
+    }
+}
+
+impl Visuals {
+    fn halo(&self, c: &mut Canvas, floor: f32, strength: f32) {
+        let cy = c.h as f32 * (floor + 0.03) * 0.5;
+        let radius = (c.w as f32 * 0.47).min(cy * 0.93);
+        let cx = c.w as f32 * 0.5;
+        let steps = (radius * 3.6).clamp(160., 1500.) as i32;
+        for i in 0..steps {
+            let u = i as f32 / steps as f32;
+            let (sin, cos) = (u * std::f32::consts::TAU).sin_cos();
+            let freq = 1. - (2. * u - 1.).abs();
+            let tone = if freq < 0.5 {
+                mix(MINT, ICE, freq * 2.)
+            } else {
+                mix(ICE, ROSE, 2. * freq - 1.)
+            };
+            for (age, line) in self.history.iter().enumerate().step_by(3).rev() {
+                let level = sample(line, freq).clamp(0., 1.);
+                let fade = 1. - age as f32 / 33.;
+                let r = radius * (0.10 + 0.19 * fade + 0.70 * level * level * fade);
+                let x = cx + r * sin;
+                let y = cy - r * cos;
+                if age == 0 {
+                    let start = radius * 0.29;
+                    for j in 0..((r - start).max(0.) as i32) {
+                        let d = j as f32;
+                        c.blend(
+                            (cx + (r - d) * sin) as i32,
+                            (cy - (r - d) * cos) as i32,
+                            tone,
+                            strength * (0.35 - 0.29 * d / (r - start).max(1.)),
+                        );
+                    }
+                }
+                c.trace(
+                    x as i32,
+                    y - 0.7,
+                    y + 0.7,
+                    tone,
+                    strength * fade * (0.27 + 0.73 * level),
+                    if age == 0 { 8 } else { 2 },
+                );
+            }
+        }
+    }
+    fn heatmap(&self, c: &mut Canvas, floor: f32, strength: f32) {
+        let height = (c.h as f32 * floor) as i32;
+        let palette: [Ink; 256] = std::array::from_fn(|i| {
+            let stops = [
+                [10., 18., 34.],
+                [38., 47., 105.],
+                [48., 144., 183.],
+                MINT,
+                GOLD,
+                ROSE,
+            ];
+            let t = i as f32 / 255. * 5.;
+            let band = (t as usize).min(4);
+            mix(stops[band], stops[band + 1], t - band as f32)
+        });
+        // Interpolate the 96 measured bins across each column once per captured spectrum.
+        for x in 0..c.w {
+            let u = x as f32 / (c.w - 1).max(1) as f32;
+            let mut last = None;
+            for (age, line) in self.history.iter().enumerate() {
+                let value = sample(line, u).clamp(0., 1.);
+                let prior = last.unwrap_or(value);
+                let start = height - age as i32 * height / 32;
+                let end = height - (age + 1) as i32 * height / 32;
+                for y in end..start {
+                    let t = (start - y) as f32 / (start - end).max(1) as f32;
+                    let v = prior + (value - prior) * t;
+                    c.blend(x, y, palette[(v * 255.) as usize], strength);
+                }
+                last = Some(value);
+            }
+        }
+    }
+    fn phase(&self, c: &mut Canvas, floor: f32, strength: f32) {
+        let [left, right] = self.samples.as_slice() else {
+            return;
+        };
+        let (cx, cy) = (c.w as f32 * 0.5, c.h as f32 * floor * 0.5);
+        let r = cx.min(cy) * 0.94;
+        for j in -(r as i32)..=r as i32 {
+            c.blend(cx as i32 + j, cy as i32, ICE, 0.22);
+            c.blend(cx as i32, cy as i32 + j, ICE, 0.22);
+        }
+        for n in 1..=4 {
+            for j in 0..900 {
+                let (s, t) = (j as f32 * std::f32::consts::TAU / 900.).sin_cos();
+                let rr = r * n as f32 / 4.;
+                c.blend((cx + rr * s) as i32, (cy + rr * t) as i32, ICE, 0.17);
+            }
+        }
+        let mut prior: Option<(f32, f32)> = None;
+        for (i, (&l, &rgt)) in left.iter().zip(right).enumerate() {
+            let x = cx + (l - rgt) * 0.5 * r;
+            let y = cy - (l + rgt) * 0.5 * r;
+            if let Some((x0, y0)) = prior {
+                let count = ((x - x0).abs().max((y - y0).abs()).ceil() as i32).clamp(1, 512);
+                let tone = mix(MINT, ROSE, (l - rgt).abs().min(1.));
+                let a = strength * (0.19 + 0.78 * i as f32 / 256.);
+                for j in 0..count {
+                    let t = j as f32 / count as f32;
+                    let (px, py) = ((x0 + (x - x0) * t) as i32, (y0 + (y - y0) * t) as i32);
+                    for dx in -2i32..=2 {
+                        c.trace(
+                            px + dx,
+                            py as f32,
+                            py as f32,
+                            tone,
+                            if dx == 0 { a } else { a * 0.16 },
+                            5,
+                        );
+                    }
+                }
+            }
+            prior = Some((x, y));
         }
     }
 }

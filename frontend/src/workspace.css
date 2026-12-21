@@ -100,3 +100,12 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .homeInk { background:#dce6f3; }
 .title.agentInfo { color:#f3ebff; }
 .muted.agentInfo { color:#d6c4f3; }
+
+.gallerySearch { padding:0 65px 0 13px; background:#0d1724; border:1px solid #4fae9c; border-radius:6px; font-size:13px; }
+.galleryCard { background:#202e40; border:1px solid #374b62; border-radius:8px; color:#f1f6ff; }
+.gallerySelected { border:2px solid #72eace; background:#1d3940; }
+.galleryCard:hover { background:#32475d; border:2px solid #8bbfe9; }
+.galleryCard:active { background:#235348; border-color:#72eace; }
+
+.visualOpen { background:linear-gradient(110deg,#21474b,#2b3357); border:1px solid #45677d; font-size:12px; font-weight:700; color:#a6f5e0; justify-content:center; border-radius:6px; }
+.visualOpen:hover { background:#2b585e; color:white; }

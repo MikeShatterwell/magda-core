@@ -267,11 +267,14 @@ impl Workspace {
         );
         b.rect("bar", (0, 54, w, 42));
         let mut x = 10;
-        for (i, (page, title)) in PAGES.iter().enumerate() {
-            let width = if w < 930 {
+        // Page identifiers are stable for the host and shortcuts. Put the
+        // arrangement, channel strips and device chain together in the tab bar.
+        for i in [0, 2, 5, 3, 4, 1, 7, 6] {
+            let (page, title) = &PAGES[i];
+            let width = if w < 950 {
                 ((w - if w >= 780 { 248 } else { 148 }) / 8).clamp(45, 79)
             } else {
-                (title.len() as i32 * 7 + 31).max(76)
+                (title.len() as i32 * 7 + 23).max(66)
             };
             b.add(
                 &format!("page{i}"),
@@ -291,7 +294,23 @@ impl Workspace {
             );
             x += width + 3;
         }
-        if w >= x + 397 {
+        if !self.docks.detached && w >= x + 305 {
+            let offset = if w >= x + 491 {
+                489
+            } else if w >= x + 391 {
+                388
+            } else {
+                302
+            };
+            b.add(
+                "visualOpen",
+                "visualOpen",
+                (w - offset, 60, 86, 28),
+                "Visuals",
+                "",
+            );
+        }
+        if w >= x + 491 || (self.docks.detached && w >= x + 397) {
             b.button(
                 "recentOpen",
                 (w - 394, 60, 94, 28),
@@ -299,7 +318,7 @@ impl Workspace {
                 self.recent.data.is_object(),
             );
         }
-        if w >= x + 296 {
+        if w >= x + 391 || (self.docks.detached && w >= x + 296) {
             b.button(
                 "chatOpen",
                 (w - 292, 60, 77, 28),
@@ -378,11 +397,40 @@ impl Workspace {
                 scope,
                 "font-size:11px;padding:0 4px",
             );
+        } else if self.page == Arrange
+            && w >= 805
+            && !self.docks.manager
+            && !self.timeline_ui.palette
+            && self.status.is_empty()
+        {
+            for (i, key) in [0, 1, 3, 4, 2].into_iter().enumerate() {
+                let name = ["Move", "Draw", "Erase", "Cut", "Slip"][key];
+                b.add(
+                    &format!("editTool{key}"),
+                    if self.tool() == key { "lit" } else { "tab" },
+                    (171 + i as i32 * 53, h - 28, 51, 24),
+                    name,
+                    "",
+                );
+            }
+            if w > 1020 {
+                b.text(
+                    "muted",
+                    (450, h - 29, w - 820, 25),
+                    [
+                        "Drag edges to trim. Alt + drag to copy.",
+                        "Drag an empty lane to draw MIDI.",
+                        "Click a clip to erase it. Esc to exit.",
+                        "Click inside a clip to split it.",
+                        "Drag contents. Shift for fine edits.",
+                    ][self.tool()],
+                );
+            }
         } else if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
             b.add("status",if self.status.is_empty(){""}else{"notice"},(if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{512}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
-     Mix=>"Drag a channel fader or pan control. Double-click to reset.",
+     Mix=>"Drag gain or pan. Shift for fine control. Click dB to type. Double-click to reset.",
      Automation=>"Double-click to add a point or region. Right-click for curves and loop options.",
      Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
      Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
@@ -409,12 +457,16 @@ impl Workspace {
         self.draw_docks(&mut b);
         if matches!(self.page, Arrange | Notes) && !self.docks.manager {
             b.button("musicOpen", (90, self.h - 28, 72, 24), "Music", false);
-            let label = ["Select", "Pencil", "Erase", "Split"][self.tool()];
+            let label = if self.page == Arrange && w >= 805 {
+                "Tools"
+            } else {
+                ["Select", "Pencil", "Erase", "Split", "Slip"][self.tool()]
+            };
             b.button(
                 "studioTools",
                 (8, self.h - 28, 76, 24),
                 label,
-                self.tool() != 0,
+                self.tool() != 0 && label != "Tools",
             );
         }
         if self.studio.data.is_object()
@@ -527,6 +579,63 @@ impl Workspace {
             }
         } else if self.editing.as_deref() == Some("Commands") {
             self.commands(&mut b);
+        } else if self.editing.as_deref() == Some("New track") {
+            b.add("cancel", "", (0, 0, w, h), "", "background:#060a11bf");
+            let (x, y) = (w / 2 - 221, h / 2 - 122);
+            b.add("modal", "sheet", (x, y, 442, 244), "", "");
+            b.text("sheetTitle", (x + 22, y + 13, 300, 32), "New track");
+            for (i, label) in ["Audio / MIDI", "Group", "Aux return"].iter().enumerate() {
+                b.add(
+                    &format!("trackKind{i}"),
+                    if self.timeline_ui.track_type == i {
+                        "lit"
+                    } else {
+                        "tab"
+                    },
+                    (x + 22 + i as i32 * 134, y + 55, 130, 31),
+                    label,
+                    "",
+                );
+            }
+            b.text(
+                "muted",
+                (x + 22, y + 92, 390, 22),
+                [
+                    "Record audio, play an instrument or arrange both.",
+                    "Organize tracks and process them together.",
+                    "Receive sends from other tracks.",
+                ][self.timeline_ui.track_type],
+            );
+            let hint = if self.query.is_empty() {
+                format!(
+                    "{} {}",
+                    ["Track", "Group", "Aux"][self.timeline_ui.track_type],
+                    rows(&self.model["tracks"]).len() + 1
+                )
+            } else {
+                format!("{}|", self.query)
+            };
+            b.add(
+                "entry",
+                "gallerySearch",
+                (x + 22, y + 121, 398, 38),
+                &hint,
+                if self.query.is_empty() {
+                    "color:#95abbd"
+                } else {
+                    ""
+                },
+            );
+            b.button("cancelEdit", (x + 22, y + 187, 80, 34), "Cancel", false);
+            if self.timeline_ui.track_type == 0 {
+                b.button(
+                    "createInstrument",
+                    (x + 134, y + 187, 176, 34),
+                    "Create + instrument",
+                    false,
+                );
+            }
+            b.button("accept", (x + 320, y + 187, 100, 34), "Create", true);
         } else if let Some(field) = &self.editing {
             b.add("cancel", "", (0, 0, w, h), "", "background:#060a11b8");
             let (x, y) = (w / 2 - 205, h / 2 - 79);
@@ -593,6 +702,9 @@ impl Workspace {
         if self.parameter_draft.data.is_object() {
             self.parameter_draft.draw(&mut b, w, h);
         }
+        if self.catalog.is_array() {
+            self.draw_gallery(&mut b);
+        }
         if self.plugins.data.is_object() {
             self.plugins.draw(&mut b, w, h);
         }
@@ -622,7 +734,11 @@ impl Workspace {
                 format!(
                     "left:{}px;top:96px;width:12px;height:{}px",
                     x - 5,
-                    self.bottom() - 96
+                    if self.page == Arrange && self.track().is_null() {
+                        32
+                    } else {
+                        self.bottom() - 96
+                    }
                 )
             } else {
                 "display:none".into()
@@ -683,7 +799,7 @@ impl Workspace {
                 "newtrack",
                 (8, 100, (left - 16).min(72), 23),
                 if left < 80 { "+" } else { "+ Track" },
-                false,
+                true,
             );
         }
         if self.page == Automation {
@@ -777,15 +893,11 @@ impl Workspace {
             );
             return;
         }
-        if self.page != Notes && data.is_empty() {
+        if self.page == Automation && data.is_empty() {
             b.text(
                 "title",
                 (36, 160, end - 48, 36),
-                if self.page == Arrange {
-                    "Add a track to begin."
-                } else {
-                    "Select a track in Arrange, then add a lane."
-                },
+                "Select a track in Arrange, then add a lane.",
             );
         }
         for j in 0..((bottom - GRID + row - 1) / row) {
@@ -877,7 +989,7 @@ impl Workspace {
                         &format!("vol{k}"),
                         "control",
                         (116, y + 31, left - 128, 23),
-                        &db(n(&t["volume"])),
+                        &db(self.strip_value(t, "volume")),
                         "",
                     );
                 } else {
@@ -986,14 +1098,36 @@ impl Workspace {
                         }
                     ),
                 );
-                // MIDI preview, bounded by the number of pixels in the visible clip.
+                let slip = self
+                    .press
+                    .as_ref()
+                    .filter(|p| input::split(&p.target) == ("clip", k))
+                    .and_then(|p| p.preview);
+                let shifted = slip.unwrap_or(0.);
+                if let Some(delta) = slip {
+                    b.add(
+                        "",
+                        "nohit",
+                        (l + 1, y, (r - l - 2).max(1), 19),
+                        &format!("Slip  {delta:+.2} beats"),
+                        "background:#153338;color:#99ffdf;padding-left:5px;font-weight:700",
+                    );
+                }
+                // Only the part of the source in the last peak snapshot is available mid-drag.
                 if c["type"] == "audio" {
                     let peaks = rows(&c["peaks"]);
                     let span = n(&c["lengthBeats"]) * self.zoom;
                     let start = self.at(beat);
                     let stride = ((r - l) / 256).max(2);
                     for x in (l..r).step_by(stride as usize) {
-                        let idx = ((x as f64 - start) / span * peaks.len() as f64) as usize;
+                        let mut position = (x as f64 - start - shifted * self.zoom) / span;
+                        if yes(&c["audio"]["looping"]) {
+                            position = position.rem_euclid(1.);
+                        }
+                        if !(0.0..1.0).contains(&position) {
+                            continue;
+                        }
+                        let idx = (position * peaks.len() as f64) as usize;
                         if let Some(v) = peaks.get(idx) {
                             let height = (n(v) * 31. / 255.) as i32;
                             b.add(
@@ -1014,30 +1148,60 @@ impl Workspace {
                 });
                 let mut occupied = std::collections::HashSet::new();
                 for note in notes {
-                    let a = beat + n(&note["startBeat"]);
-                    let x = (self.at(a).floor() as i32).max(l);
-                    let stop = (self.at(a + n(&note["lengthBeats"])).ceil() as i32).min(r);
-                    if stop <= x {
-                        continue;
-                    }
-                    let row = if lo == hi {
-                        14
+                    let period = n(&c["periodBeats"]);
+                    let local = n(&note["startBeat"]) - n(&c["trimBeats"]) - n(&c["loopBase"]);
+                    let origin = if period > 0. {
+                        if !(0.0..period).contains(&(n(&note["startBeat"]) - n(&c["loopBase"]))) {
+                            continue;
+                        }
+                        beat + (local + shifted).rem_euclid(period)
                     } else {
-                        ((hi - id(&note["note"])) * 26 / (hi - lo)) as i32
+                        beat + n(&note["startBeat"]) - (n(&c["trimBeats"]) - shifted).max(0.)
                     };
-                    if !occupied.insert((x, row)) {
-                        continue;
+                    let cycle = if period > 0. {
+                        period.max(1. / self.zoom)
+                    } else {
+                        n(&c["lengthBeats"]).max(1.)
+                    };
+                    let first = if period > 0. {
+                        ((self.beat(l as f64) - origin) / cycle).floor().max(0.)
+                    } else {
+                        0.
+                    };
+                    let repeats = if period > 0. {
+                        ((r - l) as f64 / (cycle * self.zoom)).ceil() as usize + 2
+                    } else {
+                        1
+                    };
+                    for rep in 0..repeats.min(512) {
+                        let a = origin + (first + rep as f64) * cycle;
+                        if self.at(a) >= r as f64 {
+                            break;
+                        }
+                        let x = (self.at(a).floor() as i32).max(l);
+                        let stop = (self.at(a + n(&note["lengthBeats"])).ceil() as i32).min(r);
+                        if stop <= x {
+                            continue;
+                        }
+                        let row = if lo == hi {
+                            14
+                        } else {
+                            ((hi - id(&note["note"])) * 26 / (hi - lo)) as i32
+                        };
+                        if !occupied.insert((x, row)) {
+                            continue;
+                        }
+                        b.add(
+                            "",
+                            "nohit",
+                            (x, y + 22 + row, stop - x, 2),
+                            "",
+                            &format!(
+                                "background:#102538{:02x};border-radius:1px",
+                                80 + note["velocity"].as_i64().unwrap_or(88).clamp(0, 127)
+                            ),
+                        );
                     }
-                    b.add(
-                        "",
-                        "nohit",
-                        (x, y + 22 + row, stop - x, 2),
-                        "",
-                        &format!(
-                            "background:#102538{:02x};border-radius:1px",
-                            80 + note["velocity"].as_i64().unwrap_or(88).clamp(0, 127)
-                        ),
-                    );
                 }
                 let width = (r - l - 1).max(2);
                 if self.agent_clip(k) {
@@ -1051,6 +1215,44 @@ impl Workspace {
                             "",
                         );
                     }
+                }
+            }
+            if data.is_empty() && end - left >= 308 && bottom - GRID >= 155 {
+                let width = (end - left - 26).min(466);
+                let x = left + (end - left - width) / 2;
+                let y = GRID + (bottom - GRID - 146) / 2;
+                b.add("emptyStudio", "sheet", (x, y, width, 146), "", "");
+                b.text(
+                    "cap",
+                    (x + 22, y + 12, width - 44, 23),
+                    "ARRANGEMENT    /    AUDIO + MIDI",
+                );
+                b.text(
+                    "sheetTitle",
+                    (x + 22, y + 39, width - 44, 32),
+                    "Add your first track",
+                );
+                b.button("startTrack", (x + 22, y + 89, 116, 34), "+ New track", true);
+                if width >= 430 {
+                    b.button(
+                        "startInstrument",
+                        (x + 146, y + 89, 149, 34),
+                        "Add instrument",
+                        false,
+                    );
+                    b.button(
+                        "startSamples",
+                        (x + 303, y + 89, width - 325, 34),
+                        "Browse samples",
+                        false,
+                    );
+                } else {
+                    b.button(
+                        "startSamples",
+                        (x + 147, y + 89, width - 165, 34),
+                        "Samples",
+                        false,
+                    );
                 }
             }
             if self.side() > 0 {
@@ -1332,7 +1534,7 @@ impl Workspace {
                 "muted",
                 (x, 271, 207, 19),
                 &format!(
-                    "{:.2} beats     ·     {}",
+                    "{:.2} beats     \u{b7}     {}",
                     n(&self.clip()["lengthBeats"]),
                     s(&self.clip()["type"])
                 ),
@@ -1382,7 +1584,9 @@ impl Workspace {
         };
         y = self.agent_inspector(b, x, y);
         b.text("cap", (x, y, 200, 24), "DEVICE CHAIN");
-        y += 32;
+        y += 28;
+        self.chain_buttons(b, x, y, 206);
+        y += 40;
         for (i, d) in rows(&self.model["devices"])
             .iter()
             .enumerate()
@@ -1393,11 +1597,25 @@ impl Workspace {
         }
     }
 
+    fn strip_value(&self, track: &V, field: &str) -> f64 {
+        if let Some(p) = &self.press
+            && let Some(value) = p.preview
+        {
+            let (what, id) = input::split(&p.target);
+            if matches!(what, "fader" | "pan" | "vol")
+                && track["id"] == id
+                && (what == "pan") == (field == "pan")
+            {
+                return value;
+            }
+        }
+        n(&track[field])
+    }
     fn mixer(&self, b: &mut PageMarkup) {
         b.text(
             "cap",
             (16, 101, (self.w - 424).min(315), 25),
-            "CHANNELS     /     VOLUME & PAN",
+            "MIXER     /     GAIN & PAN",
         );
         b.button(
             "gainOpen",
@@ -1409,7 +1627,11 @@ impl Workspace {
             b.button(
                 "monitorOpen",
                 (self.w - 257, 100, 144, 24),
-                "Master monitor",
+                if self.w < 950 {
+                    "Visuals / monitor"
+                } else {
+                    "Master monitor"
+                },
                 false,
             );
         }
@@ -1448,7 +1670,7 @@ impl Workspace {
             b.button(
                 &format!("pan{k}"),
                 (x + 12, 211, 107, 25),
-                &format!("Pan  {:+.0}", n(&t["pan"]) * 100.),
+                &format!("Pan  {:+.0}", self.strip_value(t, "pan") * 100.),
                 false,
             );
             b.add(
@@ -1459,8 +1681,9 @@ impl Workspace {
                 "background:linear-gradient(90deg,#0a111b,#101c2b,#0a121d);border:1px solid #2d4054",
             );
             // The rail is drawn without a text node. Register its accessible value separately.
-            b.controls.push((format!("fader{k}"), db(n(&t["volume"]))));
-            let v = n(&t["volume"]).clamp(0., 2.).sqrt() / 2f64.sqrt();
+            b.controls
+                .push((format!("fader{k}"), db(self.strip_value(t, "volume"))));
+            let v = self.strip_value(t, "volume").clamp(0., 2.).sqrt() / 2f64.sqrt();
             let cap_y = 249 + ((1. - v) * (h - 12) as f64).round() as i32;
             b.add(
                 "",
@@ -1502,7 +1725,7 @@ impl Workspace {
                 "background:#344359",
             );
             // A live pan position marker keeps the balance legible at a glance.
-            let px = x + 65 + (n(&t["pan"]).clamp(-1., 1.) * 46.).round() as i32;
+            let px = x + 65 + (self.strip_value(t, "pan").clamp(-1., 1.) * 46.).round() as i32;
             b.add("", "nohit", (x + 18, 232, 94, 2), "", "background:#0c1927");
             b.add(
                 "",
@@ -1533,7 +1756,12 @@ impl Workspace {
                     "background:#0e1520aa",
                 );
             }
-            b.text("title", (x + 29, 255 + h, 101, 26), &db(n(&t["volume"])));
+            b.button(
+                &format!("gainEntry{k}"),
+                (x + 9, 254 + h, 114, 24),
+                &db(self.strip_value(t, "volume")),
+                false,
+            );
             let count = self.mixer_fx() as usize;
             for (slot, (i, device)) in rows(&self.model["devices"])
                 .iter()

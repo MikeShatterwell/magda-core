@@ -748,8 +748,10 @@ fn folded_lanes_and_removed_bindings() {
 fn replacement_is_cancelled_when_device_disappears() {
     let mut a = ui();
     a.device = a.model["devices"][0]["devicePath"].clone();
-    a.rack.replace = true;
-    a.catalog = json!([{"catalogId":"instrument"}]);
+    assert_eq!(a.rack_action("rackReplace", 0)["op"], "devices.catalog");
+    gallery_fixture(&mut a);
+    click(&mut a, "add0");
+    center(&a, "rackConfirm");
     let mut next = example();
     next["revision"] = json!(8);
     next["devices"] = json!([]);
@@ -2328,4 +2330,194 @@ fn command_results_are_exposed_and_keyboard_focus_stays_inside_the_palette() {
     assert_eq!(items[1]["title"], "View / Mixer");
     a.event(json!({"kind":"accessPress","control":items[1]}));
     assert_eq!(a.page, Mix);
+}
+
+fn gallery_fixture(a: &mut Workspace) {
+    let mut entries = vec![];
+    let mut paths = vec![];
+    for i in 0..60 {
+        let instrument = i % 3 == 0;
+        let name = match i {
+            0 => "Celesta".to_string(),
+            1 => "Tape delay".into(),
+            2 => "Prism".into(),
+            _ => format!("Studio {i:02}"),
+        };
+        entries.push(json!({"name":name,"catalogId":format!("slot-{i}"),"manufacturer":if i==1{"Echo Works"}else{"Studio"},"type":if instrument{"instrument"}else{"effect"},"format":if i%2==0{"internal"}else{"vst3"}}));
+        paths.push(String::new());
+    }
+    a.event(json!({"kind":"reply","op":"devices.catalog","value":entries,"galleryFiles":paths}));
+}
+#[test]
+fn gallery_filters_preserve_opaque_ids_and_destination() {
+    let mut a = ui();
+    assert_eq!(click(&mut a, "quickEffect")["op"], "devices.catalog");
+    gallery_fixture(&mut a);
+    check_frame(&mut a, "DeviceGallery");
+    assert!(a.doc.element_by_id("add0").is_none());
+    a.event(json!({"kind":"paste","text":"ECHO delay"}));
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"return"}))["args"],
+        json!({"trackId":0,"catalogId":"slot-1"})
+    );
+    click(&mut a, "galleryClear");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallGallery");
+    click(&mut a, "galleryNext");
+    assert!(a.doc.element_by_id("add1").is_none());
+    click(&mut a, "galleryPrev");
+    click(&mut a, "galleryKind1");
+    assert_eq!(click(&mut a, "add0")["args"]["catalogId"], "slot-0");
+    let mut m = example();
+    m["selection"] = json!({"trackId":4});
+    m["revision"] = json!(8);
+    a.event(m);
+    assert!(a.catalog.is_null());
+    assert!(a.action("add0").is_null());
+}
+#[test]
+fn gallery_swap_requires_confirmation_and_cancel_preserves_arrangement() {
+    let mut a = ui();
+    let mut data = example();
+    data["devices"][0]["instrument"] = json!(true);
+    a.event(data);
+    click(&mut a, "quickInstrument");
+    gallery_fixture(&mut a);
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert_eq!(a.page, Arrange);
+    assert!(a.catalog.is_null());
+    click(&mut a, "quickInstrument");
+    gallery_fixture(&mut a);
+    assert!(!click(&mut a, "add0")["op"].is_string());
+    let cmd = click(&mut a, "rackConfirm");
+    assert_eq!(cmd["op"], "devices.replace");
+    assert_eq!(cmd["args"]["devicePath"]["topLevelDeviceId"], 1);
+}
+#[test]
+fn gallery_renders_decoded_png_and_tolerates_missing_images() {
+    let mut a = ui();
+    let file = std::env::temp_dir().join(format!("gallery-{}.png", std::process::id()));
+    {
+        let mut enc = png::Encoder::new(std::fs::File::create(&file).unwrap(), 4, 3);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&[224, 44, 191].repeat(12))
+            .unwrap();
+    }
+    click(&mut a, "quickEffect");
+    a.event(json!({"kind":"reply","op":"devices.catalog","value":[{"name":"Echo","type":"effect","catalogId":"echo"},{"name":"Room","catalogId":"room"}],"galleryFiles":[file,"missing.png"]}));
+    for _ in 0..100 {
+        if a.gallery.pictures.has(0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        a.event(json!({"kind":"tick"}));
+    }
+    std::fs::remove_file(file).unwrap();
+    assert!(a.gallery.pictures.has(0));
+    check_frame(&mut a, "GalleryPNG");
+    assert!(
+        a.frame
+            .chunks_exact(4)
+            .filter(|p| p[0] == 191 && p[1] == 44 && p[2] == 224)
+            .count()
+            > 100
+    );
+    assert_eq!(click(&mut a, "add1")["args"]["catalogId"], "room");
+}
+
+#[test]
+fn studio_track_creation_and_instrument_handoff() {
+    let mut a = ui();
+    click(&mut a, "newtrack");
+    check_frame(&mut a, "NewTrack");
+    click(&mut a, "trackKind1");
+    let req = click(&mut a, "accept");
+    assert_eq!(req["args"], json!({"name":"Group 13","type":"group"}));
+    click(&mut a, "newtrack");
+    a.event(json!({"kind":"paste","text":"Bass lead"}));
+    let req = click(&mut a, "createInstrument");
+    assert_eq!(req["args"], json!({"name":"Bass lead","type":"audio"}));
+    a.event(json!({"kind":"reply","op":"tracks.create","value":{"id":21}}));
+    let mut data = example();
+    data["tracks"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":21,"name":"Bass lead"}));
+    data["selection"] = json!({"trackId":21});
+    data["revision"] = json!(8);
+    assert_eq!(a.event(data)["op"], "devices.catalog");
+    gallery_fixture(&mut a);
+    assert!(a.doc.element_by_id("add1").is_none());
+    assert_eq!(click(&mut a, "add0")["args"]["trackId"], 21);
+}
+#[test]
+fn arrangement_slip_tools_and_mixer_gain() {
+    let mut a = ui();
+    click(&mut a, "editTool4");
+    let p = center(&a, "clip12");
+    let slip = gesture(&mut a, p, -48, 0, 1);
+    assert_eq!(slip["op"], "workspace.slip");
+    assert_eq!(slip["args"], json!({"clipId":12,"deltaBeats":2.0}));
+    assert_eq!(slip["revision"], 7);
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert_eq!(a.tool(), 0);
+    click(&mut a, "editTool3");
+    assert_eq!(click(&mut a, "clip12")["op"], "clips.split");
+    a.start = 6.0;
+    a.zoom = 40.0;
+    a.track = 11;
+    click(&mut a, "page2");
+    center(&a, "fader11");
+    click(&mut a, "gainEntry11");
+    a.event(json!({"kind":"paste","text":"-6.0"}));
+    let cmd = click(&mut a, "accept");
+    assert_eq!(cmd["args"]["trackId"], 11);
+    assert!((n(&cmd["args"]["volume"]) - 0.501187).abs() < 0.00001);
+    click(&mut a, "page0");
+    assert_eq!((a.start, a.zoom), (6., 40.));
+}
+#[test]
+fn master_visualizer_modes_and_focus() {
+    let mut a = ui();
+    assert_eq!(click(&mut a, "visualOpen")["args"]["visuals"], true);
+    assert_eq!(
+        a.event(json!({"kind":"detached","page":8,"visuals":true}))["args"]["mode"],
+        3
+    );
+    a.event(json!({"kind":"size","width":860,"height":535}));
+    for i in 0..32 {
+        a.event(analysis_packet(i));
+    }
+    let mut previous = vec![];
+    for (i, name) in ["Trails", "Halo", "Heatmap", "Phase"].iter().enumerate() {
+        click(&mut a, &format!("visualStyle{i}"));
+        assert_eq!(a.visuals.style, i);
+        check_frame(&mut a, name);
+        let frame = a.render().unwrap().to_vec();
+        assert_ne!(previous, frame);
+        previous = frame;
+    }
+    click(&mut a, "visualFocus");
+    assert!(a.visuals.focus);
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert!(!a.visuals.focus);
+}
+#[test]
+fn empty_studio_and_compact_controls() {
+    let mut a = ui();
+    let mut data = example();
+    data["tracks"] = json!([]);
+    data["devices"] = json!([]);
+    data["clips"] = json!([]);
+    data["preferences"] = json!({"ShowBottomPanel":true});
+    a.event(data);
+    check_frame(&mut a, "EmptyStudio");
+    click(&mut a, "startTrack");
+    assert_eq!(click(&mut a, "accept")["op"], "tracks.create");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "EmptyCompact");
+    click(&mut a, "newtrack");
+    click(&mut a, "cancelEdit");
 }

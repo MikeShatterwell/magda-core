@@ -11,6 +11,7 @@
 #include "magda/daw/ui/windows/RuinPattern.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
 #include "magda/daw/ui/windows/RuinScan.hpp"
+#include "magda/daw/ui/windows/RuinSlip.hpp"
 #include "magda/daw/ui/windows/RuinSong.hpp"
 #include "magda/daw/ui/windows/RuinSurface.hpp"
 
@@ -22,6 +23,29 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest("Slip clamps audio reads, wraps loops and leaves MIDI placement alone");
+        {
+            magda::ClipInfo clip;
+            clip.view = magda::ClipView::Arrangement;
+            clip.setPlacementBeats(3.0, 4.0);
+            clip.midiTrimOffset = 0.25;
+            expect(magda::ruin_slip::offset(clip, 1.0, 120.0) == 1.25);
+            expect(magda::ruin_slip::offset(clip, -2.0, 120.0) == 0.0);
+            clip.loopEnabled = true;
+            clip.loopLengthBeats = 2.0;
+            expect(magda::ruin_slip::offset(clip, -0.25, 120.0) == 1.75);
+            expect(!magda::ruin_slip::offset(clip, 2.0, 120.0));
+            expect(clip.placement.startBeat == 3.0 && clip.placement.lengthBeats == 4.0);
+            magda::AudioEvent event;
+            event.autoTempo = false;
+            event.speedRatio = 1.0;
+            expect(magda::ruin_slip::audioOffset(event, 6, false, 4, 1, 120) == 0.5);
+            expect(magda::ruin_slip::audioOffset(event, 6, false, 4, 12, 120) == 4.0);
+            expect(!magda::ruin_slip::audioOffset(event, 2, false, 4, 1, 120));
+            event.autoTempo = true;
+            event.interpBpm = 60.0;
+            expect(magda::ruin_slip::audioOffset(event, 6, false, 4, 1, 120) == 1.0);
+        }
         beginTest("Only unchanged MIDI arrays are reused between desktop frames");
         {
             magda::RuinClips cache;

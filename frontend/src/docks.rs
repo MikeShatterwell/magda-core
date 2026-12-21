@@ -21,6 +21,7 @@ impl Workspace {
     }
     pub(super) fn side(&self) -> i32 {
         if self.page == Arrange
+            && !self.track().is_null()
             && self.w >= 960
             && self.model["preferences"]["ShowRightPanel"] != false
         {
@@ -37,7 +38,10 @@ impl Workspace {
         if self.docks.manager {
             return 96;
         }
-        if self.h < 460 || !yes(&self.model["preferences"]["ShowBottomPanel"]) {
+        if self.track().is_null()
+            || self.h < 460
+            || !yes(&self.model["preferences"]["ShowBottomPanel"])
+        {
             return full;
         }
         full - self.model["lowerHeight"]
@@ -88,10 +92,9 @@ impl Workspace {
                 self.switch(Devices);
                 return self.action(&format!("device{k}"));
             }
-            "dockAdd" => {
-                self.switch(Devices);
-                return self.action("browse");
-            }
+            "dockAdd" => return self.action("browse"),
+            "dockInstrument" => return self.action("quickInstrument"),
+            "dockEffect" => return self.action("quickEffect"),
             "dockNotes" => self.switch(Notes),
             "dockGo" => {
                 self.docks.scroll =
@@ -131,6 +134,9 @@ impl Workspace {
         .enumerate()
         {
             if (self.activity.is_object() || self.external.is_object()) && self.w < 965 {
+                continue;
+            }
+            if i > 0 && self.track().is_null() {
                 continue;
             }
             if (i == 1 && self.w < 960) || (i == 2 && self.h < 460) {
@@ -251,6 +257,19 @@ impl Workspace {
         } else if self.docks.tab == 0 {
             b.text("title", (16, top, 132, 26), s(&self.track()["name"]));
             b.button("dockAdd", (16, top + 29, 116, 27), "+ Device", false);
+            if bottom - top >= 125 {
+                b.button(
+                    "dockInstrument",
+                    (16, top + 62, 126, 27),
+                    if self.instrument_slot().is_some() {
+                        "Swap instrument"
+                    } else {
+                        "+ Instrument"
+                    },
+                    true,
+                );
+                b.button("dockEffect", (16, top + 95, 126, 27), "+ Effect", false);
+            }
             let devices: Vec<_> = rows(&self.model["devices"])
                 .iter()
                 .enumerate()

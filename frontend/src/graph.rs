@@ -61,7 +61,7 @@ impl Workspace {
             && (old.track != self.track || (old.path.is_object() && self.node().is_null()))
         {
             self.graph = Default::default();
-            self.catalog = V::Null;
+            self.close_gallery();
             self.side_scroll = 0;
             self.status = "Rack selection changed. Choose the destination again.".into();
         }
@@ -217,7 +217,7 @@ impl Workspace {
                 self.graph.active = false;
                 self.side_scroll = 0;
                 self.rack = Default::default();
-                return op("devices.catalog", json!({}));
+                return self.request_gallery(0, None);
             }
             "nodeSampler" => return self.library_action("sampler", 0),
             _ => {}
