@@ -1216,3 +1216,74 @@ fn remote_client_permissions_are_staged_and_explicit() {
         0
     );
 }
+
+#[test]
+fn harmony_is_a_draft_and_preset_replacement_is_explicit() {
+    let mut a = ui();
+    assert_eq!(click(&mut a, "musicOpen")["op"], "chordTrack.get");
+    let chord = json!({"clipId":20,"startBeat":2.,"clipBeat":2.,"lengthBeats":4.,"name":"A3 min"});
+    a.event(json!({"kind":"reply","op":"chordTrack.get","value":{"chords":[chord]},"qualities":["maj","min","dim"]}));
+    let send = click(&mut a, "musicSend");
+    assert_eq!(send["args"]["occupiedPolicy"], "fail");
+    assert_eq!(send["args"]["instrumentPolicy"], "preserve_target");
+    assert_eq!(send["args"]["startBeat"], 0.);
+    let detect = click(&mut a, "musicDetect");
+    assert_eq!(detect["args"]["sourceClipId"], 12);
+    assert_eq!(detect["args"]["endBeat"], 8.);
+    a.event(json!({"kind":"reply","op":"chordTrack.detect","value":{"chords":[{"root":"E","quality":"min","startBeat":0.,"lengthBeats":4.,"confidence":0.8}]}}));
+    click(&mut a, "musicAdd");
+    click(&mut a, "musicRoot");
+    check_frame(&mut a, "Chords");
+    assert!(click(&mut a, "musicApply")["op"].is_null());
+    let apply = click(&mut a, "musicApply");
+    assert_eq!(apply["op"], "chordTrack.replaceProgression");
+    assert!(apply["args"]["chords"][0]["confidence"].is_null());
+    assert_eq!(apply["args"]["chords"][1]["root"], "C#");
+    assert_eq!(click(&mut a, "musicTab1")["op"], "grooves.list");
+    a.event(json!({"kind":"reply","op":"grooves.list","value":["Swing"]}));
+    assert_eq!(click(&mut a, "musicUse")["args"]["grooveTemplate"], "Swing");
+    click(&mut a, "musicCustom");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    let pt = center(&a, "musicOffset3");
+    gesture(&mut a, pt, 0, -25, 1);
+    click(&mut a, "musicName");
+    a.event(json!({"kind":"paste","text":"Swing"}));
+    a.event(json!({"kind":"key","key":"return"}));
+    check_frame(&mut a, "SmallGroove");
+    assert!(click(&mut a, "musicSave")["op"].is_null());
+    assert_eq!(
+        click(&mut a, "musicSave")["args"]["latenessProportions"][3],
+        0.2
+    );
+    assert_eq!(click(&mut a, "musicTab2")["op"], "trackPresets.list");
+    a.event(json!({"kind":"reply","op":"trackPresets.list","value":[{"id":"one","name":"Piano","category":"Keys"}]}));
+    assert_eq!(click(&mut a, "musicNewTrack")["args"]["presetId"], "one");
+    assert!(click(&mut a, "musicReplace")["op"].is_null());
+    assert_eq!(click(&mut a, "musicReplace")["op"], "tracks.applyPreset");
+}
+
+#[test]
+fn database_results_keep_relevance_and_require_search_before_insertion() {
+    let mut a = ui();
+    click(&mut a, "samples");
+    a.event(json!({"kind":"library","path":"D:/Samples","entries":[]}));
+    assert_eq!(click(&mut a, "libIndex")["args"]["mode"], "database");
+    let hits = json!({"kind":"library","indexed":true,"path":"D:/Samples","more":true,"entries":[{"name":"Warm percussion","size":"122 BPM","id":44,"detail":"loop / drums","path":"D:/Samples/Beat.wav"},{"name":"A bell","size":"14 KB","id":2,"path":"D:/Samples/Bell.wav"}]});
+    a.event(hits.clone());
+    assert_eq!(click(&mut a, "libSimilar")["args"]["seed"], 44);
+    a.event(hits.clone());
+    a.event(json!({"kind":"paste","text":"drums"}));
+    assert!(a.doc.element_by_id("libUse").is_none());
+    let q = a.event(json!({"kind":"key","key":"return"}));
+    assert_eq!(q["args"]["query"], "drums");
+    assert_eq!(q["args"]["seed"], -1);
+    a.event(hits.clone());
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallIndex");
+    assert_eq!(click(&mut a, "libNext")["args"]["offset"], 64);
+    a.event(hits);
+    assert_eq!(
+        click(&mut a, "libUse")["args"]["samplePath"],
+        "D:/Samples/Beat.wav"
+    );
+}

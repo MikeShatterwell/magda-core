@@ -12,6 +12,7 @@
 #include "../../audio/AudioThumbnailManager.hpp"
 #include "../../core/AppPaths.hpp"
 #include "../../core/UndoManager.hpp"
+#include "../../music/ChordEnums.hpp"
 #include "../panels/content/AIChatConsoleContent.hpp"
 #include "../state/TimelineController.hpp"
 #include "MainWindow.hpp"
@@ -267,7 +268,19 @@ class RuinHost final : public juce::Component,
             return;
         }
         auto path = args["path"].toString();
-        if (mode == "browse") {
+        if (mode == "favorite" && File::isAbsolutePath(path) && File(path).isDirectory()) {
+            auto& cfg = Config::getInstance();
+            auto favorites = cfg.getBrowserFavorites();
+            const auto dir = path.toStdString();
+            const bool exists = std::ranges::find(favorites, dir) != favorites.end();
+            if (args["enabled"] && !exists)
+                favorites.push_back(dir);
+            else if (!args["enabled"] && exists)
+                std::erase(favorites, dir);
+            cfg.setBrowserFavorites(favorites);
+            cfg.save();
+        }
+        if (mode == "browse" || mode == "database" || mode == "favorite") {
             stopPreview();
             if (path.isEmpty())
                 path = Config::getInstance().getBrowserDefaultDirectory();
@@ -277,18 +290,20 @@ class RuinHost final : public juce::Component,
             const auto request = ++*generation;
             if (!mediaWorker)
                 mediaWorker = std::make_unique<juce::ThreadPool>(1);
-            mediaWorker->addJob(
-                [self = SafePointer<RuinHost>(this), generation, request, dir = File(path)] {
-                    if (*generation != request)
+            mediaWorker->addJob([self = SafePointer<RuinHost>(this), generation, request,
+                                 dir = File(path), args, indexed = mode == "database"] {
+                if (*generation != request)
+                    return;
+                auto result = indexed ? ruin_media::database(args, *generation, request,
+                                                             media::MediaDbContext::dbPath())
+                                      : ruin_media::list(dir, *generation, request);
+                juce::MessageManager::callAsync([self, generation, request, result]() mutable {
+                    if (!self || *generation != request || !result.isObject())
                         return;
-                    auto result = ruin_media::list(dir, *generation, request);
-                    juce::MessageManager::callAsync([self, generation, request, result]() mutable {
-                        if (!self || *generation != request || !result.isObject())
-                            return;
-                        ruin_media::locations(result);
-                        self->deliver(result);
-                    });
+                    ruin_media::locations(result);
+                    self->deliver(result);
                 });
+            });
             return;
         }
         if (mode == "play") {
@@ -828,7 +843,19 @@ class RuinHost final : public juce::Component,
             reply.getDynamicObject()->setProperty("op", op);
             if (!response.ok)
                 reply.getDynamicObject()->setProperty("error", response.error.message);
-            else if (op.startsWith("mods.") || op.startsWith("macros.")) {
+            else if (op.startsWith("chordTrack.") || op == "trackPresets.list" ||
+                     op == "grooves.list" || op == "tracks.createFromPreset" ||
+                     op == "tracks.applyPreset") {
+                auto& out = *reply.getDynamicObject();
+                out.setProperty("value", response.result);
+                if (op == "chordTrack.get") {
+                    juce::Array<juce::var> qualities;
+                    for (int i = 0; i <= static_cast<int>(music::ChordQuality::MinorAdd4); ++i)
+                        qualities.add(music::ChordUtils::qualityToString(
+                            static_cast<music::ChordQuality>(i)));
+                    out.setProperty("qualities", qualities);
+                }
+            } else if (op.startsWith("mods.") || op.startsWith("macros.")) {
                 const auto list = op.startsWith("mods.") ? "mods.list" : "macros.list";
                 auto& out = *reply.getDynamicObject();
                 out.setProperty("devicePath", action["args"]["devicePath"]);

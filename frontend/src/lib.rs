@@ -19,6 +19,7 @@ mod input;
 mod library;
 mod modulation;
 mod monitor;
+mod music;
 mod navigation;
 mod notes;
 mod notices;
@@ -110,6 +111,7 @@ struct Press {
     ctrl: bool,
 }
 pub struct Workspace {
+    music: music::Music,
     monitor: Option<monitor::Monitor>,
     timeline_ui: timeline::Timeline,
     performance: session::SessionTarget,
@@ -175,6 +177,7 @@ pub struct Workspace {
 impl Workspace {
     fn new() -> Self {
         Self {
+            music: Default::default(),
             monitor: None,
             timeline_ui: Default::default(),
             performance: Default::default(),
@@ -297,6 +300,7 @@ impl Workspace {
         let changed = self.model["project"]["path"] != data["project"]["path"]
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
+            self.music = Default::default();
             self.timeline_ui = Default::default();
             self.form = None;
             self.modulation = Default::default();
@@ -345,6 +349,10 @@ impl Workspace {
             self.rack.confirm = None;
             self.graph.remove = false;
             self.route = V::Null;
+            if self.music.open {
+                self.music = Default::default();
+                self.status = "Project changed. Reopen Music to review the current content.".into();
+            }
             if self.form.take().is_some() {
                 self.status = "Project changed. Reopen the panel to continue.".into();
             }
@@ -602,11 +610,31 @@ impl Workspace {
                 }
                 if let Some(e) = data["error"].as_str() {
                     self.status = e.into();
+                    if self.music.open {
+                        self.music.status = e.into();
+                    }
                     if self.modulation.open {
                         self.modulation.status = e.into();
                     }
                 } else {
                     match s(&data["op"]) {
+                        "grooves.list" | "chordTrack.get" | "trackPresets.list"
+                        | "chordTrack.detect" => self.music.receive(&data),
+                        "tracks.applyPreset"
+                        | "tracks.createFromPreset"
+                        | "grooves.upsert"
+                        | "chordTrack.replaceProgression"
+                        | "chordTrack.sendToTrack"
+                        | "chordTrack.ensure"
+                        | "clips.update"
+                            if self.music.open =>
+                        {
+                            self.music = Default::default();
+                            if data["op"] == "tracks.createFromPreset" {
+                                self.track = id(&data["value"]["trackId"]);
+                            }
+                            self.status = "Changes applied.".into();
+                        }
                         key if key.starts_with("mods.") || key.starts_with("macros.") => {
                             if data["devicePath"] == self.device {
                                 self.modulation.receive(&mut data);

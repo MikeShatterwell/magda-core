@@ -253,7 +253,7 @@ impl Workspace {
         }
         b.rect("bar", (0, h - 31, w, 31));
         if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
-            b.add("status",if self.status.is_empty(){""}else{"notice"},(if matches!(self.page,Arrange|Notes){94}else{14},h-31,w-if self.page==Arrange{470}else if self.page==Notes{435}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
+            b.add("status",if self.status.is_empty(){""}else{"notice"},(if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{512}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag a channel fader or pan control. Double-click to reset.",
@@ -279,6 +279,7 @@ impl Workspace {
         self.draw_bars(&mut b);
         self.draw_docks(&mut b);
         if matches!(self.page, Arrange | Notes) && !self.docks.manager {
+            b.button("musicOpen", (90, self.h - 28, 72, 24), "Music", false);
             let label = ["Select", "Pencil", "Erase", "Split"][self.tool()];
             b.button(
                 "studioTools",
@@ -437,6 +438,9 @@ impl Workspace {
                 &self.toast,
                 "padding-left:15px;color:#aaf1df;border-left:3px solid #74e8ce",
             );
+        }
+        if self.music.open {
+            self.draw_music(&mut b);
         }
         if self.clients.data.is_object() {
             self.draw_clients(&mut b);

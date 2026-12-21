@@ -365,6 +365,23 @@ class RustDesktopTest final : public juce::UnitTest {
             expect(page["entries"].isArray());
             expectEquals(page["entries"].size(), 2);
             expect(magda::ruin_media::list(dir, generation, 3).isVoid());
+            const std::filesystem::path dbPath(
+                dir.getChildFile("check.db").getFullPathName().toWideCharPointer());
+            auto args = juce::JSON::parse(R"({"offset":0,"seed":-1})");
+            expect(magda::ruin_media::database(args, generation, 4, dbPath)["error"].isString());
+            expect(!std::filesystem::exists(dbPath));
+            {
+                magda::media::MediaDatabase db(dbPath);
+                db.execute(
+                    "INSERT INTO media_file(path,kind,format,size_bytes,mtime_ns,indexed_at) "
+                    "VALUES ('C:/Samples/TestBell.wav','audio','wav',0,0,1)");
+            }
+            expect(magda::ruin_media::database(args, generation, 3, dbPath).isVoid());
+            const auto indexed = magda::ruin_media::database(args, generation, 4, dbPath);
+            expectEquals(indexed["entries"].size(), 1);
+            if (indexed["entries"].size() == 1)
+                expectEquals(indexed["entries"][0]["name"].toString(),
+                             juce::String("TestBell.wav"));
             expect(dir.deleteRecursively());
         }
 

@@ -3,6 +3,10 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "../../media_db/MediaDatabase.hpp"
+#include "../../media_db/MediaDbContext.hpp"
+#include "../../media_db/MediaDbMetadata.hpp"
+#include "../../media_db/MediaDbQuery.hpp"
 #include "../components/common/PreviewOutputCallback.hpp"
 #include "RuinSettings.hpp"
 
@@ -83,13 +87,88 @@ inline juce::var list(const File& dir, const std::atomic<int>& generation, int r
     o.setProperty("entries", std::move(entries));
     return result;
 }
+inline juce::var database(const juce::var& args, const std::atomic<int>& generation, int request,
+                          const std::filesystem::path& dbPath) {
+    using namespace ruin_settings;
+    auto result = object();
+    put(result, "kind", "library");
+    put(result, "indexed", true);
+    put(result, "path", args["path"]);
+    try {
+        if (!std::filesystem::exists(dbPath)) {
+            put(result, "error", "No media index yet. Browse folders to find samples.");
+            return result;
+        }
+        media::MediaDatabase db(dbPath);
+        if (generation != request)
+            return {};
+        media::QueryFilters filters;
+        filters.kind = "audio";
+        const auto shape = args["shape"].toString();
+        if (shape.isNotEmpty())
+            filters.shape = shape.toStdString();
+        auto text = args["query"].toString().trim();
+        std::optional<std::string> phrase;
+        if (text.isNotEmpty()) {
+            if (args["tags"])
+                filters.tags = text.toStdString();
+            else
+                phrase = text.toStdString();
+        }
+        const int offset = juce::jlimit(0, 10000000, static_cast<int>(args["offset"]));
+        media::MediaDbQuery query(db, nullptr, nullptr);
+        const auto seed = static_cast<juce::int64>(args["seed"]);
+        auto hits = seed > 0 ? query.similarTo(seed, filters, 65, offset)
+                             : query.search(phrase, filters, 65, offset);
+        if (generation != request)
+            return {};
+        put(result, "more", hits.size() > 64);
+        juce::Array<Value> items;
+        for (const auto& hit : hits) {
+            if (items.size() == 64)
+                break;
+            auto v = object();
+            const auto path = juce::String(hit.path.wstring().c_str());
+            if (!File::isAbsolutePath(path))
+                continue;
+            const File file(path);
+            put(v, "id", static_cast<juce::int64>(hit.fileId));
+            put(v, "path", path);
+            put(v, "name",
+                hit.displayName && !hit.displayName->empty() ? juce::String(*hit.displayName)
+                                                             : file.getFileName());
+            put(v, "size",
+                hit.bpm ? juce::String(*hit.bpm, 1) + " BPM"
+                        : File::descriptionOfSizeInBytes(hit.sizeBytes));
+            juce::StringArray fields;
+            for (auto& part :
+                 {hit.family, hit.shape, hit.keyRoot.value_or(""), hit.keyScale.value_or("")})
+                if (!part.empty())
+                    fields.add(juce::String(part));
+            for (const auto& tag : hit.tags)
+                fields.addIfNotAlreadyThere(juce::String(tag));
+            put(v, "detail", fields.joinIntoString("  /  "));
+            items.add(v);
+        }
+        put(result, "entries", items);
+        if (items.isEmpty() && seed > 0)
+            put(result, "error", "No similar indexed samples. Similarity needs analyzed audio.");
+    } catch (const std::exception&) {
+        put(result, "error", "Unable to search this index. Check the query and media database.");
+    }
+    return result;
+}
 inline void locations(juce::var& result) {
     auto& cfg = Config::getInstance();
     juce::StringArray roots;
     roots.addIfNotAlreadyThere(
         File::getSpecialLocation(File::userMusicDirectory).getFullPathName());
     roots.addIfNotAlreadyThere(File::getSpecialLocation(File::userHomeDirectory).getFullPathName());
-    for (auto& path : cfg.getBrowserFavorites())
+    const auto favorites = cfg.getBrowserFavorites();
+    const auto current = result["path"].toString().toStdString();
+    result.getDynamicObject()->setProperty("favorite", std::ranges::find(favorites, current) !=
+                                                           favorites.end());
+    for (auto& path : favorites)
         roots.addIfNotAlreadyThere(juce::String(path));
     juce::Array<File> drives;
     File::findFileSystemRoots(drives);

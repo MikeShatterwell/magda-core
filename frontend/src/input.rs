@@ -485,6 +485,13 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.music.open {
+            match kind {
+                "key" | "wheel" | "paste" => return self.music_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if let Some(m) = self.monitor.as_mut() {
             match kind {
                 "wheel" => {
@@ -671,6 +678,7 @@ impl Workspace {
                     } else if matches!(
                         what,
                         "value"
+                            | "musicOffset"
                             | "wavePoint"
                             | "localpoint"
                             | "point"
@@ -827,6 +835,10 @@ impl Workspace {
         match what {
             "scrollTime" | "scrollRows" => {
                 self.move_bar(&p, x, y);
+                return V::Null;
+            }
+            "musicOffset" => {
+                self.groove_offset(k as usize, dy, p.clicks >= 2);
                 return V::Null;
             }
             "recentBand" => return self.recent_range(p.x, x),
@@ -1281,6 +1293,9 @@ impl Workspace {
         if self.clients.data.is_object() || what == "clientOpen" {
             return self.client_action(what, k as usize);
         }
+        if self.music.open || what == "musicOpen" {
+            return self.music_action(what, k as usize);
+        }
         if let Some(m) = self.monitor.as_mut() {
             return m.action(what, k as usize);
         }
@@ -1463,6 +1478,7 @@ impl Workspace {
                     }
                     334 => self.switch(Mix),
                     335 => self.switch(Devices),
+                    503 => return self.action("musicOpen"),
                     422 => return self.action("addMarker"),
                     336 => return self.action("instrument"),
                     337 => self.switch(Automation),

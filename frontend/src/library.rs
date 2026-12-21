@@ -17,7 +17,14 @@ pub(super) struct Library {
     visible: Vec<usize>,
     selected: usize,
     roots_start: usize,
+    indexed: bool,
+    tags: bool,
+    shape: usize,
+    offset: usize,
+    seed: i64,
+    pending: bool,
 }
+const SHAPES: [&str; 4] = ["", "loop", "one-shot", "sustained"];
 fn request(mode: &str, path: &str, gain: i32) -> V {
     op(
         "workspace.media",
@@ -25,12 +32,24 @@ fn request(mode: &str, path: &str, gain: i32) -> V {
     )
 }
 impl Library {
+    fn search(&mut self) -> V {
+        self.indexed = true;
+        self.waiting = true;
+        self.pending = false;
+        self.notice.clear();
+        self.visible.clear();
+        self.selected = 0;
+        op(
+            "workspace.media",
+            json!({"mode":"database","path":self.path,"query":self.query,"tags":self.tags,"offset":self.offset,"shape":SHAPES[self.shape],"seed":self.seed}),
+        )
+    }
     fn filter(&mut self) {
         let q = self.query.to_lowercase();
         self.visible = rows(&self.data["entries"])
             .iter()
             .enumerate()
-            .filter(|(_, item)| s(&item["name"]).to_lowercase().contains(&q))
+            .filter(|(_, item)| self.indexed || s(&item["name"]).to_lowercase().contains(&q))
             .map(|(i, _)| i)
             .collect();
         self.selected = 0;
@@ -42,6 +61,10 @@ impl Library {
             .unwrap_or(&V::Null)
     }
     fn browse(&mut self, path: String) -> V {
+        self.indexed = false;
+        self.pending = false;
+        self.seed = -1;
+        self.offset = 0;
         self.waiting = true;
         self.notice.clear();
         self.visible.clear();
@@ -59,7 +82,9 @@ impl Library {
         if self.data.is_null() {
             self.auto = yes(&data["auto"]);
         }
-        if let Some(items) = data["entries"].as_array_mut() {
+        if !self.indexed
+            && let Some(items) = data["entries"].as_array_mut()
+        {
             items.sort_by_cached_key(|e| (!yes(&e["dir"]), s(&e["name"]).to_lowercase()));
         }
         self.data = data;
@@ -106,6 +131,50 @@ impl Workspace {
         }
         let item = lib.current();
         match key {
+            "libIndex" => {
+                lib.query.clear();
+                lib.seed = -1;
+                lib.offset = 0;
+                return lib.search();
+            }
+            "libFolder" => return lib.browse(lib.path.clone()),
+            "libPin" => {
+                lib.waiting = true;
+                return op(
+                    "workspace.media",
+                    json!({"mode":"favorite","path":lib.path,"enabled":!yes(&lib.data["favorite"])}),
+                );
+            }
+            "libSearch" => {
+                lib.seed = -1;
+                lib.offset = 0;
+                return lib.search();
+            }
+            "libTags" => {
+                lib.tags = !lib.tags;
+                lib.seed = -1;
+                lib.offset = 0;
+                return lib.search();
+            }
+            "libShape" => {
+                lib.shape = (lib.shape + 1) % SHAPES.len();
+                lib.offset = 0;
+                return lib.search();
+            }
+            "libSimilar" if id(&item["id"]) > 0 => {
+                lib.seed = id(&item["id"]);
+                lib.query.clear();
+                lib.offset = 0;
+                return lib.search();
+            }
+            "libPrev" => {
+                lib.offset = lib.offset.saturating_sub(64);
+                return lib.search();
+            }
+            "libNext" if yes(&lib.data["more"]) => {
+                lib.offset += 64;
+                return lib.search();
+            }
             "libHome" => return lib.browse(s(&lib.data["roots"][i]).into()),
             "libUp" => return lib.browse(s(&lib.data["parent"]).into()),
             "libReload" => return lib.browse(lib.path.clone()),
@@ -181,10 +250,13 @@ impl Workspace {
         match key.as_str() {
             "up" | "cursor up" => return lib.select(lib.selected.saturating_sub(1)),
             "down" | "cursor down" => return lib.select(lib.selected + 1),
+            "return" if lib.indexed && lib.pending => return self.library_action("libSearch", 0),
             "return" => return self.library_action("libUse", 0),
             "left" | "cursor left" => return self.library_action("libStop", 0),
             "right" | "cursor right" => return self.library_action("libPlay", 0),
-            "backspace" if lib.query.is_empty() => return self.library_action("libUp", 0),
+            "backspace" if lib.query.is_empty() && !lib.indexed => {
+                return self.library_action("libUp", 0);
+            }
             "backspace" => {
                 lib.query.pop();
             }
@@ -199,7 +271,13 @@ impl Workspace {
             }
             _ => return V::Null,
         }
-        lib.filter();
+        if lib.indexed {
+            lib.visible.clear();
+            lib.pending = true;
+            lib.notice = "Press Enter to search the index.".into();
+        } else {
+            lib.filter();
+        }
         request("stop", "", 0)
     }
     pub(super) fn draw_library(&self, b: &mut PageMarkup) {
@@ -219,41 +297,114 @@ impl Workspace {
         );
         b.add("libBody", "sheet", (x, y, w, h), "", "");
         b.text("sheetTitle", (x + 18, y + 8, 158, 38), "Samples");
-        b.button("libUp", (x + 180, y + 13, 52, 27), "Up", false);
-        b.button("libReload", (x + 238, y + 13, 68, 27), "Refresh", false);
-        b.text("muted", (x + 317, y + 10, w - 404, 33), &lib.path);
+        if lib.indexed {
+            b.button("libFolder", (x + 180, y + 13, 75, 27), "Folders", false);
+            b.button("libSearch", (x + 261, y + 13, 74, 27), "Search", true);
+            b.text(
+                "muted",
+                (x + 347, y + 10, w - 432, 33),
+                &format!(
+                    "{}    /    Page {}",
+                    if lib.seed > 0 {
+                        "Similar sounds"
+                    } else {
+                        "Media index"
+                    },
+                    lib.offset / 64 + 1
+                ),
+            );
+        } else {
+            b.button("libUp", (x + 180, y + 13, 52, 27), "Up", false);
+            b.button("libReload", (x + 238, y + 13, 68, 27), "Refresh", false);
+            b.button(
+                "libPin",
+                (x + 312, y + 13, 65, 27),
+                if yes(&lib.data["favorite"]) {
+                    "Unpin"
+                } else {
+                    "Pin"
+                },
+                yes(&lib.data["favorite"]),
+            );
+            b.text("muted", (x + 385, y + 10, w - 470, 33), &lib.path);
+        }
         b.button("libExit", (end - 76, y + 13, 60, 27), "Close", false);
-        b.text("cap", (x + 18, y + 53, 138, 30), "LOCATIONS");
+        if lib.indexed {
+            b.text("cap", (x + 19, y + 53, 143, 30), "FILTERS");
+        } else {
+            b.button("libIndex", (x + 15, y + 51, 151, 30), "Media index", false);
+        }
         b.text(
             "entryFocus",
             (x + 180, y + 51, w - 196, 31),
             if lib.query.is_empty() {
-                "Type to filter this folder"
+                if lib.indexed {
+                    if lib.tags {
+                        "Enter tags and press Enter"
+                    } else {
+                        "Search the index and press Enter"
+                    }
+                } else {
+                    "Type to filter this folder"
+                }
             } else {
                 &lib.query
             },
         );
         let count = ((h - 192) / 32).max(1) as usize;
-        for (j, (i, path)) in rows(&lib.data["roots"])
-            .iter()
-            .enumerate()
-            .skip(lib.roots_start)
-            .take(count)
-            .enumerate()
-        {
-            let root = s(path);
-            let title = root
-                .trim_end_matches(['\\', '/'])
-                .rsplit(['\\', '/'])
-                .next()
-                .unwrap_or(root);
-            b.add(
-                &format!("libHome{i}"),
-                if root == lib.path { "lit" } else { "item" },
-                (x + 15, y + 91 + 32 * j as i32, 151, 29),
-                title,
-                "",
+        if lib.indexed {
+            b.button(
+                "libTags",
+                (x + 15, y + 91, 151, 29),
+                if lib.tags { "Tags" } else { "Full text" },
+                lib.tags,
             );
+            b.button(
+                "libShape",
+                (x + 15, y + 124, 151, 29),
+                if lib.shape == 0 {
+                    "All shapes"
+                } else {
+                    SHAPES[lib.shape]
+                },
+                lib.shape > 0,
+            );
+            if lib.current().is_object() {
+                b.button(
+                    "libSimilar",
+                    (x + 15, y + 157, 151, 29),
+                    "Find similar",
+                    lib.seed > 0,
+                );
+            }
+            if lib.offset > 0 {
+                b.button("libPrev", (x + 15, y + 192, 72, 29), "Prev", false);
+            }
+            if yes(&lib.data["more"]) && !lib.pending {
+                b.button("libNext", (x + 94, y + 192, 72, 29), "Next", false);
+            }
+        } else {
+            for (j, (i, path)) in rows(&lib.data["roots"])
+                .iter()
+                .enumerate()
+                .skip(lib.roots_start)
+                .take(count)
+                .enumerate()
+            {
+                let root = s(path);
+                let title = root
+                    .trim_end_matches(['\\', '/'])
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .unwrap_or(root);
+                b.add(
+                    &format!("libHome{i}"),
+                    if root == lib.path { "lit" } else { "item" },
+                    (x + 15, y + 91 + 32 * j as i32, 151, 29),
+                    title,
+                    "",
+                );
+            }
         }
         let start = lib
             .selected
@@ -298,18 +449,30 @@ impl Workspace {
                 "muted",
                 (x + 193, y + 100, w - 226, 32),
                 if lib.waiting {
-                    "Reading folder..."
+                    if lib.indexed {
+                        "Searching..."
+                    } else {
+                        "Reading folder..."
+                    }
+                } else if lib.pending {
+                    "Run search to load results."
                 } else {
                     "No matching folders or audio files."
                 },
             );
         }
         b.rect("grid", (x + 16, bottom - 92, w - 32, 1));
+        let item = lib.current();
+        let description = if lib.indexed {
+            format!("{}    /    {}", s(&item["name"]), s(&item["detail"]))
+        } else {
+            s(&item["name"]).to_owned()
+        };
         b.text(
             "fieldLabel",
             (x + 18, bottom - 89, w - 36, 35),
             if lib.notice.is_empty() {
-                s(&lib.current()["name"])
+                &description
             } else {
                 &lib.notice
             },
