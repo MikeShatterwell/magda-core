@@ -485,6 +485,15 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.providers.is_object() {
+            match kind {
+                "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
+                    return self.provider_action("providerClose", 0);
+                }
+                "key" | "paste" | "wheel" | "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.music.open {
             match kind {
                 "key" | "wheel" | "paste" => return self.music_input(e),
@@ -1297,6 +1306,9 @@ impl Workspace {
         }
         if self.clients.data.is_object() || what == "clientOpen" {
             return self.client_action(what, k as usize);
+        }
+        if self.providers.is_object() || what == "providerOpen" {
+            return self.provider_action(what, k as usize);
         }
         if self.music.open || what == "musicOpen" {
             return self.music_action(what, k as usize);

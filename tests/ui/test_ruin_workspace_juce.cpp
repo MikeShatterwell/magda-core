@@ -414,6 +414,20 @@ class RustDesktopTest final : public juce::UnitTest {
             expect(dir.deleteRecursively());
         }
 
+        beginTest("Provider lists publish presence only and reject non-key input");
+        {
+            namespace settings = magda::ruin_settings;
+            auto list = settings::keyList([](const std::string& id) { return id == "anthropic"; });
+            expectEquals(list.size(), 5);
+            expect(bool(list[1]["configured"]));
+            expect(!bool(list[0]["configured"]));
+            for (const auto& row : *list.getArray())
+                expectEquals(row.getDynamicObject()->getProperties().size(), 3);
+            expect(settings::validKey("dummy-test_1234"));
+            expect(!settings::validKey("two tokens"));
+            expect(!settings::validKey("several\nlines"));
+            expect(!settings::validKey(""));
+        }
         beginTest("Preferences use a private draft and reject stale or malformed edits");
         auto draft = Config::getInstance().clone();
         const auto baseline = ruin_settings::preferences(*draft);

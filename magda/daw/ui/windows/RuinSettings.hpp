@@ -3,6 +3,7 @@
 #include <set>
 
 #include "../../audio/io/AudioIOControl.hpp"
+#include "../../core/LLMClientProvider.hpp"
 #include "../../project/ProjectInfo.hpp"
 #include "../dialogs/ProjectFormatChoices.hpp"
 
@@ -18,6 +19,31 @@ inline void put(Value& data, const juce::Identifier& key, Value v) {
     data.getDynamicObject()->setProperty(key, v);
 }
 
+struct Provider {
+    const char* id;
+    const char* name;
+};
+inline constexpr Provider providers[] = {{provider::OPENAI_CHAT, "OpenAI"},
+                                         {provider::ANTHROPIC, "Anthropic"},
+                                         {provider::GEMINI, "Gemini"},
+                                         {provider::DEEPSEEK, "DeepSeek"},
+                                         {provider::OPENROUTER, "OpenRouter"}};
+inline bool validKey(const String& text) {
+    return text.length() >= 8 && text.length() <= 4096 && !text.containsAnyOf(" \t\r\n") &&
+           text.containsOnly(
+               "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~+/=:");
+}
+template <typename HasKey> Value keyList(HasKey configured) {
+    juce::Array<Value> entries;
+    for (const auto& p : providers) {
+        auto row = object();
+        put(row, "provider", p.id);
+        put(row, "name", p.name);
+        put(row, "configured", bool(configured(p.id)));
+        entries.add(row);
+    }
+    return entries;
+}
 // A single allowlist for both directions. Never expose the config file or credentials.
 inline Value preferences(Config& c, const Value& edits = {}, bool apply = false) {
     auto values = object();

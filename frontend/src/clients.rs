@@ -155,3 +155,82 @@ impl Workspace {
         b.text("formError", (x, bottom - 94, w, 32), s(&c.data["error"]));
     }
 }
+
+impl Workspace {
+    pub(super) fn provider_action(&mut self, key: &str, i: usize) -> V {
+        self.rebuild = true;
+        let row = &self.providers["entries"][i];
+        match key {
+            "providerOpen" => op("workspace.providers", json!({"mode":"list"})),
+            "providerClose" | "providerOutside" => {
+                self.providers = V::Null;
+                V::Null
+            }
+            "providerPaste" | "providerRemove" if row["provider"].is_string() => op(
+                "workspace.providers",
+                json!({"mode":if key=="providerPaste"{"paste"}else{"remove"},"provider":row["provider"],"configured":row["configured"]}),
+            ),
+            _ => V::Null,
+        }
+    }
+    pub(super) fn draw_providers(&self, b: &mut PageMarkup) {
+        b.controls.clear();
+        let w = (self.w - 72).min(662);
+        let h = (self.h - 56).min(398);
+        let (x, y) = ((self.w - w) / 2, (self.h - h) / 2);
+        let r = x + w;
+        b.add(
+            "providerOutside",
+            "",
+            (0, 0, self.w, self.h),
+            "",
+            "background:#040911ce",
+        );
+        b.add(
+            "providerBody",
+            "sheet",
+            (x - 18, y - 9, w + 36, h + 18),
+            "",
+            "",
+        );
+        b.text("sheetTitle", (x, y, w - 115, 34), "Provider API keys");
+        b.button("providerClose", (r - 90, y + 4, 90, 28), "Close", false);
+        b.text(
+            "muted",
+            (x, y + 38, w, 23),
+            "Copy a key first. Confirm the provider to paste and save it in MAGDA settings.",
+        );
+        let row = (h - 105) / 5;
+        for (i, item) in rows(&self.providers["entries"]).iter().take(5).enumerate() {
+            let top = y + 71 + i as i32 * row;
+            let on = yes(&item["configured"]);
+            b.rect(if i % 2 == 0 { "row" } else { "odd" }, (x, top, w, row - 3));
+            b.text("title", (x + 12, top, 137, row - 3), s(&item["name"]));
+            b.text(
+                if on { "title" } else { "muted" },
+                (x + 160, top, w - 400, row - 3),
+                if on { "Configured" } else { "No key" },
+            );
+            let by = top + (row - 31) / 2;
+            b.button(
+                &format!("providerPaste{i}"),
+                (r - 223, by, 122, 28),
+                if on { "Replace key" } else { "Add key" },
+                false,
+            );
+            if on {
+                b.button(
+                    &format!("providerRemove{i}"),
+                    (r - 94, by, 87, 28),
+                    "Remove",
+                    false,
+                );
+            }
+        }
+        b.text(
+            "muted",
+            (x, y + h - 29, w, 27),
+            s(&self.providers["status"]),
+        );
+    }
+}

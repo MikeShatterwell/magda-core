@@ -158,6 +158,7 @@ pub struct Workspace {
     graph: graph::Graph,
     rack: devices::Rack,
     clients: clients::Clients,
+    providers: V,
     console: console::Console,
     recent: recent::Recent,
     modulation: modulation::Modulation,
@@ -224,6 +225,7 @@ impl Workspace {
             graph: Default::default(),
             rack: Default::default(),
             clients: Default::default(),
+            providers: V::Null,
             console: Default::default(),
             recent: Default::default(),
             modulation: Default::default(),
@@ -453,6 +455,11 @@ impl Workspace {
                 self.rebuild = true;
             }
             "notice" => self.receive_notice(data),
+            "providers" => {
+                self.press = None;
+                self.providers = data;
+                self.rebuild = true;
+            }
             "clients" => {
                 self.press = None;
                 self.clients.receive(data);

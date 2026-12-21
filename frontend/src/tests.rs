@@ -1341,3 +1341,24 @@ fn lfo_curve_preview_is_local_and_apply_keeps_source_identity() {
     assert!(click(&mut a, "curveCancel")["op"].is_null());
     center(&a, "modCurve");
 }
+
+#[test]
+fn provider_setup_never_uses_general_paste_or_sends_an_edited_key() {
+    let mut a = ui();
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    a.event(json!({"kind":"preferences","mode":"general","values":{}}));
+    assert_eq!(click(&mut a, "providerOpen")["args"]["mode"], "list");
+    a.event(json!({"kind":"providers","entries":[{"provider":"openai_chat","name":"OpenAI","configured":false},{"provider":"anthropic","name":"Anthropic","configured":true},{"name":"Gemini"},{"name":"DeepSeek"},{"name":"OpenRouter"}]}));
+    check_frame(&mut a, "SmallProviders");
+    assert!(a.event(json!({"kind":"key","key":"v","ctrl":true}))["op"].is_null());
+    assert_eq!(
+        click(&mut a, "providerPaste0")["args"],
+        json!({"mode":"paste","provider":"openai_chat","configured":false})
+    );
+    assert_eq!(
+        click(&mut a, "providerRemove1")["args"],
+        json!({"mode":"remove","provider":"anthropic","configured":true})
+    );
+    click(&mut a, "providerClose");
+    center(&a, "providerOpen");
+}

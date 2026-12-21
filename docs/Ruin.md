@@ -40,9 +40,11 @@ The packaged Windows x64 application opens the Rust workspace by default. [front
 - Music in Arrange and Piano roll opens chord, groove and track preset editors. Detect fills a draft. Confirming Apply rebuilds the chord track in root position. Sending an existing chord clip preserves the destination instrument and rejects overlaps. Drag groove slots vertically and double-click to reset. Confirm overwrites before saving templates or applying presets to existing tracks.
 - In Samples choose Media index, type a full-text query or tag and press Enter. Filter by shape, page through results or find similar samples if embeddings are available. Search uses the existing index. Pin adds a folder to browser favorites.
 
+- Preferences > API keys shows configured providers. Add or replace reads the clipboard only after confirming Paste and save. Keys stay in the host and MAGDA's existing configuration. Removing a key also requires confirmation. No connection test runs automatically.
+
 ### Remaining coverage
 
-F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, analysis settings, API key management, library and advanced settings workflow. Its keyboard navigation does not expose a full native accessibility tree. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
+F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, analysis settings, local model management, library and advanced settings workflow. Its keyboard navigation does not expose a full native accessibility tree. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
 
 If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
 

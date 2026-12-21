@@ -406,6 +406,60 @@ class RuinHost final : public juce::Component,
     }
     std::optional<AudioIOSettings> openHardware;
     juce::var openPreferences;
+    void providerList(const juce::String& status = {}) {
+        auto data = message("providers");
+        ruin_settings::put(data, "entries", ruin_settings::keyList([](const char* id) {
+                               return !Config::getInstance().getAICredential(id).empty();
+                           }));
+        ruin_settings::put(data, "status", status);
+        deliver(data);
+    }
+    void providerAction(const juce::var& args) {
+        const auto mode = args["mode"].toString();
+        if (mode == "list")
+            return providerList();
+        if (mode != "paste" && mode != "remove")
+            return;
+        for (const auto& p : ruin_settings::providers) {
+            if (args["provider"].toString() != p.id)
+                continue;
+            const bool remove = mode == "remove";
+            const auto before = Config::getInstance().getAICredential(p.id);
+            if (!args["configured"].isBool() || bool(args["configured"]) != !before.empty() ||
+                (remove && before.empty()))
+                return providerList("Settings changed. Review the provider again.");
+            const auto name = juce::String(p.name);
+            const auto title = (remove           ? "Remove "
+                                : before.empty() ? "Add "
+                                                 : "Replace ") +
+                               name + " API key?";
+            // The renderer receives presence only. Clipboard access is confined to
+            // the explicit confirmation, outside the general paste event path.
+            ruin_prompts::post(
+                title,
+                remove ? "This clears the shared provider key in MAGDA settings."
+                       : "Paste the current clipboard into MAGDA settings for " + name +
+                             ". The clipboard will remain unchanged. No test request will be sent.",
+                remove ? "Remove key" : "Paste and save", {}, "Cancel",
+                [self = SafePointer<RuinHost>(this), id = std::string(p.id), before,
+                 remove](int choice) {
+                    if (!self || choice != 1)
+                        return;
+                    auto& cfg = Config::getInstance();
+                    if (cfg.getAICredential(id) != before)
+                        return self->providerList("Settings changed. Review the provider again.");
+                    const auto key = remove ? juce::String()
+                                            : juce::SystemClipboard::getTextFromClipboard().trim();
+                    if (!remove && !ruin_settings::validKey(key))
+                        return self->providerList("Clipboard must contain a single API key.");
+                    cfg.setAICredential(id, key.toStdString());
+                    cfg.save();
+                    self->providerList(remove ? "Key removed."
+                                              : "Key saved. Connection not tested.");
+                });
+            return;
+        }
+    }
     juce::var settings(const juce::var& args) {
         using namespace ruin_settings;
         auto reply = message("preferences");
@@ -708,6 +762,8 @@ class RuinHost final : public juce::Component,
             return console(action["args"]);
         if (op == "workspace.recent")
             return recent(action);
+        if (op == "workspace.providers")
+            return providerAction(action["args"]);
         if (op == "workspace.clients")
             return clients(action["args"]);
         if (op == "workspace.media")

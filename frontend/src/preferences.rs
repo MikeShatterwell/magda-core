@@ -370,8 +370,13 @@ impl Preferences {
             "background:#060a11c9",
         );
         b.add("prefsPanel", "sheet", (x, y, w, h), "", "");
-        b.text("sheetTitle", (l, y + 10, w - 190, 38), title);
+        b.text(
+            "sheetTitle",
+            (l, y + 10, if keys || io { w - 60 } else { w - 300 }, 38),
+            title,
+        );
         if !keys && !io {
+            b.button("providerOpen", (r - 250, y + 14, 98, 28), "API keys", false);
             b.button(
                 "clientOpen",
                 (r - 145, y + 14, 145, 28),

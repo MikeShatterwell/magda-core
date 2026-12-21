@@ -442,6 +442,9 @@ impl Workspace {
         if self.music.open {
             self.draw_music(&mut b);
         }
+        if self.providers.is_object() {
+            self.draw_providers(&mut b);
+        }
         if self.clients.data.is_object() {
             self.draw_clients(&mut b);
         }
