@@ -1,6 +1,84 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use project::Edit;
 use view::PageMarkup;
+const FIELDS: [(&str, &str); 6] = [
+    ("family", "Family"),
+    ("shape", "Shape"),
+    ("bpm", "Tempo (BPM)"),
+    ("root", "Key"),
+    ("scale", "Scale"),
+    ("tags", "Tags, separated by commas"),
+];
+struct Metadata {
+    draft: V,
+    input: Edit,
+    error: String,
+    confirm: bool,
+}
+impl Metadata {
+    fn select(&mut self, index: usize) {
+        self.draft[FIELDS[self.input.index].0] = json!(self.input.text.trim());
+        self.input = Edit::new(index, s(&self.draft[FIELDS[index].0]).to_owned());
+    }
+    fn draw(&self, b: &mut PageMarkup, x: i32, y: i32, w: i32, h: i32, name: &str) {
+        b.text(
+            "sheetTitle",
+            (x + 20, y + 10, w - 40, 34),
+            "Sample metadata",
+        );
+        b.text("muted", (x + 20, y + 44, w - 40, 26), name);
+        let row = ((h - 159) / 4).clamp(44, 72);
+        for (i, (field, label)) in FIELDS.iter().enumerate() {
+            let (col, line) = if i == 5 { (0, 3) } else { (i % 2, i / 2) };
+            let width = if i >= 4 { w - 40 } else { (w - 52) / 2 };
+            let left = x + 20 + col as i32 * (width + 12);
+            let top = y + 74 + line as i32 * row;
+            b.text("muted", (left, top, width, 18), label);
+            let focused = self.input.index == i;
+            let value = if focused {
+                self.input.preview(width - 26)
+            } else {
+                s(&self.draft[*field]).to_string()
+            };
+            b.add(
+                &format!("libField{i}"),
+                if focused { "item lit" } else { "item" },
+                (left, top + 19, width, (row - 23).min(32)),
+                if value.is_empty() { "-" } else { &value },
+                "",
+            );
+        }
+        let bottom = y + h;
+        b.text(
+            "muted",
+            (x + 20, bottom - 83, w - 40, 26),
+            if !self.error.is_empty() {
+                &self.error
+            } else if self.confirm {
+                "Saving replaces the tags currently assigned to this file."
+            } else {
+                "Edits apply to the media index. Audio files stay unchanged."
+            },
+        );
+        b.button(
+            "libDiscard",
+            (x + 20, bottom - 48, 104, 30),
+            "Cancel",
+            false,
+        );
+        b.button(
+            "libSave",
+            (x + w - 171, bottom - 48, 151, 30),
+            if self.confirm {
+                "Replace tags"
+            } else {
+                "Save metadata"
+            },
+            true,
+        );
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Library {
@@ -23,6 +101,7 @@ pub(super) struct Library {
     offset: usize,
     seed: i64,
     pending: bool,
+    metadata: Option<Metadata>,
 }
 const SHAPES: [&str; 4] = ["", "loop", "one-shot", "sustained"];
 fn request(mode: &str, path: &str, gain: i32) -> V {
@@ -78,7 +157,11 @@ impl Library {
         }
         self.waiting = false;
         self.path = s(&data["path"]).into();
-        self.notice = s(&data["error"]).into();
+        self.notice = if yes(&data["saved"]) {
+            "Saved sample metadata.".into()
+        } else {
+            s(&data["error"]).into()
+        };
         if self.data.is_null() {
             self.auto = yes(&data["auto"]);
         }
@@ -104,6 +187,54 @@ impl Workspace {
     pub(super) fn library_action(&mut self, key: &str, i: usize) -> V {
         self.rebuild = true;
         let lib = &mut self.library;
+        if let Some(editor) = lib.metadata.as_mut() {
+            match key {
+                "libDiscard" | "libClose" => lib.metadata = None,
+                "libField" if i < FIELDS.len() => editor.select(i),
+                "libSave" => {
+                    editor.select(editor.input.index);
+                    let after = editor.draft.clone();
+                    let confirmed = editor.confirm;
+                    let item = lib.current();
+                    let before = &item["metadata"];
+                    let invalid = FIELDS.iter().any(|(key, _)| {
+                        let v = s(&after[*key]);
+                        if *key == "tags" {
+                            return v.split(',').count() > 64
+                                || v.split(',').any(|tag| tag.trim().chars().count() > 64);
+                        }
+                        if before[*key] == after[*key] {
+                            return false;
+                        }
+                        v.is_empty()
+                            || v.chars().count() > 80
+                            || v.contains(['\r', '\n'])
+                            || (*key == "bpm"
+                                && (!v.chars().all(|c| c.is_ascii_digit() || c == '.')
+                                    || !v.parse::<f64>().is_ok_and(|x| (1.0..=999.0).contains(&x))))
+                    });
+                    if invalid {
+                        lib.metadata.as_mut().unwrap().error =
+                            "Check tempo (1 to 999), field length and empty values.".into();
+                        return V::Null;
+                    }
+                    if before["tags"] != after["tags"] && !confirmed {
+                        let editor = lib.metadata.as_mut().unwrap();
+                        editor.confirm = true;
+                        editor.error.clear();
+                        return V::Null;
+                    }
+                    let edit =
+                        json!({"id":item["id"],"path":item["path"],"before":before,"after":after});
+                    lib.metadata = None;
+                    let mut cmd = lib.search();
+                    cmd["args"]["edit"] = edit;
+                    return cmd;
+                }
+                _ => {}
+            }
+            return V::Null;
+        }
         if matches!(key, "samples" | "sampler" | "zoneSource") {
             lib.revision = id(&self.model["revision"]);
             lib.destination = if key == "zoneSource" {
@@ -133,6 +264,16 @@ impl Workspace {
         }
         let item = lib.current();
         match key {
+            "libEdit" if lib.indexed && item["metadata"].is_object() => {
+                let draft = item["metadata"].clone();
+                lib.metadata = Some(Metadata {
+                    input: Edit::new(0, s(&draft["family"]).into()),
+                    draft,
+                    error: String::new(),
+                    confirm: false,
+                });
+                return request("stop", "", 0);
+            }
             "libIndex" => {
                 lib.query.clear();
                 lib.seed = -1;
@@ -236,6 +377,26 @@ impl Workspace {
         self.rebuild = true;
         let lib = &mut self.library;
         let key = s(&e["key"]).to_lowercase();
+        if let Some(editor) = lib.metadata.as_mut() {
+            if e["kind"] == "wheel" {
+                return V::Null;
+            }
+            if matches!(key.as_str(), "escape" | "f12") {
+                lib.metadata = None;
+                return V::Null;
+            }
+            if matches!(key.as_str(), "tab" | "return") {
+                editor.select((editor.input.index + if yes(&e["shift"]) { 5 } else { 1 }) % 6);
+                return V::Null;
+            }
+            editor.confirm = false;
+            editor.error.clear();
+            if e["kind"] == "paste" {
+                editor.input.insert(s(&e["text"]));
+                return V::Null;
+            }
+            return editor.input.key(e, &key);
+        }
         if key == "escape" || key == "f12" {
             return self.library_action("libClose", 0);
         }
@@ -302,6 +463,10 @@ impl Workspace {
             "background:#050a13b8",
         );
         b.add("libBody", "sheet", (x, y, w, h), "", "");
+        if let Some(editor) = &lib.metadata {
+            editor.draw(b, x, y, w, h, s(&lib.current()["name"]));
+            return;
+        }
         b.text("sheetTitle", (x + 18, y + 8, 158, 38), "Samples");
         if lib.indexed {
             b.button("libFolder", (x + 180, y + 13, 75, 27), "Folders", false);
@@ -469,6 +634,15 @@ impl Workspace {
         }
         b.rect("grid", (x + 16, bottom - 92, w - 32, 1));
         let item = lib.current();
+        let editable = lib.indexed && item["metadata"].is_object();
+        if editable {
+            b.button(
+                "libEdit",
+                (end - 122, bottom - 86, 106, 27),
+                "Metadata",
+                false,
+            );
+        }
         let description = if lib.indexed {
             format!("{}    /    {}", s(&item["name"]), s(&item["detail"]))
         } else {
@@ -476,7 +650,12 @@ impl Workspace {
         };
         b.text(
             "fieldLabel",
-            (x + 18, bottom - 89, w - 36, 35),
+            (
+                x + 18,
+                bottom - 89,
+                w - 36 - if editable { 118 } else { 0 },
+                35,
+            ),
             if lib.notice.is_empty() {
                 &description
             } else {

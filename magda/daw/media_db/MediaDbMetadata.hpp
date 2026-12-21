@@ -66,6 +66,7 @@ struct EditableMediaRow {
     std::optional<std::string> keyScale;
     std::optional<double> durationS;
     std::vector<std::string> tags;
+    bool operator==(const EditableMediaRow&) const = default;
 };
 
 struct BulkEditableMediaUpdate {
@@ -120,7 +121,8 @@ void setUserKeyRoot(MediaDatabase& db, const std::filesystem::path& path,
 bool updateEditableMediaRow(MediaDatabase& db, const EditableMediaRow& row);
 
 int updateEditableMediaRows(MediaDatabase& db, const std::vector<std::int64_t>& fileIds,
-                            const BulkEditableMediaUpdate& update);
+                            const BulkEditableMediaUpdate& update,
+                            const EditableMediaRow* expectedSingleRow = nullptr);
 
 int resetMediaRowsToDetected(MediaDatabase& db, const std::vector<std::int64_t>& fileIds);
 

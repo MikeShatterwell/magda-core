@@ -87,6 +87,71 @@ inline juce::var list(const File& dir, const std::atomic<int>& generation, int r
     o.setProperty("entries", std::move(entries));
     return result;
 }
+template <typename Row> inline juce::var metadata(const Row& row) {
+    using namespace ruin_settings;
+    auto result = object();
+    put(result, "family", String(row.family));
+    put(result, "shape", String(row.shape));
+    put(result, "bpm",
+        row.bpm ? String(*row.bpm, 6).trimCharactersAtEnd("0").trimCharactersAtEnd(".") : String{});
+    put(result, "root", String(row.keyRoot.value_or("")));
+    put(result, "scale", String(row.keyScale.value_or("")));
+    juce::StringArray tags;
+    for (const auto& tag : row.tags)
+        tags.addIfNotAlreadyThere(String(tag).trim());
+    tags.sort(false);
+    put(result, "tags", tags.joinIntoString(", "));
+    return result;
+}
+inline bool editMetadata(media::MediaDatabase& db, const juce::var& edit) {
+    auto row = media::getEditableMediaRow(db, static_cast<juce::int64>(edit["id"]));
+    if (!row || juce::String(row->path.wstring().c_str()) != edit["path"].toString())
+        return false;
+    const auto current = metadata(*row);
+    media::BulkEditableMediaUpdate patch;
+    bool changed = false;
+    for (auto field : {"family", "shape", "bpm", "root", "scale", "tags"}) {
+        if (current[field] != edit["before"][field] || !edit["after"][field].isString())
+            return false;
+        const auto text = edit["after"][field].toString().trim();
+        if (text == current[field].toString())
+            continue;
+        changed = true;
+        const juce::String key(field);
+        if (key == "tags") {
+            auto tags = juce::StringArray::fromTokens(text, ",", "");
+            tags.trim();
+            tags.removeEmptyStrings();
+            tags.removeDuplicates(true);
+            if (tags.size() > 64)
+                return false;
+            patch.tags.emplace();
+            for (const auto& tag : tags) {
+                if (tag.length() > 64)
+                    return false;
+                patch.tags->push_back(tag.toStdString());
+            }
+        } else {
+            if (text.isEmpty() || text.length() > 80 || text.containsAnyOf("\r\n"))
+                return false;
+            if (key == "bpm") {
+                const double bpm = text.getDoubleValue();
+                if (!text.containsOnly("0123456789.") ||
+                    text.indexOfChar('.') != text.lastIndexOfChar('.') || !(bpm >= 1 && bpm <= 999))
+                    return false;
+                patch.bpm = bpm;
+            } else if (key == "root")
+                patch.keyRoot = text.toStdString();
+            else if (key == "scale")
+                patch.keyScale = text.toStdString();
+            else if (key == "shape")
+                patch.shape = text.toStdString();
+            else if (key == "family")
+                patch.family = text.toStdString();
+        }
+    }
+    return !changed || media::updateEditableMediaRows(db, {row->fileId}, patch, &*row) == 1;
+}
 inline juce::var database(const juce::var& args, const std::atomic<int>& generation, int request,
                           const std::filesystem::path& dbPath) {
     using namespace ruin_settings;
@@ -102,6 +167,12 @@ inline juce::var database(const juce::var& args, const std::atomic<int>& generat
         media::MediaDatabase db(dbPath);
         if (generation != request)
             return {};
+        if (args["edit"].isObject()) {
+            const bool saved = editMetadata(db, args["edit"]);
+            put(result, "saved", saved);
+            if (!saved)
+                put(result, "error", "No changes saved. Check the latest values and try again.");
+        }
         media::QueryFilters filters;
         filters.kind = "audio";
         const auto shape = args["shape"].toString();
@@ -148,6 +219,7 @@ inline juce::var database(const juce::var& args, const std::atomic<int>& generat
             for (const auto& tag : hit.tags)
                 fields.addIfNotAlreadyThere(juce::String(tag));
             put(v, "detail", fields.joinIntoString("  /  "));
+            put(v, "metadata", metadata(hit));
             items.add(v);
         }
         put(result, "entries", items);

@@ -493,6 +493,29 @@ class RustDesktopTest final : public juce::UnitTest {
             }
             expect(magda::ruin_media::database(args, generation, 3, dbPath).isVoid());
             const auto indexed = magda::ruin_media::database(args, generation, 4, dbPath);
+            if (indexed["entries"].size() == 1) {
+                auto entry = indexed["entries"][0];
+                auto edit = entry.clone();
+                auto updated = entry["metadata"].clone();
+                updated.getDynamicObject()->setProperty("tags", "bright, bell");
+                updated.getDynamicObject()->setProperty("bpm", "126.5");
+                edit.getDynamicObject()->setProperty("before", entry["metadata"]);
+                edit.getDynamicObject()->setProperty("after", updated);
+                magda::media::MediaDatabase db(dbPath);
+                auto stale =
+                    magda::media::getEditableMediaRow(db, static_cast<juce::int64>(entry["id"]));
+                expect(magda::ruin_media::editMetadata(db, edit));
+                expect(!magda::ruin_media::editMetadata(db, edit));
+                if (stale) {
+                    magda::media::BulkEditableMediaUpdate patch;
+                    patch.bpm = 130;
+                    expectEquals(
+                        magda::media::updateEditableMediaRows(db, {stale->fileId}, patch, &*stale),
+                        0);
+                    auto current = magda::media::getEditableMediaRow(db, stale->fileId);
+                    expect(current && current->bpm == 126.5 && current->tags.size() == 2);
+                }
+            }
             expectEquals(indexed["entries"].size(), 1);
             if (indexed["entries"].size() == 1)
                 expectEquals(indexed["entries"][0]["name"].toString(),

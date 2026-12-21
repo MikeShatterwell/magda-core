@@ -1561,3 +1561,27 @@ fn sampler_ranges_drop_and_selection_use_the_visible_map() {
     assert_eq!(click(&mut a, "zoneRemove")["args"]["index"], 1);
     assert_eq!(click(&mut a, "zoneClose")["args"]["mode"], "close");
 }
+
+#[test]
+fn sample_metadata_is_staged_and_guarded() {
+    let mut a = ui();
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    a.event(json!({"kind":"key","key":"F12"}));
+    a.event(json!({"kind":"library","path":"D:/","entries":[]}));
+    click(&mut a, "libIndex");
+    a.event(json!({"kind":"library","indexed":true,"path":"D:/","entries":[{"name":"Wind chimes","id":6,"path":"D:/Bell.wav","metadata":{"family":"bells","shape":"one-shot","bpm":"90","root":"C","scale":"Minor","tags":"wind, metallic"}}]}));
+    click(&mut a, "libEdit");
+    click(&mut a, "libField2");
+    a.event(json!({"kind":"paste","text":"102.5"}));
+    click(&mut a, "libField5");
+    a.event(json!({"kind":"paste","text":"wind, metallic, bright"}));
+    assert!(click(&mut a, "libSave")["op"].is_null());
+    check_frame(&mut a, "SmallMetadata");
+    let save = click(&mut a, "libSave");
+    assert_eq!(save["args"]["edit"]["before"]["bpm"], "90");
+    assert_eq!(save["args"]["edit"]["after"]["bpm"], "102.5");
+    assert_eq!(
+        save["args"]["edit"]["after"]["tags"],
+        "wind, metallic, bright"
+    );
+}
