@@ -83,6 +83,10 @@ impl Visuals {
                     .map_or(0., |d| (n(d) / 32767.).clamp(-1., 1.) as f32);
             }
         }
+        // Keep the newest spectrum live between 24 Hz history samples.
+        if data["uiPulse"] == false && !self.history.is_empty() {
+            self.history.pop_front();
+        }
         self.history.push_front(line);
         self.history.truncate(32);
         if quiet

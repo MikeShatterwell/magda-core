@@ -1,6 +1,6 @@
 # MAGDA desktop on Windows
 
-The Windows x64 development build renders startup information in a private Rust surface before audio initialization, then opens the Rust workspace by default. [frontend](../frontend) links Ruin directly at revision `5423bc18f19992c1ce69d5bcfdc6d842a300a064`. [RuinHost](../magda/daw/ui/windows/RuinHost.hpp) provides the native window surface and forwards input, model snapshots, transport position, meter levels and decoded audio peaks. The Rust library owns the document, view state, drawing, hit testing, gestures, keyboard bindings and command search. [RuinSurface](../magda/daw/ui/windows/RuinSurface.hpp) owns a serial worker per workspace window. That worker serializes snapshots, applies input to the Rust document, and copies the borrowed BGRA pixels before calling Rust again. The message thread handles the engine and presents complete images. Each window samples at up to 24 Hz, defers sampling under load and coalesces adjacent motion or size events. Ordered edits and replies stay in the queue. Unchanged MIDI arrays are retained per window across snapshots. No listener, token or second MAGDA process is required.
+The Windows x64 development build renders startup information in a private Rust surface before audio initialization, then opens the Rust workspace by default. [frontend](../frontend) links Ruin directly at revision `5423bc18f19992c1ce69d5bcfdc6d842a300a064`. [RuinHost](../magda/daw/ui/windows/RuinHost.hpp) provides the native window surface and forwards input, model snapshots, transport position, meter levels and decoded audio peaks. The Rust library owns the document, view state, drawing, hit testing, gestures, keyboard bindings and command search. [RuinSurface](../magda/daw/ui/windows/RuinSurface.hpp) owns a serial worker per workspace window. That worker serializes snapshots, applies input to the Rust document, and copies the borrowed BGRA pixels before calling Rust again. The message thread handles the engine and presents complete images. The [frame clock](../magda/daw/ui/windows/RuinFrameClock.hpp) follows the display at up to 60 Hz with a fallback timer. Slow polling, tooltips and history keep their 24 Hz cadence. A backed-up window defers sampling and combines adjacent motion or size events. Adjacent wheel events retain their order, modifiers and zoom anchors while skipping intermediate paints. The [CPU rasterizer](../frontend/src/raster.rs) shares up to four workers between windows and repaints changed spans when the draw commands retain their indices. The final window joins the workers before the library unloads. Ordered edits and replies stay in the queue. Unchanged MIDI arrays are retained per window across snapshots. No listener, token or second MAGDA process is required.
 
 [Input](../frontend/src/input.rs) sends operations through MAGDA's in-process service with the displayed project revision. A stale gesture is cancelled unless the intervening commits came from a live agent and the target and relevant layout still match. File and application commands reuse the installed command handlers. The [stylesheet](../frontend/src/workspace.css) is compiled into the Rust library. [View code](../frontend/src/view.rs) generates a document on structural changes and updates the counter, playhead and meters in place during playback.
 
@@ -158,18 +158,21 @@ Run the following with the DAW closed. These opt-in suites exercise the staged f
 ```powershell
 $test = '.\build-release\tests\magda_juce_tests_artefacts\Release\magda_juce_tests.exe'
 $env:MAGDA_VERIFY_AUDIO = '1'
+$env:MAGDA_VERIFY_PLAYBACK = '30'
 $env:MAGDA_VERIFY_VST3 = 'C:\Program Files\Common Files\VST3\OTT.vst3'
 $env:MAGDA_VERIFY_BRIDGE = '1'
 $env:MAGDA_VERIFY_WINDOW = '60'
 try {
-    foreach ($suite in 'Remote WebSocket Live', 'Engine Offline Render Tests', 'Ruin release agent', 'Ruin release devices', 'Ruin release window') {
+    foreach ($suite in 'Remote WebSocket Live', 'Engine Offline Render Tests', 'Ruin release agent', 'Ruin release devices', 'Ruin playback stress', 'Ruin release window') {
         & $test $suite
         if ($LASTEXITCODE) { throw "$suite failed" }
     }
 } finally {
-    Remove-Item Env:MAGDA_VERIFY_AUDIO, Env:MAGDA_VERIFY_VST3, Env:MAGDA_VERIFY_BRIDGE, Env:MAGDA_VERIFY_WINDOW
+    Remove-Item Env:MAGDA_VERIFY_AUDIO, Env:MAGDA_VERIFY_PLAYBACK, Env:MAGDA_VERIFY_VST3, Env:MAGDA_VERIFY_BRIDGE, Env:MAGDA_VERIFY_WINDOW
 }
 ```
+
+The playback stress test runs for 8 to 120 seconds. It plays six sustained notes on each of six native Poly Synths into private buffers while the display clock drives a disposable arrangement, scrolling and mixer updates. WASAPI receives silence. The test checks signal, callback timing and frame delivery. An xrun count of -1 means that the device does not expose that counter. Callback timing cannot establish whether a physical output glitched.
 
 The review window displays a disposable piano and cello arrangement for up to the requested seconds (maximum 180). It checks Ctrl+Tab, Return and Escape through the native key handler. Inspect the command results and mixer in Windows UI Automation. Confirm that the two faders report their values, the correct edit owners and the agent's location. Press Close after dismissing the palette. Controls in this window cannot edit an installed session.
 

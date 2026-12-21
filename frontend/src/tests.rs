@@ -1861,6 +1861,72 @@ fn retained_midi_survives_agent_updates_reorder_and_replacement() {
     assert_eq!(a.clip()["midiEvents"], json!([]));
 }
 #[test]
+fn retained_meter_and_transport_pixels_match_complete_frames() {
+    let mut a = ui();
+    let mut reference = ui();
+    for page in ["page0", "page2"] {
+        click(&mut a, page);
+        click(&mut reference, page);
+        a.render().unwrap();
+        reference.render().unwrap();
+        let mut partial = 0;
+        for i in 0..20 {
+            let packet = json!({"kind":"tick","transport":{"playing":true,"positionBeats":i as f64*0.38},
+                "meters":{"tracks":(0..10).map(|k|json!({"trackId":k,"peakL":((i+k)%11) as f64/10.0,"peakR":((i*2+k)%7) as f64/6.0})).collect::<Vec<_>>()}});
+            a.event(packet.clone());
+            reference.event(packet);
+            partial += usize::from(matches!(a.damage, Damage::Paint(_)));
+            reference.damage = Damage::Full;
+            reference.dirty = true;
+            assert!(
+                a.render().unwrap() == reference.render().unwrap(),
+                "{page} tick {i}"
+            );
+        }
+        assert!(partial > 0, "{page} never reused the static frame");
+    }
+}
+
+#[test]
+fn wheel_bursts_preserve_order_and_flush_before_the_next_gesture() {
+    let mut a = ui();
+    let mut reference = ui();
+    a.render().unwrap();
+    reference.render().unwrap();
+    for i in 0..24 {
+        let mut packet = json!({"kind":"wheel","x":350+i*9,"y":235,"dy":if i%5==0 {0.15} else {-0.07},"shift":i%3==0,"ctrl":i%3==1});
+        reference.event(packet.clone());
+        reference.render().unwrap();
+        packet["deferPaint"] = json!(i < 23);
+        let response = a.event(packet);
+        assert_eq!(yes(&response["paint"]), i == 23);
+    }
+    assert_eq!(
+        (a.start, a.scroll, a.zoom),
+        (reference.start, reference.scroll, reference.zoom)
+    );
+    assert!(a.render().unwrap() == reference.render().unwrap());
+    assert_eq!(click(&mut a, "page2"), click(&mut reference, "page2"));
+}
+
+#[test]
+fn frame_ticks_keep_slow_ui_timing_and_sleep_on_idle() {
+    let mut a = ui();
+    a.render().unwrap();
+    a.timeline_ui.fade = 20;
+    for i in 0..30 {
+        let tick = json!({"kind":"tick","transport":example()["transport"],"uiPulse":i%5<2});
+        assert!(!yes(&a.event(tick)["paint"]));
+    }
+    assert_eq!(a.timeline_ui.fade, 8);
+    let tick = json!({"kind":"tick","transport":example()["transport"],"uiPulse":false,
+        "meters":{"tracks":[{"trackId":0,"peakL":0.83,"peakR":0.75}]}});
+    assert!(yes(&a.event(tick.clone())["paint"]));
+    a.render().unwrap();
+    assert!(!yes(&a.event(tick)["paint"]));
+}
+
+#[test]
 #[ignore = "Release-mode UI timing exercise"]
 fn measure_streamed_frames() {
     let mut a = ui();

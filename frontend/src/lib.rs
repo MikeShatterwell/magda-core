@@ -37,6 +37,7 @@ mod pattern;
 mod plugins;
 mod preferences;
 mod project;
+mod raster;
 mod recent;
 mod sampler;
 mod session;
@@ -284,7 +285,7 @@ impl Workspace {
             device: V::Null,
             rebuild: true,
             dirty: true,
-            renderer: ruin::paint::cpu::Renderer::new(),
+            renderer: raster::renderer(),
             damage: Damage::Full,
             frame: vec![],
             result: CString::default(),
@@ -574,6 +575,8 @@ impl Workspace {
         self.rebuild = true;
     }
     fn event(&mut self, mut data: V) -> V {
+        let pulse = data["uiPulse"] != false;
+        let defer_wheel = data["kind"] == "wheel" && yes(&data["deferPaint"]);
         let had_focus = self.nav.current.is_some();
         let prior_edits = self.edit_tracks();
         let streaming = (data["kind"] == "snapshot" && self.concurrent(&data))
@@ -761,8 +764,10 @@ impl Workspace {
                     .any(|k| data["transport"][*k] != self.transport[*k]);
                 let moved = self.transport["positionBeats"] != data["transport"]["positionBeats"];
                 self.transport = data["transport"].take();
+                let levels_changed = matches!(self.page, Arrange | Mix)
+                    && self.meters["tracks"] != data["meters"]["tracks"];
                 self.meters = data["meters"].take();
-                if !self.docks.detached && self.w >= 1050 {
+                if pulse && !self.docks.detached && self.w >= 1050 {
                     self.visuals.meter(&self.meters["master"]);
                 }
                 if self.external != data["external"] {
@@ -807,7 +812,7 @@ impl Workspace {
                 if change {
                     self.rebuild = true;
                 }
-                if self.timeline_ui.fade > 0 && self.press.is_none() {
+                if pulse && self.timeline_ui.fade > 0 && self.press.is_none() {
                     self.timeline_ui.fade -= 1;
                     if self.timeline_ui.fade == 0
                         && yes(&self.model["preferences"]["MainViewScrollbarsAutoHide"])
@@ -815,13 +820,14 @@ impl Workspace {
                         self.rebuild = true;
                     }
                 }
-                let hint = !self.nav.hover.is_empty() && self.nav.hover_ticks < 12;
+                let hint = pulse && !self.nav.hover.is_empty() && self.nav.hover_ticks < 12;
                 if hint {
                     self.nav.hover_ticks += 1;
                 }
                 if !(self.rebuild
                     || moved
-                    || self.page == Mix
+                    || levels_changed
+                    || self.visuals.dirty
                     || hint && self.nav.hover_ticks == 12)
                 {
                     return V::Null;
@@ -974,6 +980,11 @@ impl Workspace {
         if prior_edits != edits {
             response["editingTracks"] = json!(edits);
         }
+        // Adjacent wheel updates keep their individual deltas, anchors and
+        // modifiers. Only the intermediate document rebuilds are redundant.
+        if defer_wheel && response.is_null() && self.rebuild {
+            return V::Null;
+        }
         self.follow_song();
         if self.w > 0 && self.h > 0 {
             let viewport = Viewport {
@@ -1028,7 +1039,11 @@ impl Workspace {
             self.draw_navigation();
             let damage = self.doc.update(viewport);
             if damage != Damage::None {
-                self.damage = if self.dirty { Damage::Full } else { damage };
+                self.damage = if self.dirty {
+                    Damage::Full
+                } else {
+                    raster::damage(damage)
+                };
                 self.dirty = true;
             }
             if self.dirty || self.visuals.dirty {

@@ -10,6 +10,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+rayon-core = "1.13"
 ruin = { default-features = false, git = "https://github.com/Azazel-Labs/Ruin.git", rev = "5423bc18f19992c1ce69d5bcfdc6d842a300a064" }
 serde_json = "1"
 

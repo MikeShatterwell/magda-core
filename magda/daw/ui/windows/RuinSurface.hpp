@@ -28,8 +28,10 @@ class RuinSurface {
                 return;
             }
             int w = 0, h = 0;
+            double lastWheelFrame = 0;
             for (;;) {
                 Packet packet;
+                bool moreWheel = false;
                 {
                     std::unique_lock lock(mutex);
                     wake.wait(lock, [this] { return stopping || !input.empty(); });
@@ -37,10 +39,22 @@ class RuinSurface {
                         return;
                     packet = std::move(input.front());
                     input.pop_front();
+                    moreWheel =
+                        packet.kind == "wheel" && !input.empty() && input.front().kind == "wheel";
                 }
                 if (packet.kind == "size") {
                     w = packet.width;
                     h = packet.height;
+                }
+                bool deferWheel = false;
+                if (packet.kind == "wheel") {
+                    // Only coalesce painting, never deltas or modifier changes.
+                    // The last wheel before any other event always flushes.
+                    deferWheel =
+                        moreWheel &&
+                        juce::Time::getMillisecondCounterHiRes() - lastWheelFrame < 1000.0 / 60.0;
+                    if (deferWheel)
+                        packet.model.getDynamicObject()->setProperty("deferPaint", true);
                 }
                 auto encoded = packet.text.isNotEmpty()
                                    ? packet.text
@@ -68,6 +82,8 @@ class RuinSurface {
                     for (int y = 0; y < h; ++y)
                         std::memcpy(data.getLinePointer(y), src + size_t(y) * w * 4, size_t(w) * 4);
                 }
+                if (packet.kind == "wheel" && !deferWheel)
+                    lastWheelFrame = juce::Time::getMillisecondCounterHiRes();
                 publish(std::move(action), std::move(frame), true);
             }
         });
@@ -100,6 +116,8 @@ class RuinSurface {
             packet.kind == "pluginReport" || packet.kind == "plugins" || packet.kind == "gains" ||
             packet.kind == "indexProgress")
             packet.model = data;
+        else if (packet.kind == "wheel")
+            packet.model = data.clone();
         else
             packet.text = juce::JSON::toString(data, true, 14);
         {

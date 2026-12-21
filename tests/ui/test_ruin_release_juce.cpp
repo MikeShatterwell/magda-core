@@ -7,9 +7,13 @@
 #include <future>
 #include <optional>
 
+#include "../DeviceTestBlock.hpp"
+#include "../TestDeviceMidiBuffer.hpp"
 #include "magda/agents/ascend_code_bridge.hpp"
+#include "magda/daw/audio/plugins/compiled/MagdaPolySynthCompiledPlugin.hpp"
 #include "magda/daw/engine/ScanWorker.hpp"
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
+#include "magda/daw/ui/windows/RuinFrameClock.hpp"
 #include "magda/daw/ui/windows/RuinSurface.hpp"
 
 #if JUCE_WINDOWS && JUCE_64BIT
@@ -172,6 +176,7 @@ struct ReviewSurface final : juce::Component {
     ruin_access::Tree tree;
     int frames = 0;
     int menus = 0;
+    bool checkAccessibility = true;
     bool failed = false;
     std::unique_ptr<RuinSurface> surface;
     void receive(juce::var action, juce::Image pixels, bool success) {
@@ -197,7 +202,8 @@ struct ReviewSurface final : juce::Component {
             image = pixels;
             ++frames;
             repaint();
-            surface->post(juce::JSON::parse(R"({"kind":"accessibility"})"));
+            if (checkAccessibility)
+                surface->post(juce::JSON::parse(R"({"kind":"accessibility"})"));
         }
     }
     void resized() override {
@@ -309,6 +315,198 @@ class RuinWindowTest final : public juce::UnitTest {
     }
 };
 static RuinWindowTest checkWindow;
+
+// Render real instruments into private buffers. Physical outputs are always
+// cleared, even on failure. No project, device preferences or input channels.
+struct SynthLoad final : juce::AudioIODeviceCallback {
+    using Synth = daw::audio::compiled::MagdaPolySynthCompiledPlugin;
+    std::array<Synth, 6> instruments;
+    juce::AudioBuffer<float> scratch;
+    magda::test::DeviceTestBlock block;
+    magda::test::DeviceMidiBuffer notes;
+    int blocks = 0, overruns = 0, silent = 0;
+    double last = 0, worst = 0, gap = 0, total = 0, budget;
+    std::atomic<bool> error{false};
+
+    SynthLoad(double rate, int frames)
+        : scratch(2, frames), block(scratch), notes(rate), budget(1000.0 * frames / rate) {
+        for (int pitch : {45, 52, 57, 61, 64, 71})
+            notes.events.push_back({juce::MidiMessage::noteOn(1, pitch, 0.7f), 0});
+        (void)notes.event(0);  // Decode and allocate before the callback.
+        block.context.isPlaying = true;
+        for (auto& synth : instruments)
+            synth.prepare({.sampleRate = rate, .maximumBlockSize = frames});
+    }
+
+    void audioDeviceAboutToStart(juce::AudioIODevice*) override {}
+    void audioDeviceStopped() override {}
+    void audioDeviceError(const juce::String&) override {
+        error = true;
+    }
+
+    void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* outputs,
+                                          int channels, int frames,
+                                          const juce::AudioIODeviceCallbackContext&) override {
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        const juce::ScopedNoDenormals noDenormals;
+        for (int ch = 0; ch < channels; ++ch)
+            if (outputs[ch])
+                juce::FloatVectorOperations::clear(outputs[ch], frames);
+        if (frames != scratch.getNumSamples()) {
+            error = true;
+            return;
+        }
+        block.context.midiIn = blocks == 0 ? &notes : nullptr;
+        for (auto& synth : instruments) {
+            scratch.clear();
+            // The SDK writes through borrowed pointers, bypassing JUCE's
+            // cleared flag. Invalidate it for both metering and the next clear.
+            scratch.setNotClear();
+            synth.process(block.context);
+            const auto magnitude = scratch.getMagnitude(0, frames);
+            if (!(magnitude > 0 && std::isfinite(magnitude)))
+                ++silent;
+        }
+        const auto elapsed = juce::Time::getMillisecondCounterHiRes() - start;
+        if (blocks > 0)
+            gap = juce::jmax(gap, start - last);
+        last = start;
+        total += elapsed;
+        worst = juce::jmax(worst, elapsed);
+        overruns += elapsed >= budget;
+        ++blocks;
+    }
+};
+
+class RuinPlaybackTest final : public juce::UnitTest {
+  public:
+    RuinPlaybackTest() : UnitTest("Ruin playback stress", "magda") {}
+    void runTest() override {
+        auto seconds =
+            juce::SystemStats::getEnvironmentVariable("MAGDA_VERIFY_PLAYBACK", {}).getIntValue();
+        if (seconds <= 0)
+            return;
+        seconds = juce::jlimit(8, 120, seconds);
+        beginTest("60 Hz arrangement, wheel and mixer while six poly synths render on WASAPI");
+        auto file = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                        .getSiblingFile("magda_frontend.dll");
+        juce::DynamicLibrary dll(file.getFullPathName());
+        auto create = reinterpret_cast<RuinSurface::Create>(dll.getFunction("magda_ui_create"));
+        auto destroy = reinterpret_cast<RuinSurface::Destroy>(dll.getFunction("magda_ui_destroy"));
+        auto send = reinterpret_cast<RuinSurface::Send>(dll.getFunction("magda_ui_event"));
+        auto pixels = reinterpret_cast<RuinSurface::Pixels>(dll.getFunction("magda_ui_pixels"));
+        expect(create && destroy && send && pixels);
+        if (!create || !destroy || !send || !pixels)
+            return;
+        std::unique_ptr<juce::AudioIODeviceType> type(
+            juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(
+                juce::WASAPIDeviceMode::sharedLowLatency));
+        expect(type != nullptr);
+        if (!type)
+            return;
+        type->scanForDevices();
+        const auto outputs = type->getDeviceNames(false);
+        const int index = type->getDefaultDeviceIndex(false);
+        expect(index >= 0 && index < outputs.size());
+        if (index < 0 || index >= outputs.size())
+            return;
+        std::unique_ptr<juce::AudioIODevice> device(type->createDevice(outputs[index], {}));
+        expect(device != nullptr);
+        if (!device)
+            return;
+        juce::BigInteger stereo;
+        stereo.setRange(0, 2, true);
+        auto err = device->open({}, stereo, 0., 0);
+        expect(err.isEmpty(), err);
+        if (err.isNotEmpty())
+            return;
+        const auto rate = device->getCurrentSampleRate();
+        const auto frames = device->getCurrentBufferSizeSamples();
+        auto load = std::make_unique<SynthLoad>(rate, frames);
+        ReviewSurface ui;
+        ui.checkAccessibility = false;
+        ui.surface = std::make_unique<RuinSurface>(
+            create, destroy, send, pixels, [&ui](juce::var action, juce::Image image, bool ok) {
+                ui.receive(std::move(action), std::move(image), ok);
+            });
+        auto model = juce::JSON::parse(
+            R"({"kind":"snapshot","revision":7,"project":{"open":true,"tempo":110,"name":"Playback stress"},"selection":{"clipId":12},"tracks":[],"clips":[]})");
+        for (int i = 0; i < 12; ++i) {
+            model["tracks"].getArray()->add(
+                juce::JSON::parse("{\"name\":\"Synth " + juce::String(i) +
+                                  "\",\"volume\":0.8,\"id\":" + juce::String(i) + "}"));
+            for (int k = 0; k < 3; ++k)
+                model["clips"].getArray()->add(juce::JSON::parse(
+                    "{\"name\":\"Phrase\",\"type\":\"midi\",\"view\":\"arrangement\","
+                    "\"lengthBeats\":8,\"id\":" +
+                    juce::String(12 + i + 12 * k) + ",\"trackId\":" + juce::String(i) +
+                    ",\"startBeat\":" + juce::String(9 * k) + "}"));
+        }
+        ui.surface->post(model);
+        ui.setSize(1800, 940);
+        ReviewWindow host("MAGDA - playback stress (silent)");
+        host.setContentNonOwned(&ui, true);
+        host.centreWithSize(host.getWidth(), host.getHeight());
+        host.setVisible(true);
+        pump(350);
+        const auto now = [] { return juce::Time::getMillisecondCounterHiRes(); };
+        const int before = device->getXRunCount();
+        device->start(load.get());
+        const auto start = now();
+        int cycle = 0;
+        RuinFrameClock clock(ui, [&] {
+            if (cycle % 240 == 120)
+                ui.surface->post(juce::JSON::parse(R"({"kind":"key","key":"F3"})"));
+            if (cycle % 240 == 0)
+                ui.surface->post(juce::JSON::parse(R"({"kind":"key","key":"F2"})"));
+            if (cycle % 240 >= 60 && cycle % 240 < 120)
+                ui.surface->post(juce::JSON::parse(
+                    cycle % 8 < 4 ? R"({"kind":"wheel","shift":true,"x":450,"y":300,"dy":0.1})"
+                                  : R"({"kind":"wheel","shift":true,"x":450,"y":300,"dy":-0.1})"));
+            if (ui.surface->canSample()) {
+                auto tick = juce::JSON::parse(
+                    R"({"kind":"tick","transport":{"playing":true},"meters":{"tracks":[]}})");
+                tick["transport"].getDynamicObject()->setProperty("positionBeats",
+                                                                  (cycle % 600) / 30.);
+                for (int i = 0; i < 12; ++i) {
+                    juce::var meter(new juce::DynamicObject());
+                    meter.getDynamicObject()->setProperty("trackId", i);
+                    meter.getDynamicObject()->setProperty("peakL",
+                                                          .5 + .4 * std::sin(i + cycle * .11));
+                    meter.getDynamicObject()->setProperty("peakR",
+                                                          .5 + .4 * std::cos(i + cycle * .17));
+                    tick["meters"]["tracks"].getArray()->add(meter);
+                }
+                ui.surface->post(tick);
+            }
+            ++cycle;
+        });
+        clock.start();
+        while (host.isVisible() && !ui.failed && now() - start < seconds * 1000.)
+            pump(2);
+        clock.stop();
+        device->stop();
+        const auto duration = now() - start;
+        const int after = device->getXRunCount();
+        device->close();
+        host.clearContentComponent();
+        expect(!ui.failed && ui.frames >= seconds * 30);
+        expect(!load->error && load->blocks >= seconds * rate / frames * .98);
+        expectEquals(load->silent, 0);
+        expectEquals(load->overruns, 0);
+        expect(load->gap < 2 * load->budget, "Missed a complete callback interval");
+        if (before >= 0 && after >= 0)
+            expectEquals(after, before);
+        logMessage(juce::String(rate) + " Hz / " + juce::String(frames) + " frames, " +
+                   juce::String(load->blocks) + " callbacks, mean/worst/budget ms " +
+                   juce::String(load->total / juce::jmax(1, load->blocks), 3) + "/" +
+                   juce::String(load->worst, 3) + "/" + juce::String(load->budget, 3) +
+                   ", max callback gap ms " + juce::String(load->gap, 3) + ", xrun counter " +
+                   juce::String(before) + " to " + juce::String(after) + ", UI deliveries/s " +
+                   juce::String(ui.frames * 1000. / duration, 1));
+    }
+};
+static RuinPlaybackTest checkPlayback;
 
 // A child process exercises the console's production transport without sending
 // the user's context to a model or creating an Ascend conversation.
