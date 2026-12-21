@@ -504,6 +504,9 @@ impl Preferences {
             (l, y + 10, if keys || io { w - 60 } else { w - 400 }, 38),
             title,
         );
+        if io {
+            b.button("ctlOpen", (r - 226, y + 14, 120, 28), "Controllers", false);
+        }
         if !keys && !io {
             b.button(
                 "prefMore",

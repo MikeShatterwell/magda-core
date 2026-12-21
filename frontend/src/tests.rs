@@ -1585,3 +1585,29 @@ fn sample_metadata_is_staged_and_guarded() {
         "wind, metallic, bright"
     );
 }
+
+#[test]
+fn controller_ports_and_scripts_are_scoped_and_confirmed() {
+    let mut a = ui();
+    a.event(json!({"kind":"preferences","mode":"hardware","values":{"online":true}}));
+    assert_eq!(click(&mut a, "ctlOpen")["args"]["mode"], "open");
+    let data = json!({"kind":"controllers","version":41,"controllers":[{"id":"dev","name":"Studio keys","detail":"Keys 49","input":"","output":"midi","enabled":true}],"profiles":[{"id":"pad","name":"Pad 8","detail":"8 pads"}],"scripts":[{"id":"test.lua","name":"test.lua","detail":"User Lua script","active":false}],"inputs":[{"name":"Unassigned","id":""},{"name":"Keyboard","id":"midi1"}],"outputs":[{"name":"Unassigned","id":""},{"name":"Feedback","id":"midi"}]});
+    a.event(data.clone());
+    click(&mut a, "ctlIn1");
+    assert!(click(&mut a, "ctlAssign")["op"].is_null());
+    let cmd = click(&mut a, "ctlAssign");
+    assert_eq!(cmd["args"]["version"], 41);
+    assert_eq!(cmd["args"]["input"], "midi1");
+    assert_eq!(cmd["args"]["output"], "midi");
+    a.event(data);
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallControllers");
+    assert!(click(&mut a, "ctlRemove")["op"].is_null());
+    click(&mut a, "ctlTab2");
+    assert!(click(&mut a, "ctlAction")["op"].is_null());
+    let load = click(&mut a, "ctlAction");
+    assert_eq!(load["args"]["mode"], "load");
+    assert_eq!(load["args"]["id"], "test.lua");
+    click(&mut a, "ctlClose");
+    center(&a, "ctlOpen");
+}

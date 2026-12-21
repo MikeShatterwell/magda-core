@@ -495,6 +495,16 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.controllers.data.is_object() {
+            match kind {
+                "key" | "wheel" => {
+                    self.rebuild = true;
+                    return self.controllers.input(e);
+                }
+                "drop" | "paste" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.clients.data.is_object() {
             match kind {
                 "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
@@ -1351,6 +1361,9 @@ impl Workspace {
         let (what, k) = split(name);
         if self.notices.data.is_object() {
             return self.notice_action(name);
+        }
+        if self.controllers.data.is_object() || what == "ctlOpen" {
+            return self.controllers.action(what, k as usize);
         }
         if self.clients.data.is_object() || what == "clientOpen" {
             return self.client_action(what, k as usize);

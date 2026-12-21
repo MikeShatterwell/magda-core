@@ -12,6 +12,7 @@ mod arrangement;
 mod automation;
 mod clients;
 mod console;
+mod controllers;
 mod curve;
 mod devices;
 mod docks;
@@ -162,6 +163,7 @@ pub struct Workspace {
     graph: graph::Graph,
     rack: devices::Rack,
     clients: clients::Clients,
+    controllers: controllers::Controllers,
     providers: V,
     startup: V,
     console: console::Console,
@@ -231,6 +233,7 @@ impl Workspace {
             graph: Default::default(),
             rack: Default::default(),
             clients: Default::default(),
+            controllers: Default::default(),
             providers: V::Null,
             startup: V::Null,
             console: Default::default(),
@@ -495,6 +498,11 @@ impl Workspace {
                 self.rebuild = true;
             }
             "notice" => self.receive_notice(data),
+            "controllers" => {
+                self.press = None;
+                self.controllers.receive(data);
+                self.rebuild = true;
+            }
             "providers" => {
                 self.press = None;
                 self.providers = data;

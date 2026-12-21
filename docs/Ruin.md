@@ -48,6 +48,8 @@ The Windows x64 development build renders startup information in a private Rust 
 
 ### Remaining coverage
 
+Audio and MIDI > Controllers manages registered controller profiles, device inputs and outputs, global bindings and Lua script assignments. Profile and script changes require confirmation. MIDI input conflicts are rejected, and a controller with project bindings cannot be removed from this panel.
+
 In Samples, open Media index and choose Metadata to edit family, shape, tempo, key, scale and tags. Save applies only the changed fields. Replacing tags requires a second click. A row changed by another writer is rejected inside the database transaction.
 
 In the sampler instrument view, Map opens a key and velocity editor. Drag a zone to move its root and ranges, drag its edges to trim, or click a field for precise values. Drop a file onto a key to add a zone. Click the source name to preview a replacement in Samples. Changing a range keeps the source and markers.

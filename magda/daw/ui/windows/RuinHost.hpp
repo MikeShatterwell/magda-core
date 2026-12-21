@@ -19,6 +19,7 @@
 #include "MonolithRecorder.hpp"
 #include "RuinAccessibility.hpp"
 #include "RuinAnalysis.hpp"
+#include "RuinControllers.hpp"
 #include "RuinCurve.hpp"
 #include "RuinMedia.hpp"
 #include "RuinProject.hpp"
@@ -83,6 +84,7 @@ class RuinHost final : public juce::Component,
         }
         deliver(data);
     }
+    ruin_controllers::Session controllers;
     ruin_sampler::Map samplerMap;
     ruin_access::Tree accessibility;
     bool accessibilityDirty = true;
@@ -843,6 +845,14 @@ class RuinHost final : public juce::Component,
             return console(action["args"]);
         if (op == "workspace.recent")
             return recent(action);
+        if (op == "workspace.controllers") {
+            juce::var result;
+            {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                result = controllers.handle(action["args"]);
+            }
+            return deliver(result);
+        }
         if (op == "workspace.providers")
             return providerAction(action["args"]);
         if (op == "workspace.clients")
