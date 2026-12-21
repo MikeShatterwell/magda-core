@@ -854,3 +854,155 @@ fn progress_blocks_edits_and_discard_is_explicit() {
     assert!(a.doc.element_by_id("noticeAlternate").is_none());
     center(&a, "play");
 }
+
+#[test]
+fn nested_chains_zones_and_sampler_preserve_path() {
+    let mut a = ui();
+    let mut model = example();
+    let rack = json!({"trackId":0,"steps":[{"kind":"rack","id":5}]});
+    let chain = json!({"trackId":0,"steps":[{"kind":"rack","id":5},{"kind":"chain","id":2}]});
+    model["racks"] = json!([{"trackId":0,"id":5,"nodePath":rack,"name":"Strings","chainIds":[2]}]);
+    model["chains"] = json!([{"id":2,"rackId":5,"nodePath":chain,"name":"Room","deviceIds":[21],"muted":false,"pan":0.0,"volumeDb":-3.0,"outputIndex":0,"zones":{"keyLow":26,"keyHigh":88,"velocityLow":1,"velocityHigh":127,"roundRobin":true}}]);
+    a.event(model.clone());
+    click(&mut a, "page5");
+    click(&mut a, "nodeBrowser");
+    click(&mut a, "nodeRack0");
+    assert_eq!(click(&mut a, "nodeBypass")["args"]["rackPath"], rack);
+    click(&mut a, "nodeBack");
+    click(&mut a, "nodeChain0");
+    check_frame(&mut a, "Chain");
+    assert_eq!(
+        click(&mut a, "nodeMute")["args"],
+        json!({"chainPath":chain,"muted":true})
+    );
+    assert_eq!(click(&mut a, "nodeGain1")["args"]["volumeDb"], -2.0);
+    click(&mut a, "nodeZones");
+    assert_eq!(
+        click(&mut a, "nodeRobin")["args"]["zones"]["roundRobin"],
+        false
+    );
+    click(&mut a, "nodeZone0");
+    a.event(json!({"kind":"key","key":"3","text":"32"}));
+    let zone = click(&mut a, "accept");
+    assert_eq!(zone["args"]["zones"]["keyLow"], 32);
+    click(&mut a, "nodeZones");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallChain");
+    click(&mut a, "nodeSampler");
+    a.event(json!({"kind":"library","path":"D:/Samples","entries":[{"name":"Bell.wav","path":"D:/Samples/Bell.wav"}]}));
+    assert_eq!(
+        click(&mut a, "libUse")["args"],
+        json!({"parentPath":chain,"samplePath":"D:/Samples/Bell.wav"})
+    );
+    click(&mut a, "nodeDevice");
+    a.event(
+        json!({"kind":"reply","op":"devices.catalog","value":[{"catalogId":"fx","name":"Delay"}]}),
+    );
+    assert_eq!(
+        click(&mut a, "add0")["args"],
+        json!({"parentPath":chain,"catalogId":"fx"})
+    );
+    model["chains"] = json!([]);
+    model["revision"] = json!(8);
+    a.event(model);
+    assert!(a.catalog.is_null());
+    assert!(a.action("add0").is_null());
+}
+
+#[test]
+fn waveform_source_coordinates_and_warp_are_distinct() {
+    let mut a = ui();
+    let mut m = example();
+    let c = &mut m["clips"][0];
+    c["type"] = json!("audio");
+    c["peaks"] = json!((0..256).map(|i| 40 + (i * 97) % 184).collect::<Vec<_>>());
+    c["audio"] = json!({"source":{"path":"D:/Samples/Cello.wav","sampleRate":48000},"sourceStartSeconds":2.0,"sourceLengthSeconds":4.0,"warped":true,"markers":[{"source":0,"warp":0},{"source":3,"warp":3.5},{"source":8,"warp":8}],"gainEnvelope":[{"sourceSeconds":3.0,"gainDb":-6.,"curve":"linear"},{"sourceSeconds":5.0,"gainDb":-18.,"curve":"linear"}],"tempo":120,"stretch":"signalsmith","playback":"beat","fadeInCurve":"linear","fadeOutCurve":"linear"});
+    a.event(m.clone());
+    let clip = center(&a, "clip12");
+    gesture(&mut a, clip, 0, 0, 2);
+    check_frame(&mut a, "Waveform");
+    assert_eq!(click(&mut a, "waveReverse")["args"]["reversed"], true);
+    let canvas = center(&a, "waveCanvas");
+    let msg = gesture(&mut a, canvas, 0, 0, 2);
+    assert_eq!(msg["op"], "workspace.wave");
+    assert_eq!(msg["args"]["source"], 4.);
+    assert_eq!(msg["args"]["mode"], "add");
+    let point = center(&a, "wavePoint0");
+    let moved = gesture(&mut a, point, 30, 10, 1);
+    assert_eq!(moved["args"]["before"], 3.);
+    assert!(n(&moved["args"]["source"]) > 3.);
+    click(&mut a, "waveField2");
+    a.event(json!({"kind":"key","key":"1","text":"1"}));
+    assert_eq!(click(&mut a, "waveApply")["args"]["fadeInSeconds"], 1.);
+    click(&mut a, "waveWarp");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallWarp");
+    let marker = center(&a, "wavePoint1");
+    let moved = gesture(&mut a, marker, 35, 0, 1);
+    assert_eq!(moved["args"]["source"], 3.);
+    assert!(n(&moved["args"]["target"]) > 3.5);
+    m["revision"] = json!(8);
+    m["selection"]["clipId"] = json!(13);
+    a.event(m);
+    assert!(a.wave.clip.is_none());
+}
+
+#[test]
+fn session_scene_slot_capture_and_launch_options() {
+    let mut a = ui();
+    let mut model = example();
+    model["capture"] = json!({"performanceCapture":true,"slotRecording":true});
+    model["session"]["slots"] = json!([{"trackId":0,"sceneId":40,"sceneIndex":0,"clipId":12,"state":"queued","launchSettings":{"launchMode":"trigger","launchQuantize":"1/4","followAction":"none","followActionLoopCount":2,"followActionDelayBeats":1.0}},{"trackId":1,"sceneId":40,"sceneIndex":0,"recordArmed":true}]);
+    a.event(model.clone());
+    assert_eq!(click(&mut a, "page1")["sessionVisible"], true);
+    let context = |a: &mut Workspace, key: &str| {
+        let (x, y) = center(a, key);
+        a.event(json!({"kind":"down","x":x,"y":y,"right":true}));
+    };
+    context(&mut a, "launch0");
+    assert_eq!(
+        click(&mut a, "perfCopy")["args"],
+        json!({"sceneId":40,"copyClips":true})
+    );
+    context(&mut a, "launch0");
+    assert!(click(&mut a, "perfRemove")["op"].is_null());
+    assert_eq!(
+        click(&mut a, "perfDelete")["args"],
+        json!({"sceneId":40,"populatedPolicy":"deleteClips"})
+    );
+    context(&mut a, "fire12");
+    check_frame(&mut a, "LaunchOptions");
+    assert_eq!(
+        click(&mut a, "perfQuant")["args"],
+        json!({"clipId":12,"launchQuantize":"1/8"})
+    );
+    context(&mut a, "slot1_0");
+    assert_eq!(
+        click(&mut a, "perfRecord")["args"],
+        json!({"trackId":1,"sceneId":40,"occupiedPolicy":"fail"})
+    );
+    a.event(json!({"kind":"tick","transport":model["transport"],"session":model["session"],"capture":model["capture"],"recordings":[{"id":"take","kind":"session.slotRecording"}]}));
+    assert_eq!(click(&mut a, "perfFinish")["args"], json!({"jobId":"take"}));
+    assert!(a.doc.element_by_id("perfCapture").is_none());
+}
+
+#[test]
+fn lane_and_point_options_are_scoped_to_the_visible_target() {
+    let mut a = ui();
+    click(&mut a, "page4");
+    click(&mut a, "newlane");
+    let msg = click(&mut a, "laneCreate4");
+    assert_eq!(msg["args"]["type"], "clip_based");
+    assert_eq!(msg["args"]["target"]["kind"], "track_pan");
+    assert_eq!(msg["args"]["target"]["devicePath"]["trackId"], 0);
+    click(&mut a, "laneOptions3");
+    click(&mut a, "laneClear");
+    assert_eq!(click(&mut a, "laneConfirm")["args"]["laneId"], 3);
+    let (x, y) = center(&a, "point3_0");
+    a.event(json!({"kind":"down","right":true,"x":x,"y":y}));
+    let msg = click(&mut a, "laneStep");
+    assert_eq!(msg["args"]["points"][0]["curve"], "step");
+    assert_eq!(msg["args"]["points"][1]["curve"], "bezier");
+    a.event(json!({"kind":"down","right":true,"x":x,"y":y}));
+    assert_eq!(rows(&click(&mut a, "laneDrop")["args"]["points"]).len(), 1);
+}

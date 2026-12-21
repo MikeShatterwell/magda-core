@@ -9,8 +9,10 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
 };
 mod arrangement;
+mod automation;
 mod devices;
 mod docks;
+mod graph;
 mod input;
 mod library;
 mod navigation;
@@ -18,10 +20,12 @@ mod notes;
 mod notices;
 mod preferences;
 mod project;
+mod session;
 mod studio;
 #[cfg(test)]
 mod tests;
 mod view;
+mod wave;
 
 fn rows(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -99,6 +103,8 @@ struct Press {
     ctrl: bool,
 }
 pub struct Workspace {
+    performance: session::SessionTarget,
+    wave: wave::Wave,
     notices: notices::Notices,
     nav: navigation::Navigation,
     doc: Document,
@@ -136,8 +142,10 @@ pub struct Workspace {
     catalog: V,
     params: V,
     docks: docks::Docks,
+    graph: graph::Graph,
     rack: devices::Rack,
     library: library::Library,
+    lane_menu: automation::LaneMenu,
     folded: bool,
     marker: i64,
     marker_beat: f64,
@@ -153,6 +161,8 @@ pub struct Workspace {
 impl Workspace {
     fn new() -> Self {
         Self {
+            performance: Default::default(),
+            wave: Default::default(),
             notices: Default::default(),
             nav: Default::default(),
             doc: Document::new(),
@@ -190,8 +200,10 @@ impl Workspace {
             catalog: V::Null,
             params: V::Null,
             docks: Default::default(),
+            graph: Default::default(),
             rack: Default::default(),
             library: Default::default(),
+            lane_menu: Default::default(),
             folded: false,
             marker: -1,
             marker_beat: 0.,
@@ -271,6 +283,7 @@ impl Workspace {
             self.notes.reset();
             self.switch(Arrange);
             self.marker = -1;
+            self.graph = Default::default();
             self.zoom = 24.;
             if self.w > 0 {
                 let end = rows(&data["clips"])
@@ -305,6 +318,7 @@ impl Workspace {
         if self.model["revision"] != data["revision"] {
             self.context = None;
             self.rack.confirm = None;
+            self.graph.remove = false;
             self.route = V::Null;
             if self.form.take().is_some() {
                 self.status = "Project changed. Reopen the panel to continue.".into();
@@ -371,6 +385,14 @@ impl Workspace {
                 .first()
                 .map_or(-1, |t| id(&t["id"]));
         }
+        if changed
+            || self.wave.clip.is_some_and(|key| {
+                find(&self.model["clips"], key)["type"] != "audio" || key != self.clip
+            })
+        {
+            self.wave = Default::default();
+        }
+        self.validate_graph();
         if !rows(&self.model["devices"])
             .iter()
             .any(|d| d["devicePath"] == self.device && id(&d["trackId"]) == self.track)
@@ -408,6 +430,7 @@ impl Workspace {
                 self.prefs = None;
                 self.route = V::Null;
                 self.studio.data = V::Null;
+                self.wave = Default::default();
                 self.library.open = false;
                 self.library.waiting = false;
                 self.docks.detached = true;
@@ -431,6 +454,13 @@ impl Workspace {
                 self.meters = data["meters"].take();
                 if snapshot {
                     self.snapshot(data);
+                } else if data["session"].is_object() {
+                    for field in ["session", "recordings", "capture"] {
+                        if data[field] != self.model[field] {
+                            self.model[field] = data[field].take();
+                            self.rebuild = true;
+                        }
+                    }
                 }
                 if moved
                     && !self.rebuild
@@ -519,7 +549,14 @@ impl Workspace {
                                 .position(|t| *t == self.rack.data["type"])
                                 .unwrap_or(0);
                         }
-                        "devices.add" | "devices.replace" | "devices.applyPreset" => {
+                        "racks.remove" | "chains.remove" => {
+                            self.graph_action("nodeBack", 0);
+                        }
+                        "devices.add"
+                        | "devices.addSampler"
+                        | "devices.replace"
+                        | "devices.applyPreset" => {
+                            self.graph = Default::default();
                             if data["op"] != "devices.applyPreset" {
                                 self.device = data["value"]["devicePath"].take();
                             }
@@ -552,6 +589,7 @@ impl Workspace {
             };
             if self.rebuild {
                 let page = self.page_markup();
+                response["sessionVisible"] = json!(self.page == Session);
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
                 self.nav.current = None;

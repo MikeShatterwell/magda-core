@@ -5,6 +5,8 @@ use view::PageMarkup;
 #[derive(Default)]
 pub(super) struct Library {
     pub open: bool,
+    destination: V,
+    revision: i64,
     pub waiting: bool,
     pub path: String,
     pub notice: String,
@@ -77,7 +79,17 @@ impl Workspace {
     pub(super) fn library_action(&mut self, key: &str, i: usize) -> V {
         self.rebuild = true;
         let lib = &mut self.library;
-        if key == "samples" {
+        if key == "samples" || key == "sampler" {
+            lib.revision = id(&self.model["revision"]);
+            lib.destination = if key == "sampler" {
+                if self.graph.active && self.graph.chain && self.graph.path.is_object() {
+                    json!({"parentPath":self.graph.path})
+                } else {
+                    json!({"trackId":self.track})
+                }
+            } else {
+                V::Null
+            };
             lib.open = true;
             if lib.data.is_null() {
                 lib.gain = 50;
@@ -113,7 +125,17 @@ impl Workspace {
                     return V::Null;
                 }
                 let path = item["path"].clone();
+                if lib.revision != id(&self.model["revision"]) {
+                    lib.notice =
+                        "Project changed. Reopen Samples to choose the destination again.".into();
+                    return request("stop", "", 0);
+                }
                 lib.open = false;
+                if lib.destination.is_object() {
+                    let mut args = lib.destination.take();
+                    args["samplePath"] = path;
+                    return op("devices.addSampler", args);
+                }
                 return op(
                     "clips.loadSample",
                     json!({"samplePath":path,"placement":{"view":"arrangement","trackId":self.track,"startBeat":self.snap(n(&self.transport["positionBeats"]))}}),
@@ -309,6 +331,8 @@ impl Workspace {
                 (end - 192, bottom - 48, 176, 30),
                 if dir {
                     "Open folder"
+                } else if lib.destination.is_object() {
+                    "Add sampler"
                 } else {
                     "Insert at playhead"
                 },

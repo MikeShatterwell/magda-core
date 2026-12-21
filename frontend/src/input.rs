@@ -284,6 +284,7 @@ impl Workspace {
                 0x401b => "studioFocus",
                 0x400c => "studioTools",
                 0x5000 | 0x5001 => return studio::open("help"),
+                0x4010 => "instrument",
                 0x4018 => "samples",
                 0x4013 => "fold",
                 0x4001 => {
@@ -358,6 +359,7 @@ impl Workspace {
                 0x1009 if self.page == Arrange && self.group.len() > 1 => {
                     return self.edit_group("join", 0., 0);
                 }
+                0x1023 => "waveEdit",
                 0x1024 if self.clip >= 0 => "quantize",
                 0x101e if self.clip >= 0 => "toggleclip",
                 _ => return cmd(code as i32),
@@ -406,7 +408,7 @@ impl Workspace {
                 self.action("browse")
             }
             "f10" => self.action("chain"),
-            "f11" => cmd(0x4010),
+            "f11" => self.action("instrument"),
             "f12" => self.action("samples"),
             "a" if yes(&e["shift"]) => self.action("fold"),
             "m" if self.track >= 0 => self.action(&format!("mute{}", self.track)),
@@ -455,6 +457,13 @@ impl Workspace {
             match kind {
                 "key" | "paste" | "wheel" => return self.notice_input(e),
                 "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.wave.clip.is_some() {
+            match kind {
+                "key" | "paste" => return self.wave_input(e),
+                "wheel" | "drop" => return V::Null,
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
@@ -579,6 +588,7 @@ impl Workspace {
                     } else if matches!(
                         what,
                         "value"
+                            | "wavePoint"
                             | "localpoint"
                             | "point"
                             | "sendlevel"
@@ -614,6 +624,14 @@ impl Workspace {
                         let (what, k) = split(&target);
                         self.marker = -1;
                         match what {
+                            "slot" | "fire" | "launch" if self.page == Session => {
+                                self.performance_menu(what, k, &target, x as i32, y as i32)
+                            }
+                            "curve" | "point" | "localpoint" | "autoclip"
+                                if self.page == Automation =>
+                            {
+                                self.lane_menu(what, k, &target, x as i32, y as i32)
+                            }
                             "marker" | "ruler" if self.page != Notes => {
                                 self.marker = if what == "marker" { k } else { 0 };
                                 self.marker_beat = self.snap(self.beat(x));
@@ -714,6 +732,7 @@ impl Workspace {
         let b = self.snap(self.beat(x));
         let delta = self.snap(dx / self.zoom);
         match what {
+            "waveCanvas" | "wavePoint" => return self.wave_release(&p, x, y, k, shift),
             "sizeLeft" | "sizeRight" | "sizeBottom" if drag => {
                 return self.resize_panel(what, x, y);
             }
@@ -823,6 +842,8 @@ impl Workspace {
                 self.track = id(&c["trackId"]);
                 if p.clicks >= 2 && c["type"] == "midi" {
                     self.switch(Notes);
+                } else if p.clicks >= 2 && c["type"] == "audio" {
+                    self.wave.clip = Some(k);
                 }
                 return select(None, Some(k));
             }
@@ -1117,6 +1138,9 @@ impl Workspace {
         if self.notices.data.is_object() {
             return self.notice_action(name);
         }
+        if self.wave.clip.is_some() {
+            return self.wave_action(what, k as usize);
+        }
         if self.studio.data.is_object() || what.starts_with("studio") {
             return self.studio_action(what, k as usize);
         }
@@ -1128,6 +1152,19 @@ impl Workspace {
         }
         if what.starts_with("dock") || what == "popout" {
             return self.dock_action(what, k);
+        }
+        if what == "laneOptions" || (what == "newlane" && self.page == Automation) {
+            self.lane_menu(what, k, name, 11, 130);
+            return V::Null;
+        }
+        if what.starts_with("lane") && what != "lane" {
+            return self.lane_action(what, k);
+        }
+        if what.starts_with("perf") {
+            return self.performance_action(what);
+        }
+        if what.starts_with("node") {
+            return self.graph_action(what, k as usize);
         }
         if what.starts_with("rack") {
             return self.rack_action(what, k as usize);
@@ -1255,6 +1292,7 @@ impl Workspace {
                     334 => self.switch(Mix),
                     335 => self.switch(Devices),
                     422 => return self.action("addMarker"),
+                    336 => return self.action("instrument"),
                     337 => self.switch(Automation),
                     338 | 0x4013 => return self.action("fold"),
                     0x4019 => return studio::open("layouts"),
@@ -1442,6 +1480,29 @@ impl Workspace {
                     Some("New track") if !q.is_empty() => {
                         return op("tracks.create", json!({"type":"audio","name":q}));
                     }
+                    Some(mode @ ("Rack name" | "Chain name" | "Rename chain" | "Zone value")) => {
+                        let action = self.graph_submit(mode, q);
+                        if action.is_null() {
+                            self.status = "Enter a valid name or zone value.".into();
+                        }
+                        return action;
+                    }
+                    Some(mode @ ("Scene name" | "Follow delay (beats)" | "Follow loop count")) => {
+                        let action = self.performance_submit(mode, q);
+                        if action.is_null() {
+                            self.status = "Enter a valid scene name or follow value.".into();
+                        }
+                        return action;
+                    }
+                    Some(
+                        mode @ ("Region name" | "Loop length (beats)" | "Point value (0 - 1)"),
+                    ) => {
+                        let action = self.lane_submit(mode, q);
+                        if action.is_null() {
+                            self.status = "Check the automation value and range.".into();
+                        }
+                        return action;
+                    }
                     Some("Parameter value") => {
                         if let Ok(value) = q.parse::<f64>() {
                             return self.param_value(self.rack.param, value);
@@ -1463,6 +1524,8 @@ impl Workspace {
                 }
             }
             "track" => {
+                self.graph = Default::default();
+                self.catalog = V::Null;
                 self.group.clear();
                 self.track = k;
                 self.clip = -1;
@@ -1483,6 +1546,10 @@ impl Workspace {
                     "tracks.update",
                     json!({"trackId":k,(field):!yes(&t[field])}),
                 );
+            }
+            "waveEdit" if self.clip()["type"] == "audio" => {
+                self.wave.clip = Some(self.clip);
+                self.status.clear();
             }
             "notes" => self.switch(Notes),
             "duplicate" if self.clip >= 0 => {
@@ -1523,6 +1590,15 @@ impl Workspace {
                     return select(Some(k), None);
                 }
             }
+            "instrument" => {
+                if let Some(i) = rows(&self.model["devices"])
+                    .iter()
+                    .position(|d| id(&d["trackId"]) == self.track && yes(&d["instrument"]))
+                {
+                    return self.action(&format!("open{i}"));
+                }
+                self.status = "Select a track with an instrument.".into();
+            }
             "open" if d["format"] == "internal" => {
                 if self.page != Devices {
                     self.switch(Devices);
@@ -1537,6 +1613,8 @@ impl Workspace {
                 );
             }
             "device" => {
+                self.graph = Default::default();
+                self.catalog = V::Null;
                 self.rack = Default::default();
                 self.side_scroll = 0;
                 self.catalog = V::Null;
@@ -1548,9 +1626,20 @@ impl Workspace {
                 );
             }
             "browse" => {
+                self.graph = Default::default();
+                self.catalog = V::Null;
                 self.rack = Default::default();
                 self.side_scroll = 0;
                 return op("devices.catalog", json!({}));
+            }
+            "add"
+                if self.graph.parent.is_object()
+                    && self.catalog[k as usize]["catalogId"].is_string() =>
+            {
+                return op(
+                    "devices.add",
+                    json!({"parentPath":self.graph.parent,"catalogId":self.catalog[k as usize]["catalogId"]}),
+                );
             }
             "add" if self.rack.replace && !self.device.is_null() => {
                 self.rack.confirm = Some(op(

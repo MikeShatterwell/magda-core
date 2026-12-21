@@ -165,6 +165,7 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/ui/windows/RuinProject.hpp"
     #include "magda/daw/ui/windows/RuinPrompts.hpp"
     #include "magda/daw/ui/windows/RuinSettings.hpp"
+    #include "magda/daw/ui/windows/RuinWave.hpp"
 
 namespace {
 class RustDesktopTest final : public juce::UnitTest {
@@ -437,6 +438,52 @@ class RustDesktopTest final : public juce::UnitTest {
         expect(static_cast<bool>(midi["multi"]));
         expect(ruin_project::range<ExportMidiDialog::ExportRange>(midi, {}, true) ==
                ExportMidiDialog::ExportRange::EntireSong);
+        beginTest("Gain and warp gestures edit source seconds with native undo");
+        juce::TemporaryFile source(".wav");
+        {
+            auto stream =
+                std::unique_ptr<juce::OutputStream>(source.getFile().createOutputStream());
+            juce::WavAudioFormat wav;
+            auto options = juce::AudioFormatWriterOptions{}
+                               .withSampleRate(44100)
+                               .withNumChannels(1)
+                               .withBitsPerSample(16);
+            auto writer = wav.createWriterFor(stream, options);
+            juce::AudioBuffer<float> silence(1, 44100);
+            silence.clear();
+            expect(writer && writer->writeFromAudioSampleBuffer(silence, 0, 44100));
+        }
+        const auto track = static_cast<int>(clips[0]["trackId"]);
+        auto audioId = ClipManager::getInstance().createAudioClipBeats(
+            track, 64., 2., source.getFile().getFullPathName());
+        auto edit = [audioId](const juce::String& json) {
+            auto v = juce::JSON::parse(json);
+            v.getDynamicObject()->setProperty("clipId", audioId);
+            return ruin_wave::edit(v);
+        };
+        auto inspect = [audioId] {
+            auto v = juce::JSON::parse(R"({"audio":{}})");
+            v.getDynamicObject()->setProperty("id", audioId);
+            ruin_wave::append(v);
+            return v["audio"];
+        };
+        expectEquals(inspect()["markers"].size(), 2);
+        expect(edit(R"({"mode":"toggle"})"));
+        expect(static_cast<bool>(inspect()["warped"]));
+        expect(edit(R"({"mode":"add","warp":true,"source":0.25,"target":0.25})"));
+        expectEquals(inspect()["markers"].size(), 3);
+        expect(!edit(
+            R"({"mode":"move","warp":true,"index":1,"source":0.25,"before":0.5,"target":0.4})"));
+        expect(edit(
+            R"({"mode":"move","warp":true,"index":1,"source":0.25,"before":0.25,"target":0.4})"));
+        expectWithinAbsoluteError(static_cast<double>(inspect()["markers"][1]["warp"]), 0.4, 1.e-6);
+        expect(UndoManager::getInstance().undo());
+        expectWithinAbsoluteError(static_cast<double>(inspect()["markers"][1]["warp"]), 0.25,
+                                  1.e-6);
+        expect(edit(R"({"mode":"add","source":0.55,"gain":-3.0})"));
+        expect(edit(R"({"mode":"move","index":0,"before":0.55,"source":0.7,"gain":-4.0})"));
+        expect(!edit(R"({"mode":"remove","index":0,"before":0.55,"source":0.7})"));
+        expect(edit(R"({"mode":"remove","index":0,"before":0.7,"source":0.7})"));
         ClipManager::getInstance().clearAllClips();
         TrackManager::getInstance().clearAllTracks();
         UndoManager::getInstance().clearHistory();

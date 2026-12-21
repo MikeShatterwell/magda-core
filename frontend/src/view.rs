@@ -236,9 +236,9 @@ impl Workspace {
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag a channel fader or pan control. Double-click to reset.",
-     Automation=>"Double-click a lane to add a point. Drag a point to move it.",
+     Automation=>"Double-click to add a point or region. Right-click for curves and loop options.",
      Devices=>"Drag a parameter to adjust it. Click its value to type or choose Auto to add an automation lane.",
-     Session=>"Launch a scene or a clip. Double-click an empty slot to add a MIDI clip.",
+     Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",
      Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
      Project=>"Ctrl + K opens commands. F12 opens Samples.",
     }},"");
@@ -276,6 +276,14 @@ impl Workspace {
             form.draw(&mut b, w, h);
         } else if !self.route.is_null() {
             self.routing(&mut b);
+        } else if let Some((px, py)) = self.context
+            && self.page == Session
+        {
+            self.draw_performance_menu(&mut b, px, py);
+        } else if let Some((px, py)) = self.context
+            && self.page == Automation
+        {
+            self.lane_choices(&mut b, px, py);
         } else if let Some((px, py)) = self.context {
             let mut options = vec![];
             if self.marker == 0 {
@@ -317,6 +325,9 @@ impl Workspace {
                         ("downsemi", "Transpose -1"),
                         ("quantize", "Quantize"),
                     ]);
+                }
+                if self.clip()["type"] == "audio" {
+                    options.push(("waveEdit", "Edit waveform"));
                 }
                 options.push(("deleteclip", "Delete clip"));
             } else {
@@ -369,6 +380,9 @@ impl Workspace {
             );
             b.button("cancelEdit", (x + 209, y + 105, 80, 32), "Cancel", false);
             b.button("accept", (x + 296, y + 105, 94, 32), "Apply", true);
+        }
+        if self.wave.clip.is_some() {
+            self.draw_wave(&mut b);
         }
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
@@ -614,6 +628,16 @@ impl Workspace {
                         "",
                     );
                     b.text("title", (14, y + 6, left - 22, 28), s(&t["name"]));
+                    b.button(
+                        &format!("laneOptions{k}"),
+                        (14, y + 69, left - 29, 26),
+                        if t["type"] == "absolute" {
+                            "Points   /   Options"
+                        } else {
+                            "Regions   /   Options"
+                        },
+                        false,
+                    );
                     b.text(
                         "muted",
                         (14, y + 38, left - 22, 25),
@@ -998,6 +1022,7 @@ impl Workspace {
                 b.button("quantize", (x + 100, 338, 105, 27), "Quantize", false);
             } else {
                 let audio = &self.clip()["audio"];
+                b.button("waveEdit", (x, 406, 205, 27), "Edit waveform", false);
                 b.button(
                     "gain",
                     (x, 338, 95, 27),
@@ -1026,7 +1051,7 @@ impl Workspace {
         }
         let mut y = if self.clip >= 0 {
             if self.clip()["type"] == "audio" {
-                416
+                445
             } else {
                 392
             }
@@ -1256,7 +1281,22 @@ impl Workspace {
     fn devices(&self, b: &mut PageMarkup) {
         let mid = (self.w * 44 / 100).max(346);
         let right = self.w - mid - 24;
-        b.text("cap", (16, 108, mid - 136, 25), "TRACK   /   SIGNAL CHAIN");
+        b.text(
+            "cap",
+            (16, 108, mid - 298, 25),
+            if mid > 490 {
+                "TRACK   /   SIGNAL CHAIN"
+            } else {
+                "FX"
+            },
+        );
+        b.button(
+            "nodeBrowser",
+            (mid - 287, 106, 77, 27),
+            "Racks",
+            self.graph.active,
+        );
+        b.button("nodeSampler", (mid - 205, 106, 81, 27), "Sampler", false);
         b.button("browse", (mid - 119, 106, 109, 27), "+ Device", true);
         let mut y = 144;
         let mut index = 0;
@@ -1307,12 +1347,36 @@ impl Workspace {
                 break;
             }
         }
-        self.rack_view(b, mid + 8, right);
+        if self.graph.active {
+            self.graph_view(b, mid + 8, right);
+        } else {
+            self.rack_view(b, mid + 8, right);
+        }
     }
     fn session(&self, b: &mut PageMarkup) {
         b.button("scene", (12, 105, 101, 28), "+ Scene", false);
         b.button("stopall", (120, 105, 94, 28), "Stop all", false);
         b.button("return", (221, 105, 166, 28), "Back to arrangement", false);
+        if let Some(job) = rows(&self.model["recordings"]).first() {
+            b.add(
+                "perfFinish",
+                "danger",
+                (395, 105, 174, 28),
+                if job["kind"] == "session.performanceCapture" {
+                    "Finish capture"
+                } else {
+                    "Finish slot recording"
+                },
+                "",
+            );
+        } else if yes(&self.model["capture"]["performanceCapture"]) {
+            b.button(
+                "perfCapture",
+                (395, 105, 174, 28),
+                "Capture to Arrange",
+                false,
+            );
+        }
         let model = &self.model["session"];
         for (i, t) in rows(&self.model["tracks"])
             .iter()
@@ -1373,9 +1437,21 @@ impl Workspace {
                 if k < 0 {
                     b.add(
                         &format!("slot{tid}_{scene}"),
-                        "emptySlot",
+                        if yes(&slot["recording"]) {
+                            "danger"
+                        } else if yes(&slot["recordArmed"]) {
+                            "lit"
+                        } else {
+                            "emptySlot"
+                        },
                         (x, y, 151, 52),
-                        "+",
+                        if yes(&slot["recording"]) {
+                            "Recording"
+                        } else if yes(&slot["recordArmed"]) {
+                            "Armed"
+                        } else {
+                            "+"
+                        },
                         "",
                     );
                 } else {
@@ -1401,7 +1477,13 @@ impl Workspace {
                     b.text(
                         "muted",
                         (x + 27, y + 26, 112, 20),
-                        if playing { "Playing" } else { "Launch" },
+                        if playing {
+                            "Playing"
+                        } else if slot["state"] == "queued" {
+                            "Queued"
+                        } else {
+                            "Launch"
+                        },
                     );
                 }
             }

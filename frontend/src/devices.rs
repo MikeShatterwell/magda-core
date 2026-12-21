@@ -15,6 +15,9 @@ pub(super) struct Rack {
 }
 impl Workspace {
     pub(super) fn rack_count(&self) -> usize {
+        if self.graph.active {
+            return self.graph_count();
+        }
         if !self.catalog.is_null() {
             return rows(&self.catalog).len();
         }
@@ -196,6 +199,8 @@ impl Workspace {
                 (x, y, w - 104, 27),
                 if self.rack.replace {
                     "REPLACE DEVICE"
+                } else if self.graph.parent.is_object() {
+                    "ADD TO CHAIN"
                 } else if catalog {
                     "ADD TO TRACK"
                 } else {
@@ -212,7 +217,15 @@ impl Workspace {
             }
             b.button("search", (x + w - 92, y, 92, 27), "Search", false);
             y += 38;
-            if self.rack.replace {
+            if self.graph.parent.is_object() {
+                b.button(
+                    "nodeBack",
+                    (x, y, w, 28),
+                    "Cancel and return to racks",
+                    false,
+                );
+                y += 36;
+            } else if self.rack.replace {
                 b.button("rackTab0", (x, y, w, 28), "Cancel replacement", false);
                 y += 36;
             }

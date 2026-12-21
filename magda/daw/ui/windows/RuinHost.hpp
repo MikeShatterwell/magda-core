@@ -4,6 +4,7 @@
 
 #include "../../api/remote_diagnostics.hpp"
 #include "../../api/remote_handlers.hpp"
+#include "../../api/remote_jobs.hpp"
 #include "../../api/remote_service.hpp"
 #include "../../api/remote_subscriptions.hpp"
 #include "../../audio/AudioThumbnailManager.hpp"
@@ -15,6 +16,7 @@
 #include "RuinProject.hpp"
 #include "RuinPrompts.hpp"
 #include "RuinSettings.hpp"
+#include "RuinWave.hpp"
 #include "SamuraiPanel.hpp"
 
 namespace magda {
@@ -38,6 +40,8 @@ class RuinHost final : public juce::Component,
     const uint8_t* (*pixels)(void*, int, int) = nullptr;
     std::optional<remote::Revision> displayed;
     juce::Image buffer;
+    bool sessionVisible = false;
+    int sessionTick = 0;
     bool busy = false;
     bool failed = false;
     juce::String settingsAtOpen;
@@ -402,6 +406,8 @@ class RuinHost final : public juce::Component,
             return fail();
         if (static_cast<bool>(action["paint"]))
             repaint();
+        if (action.hasProperty("sessionVisible"))
+            sessionVisible = action["sessionVisible"];
         if (action.hasProperty("focus")) {
             setTitle(action["focus"].toString());
             if (auto* handler = getAccessibilityHandler())
@@ -420,6 +426,24 @@ class RuinHost final : public juce::Component,
         }
         if (!ruin_prompts::pending.empty())
             return;
+        if (op == "workspace.wave") {
+            bool ok = false;
+            if (displayed == service.currentRevision() &&
+                displayed ==
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                ok = ruin_wave::edit(action["args"]);
+            }
+            if (!ok) {
+                auto result = message("reply");
+                result.getDynamicObject()->setProperty(
+                    "error", "This point cannot be edited here. Check the clip and source range.");
+                deliver(result);
+            }
+            ++*viewRevision;
+            timerCallback();
+            return;
+        }
         if (op == "workspace.marker")
             return marker(action);
         if (op == "workspace.studio")
@@ -576,13 +600,16 @@ class RuinHost final : public juce::Component,
             ctx.scopes = remote::allScopes();
             ctx.expectedRevision =
                 static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
-            if (op == "clips.loadSample")
+            if (op == "clips.loadSample" || op == "devices.addSampler")
                 stopPreview();
             auto response = service.dispatchSync(op, action["args"], ctx);
+            if (response.ok && op.startsWith("session."))
+                ++*viewRevision;
             reply.getDynamicObject()->setProperty("op", op);
             if (!response.ok)
                 reply.getDynamicObject()->setProperty("error", response.error.message);
-            else if (op == "devices.add" || op == "devicePresets.list" || op == "sidechains.get" ||
+            else if (op == "devices.addSampler" || op == "devices.add" ||
+                     op == "devicePresets.list" || op == "sidechains.get" ||
                      op == "sidechains.set" || op == "pads.list" || op == "devices.replace" ||
                      op == "devices.applyPreset" || op == "devices.setParameter" ||
                      op == "devices.listParameters" || op == "devices.catalog" ||
@@ -602,6 +629,8 @@ class RuinHost final : public juce::Component,
         pendingPeaks = false;
         if (auto* list = clips.getArray()) {
             for (auto& clip : *list) {
+                if (clip["audio"].isObject())
+                    ruin_wave::append(clip);
                 const auto audio = clip["audio"];
                 const auto path = audio["source"]["path"].toString();
                 if (path.isEmpty())
@@ -674,6 +703,22 @@ class RuinHost final : public juce::Component,
         context.diagnostics = diagnostics.get();
         obj.setProperty("transport", h::transportGet(api, {}, context).value);
         obj.setProperty("meters", h::metersRead(api, {}, context).value);
+        if (displayed != rev || (sessionVisible && ++sessionTick >= 5)) {
+            sessionTick = 0;
+            obj.setProperty("session", h::sessionGet(api, {}, context).value);
+            obj.setProperty("capture", h::sessionRecordingCapabilities(api, {}, context).value);
+            juce::Array<juce::var> jobs;
+            for (const auto& job : service.jobs().list("local-workspace", remote::allScopes())) {
+                if (!remote::isTerminal(job.state) && (job.kind == "session.slotRecording" ||
+                                                       job.kind == "session.performanceCapture")) {
+                    auto v = ruin_settings::object();
+                    ruin_settings::put(v, "id", job.id);
+                    ruin_settings::put(v, "kind", job.kind);
+                    jobs.add(v);
+                }
+            }
+            obj.setProperty("recordings", jobs);
+        }
         if (displayed != rev) {
             obj.setProperty("revision", static_cast<juce::int64>(rev));
             obj.setProperty("project", h::projectGet(api, {}, context).value);
@@ -693,7 +738,6 @@ class RuinHost final : public juce::Component,
             const auto graph = h::devicesList(api, {}, context).value;
             for (auto key : {"devices", "racks", "chains", "pads"})
                 obj.setProperty(key, graph[key]);
-            obj.setProperty("session", h::sessionGet(api, {}, context).value);
             obj.setProperty("markers", markers());
             obj.setProperty("lanes", h::automationListLanes(api, {}, context).value);
             obj.setProperty("automationClips", h::automationListClips(api, {}, context).value);

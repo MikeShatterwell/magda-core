@@ -67,3 +67,4 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .emptySlot:hover { color:#c0d0e4; background:#233349; }
 .sceneClip { padding:0 10px 19px; border-radius:5px; font-weight:650; }
 .sceneClip:hover { border:1px solid #e4ebf5; }
+.warpHandle:hover { background:#ffbc9255; }
