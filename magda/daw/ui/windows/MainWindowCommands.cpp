@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "RuinPrompts.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <numeric>
@@ -1324,15 +1326,14 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                         message = "Are you sure you want to delete " +
                                   juce::String(static_cast<int>(trackIds.size())) + " tracks?";
                     }
-                    juce::AlertWindow::showOkCancelBox(
+                    ruin_prompts::confirm(
                         juce::AlertWindow::WarningIcon, "Delete Track(s)", message, "Delete",
-                        "Cancel", nullptr,
-                        juce::ModalCallbackFunction::create([trackIds](int result) {
+                        "Cancel", [trackIds](int result) {
                             if (result == 1) {
                                 deleteTracks(trackIds);
                                 SelectionManager::getInstance().clearSelection();
                             }
-                        }));
+                        });
                 } else {
                     deleteTracks(selectedTracks);
                     selectionManager.clearSelection();

@@ -332,6 +332,25 @@ class RustDesktopTest final : public juce::UnitTest {
             expect(work->cancelling);
             bus::finish(work);
             expect(bus::pending.empty());
+            juce::ScopedValueSetter<bool> enable(bus::enabled, true);
+            auto oldWait = std::move(bus::waitForChoice);
+            const auto ask = []() {
+                return bus::question("Changes", "Project", "Save", "Discard", "Cancel");
+            };
+            bus::waitForChoice = {};
+            expectEquals(ask(), 0);
+            for (int choice : {0, 1, 2}) {
+                bus::waitForChoice = [&](const auto& n) {
+                    expectEquals(ask(), 0);
+                    bus::respond(n->id, choice);
+                };
+                expectEquals(ask(), choice);
+                expect(bus::pending.empty());
+            }
+            bus::waitForChoice = [](const auto&) {};
+            expectEquals(ask(), 0);
+            expect(bus::pending.empty());
+            bus::waitForChoice = std::move(oldWait);
         }
         beginTest("Sample browsing skips unsupported files and drops stale folder requests");
         {

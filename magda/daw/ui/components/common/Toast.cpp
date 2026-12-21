@@ -3,6 +3,7 @@
 
 #include "../../themes/RuinPaint.hpp"
 #include "Toast.hpp"
+#include "../../windows/RuinPrompts.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
 #include "ui/themes/FontManager.hpp"
@@ -43,6 +44,10 @@ Toast::~Toast() {
 // ============================================================================
 
 void Toast::show(const juce::String& text, int durationMs) {
+    if (ruin_prompts::enabled) {
+        ruin_prompts::toast(text, durationMs);
+        return;
+    }
     currentText_ = text;
     label_.setText(text, juce::dontSendNotification);
 

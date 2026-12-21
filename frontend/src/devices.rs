@@ -249,20 +249,26 @@ impl Workspace {
                 );
             }
             y += 38;
-            let buttons = if tab == 0 { 5 } else { 4 };
+            let buttons = if tab == 0 { 6 } else { 4 };
             let width = (w + 4) / buttons;
             for (i, (key, text)) in [
                 ("rackUp", "Up"),
                 ("rackDown", "Down"),
                 ("rackReplace", "Replace"),
                 ("rackRemove", "Remove"),
+                ("modOpen", "Mods"),
                 ("search", "Search"),
             ]
             .iter()
             .take(buttons as usize)
             .enumerate()
             {
-                b.button(key, (x + i as i32 * width, y, width - 4, 27), text, false);
+                let title = if width < 68 {
+                    ["Up", "Down", "Swap", "Del", "Mods", "Find"][i]
+                } else {
+                    text
+                };
+                b.button(key, (x + i as i32 * width, y, width - 4, 27), title, false);
             }
             y += 39;
         }

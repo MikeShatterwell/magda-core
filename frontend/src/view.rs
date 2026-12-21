@@ -248,7 +248,7 @@ impl Workspace {
         }
         b.rect("bar", (0, h - 31, w, 31));
         if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
-            b.add("status",if self.status.is_empty(){""}else{"notice"},(14,h-31,w-if self.page==Arrange{390}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
+            b.add("status",if self.status.is_empty(){""}else{"notice"},(if matches!(self.page,Arrange|Notes){94}else{14},h-31,w-if self.page==Arrange{470}else if self.page==Notes{435}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag a channel fader or pan control. Double-click to reset.",
@@ -271,7 +271,17 @@ impl Workspace {
                 ),
             );
         }
+        self.draw_bars(&mut b);
         self.draw_docks(&mut b);
+        if matches!(self.page, Arrange | Notes) && !self.docks.manager {
+            let label = ["Select", "Pencil", "Erase", "Split"][self.tool()];
+            b.button(
+                "studioTools",
+                (8, self.h - 28, 76, 24),
+                label,
+                self.tool() != 0,
+            );
+        }
         if self.studio.data.is_object()
             || self.library.open
             || self.prefs.is_some()
@@ -400,11 +410,28 @@ impl Workspace {
         if self.wave.clip.is_some() {
             self.draw_wave(&mut b);
         }
+        if self.timeline_ui.palette {
+            self.tool_menu(&mut b);
+        }
+        if self.modulation.open {
+            self.draw_modulation(&mut b);
+        }
         if self.recent.data.is_object() {
             self.draw_recent(&mut b);
         }
         if self.console.data.is_object() {
             self.draw_console(&mut b);
+        }
+        if !self.toast.is_empty() {
+            let width =
+                (self.toast.chars().count() as i32 * 8 + 40).clamp(200, (self.w - 36).max(200));
+            b.add(
+                "",
+                "sheet nohit",
+                (self.w - width - 18, 103, width, 42),
+                &self.toast,
+                "padding-left:15px;color:#aaf1df;border-left:3px solid #74e8ce",
+            );
         }
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
@@ -1095,7 +1122,7 @@ impl Workspace {
     fn mixer(&self, b: &mut PageMarkup) {
         b.text("cap", (16, 101, 315, 25), "CHANNELS     /     VOLUME & PAN");
         b.button("newtrack", (self.w - 104, 100, 90, 24), "+ Track", false);
-        let h = (self.h - 363).max(58);
+        let h = self.mixer_height();
         for (j, t) in rows(&self.model["tracks"])
             .iter()
             .skip(self.scroll as usize)
@@ -1109,7 +1136,7 @@ impl Workspace {
             b.add(
                 &format!("track{k}"),
                 if self.track == k { "sel" } else { "row" },
-                (x, 132, 132, h + 177),
+                (x, 132, 132, h + 177 + 27 * self.mixer_fx()),
                 "",
                 "",
             );
@@ -1185,6 +1212,20 @@ impl Workspace {
                 );
             }
             b.text("title", (x + 29, 255 + h, 101, 26), &db(n(&t["volume"])));
+            let count = self.mixer_fx() as usize;
+            for (slot, (i, device)) in rows(&self.model["devices"])
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| id(&d["trackId"]) == k)
+                .take(count)
+                .enumerate()
+            {
+                b.item(
+                    &format!("mixDevice{i}"),
+                    (x + 7, 314 + h + slot as i32 * 27, 118, 24),
+                    s(&device["name"]),
+                );
+            }
             b.button(
                 &format!("chain{k}"),
                 (x + 7, 283 + h, 70, 25),

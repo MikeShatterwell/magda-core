@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ProjectManager.hpp"
+#include "../ui/windows/RuinPrompts.hpp"
 
 #include <juce_events/juce_events.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -2037,8 +2038,8 @@ ProjectManager::RecoveryChoice ProjectManager::promptRecovery(const RecoveryEntr
         (atStartup ? "\n\nThe previous session did not close cleanly. You can recover this project "
                      "now, or find it later under File > Recover Unsaved Project."
                    : "\n\nWould you like to recover this project?");
-    const int result = juce::AlertWindow::showYesNoCancelBox(
-        juce::AlertWindow::QuestionIcon, "Recover Unsaved Project", message, "Recover", "Discard",
+    const int result = ruin_prompts::question(
+        "Recover Unsaved Project", message, "Recover", "Discard",
         atStartup ? "Later" : "Cancel");
     return result == 1   ? RecoveryChoice::Recover
            : result == 2 ? RecoveryChoice::Discard
@@ -2120,8 +2121,8 @@ bool ProjectManager::showUnsavedChangesDialog() {
     // Modal dialog: returns 1 for "Save", 2 for "Don't Save", 0 for "Cancel"
     const auto title = juce::String(juce::CharPointer_UTF8("Save changes to \xe2\x80\x9c")) +
                        getProjectName() + juce::String(juce::CharPointer_UTF8("\xe2\x80\x9d?"));
-    int result = juce::AlertWindow::showYesNoCancelBox(
-        juce::AlertWindow::QuestionIcon, title, "Your changes will be lost if you don't save them.",
+    int result = ruin_prompts::question(
+        title, "Your changes will be lost if you don't save them.",
         "Save", "Don't Save", "Cancel");
 
     if (result == 0) {
@@ -2136,7 +2137,7 @@ bool ProjectManager::showUnsavedChangesDialog() {
         // Save — attempt to save, abort if save fails
         if (!currentFile_.getFullPathName().isEmpty() && !requiresV1ProjectCopy()) {
             if (!saveProject()) {
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                        "Save Failed",
                                                        "Could not save project: " + lastError_);
                 return false;
@@ -2158,7 +2159,7 @@ bool ProjectManager::showUnsavedChangesDialog() {
             if (!file.getFileExtension().equalsIgnoreCase(".mgd"))
                 file = file.withFileExtension("mgd");
             if (!saveProjectAs(file)) {
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                        "Save Failed",
                                                        "Could not save project: " + lastError_);
                 return false;

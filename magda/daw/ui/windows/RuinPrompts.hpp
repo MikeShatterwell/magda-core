@@ -18,6 +18,13 @@ struct Notice {
 using Ticket = std::shared_ptr<Notice>;
 inline bool enabled = false;
 inline int nextId = 0;
+inline std::function<void(const Ticket&)> waitForChoice;
+inline juce::String toastText;
+inline double toastUntil = 0;
+inline void toast(const juce::String& text, int durationMs) {
+    toastText = text;
+    toastUntil = durationMs <= 0 ? 0. : juce::Time::getMillisecondCounterHiRes() + durationMs;
+}
 inline std::deque<Ticket> pending;
 inline Ticket post(juce::String title, juce::String text, juce::String accept,
                    juce::String alternate = {}, juce::String cancel = {},
@@ -68,6 +75,33 @@ inline juce::var snapshot() {
         o.setProperty("progress", juce::roundToInt(n.progress * 1000));
     }
     return v;
+}
+// The project service has synchronous Save / Discard / Cancel contracts.
+// A missing decision, failed surface or nested question must always cancel.
+inline int question(const juce::String& title, const juce::String& body, const juce::String& yes,
+                    const juce::String& no, const juce::String& cancel) {
+    if (!enabled)
+        return juce::AlertWindow::showYesNoCancelBox(juce::AlertWindow::QuestionIcon, title, body,
+                                                     yes, no, cancel);
+    if (!waitForChoice || !pending.empty())
+        return 0;
+    int choice = 0;
+    auto ticket = post(title, body, yes, no, cancel, [&choice](int result) { choice = result; });
+    auto wait = waitForChoice;
+    wait(ticket);
+    finish(ticket);
+    ticket->respond = {};
+    return choice;
+}
+inline void confirm(juce::MessageBoxIconType icon, const juce::String& title,
+                    const juce::String& body, const juce::String& accept,
+                    const juce::String& cancel, std::function<void(int)> callback) {
+    if (enabled)
+        post(title, body, accept, {}, cancel, std::move(callback));
+    else
+        juce::AlertWindow::showOkCancelBox(
+            icon, title, body, accept, cancel, nullptr,
+            juce::ModalCallbackFunction::create(std::move(callback)));
 }
 inline void alert(juce::MessageBoxIconType type, const juce::String& title,
                   const juce::String& text) {

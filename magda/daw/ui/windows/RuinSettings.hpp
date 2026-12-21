@@ -86,6 +86,8 @@ inline Value preferences(Config& c, const Value& edits = {}, bool apply = false)
     RUIN_PREF(ShowLeftPanel, flag);
     RUIN_PREF(ShowRightPanel, flag);
     RUIN_PREF(ShowBottomPanel, flag);
+    RUIN_PREF(FlStyleNoteEditing, flag);
+    RUIN_PREF(MixerShowFxChain, flag);
     RUIN_PREF(ScrollbarOnLeft, flag);
     RUIN_PREF(MainViewScrollbarsAutoHide, flag);
     RUIN_PREF(DefaultTimelineLengthBars,

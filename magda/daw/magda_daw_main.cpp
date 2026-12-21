@@ -466,17 +466,13 @@ class MagdaDAWApplication : public JUCEApplication {
                 oscFeedback_->makeControllerFeedbackSink());
         }
 
+#if JUCE_WINDOWS && JUCE_64BIT
+        if (juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {}) != "0")
+            ruinHost_ = std::make_unique<magda::RuinHost>(*mainWindow_, *daw_engine_, remoteApi_->service());
+#endif
+
         // 5. Dismiss splash screen
         splashScreen_.reset();
-
-        if (const auto crashed = magda::crashedAudioDeviceThisLaunch())
-            juce::AlertWindow::showMessageBoxAsync(
-                juce::MessageBoxIconType::WarningIcon,
-                magda::tr("audio_settings.crash_recovery.title"),
-                magda::tr("audio_settings.crash_recovery.message")
-                    .replace("{0}", crashed->isNotEmpty()
-                                        ? *crashed
-                                        : magda::tr("audio_settings.crash_recovery.default")));
 
         // 6. Auto-load local model if configured and enabled
         {
@@ -502,7 +498,7 @@ class MagdaDAWApplication : public JUCEApplication {
                             return;
 
                         juce::MessageManager::callAsync([error]() {
-                            juce::AlertWindow::showMessageBoxAsync(
+                            magda::ruin_prompts::alert(
                                 juce::MessageBoxIconType::WarningIcon, "Local AI unavailable",
                                 error);
                         });
@@ -534,7 +530,7 @@ class MagdaDAWApplication : public JUCEApplication {
                 case magda::ProjectManager::RecoveryChoice::Recover:
                     untitledRecoverySucceeded = mainWindow_->recoverProject(recovery);
                     if (!untitledRecoverySucceeded)
-                        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                        magda::ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                                "Recovery Failed",
                                                                projectManager.getLastError());
                     break;
@@ -570,10 +566,16 @@ class MagdaDAWApplication : public JUCEApplication {
             }
         }
 
-#if JUCE_WINDOWS && JUCE_64BIT
-        if (juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {}) != "0")
-            ruinHost_ = std::make_unique<magda::RuinHost>(*mainWindow_, *daw_engine_, remoteApi_->service());
-#endif
+
+        if (const auto crashed = magda::crashedAudioDeviceThisLaunch())
+            magda::ruin_prompts::alert(
+                juce::MessageBoxIconType::WarningIcon,
+                magda::tr("audio_settings.crash_recovery.title"),
+                magda::tr("audio_settings.crash_recovery.message")
+                    .replace("{0}", crashed->isNotEmpty()
+                                        ? *crashed
+                                        : magda::tr("audio_settings.crash_recovery.default")));
+
         if (isSamurai(cmdLine))
             juce::MessageManager::callAsync([] { magda::SamuraiPanel::show(); });
         juce::Logger::writeToLog("=== MAGDA is ready! ===");
@@ -590,15 +592,14 @@ class MagdaDAWApplication : public JUCEApplication {
                 magda::UpdateChecker::markChecked();
                 if (!r.updateAvailable)
                     return;
-                juce::AlertWindow::showOkCancelBox(
+                magda::ruin_prompts::confirm(
                     juce::AlertWindow::InfoIcon, "MAGDA " + r.latestVersion + " available",
                     "A new version of MAGDA is available (" + r.latestVersion +
                         "). You're running " + r.currentVersion + ".",
-                    "View release", "Later", nullptr,
-                    juce::ModalCallbackFunction::create([url = r.releaseUrl](int result) {
+                    "View release", "Later", [url = r.releaseUrl](int result) {
                         if (result == 1 && url.isNotEmpty())
                             juce::URL(url).launchInDefaultBrowser();
-                    }));
+                    });
             });
         }
     }
@@ -732,6 +733,7 @@ class MagdaDAWApplication : public JUCEApplication {
     }
 
     void systemRequestedQuit() override {
+        if (magda::ruin_prompts::enabled && !magda::ruin_prompts::pending.empty()) return;
         auto& pm = magda::ProjectManager::getInstance();
         if (pm.isDirty()) {
             if (!pm.showUnsavedChangesDialog())

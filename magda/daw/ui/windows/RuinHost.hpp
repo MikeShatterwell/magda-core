@@ -60,6 +60,23 @@ class RuinHost final : public juce::Component,
     bool sessionVisible = false;
     int sessionTick = 0;
     bool busy = false;
+    bool deciding = false;
+    juce::String lastToast;
+    void waitForChoice(const ruin_prompts::Ticket& ticket) {
+#if JUCE_MODAL_LOOPS_PERMITTED
+        if (!isShowing() || failed || deciding)
+            return;
+        juce::ScopedValueSetter<bool> waiting(deciding, true);
+        juce::ScopedValueSetter<bool> acceptInput(busy, false);
+        showNotice();
+        auto* loop = juce::MessageManager::getInstance();
+        while (!failed && isShowing() && !ruin_prompts::pending.empty() &&
+               ruin_prompts::pending.front() == ticket && loop->runDispatchLoopUntil(16)) {
+        }
+        ruin_prompts::finish(ticket);
+        showNotice();
+#endif
+    }
     bool failed = false;
     juce::String settingsAtOpen;
 
@@ -727,15 +744,46 @@ class RuinHost final : public juce::Component,
             reply.getDynamicObject()->setProperty("op", op);
             if (!response.ok)
                 reply.getDynamicObject()->setProperty("error", response.error.message);
-            else if (op == "devices.addSampler" || op == "devices.add" ||
-                     op == "devicePresets.list" || op == "sidechains.get" ||
-                     op == "sidechains.set" || op == "pads.list" || op == "devices.replace" ||
-                     op == "devices.applyPreset" || op == "devices.setParameter" ||
-                     op == "devices.listParameters" || op == "devices.catalog" ||
-                     op == "clips.loadSample" || op == "clips.createMidi" ||
-                     op == "clips.addMidiEvents" || op == "tracks.create" ||
-                     op == "clips.duplicate")
+            else if (op.startsWith("mods.") || op.startsWith("macros.")) {
+                const auto list = op.startsWith("mods.") ? "mods.list" : "macros.list";
+                auto& out = *reply.getDynamicObject();
+                out.setProperty("devicePath", action["args"]["devicePath"]);
+                out.setProperty("value", response.result);
+                out.setProperty("modelRevision",
+                                static_cast<juce::int64>(service.currentRevision()));
+                if (op == list) {
+                    out.setProperty("sources", response.result);
+                } else {
+                    auto query = ruin_settings::object();
+                    ruin_settings::put(query, "devicePath", action["args"]["devicePath"]);
+                    ctx.expectedRevision = service.currentRevision();
+                    const auto refreshed = service.dispatchSync(list, query, ctx);
+                    if (refreshed.ok)
+                        out.setProperty("sources", refreshed.result);
+                    else
+                        out.setProperty("error", refreshed.error.message);
+                }
+            } else if (op == "devices.addSampler" || op == "devices.add" ||
+                       op == "devicePresets.list" || op == "sidechains.get" ||
+                       op == "sidechains.set" || op == "pads.list" || op == "devices.replace" ||
+                       op == "devices.applyPreset" || op == "devices.setParameter" ||
+                       op == "devices.listParameters" || op == "devices.catalog" ||
+                       op == "clips.loadSample" || op == "clips.createMidi" ||
+                       op == "clips.addMidiEvents" || op == "tracks.create" ||
+                       op == "clips.duplicate")
                 reply.getDynamicObject()->setProperty("value", response.result);
+            if (response.ok && (op == "devices.addSampler" || op == "devices.add" ||
+                                op == "devices.replace" || op == "devices.applyPreset")) {
+                auto query = ruin_settings::object();
+                ruin_settings::put(query, "devicePath",
+                                   op == "devices.applyPreset" ? action["args"]["devicePath"]
+                                                               : response.result["devicePath"]);
+                ruin_settings::put(query, "assignedOnly", true);
+                ctx.expectedRevision = service.currentRevision();
+                const auto parameters = service.dispatchSync("devices.listParameters", query, ctx);
+                if (parameters.ok)
+                    reply.getDynamicObject()->setProperty("parameters", parameters.result);
+            }
         }
         deliver(reply);
         timerCallback();
@@ -803,8 +851,19 @@ class RuinHost final : public juce::Component,
     void timerCallback() override {
         if (busy || !isVisible() || failed || (floating && !floating->isVisible()))
             return;
-        if (showNotice())
+        if (showNotice() || deciding)
             return;
+        const auto text =
+            ruin_prompts::toastUntil == 0. ||
+                    juce::Time::getMillisecondCounterHiRes() < ruin_prompts::toastUntil
+                ? ruin_prompts::toastText
+                : juce::String();
+        if (lastToast != text) {
+            lastToast = text;
+            auto msg = message("toast");
+            ruin_settings::put(msg, "text", text);
+            deliver(msg);
+        }
         if (consoleVisible && ++consoleTick >= 5) {
             consoleTick = 0;
             console({});
@@ -1044,6 +1103,11 @@ class RuinHost final : public juce::Component,
             startTimerHz(24);
             return;
         }
+        ruin_prompts::waitForChoice =
+            [self = SafePointer<RuinHost>(this)](const ruin_prompts::Ticket& n) {
+                if (self)
+                    self->waitForChoice(n);
+            };
         window.addChildComponent(this);
         previous.addComponentListener(this);
         window.addKeyListener(this);
@@ -1057,6 +1121,8 @@ class RuinHost final : public juce::Component,
         if (state) {
             if (!floating) {
                 ruin_prompts::enabled = false;
+                ruin_prompts::waitForChoice = {};
+                ruin_prompts::toastText.clear();
                 ruin_prompts::pending.clear();
                 window.removeKeyListener(this);
                 previous.removeComponentListener(this);

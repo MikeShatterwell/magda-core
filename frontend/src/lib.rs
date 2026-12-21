@@ -16,6 +16,7 @@ mod docks;
 mod graph;
 mod input;
 mod library;
+mod modulation;
 mod navigation;
 mod notes;
 mod notices;
@@ -26,6 +27,7 @@ mod session;
 mod studio;
 #[cfg(test)]
 mod tests;
+mod timeline;
 mod view;
 mod wave;
 
@@ -95,6 +97,7 @@ const PAGES: [(Page, &str); 8] = [
 ];
 #[derive(Clone)]
 struct Press {
+    scrollbar: Option<timeline::Bar>,
     target: String,
     x: f64,
     y: f64,
@@ -105,9 +108,11 @@ struct Press {
     ctrl: bool,
 }
 pub struct Workspace {
+    timeline_ui: timeline::Timeline,
     performance: session::SessionTarget,
     wave: wave::Wave,
     notices: notices::Notices,
+    toast: String,
     nav: navigation::Navigation,
     doc: Document,
     targets: HashMap<NodeId, String>,
@@ -148,6 +153,7 @@ pub struct Workspace {
     rack: devices::Rack,
     console: console::Console,
     recent: recent::Recent,
+    modulation: modulation::Modulation,
     library: library::Library,
     lane_menu: automation::LaneMenu,
     folded: bool,
@@ -165,9 +171,11 @@ pub struct Workspace {
 impl Workspace {
     fn new() -> Self {
         Self {
+            timeline_ui: Default::default(),
             performance: Default::default(),
             wave: Default::default(),
             notices: Default::default(),
+            toast: String::new(),
             nav: Default::default(),
             doc: Document::new(),
             targets: HashMap::new(),
@@ -208,6 +216,7 @@ impl Workspace {
             rack: Default::default(),
             console: Default::default(),
             recent: Default::default(),
+            modulation: Default::default(),
             library: Default::default(),
             lane_menu: Default::default(),
             folded: false,
@@ -282,7 +291,9 @@ impl Workspace {
         let changed = self.model["project"]["path"] != data["project"]["path"]
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
+            self.timeline_ui = Default::default();
             self.form = None;
+            self.modulation = Default::default();
             self.console = Default::default();
             self.recent = Default::default();
             self.studio.data = V::Null;
@@ -335,6 +346,10 @@ impl Workspace {
         if self.model["revision"] != data["revision"] && self.editing.is_some() {
             self.editing = None;
             self.status = "Project changed. Reopen the field to continue.".into();
+        }
+        if self.modulation.open && self.modulation.revision != id(&data["revision"]) {
+            self.modulation = Default::default();
+            self.status = "Project changed. Reopen Modulation to refresh links.".into();
         }
         self.model = data;
         let sel = &self.model["selection"];
@@ -418,6 +433,10 @@ impl Workspace {
     fn event(&mut self, mut data: V) -> V {
         let mut response = V::Null;
         match s(&data["kind"]) {
+            "toast" => {
+                self.toast = s(&data["text"]).to_owned();
+                self.rebuild = true;
+            }
             "notice" => self.receive_notice(data),
             "console" => {
                 self.console.receive(data);
@@ -450,6 +469,7 @@ impl Workspace {
                 self.form = None;
                 self.prefs = None;
                 self.route = V::Null;
+                self.modulation = Default::default();
                 self.console = Default::default();
                 self.recent = Default::default();
                 self.studio.data = V::Null;
@@ -501,6 +521,14 @@ impl Workspace {
                 if change {
                     self.rebuild = true;
                 }
+                if self.timeline_ui.fade > 0 && self.press.is_none() {
+                    self.timeline_ui.fade -= 1;
+                    if self.timeline_ui.fade == 0
+                        && yes(&self.model["preferences"]["MainViewScrollbarsAutoHide"])
+                    {
+                        self.rebuild = true;
+                    }
+                }
                 let hint = !self.nav.hover.is_empty() && self.nav.hover_ticks < 12;
                 if hint {
                     self.nav.hover_ticks += 1;
@@ -549,8 +577,16 @@ impl Workspace {
                 }
                 if let Some(e) = data["error"].as_str() {
                     self.status = e.into();
+                    if self.modulation.open {
+                        self.modulation.status = e.into();
+                    }
                 } else {
                     match s(&data["op"]) {
+                        key if key.starts_with("mods.") || key.starts_with("macros.") => {
+                            if data["devicePath"] == self.device {
+                                self.modulation.receive(&mut data);
+                            }
+                        }
                         "devices.setParameter" => {
                             if let Some(parameters) = self.params.as_array_mut()
                                 && let Some(item) = parameters
@@ -585,9 +621,11 @@ impl Workspace {
                             }
                             self.catalog = V::Null;
                             self.rack = Default::default();
-                            self.params = V::Null;
+                            self.params = data["parameters"].take();
                             self.side_scroll = 0;
-                            self.status = "Select the device to refresh its controls.".into();
+                            if self.params.is_null() {
+                                self.status = "Select the device to refresh its controls.".into();
+                            }
                         }
                         "devices.catalog" => self.catalog = data["value"].take(),
                         "devices.listParameters" => self.params = data["value"].take(),

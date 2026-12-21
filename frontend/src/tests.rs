@@ -1059,3 +1059,91 @@ fn console_preserves_drafts_and_requires_explicit_send() {
     assert!(a.console.draft.is_none());
     assert_eq!(click(&mut a, "chatStop")["args"]["mode"], "stop");
 }
+
+#[test]
+fn modulation_links_use_wire_indices_and_cancel_on_revision_change() {
+    let mut a = ui();
+    click(&mut a, "page5");
+    click(&mut a, "device0");
+    a.event(json!({"kind":"reply","op":"devices.listParameters","value":[{"index":7,"name":"Cutoff"},{"index":93,"name":"Pan"}]}));
+    assert_eq!(click(&mut a, "modOpen")["op"], "mods.list");
+    a.event(json!({"kind":"reply","op":"mods.list","devicePath":a.device,"modelRevision":a.model["revision"],"sources":[{"modId":3,"name":"Drift","type":"lfo","rate":1.75,"waveform":"triangle","enabled":true,"links":[{"target":{"paramIndex":93},"amount":0.4,"bipolar":true}]}]}));
+    check_frame(&mut a, "Modulation");
+    let cut = click(&mut a, "modLink1");
+    assert_eq!(cut["op"], "mods.unlink");
+    assert_eq!(cut["args"]["modId"], 3);
+    assert_eq!(cut["args"]["parameterIndex"], 93);
+    click(&mut a, "modField7");
+    a.event(json!({"kind":"paste","text":"-0.35"}));
+    click(&mut a, "modApply");
+    click(&mut a, "modBipolar");
+    let link = click(&mut a, "modLink0");
+    assert_eq!(link["args"]["amount"], -0.35);
+    assert_eq!(link["args"]["parameterIndex"], 7);
+    assert_eq!(link["args"]["bipolar"], true);
+    assert_eq!(click(&mut a, "modNew1")["args"]["type"], "envelope");
+    assert_eq!(click(&mut a, "modMacros")["op"], "macros.list");
+    a.event(json!({"kind":"reply","op":"macros.list","devicePath":a.device,"modelRevision":a.model["revision"],"sources":[{"macroIndex":9,"name":"Brightness","value":0.4}]}));
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallMacros");
+    click(&mut a, "modField6");
+    a.event(json!({"kind":"paste","text":"0.57"}));
+    let value = click(&mut a, "modApply");
+    assert_eq!(value["op"], "macros.setValue");
+    assert_eq!(value["args"]["macroIndex"], 9);
+    assert_eq!(value["args"]["value"], 0.57);
+    let mut next = example();
+    next["revision"] = json!(231);
+    a.event(next);
+    assert!(!a.modulation.open);
+}
+
+#[test]
+fn timeline_tools_are_scoped_and_bars_respond_to_position_preferences() {
+    let mut a = ui();
+    let mut data = example();
+    data["preferences"] =
+        json!({"ScrollbarOnLeft":true,"DefaultTimelineLengthBars":96,"MixerShowFxChain":true});
+    a.event(data.clone());
+    let (x, y) = center(&a, "scrollRows");
+    assert!(x < 12);
+    gesture(&mut a, (x, y), 0, 800, 1);
+    assert!(a.scroll > 0);
+    gesture(&mut a, (x, y), 0, -800, 1);
+    assert_eq!(a.scroll, 0);
+    let p = center(&a, "scrollTime");
+    gesture(&mut a, p, 90, 0, 1);
+    assert!(a.start > 20.);
+    gesture(&mut a, p, -1000, 0, 1);
+    assert_eq!(a.start, 0.);
+    click(&mut a, "studioTools");
+    check_frame(&mut a, "EditTools");
+    click(&mut a, "editTool3");
+    assert_eq!(click(&mut a, "clip12")["op"], "clips.split");
+    click(&mut a, "studioTools");
+    click(&mut a, "editTool1");
+    assert_eq!(
+        gesture(&mut a, (630, 172), 72, 0, 1)["args"]["lengthBeats"],
+        3.
+    );
+    click(&mut a, "page3");
+    assert_eq!(a.tool(), 0);
+    a.event(json!({"kind":"key","command":0x400c}));
+    click(&mut a, "editTool1");
+    let point = center(&a, "pitch60");
+    let add = gesture(&mut a, (131, point.1), 30, 0, 1);
+    assert_eq!(add["op"], "clips.addMidiNote");
+    click(&mut a, "page2");
+    check_frame(&mut a, "MixerFx");
+    assert_eq!(click(&mut a, "mixDevice0")["op"], "devices.listParameters");
+    assert_eq!(a.page, Devices);
+    data["preferences"]["MainViewScrollbarsAutoHide"] = json!(true);
+    a.event(data);
+    click(&mut a, "page0");
+    for _ in 0..28 {
+        a.event(json!({"kind":"tick"}));
+    }
+    assert!(a.doc.element_by_id("scrollRows").is_none());
+    a.event(json!({"kind":"move","x":4,"y":150}));
+    assert!(a.doc.element_by_id("scrollRows").is_some());
+}

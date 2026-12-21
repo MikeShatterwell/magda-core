@@ -139,10 +139,9 @@ impl Workspace {
             "studioTools" => {
                 state.data = V::Null;
                 if !matches!(self.page, Arrange | Notes) {
-                    return open("help");
+                    self.switch(Arrange);
                 }
-                self.marker = -1;
-                self.context = Some((self.w / 2 - 112, 110));
+                self.timeline_ui.palette = true;
             }
             _ => {}
         }

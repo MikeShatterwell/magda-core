@@ -138,6 +138,8 @@ const FIELDS: &[&[Field]] = &[
         ("ShowBottomPanel", "Lower editor", 0, 0, 0),
         ("ShowInfoLine", "Information bar", 0, 0, 0),
         ("ShowTooltips", "Tooltips", 0, 0, 0),
+        ("FlStyleNoteEditing", "Pencil note editing", 0, 0, 0),
+        ("MixerShowFxChain", "Show mixer effects", 0, 0, 0),
         ("ScrollbarOnLeft", "Left scrollbar", 0, 0, 0),
         (
             "MainViewScrollbarsAutoHide",

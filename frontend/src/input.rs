@@ -21,6 +21,7 @@ impl Workspace {
     pub(super) fn switch(&mut self, page: Page) {
         self.context = None;
         self.docks.manager = false;
+        self.timeline_ui.palette = false;
         self.page = page;
         self.rebuild = true;
         self.scroll = 0;
@@ -285,6 +286,10 @@ impl Workspace {
                 0x401a => return studio::open("history"),
                 0x401b => "studioFocus",
                 0x400c => "studioTools",
+                0x4015 => {
+                    self.timeline_ui.notes = None;
+                    return cmd(0x4015);
+                }
                 0x5000 | 0x5001 => return studio::open("help"),
                 0x4010 => "instrument",
                 0x4018 => "samples",
@@ -447,6 +452,15 @@ impl Workspace {
         if matches!(kind, "blur" | "down") {
             self.nav.current = None;
         }
+        if matches!(kind, "move" | "wheel")
+            && matches!(self.page, Arrange | Automation | Notes)
+            && (kind == "wheel"
+                || (x - self.end() as f64).abs() < 20.
+                || x < 18.
+                || (y - f64::from(self.bottom() - self.expression_height())).abs() < 20.)
+        {
+            self.show_bars();
+        }
         if kind == "move" {
             let target = self.target(x, y);
             if self.nav.hover != target {
@@ -458,6 +472,26 @@ impl Workspace {
         if self.notices.data.is_object() {
             match kind {
                 "key" | "paste" | "wheel" => return self.notice_input(e),
+                "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.timeline_ui.palette {
+            match kind {
+                "key" => {
+                    if s(&e["key"]).eq_ignore_ascii_case("escape") {
+                        self.timeline_ui.palette = false;
+                        self.rebuild = true;
+                    }
+                    return V::Null;
+                }
+                "paste" | "wheel" | "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if self.modulation.open {
+            match kind {
+                "key" | "wheel" | "paste" => return self.modulation_input(e),
                 "drop" => return V::Null,
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
@@ -556,6 +590,10 @@ impl Workspace {
                 if kind == "drag"
                     && let Some(p) = &self.press
                 {
+                    if p.scrollbar.is_some() {
+                        self.move_bar(&p.clone(), x, y);
+                        return V::Null;
+                    }
                     let (what, k) = split(&p.target);
                     let mut left = p.x.min(x);
                     let top;
@@ -674,6 +712,15 @@ impl Workspace {
                                 self.clip = -1;
                                 self.context = Some((x as i32, y as i32));
                             }
+                            "note"
+                                if self.tool() == 1
+                                    && yes(&self.model["preferences"]["FlStyleNoteEditing"]) =>
+                            {
+                                return op(
+                                    "clips.deleteMidiEvents",
+                                    json!({"clipId":self.clip,"eventIds":[k]}),
+                                );
+                            }
                             "note" => {
                                 self.notes.select(k, false, true);
                                 self.context = Some((x as i32, y as i32));
@@ -715,6 +762,7 @@ impl Workspace {
                     0
                 };
                 self.press = Some(Press {
+                    scrollbar: self.scrollbar(what),
                     target,
                     x,
                     y,
@@ -754,6 +802,10 @@ impl Workspace {
         let b = self.snap(self.beat(x));
         let delta = self.snap(dx / self.zoom);
         match what {
+            "scrollTime" | "scrollRows" => {
+                self.move_bar(&p, x, y);
+                return V::Null;
+            }
             "recentBand" => return self.recent_range(p.x, x),
             "waveCanvas" | "wavePoint" => return self.wave_release(&p, x, y, k, shift),
             "sizeLeft" | "sizeRight" | "sizeBottom" if drag => {
@@ -797,6 +849,16 @@ impl Workspace {
             }
             "clip" => {
                 let c = find(&self.model["clips"], k);
+                if !drag && self.tool() == 2 {
+                    return op("clips.delete", json!({"clipId":k}));
+                }
+                if !drag && self.tool() == 3 {
+                    let start = n(&c["startBeat"]);
+                    if b > start && b < start + n(&c["lengthBeats"]) {
+                        return op("clips.split", json!({"clipId":k,"beats":[b]}));
+                    }
+                    return V::Null;
+                }
                 if drag {
                     if y < GRID as f64
                         || y >= self.bottom() as f64
@@ -895,6 +957,18 @@ impl Workspace {
                 };
                 return op("clips.updateAudio", json!({"clipId":self.clip,(key):value}));
             }
+            "lane" if self.tool() == 1 && !p.ctrl => {
+                let at = self.snap(self.beat(p.x));
+                let len = if drag {
+                    (b - at).abs().max(self.step)
+                } else {
+                    self.bar()
+                };
+                return op(
+                    "clips.createMidi",
+                    json!({"placement":place(k,at.min(b)),"lengthBeats":len}),
+                );
+            }
             "lane" if drag && self.page == Arrange => return self.select_area(&p, x, y),
             "lane" if !drag => {
                 self.group.clear();
@@ -908,6 +982,20 @@ impl Workspace {
                     );
                 }
                 return select(Some(k), None);
+            }
+            "pitch" if self.tool() == 1 && !p.ctrl => {
+                let at = self.snap(self.beat(p.x));
+                let start = at.min(b);
+                let len = (b - at)
+                    .abs()
+                    .max(self.step)
+                    .min(n(&self.clip()["lengthBeats"]) - start);
+                if len > 0. {
+                    return op(
+                        "clips.addMidiNote",
+                        json!({"clipId":self.clip,"startBeat":start,"lengthBeats":len,"velocity":100,"note":k}),
+                    );
+                }
             }
             "pitch" => {
                 if drag {
@@ -924,6 +1012,12 @@ impl Workspace {
                         );
                     }
                 }
+            }
+            "note" if self.tool() == 2 && !drag => {
+                return op(
+                    "clips.deleteMidiEvents",
+                    json!({"clipId":self.clip,"eventIds":[k]}),
+                );
             }
             "note" => {
                 self.notes.select(k, p.ctrl && !drag, drag);
@@ -1101,7 +1195,7 @@ impl Workspace {
                 } else if what == "vol" {
                     (n(&t["volume"]) - dy / 100.).clamp(0., 2.)
                 } else {
-                    2. * (1. - (y - 255.) / ((self.h - 363).max(58) - 12) as f64)
+                    2. * (1. - (y - 255.) / (self.mixer_height() - 12) as f64)
                         .clamp(0., 1.)
                         .powi(2)
                 };
@@ -1160,6 +1254,20 @@ impl Workspace {
         let (what, k) = split(name);
         if self.notices.data.is_object() {
             return self.notice_action(name);
+        }
+        if self.timeline_ui.palette {
+            if what == "editTool" && (0..=3).contains(&k) {
+                if self.page == Notes {
+                    self.timeline_ui.notes = Some(k.min(2) as usize);
+                } else {
+                    self.timeline_ui.arrange = k as usize;
+                }
+            }
+            self.timeline_ui.palette = false;
+            return V::Null;
+        }
+        if self.modulation.open || what == "modOpen" {
+            return self.modulation_action(what, k as usize);
         }
         if self.recent.data.is_object() || what == "recentOpen" {
             return self.recent_action(what);
@@ -1323,6 +1431,10 @@ impl Workspace {
                     422 => return self.action("addMarker"),
                     336 => return self.action("instrument"),
                     337 => self.switch(Automation),
+                    339 | 0x4015 => {
+                        self.timeline_ui.notes = None;
+                        return op("workspace.invoke", json!({"index":k}));
+                    }
                     338 | 0x4013 => return self.action("fold"),
                     0x4016 => return self.action("chatOpen"),
                     0x200c | 425 => return self.action("recentOpen"),
@@ -1644,6 +1756,11 @@ impl Workspace {
                     "devices.setBypassed",
                     json!({"devicePath":d["devicePath"],"bypassed":!yes(&d["bypassed"])}),
                 );
+            }
+            "mixDevice" => {
+                self.track = id(&d["trackId"]);
+                self.switch(Devices);
+                return self.action(&format!("device{k}"));
             }
             "device" => {
                 self.graph = Default::default();

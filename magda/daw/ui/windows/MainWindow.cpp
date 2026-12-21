@@ -4,6 +4,7 @@
 #include "../themes/RuinPaint.hpp"
 #include "../themes/RuinControls.hpp"
 #include "MainWindow.hpp"
+#include "RuinPrompts.hpp"
 
 #include "AnalyzerWidgetWindow.hpp"
 #include "PluginGalleryWindow.hpp"
@@ -376,6 +377,7 @@ void MainWindow::minimisationStateChanged(bool isNowMinimised) {
 }
 
 void MainWindow::timerCallback() {
+    if (ruin_prompts::enabled && !ruin_prompts::pending.empty()) return;
     if (!permissionPromptActive_ && !songPromptActive_)
         followOSTSelection();
     if (++focusTicks_ % 4 != 0)
@@ -720,12 +722,9 @@ void MainWindow::checkSongRevision() {
         return;
     }
     songPromptActive_ = true;
-    juce::AlertWindow::showAsync(
-        juce::MessageBoxOptions{}
-            .withIconType(juce::MessageBoxIconType::QuestionIcon)
-            .withTitle("Samurai OST Maker")
-            .withMessage(reloadable_.getFileName() + " changed on disk. Reload the updated arrangement and devices?")
-            .withButton("Reload song", 1).withButton("Keep open", 0).withAssociatedComponent(this),
+    ruin_prompts::confirm(juce::MessageBoxIconType::QuestionIcon, "Samurai OST Maker",
+        reloadable_.getFileName() + " changed on disk. Reload the updated arrangement and devices?",
+        "Reload song", "Keep open",
         [safe = juce::Component::SafePointer<MainWindow>(this), file = reloadable_,
          generation = projectOpenGeneration_, revision](int result) {
             if (!safe)
@@ -1708,17 +1707,10 @@ void MainWindow::MainComponent::setupLoadingOverlay() {
 void MainWindow::MainComponent::warnAboutLoadFailures() {
     const auto failures = std::exchange(pendingLoadFailures_, {});
     const auto single = failures.size() == 1;
-    juce::AlertWindow::showAsync(
-        juce::MessageBoxOptions()
-            .withIconType(juce::MessageBoxIconType::WarningIcon)
-            .withTitle(tr(single ? "plugin_settings.dialog.load_failed_title"
-                                 : "plugin_settings.dialog.load_failed_title_other"))
-            .withMessage(tr(single ? "plugin_settings.dialog.load_failed_message"
-                                   : "plugin_settings.dialog.load_failed_message_other") +
-                         "\n\n" + failures.joinIntoString("\n"))
-            .withButton(tr("dialogs.ok"), 0)
-            .withAssociatedComponent(this),
-        nullptr);
+    ruin_prompts::alert(juce::MessageBoxIconType::WarningIcon,
+        tr(single ? "plugin_settings.dialog.load_failed_title" : "plugin_settings.dialog.load_failed_title_other"),
+        tr(single ? "plugin_settings.dialog.load_failed_message" : "plugin_settings.dialog.load_failed_message_other") +
+            "\n\n" + failures.joinIntoString("\n"));
 }
 
 void MainWindow::MainComponent::applySyncSource() {
