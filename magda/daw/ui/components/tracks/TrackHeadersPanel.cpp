@@ -3,6 +3,7 @@
 
 #include "ui/components/automation/AutomationMenu.hpp"
 #include "TrackHeadersPanel.hpp"
+#include "api/live_edits.hpp"
 #include "TrackRowHeight.hpp"
 
 #include <algorithm>
@@ -619,6 +620,12 @@ TrackHeadersPanel::~TrackHeadersPanel() {
 }
 
 void TrackHeadersPanel::timerCallback() {
+    auto* edits = remote::LiveEdits::active;
+    const auto target = edits ? edits->highlight.value_or(INVALID_TRACK_ID) : INVALID_TRACK_ID;
+    if (agentTrack_ != target) {
+        agentTrack_ = target;
+        repaint();
+    }
     // Get metering data from the audio engine (30 FPS timer)
     if (!audioEngine_)
         return;
@@ -1319,6 +1326,18 @@ void TrackHeadersPanel::paintDisabledHeaders(juce::Graphics& g) {
 
 void TrackHeadersPanel::paintOverChildren(juce::Graphics& g) {
     paintDisabledHeaders(g);
+    if (agentTrack_ != INVALID_TRACK_ID) {
+        for (size_t i = 0; i < trackHeaders.size(); ++i) {
+            if (trackHeaders[i]->trackId != agentTrack_)
+                continue;
+            auto area = getTrackHeaderArea(static_cast<int>(i));
+            g.setColour(juce::Colour(0xff52d5ba));
+            g.fillRect(headersOnRight_ ? area.removeFromLeft(4) : area.removeFromRight(4));
+            g.setColour(juce::Colour(0x1852d5ba));
+            g.fillRect(area);
+            break;
+        }
+    }
 
     // Full bar selection: one light rim in the bar's tone round the whole header, drawn over the
     // children so the meter on the outer edge sits inside it. A selected group's rim takes in

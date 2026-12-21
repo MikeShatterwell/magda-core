@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "remote_service.hpp"
+#include "live_edits.hpp"
+#include "remote_clients.hpp"
+#include "remote_handlers.hpp"
 
 #include <juce_events/juce_events.h>
 
@@ -209,7 +212,8 @@ void RemoteApiService::retireState() {
 }
 
 void RemoteApiService::dispatch(const juce::String& operationName, const juce::var& input,
-                                const RequestContext& context, Callback onComplete) {
+                                const RequestContext& context, Callback onComplete,
+                                std::shared_ptr<const std::atomic_bool> abandoned) {
     jassert(onComplete != nullptr);
     const auto revision = currentRevision();
 
@@ -282,6 +286,13 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
         return;
     }
 
+    if (operation->handler == handlers::batchApply) {
+        if (auto check = handlers::validateBatch(input, context); check.failed()) {
+            onComplete(Response::failure(*check.error, revision));
+            return;
+        }
+    }
+
     // A completed retry may still replay after its original deadline. Let
     // commands with an id reach the serialized cache lookup; a miss is
     // rejected there before the handler runs.
@@ -304,7 +315,8 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     // below still has a way to complete the request.
     auto fallback = onComplete;
 
-    auto job = [state, operation, input, context, onComplete = std::move(onComplete)]() mutable {
+    auto job = [state, operation, input, context, abandoned, onComplete = std::move(onComplete)](
+                   std::optional<Error> refusal = {}) mutable {
         Response response;
         {
             // The shared state, never a bare `this`, is what makes this safe.
@@ -318,6 +330,11 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
                 response =
                     Response::failure(ErrorCode::Cancelled, "request cancelled before execution",
                                       state->revisionAtRetirement);
+            } else if (abandoned && abandoned->load()) {
+                response = Response::failure(ErrorCode::Cancelled, "Agent abandoned queued edit",
+                                             state->service->currentRevision());
+            } else if (refusal) {
+                response = Response::failure(*refusal, state->service->currentRevision());
             } else {
                 response = state->service->execute(*operation, input, context);
             }
@@ -343,7 +360,19 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     // callAsync returns false once the message loop is quitting, and the job is
     // destroyed unrun. Completing here keeps the exactly-once callback promise
     // that adapters rely on to release per-request state.
-    if (!juce::MessageManager::callAsync(std::move(job))) {
+    const bool live = (context.transport == TRANSPORT_MCP || context.transport == "in-app") &&
+                      operation->access != OperationAccess::Read &&
+                      operation->requiredScope == Scope::Edit &&
+                      operationName != "engine.masterCapture.stop";
+    auto deliver = [live, operationName, input, context, job = std::move(job)]() mutable {
+        if (live && LiveEdits::active) {
+            LiveEdits::active->enqueue({operationName, context.clientName, input,
+                                       context.deadline, std::move(job)});
+        } else {
+            job();
+        }
+    };
+    if (!juce::MessageManager::callAsync(std::move(deliver))) {
         fallback(Response::failure(ErrorCode::Cancelled,
                                    "message loop is shutting down; request not dispatched",
                                    revision));
@@ -441,7 +470,16 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
         // so one request produces one revision instead of one per notification.
         const ScopedExecutingThread marker(executingThread_);
         if (isWrite && !isProjectLifecycle) {
-            const ScopedUndoStep step(api_.undo(), operation.summary);
+            auto label = operation.summary;
+            if (LiveEdits::active && LiveEdits::active->applying &&
+                (context.transport == TRANSPORT_MCP || context.transport == "in-app")) {
+                if (operation.name == "batch.apply") {
+                    const auto first = input["steps"][0]["method"].toString();
+                    label = first == "clips.createMidi" ? "Write MIDI clip" : "Grouped edits";
+                }
+                label = "Agent: " + label;
+            }
+            const ScopedUndoStep step(api_.undo(), label);
             result = operation.handler(api_, input, handlerContext);
         } else {
             result = operation.handler(api_, input, handlerContext);

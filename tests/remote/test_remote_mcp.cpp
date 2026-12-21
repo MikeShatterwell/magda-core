@@ -885,3 +885,15 @@ TEST_CASE("MCP tools can create and inspect device modulation", "[remote-api][mc
     REQUIRE(listed.result["structuredContent"]["items"].getArray()->size() == 1);
     REQUIRE(static_cast<int>(listed.result["structuredContent"]["items"][0]["modId"]) == 0);
 }
+
+TEST_CASE("Deferred HTTP text matches the inline MCP tool projection", "[mcp][live-edits]") {
+    Harness harness;
+    auto call = modernCall("tools/call", object({{"name", "jobs.list"}}));
+    const auto normal = run(harness.endpoint, call);
+    call.deferToolText = true;
+    auto deferred = run(harness.endpoint, call);
+    REQUIRE_FALSE(deferred.failed());
+    REQUIRE(deferred.result["content"].getArray()->isEmpty());
+    McpEndpoint::finishToolText(deferred.result);
+    CHECK(juce::JSON::toString(normal.result) == juce::JSON::toString(deferred.result));
+}

@@ -14,6 +14,7 @@
 #include "magda/daw/api/device_api_live.hpp"
 #include "magda/daw/audio/plugins/engine/EngineExternalDevice.hpp"
 #include "MockMagdaApi.hpp"
+#include "magda/daw/api/live_edits.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "RemoteTestScopes.hpp"
 #include "magda/daw/api/remote_diagnostics.hpp"
@@ -3104,4 +3105,63 @@ TEST_CASE("Device mods and macros are discoverable and respect the parameter all
                 .ok);
     REQUIRE(run(service, "mods.remove", object({{"devicePath", address}, {"modId", 0}})).ok);
     REQUIRE(api.devices_.devices[path].mods.empty());
+}
+
+TEST_CASE("Live edits yield between gestures, protect local work and stop exactly once",
+          "[remote][live-edits]") {
+    LiveEdits queue;
+    std::vector<int> finished;
+    auto post = [&](int id) {
+        queue.enqueue({"tracks.update", "composer", object({{"trackId", id}}), {},
+                       [&, id](std::optional<Error> refusal) {
+                           finished.push_back(refusal ? -id : id);
+                       }});
+    };
+    auto describe = [&](const LiveEdits::Edit& edit) {
+        return queue.accept({static_cast<int>(edit.input["trackId"])});
+    };
+    post(1);
+    post(2);
+    queue.tick(true, describe);
+    CHECK(finished.empty());
+    queue.mode = LiveEdits::Mode::paused;
+    queue.tick(false, describe);
+    CHECK(finished.empty());
+    queue.mode = LiveEdits::Mode::running;
+    queue.tick(false, describe);
+    CHECK(finished == std::vector<int>{1});
+    queue.touched(1);
+    queue.tick(false, describe);
+    CHECK(finished == std::vector<int>{1, 2});
+    post(1);
+    post(3);
+    queue.tick(false, describe);
+    CHECK(queue.mode == LiveEdits::Mode::conflict);
+    post(4);
+    CHECK(finished == std::vector<int>{1, 2, -1, -3, -4});
+    queue.unlock();
+    post(5);
+    queue.stop();
+    queue.tick(false, describe);
+    CHECK(finished.back() == -5);
+    CHECK(finished.size() == 6);
+    queue.unlock();
+    queue.mode = LiveEdits::Mode::paused;
+    queue.enqueue({"tracks.update", "composer", {}, LiveEdits::Clock::now(),
+                   [&](std::optional<Error> error) {
+                       REQUIRE(error);
+                       CHECK(error->message == "Live edits paused before execution");
+                       finished.push_back(-6);
+                   }});
+    queue.tick(false, describe);
+    CHECK(finished.back() == -6);
+    queue.unlock();
+    queue.enqueue({"devices.add", "composer", object({{"trackId", 8}}), {},
+                   [&](std::optional<Error> error) { finished.push_back(error ? -8 : 8); }});
+    queue.tick(false, describe);
+    CHECK(queue.highlight == 8);
+    CHECK(finished.back() == -6);
+    queue.touched(8);
+    queue.tick(false, describe);
+    CHECK(finished.back() == -8);
 }

@@ -140,17 +140,22 @@ ToolResult RemoteAgentToolExecutor::execute(const ToolExecutionRequest& request,
                          const juce::String& requestId) -> std::optional<remote::Response> {
         auto pending = std::make_shared<Pending>();
         context.requestId = requestId;
+        // The UI may be holding this gesture behind Pause. If the runtime
+        // leaves, Resume must not apply a write from the abandoned run.
+        auto abandonedWrite = std::make_shared<std::atomic_bool>(false);
         service_.dispatch(method, arguments, context, [pending](remote::Response completed) {
             pending->response = std::move(completed);
             pending->done.signal();
-        });
+        }, abandonedWrite);
         constexpr int pollMs = 50;
         while (!pending->done.wait(pollMs)) {
             if (cancellation.isCancellationRequested()) {
+                abandonedWrite->store(true);
                 abandoned = failure("cancelled", "Run cancelled while the operation was in flight");
                 return std::nullopt;
             }
             if (std::chrono::steady_clock::now() >= request.deadline) {
+                abandonedWrite->store(true);
                 abandoned = failure("time_limit", "Operation did not complete before the deadline");
                 return std::nullopt;
             }

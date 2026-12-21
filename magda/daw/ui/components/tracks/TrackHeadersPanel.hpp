@@ -267,6 +267,7 @@ class TrackHeadersPanel : public juce::Component,
         ~TrackHeader() = default;
     };
 
+    TrackId agentTrack_ = INVALID_TRACK_ID;
     std::vector<std::unique_ptr<TrackHeader>> trackHeaders;
     std::vector<TrackId> visibleTrackIds_;  // Track IDs in display order
     std::unordered_map<TrackId, std::vector<AutomationLaneId>> visibleAutomationLanes_;

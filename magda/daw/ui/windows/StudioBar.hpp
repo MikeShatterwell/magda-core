@@ -23,6 +23,7 @@
 #include "core/AutomationManager.hpp"
 #include "core/UndoManager.hpp"
 #include "core/ViewModeController.hpp"
+#include "LiveEditStrip.hpp"
 
 namespace magda {
 
@@ -393,6 +394,7 @@ class StudioBar final : public juce::Component,
     Tab live, arrange, mix, master, browser, samples, rack, piano, chain, automation, undo, redo,
         layoutButton, find, ai, exportAudio, analyzer;
     juce::Label history;
+    LiveEditStrip partner;
     juce::String scopeTitle, scopeDetail;
     static constexpr int scopeHeight = 23;
     void bind(Tab& tab, juce::String label, int id) {
@@ -508,7 +510,7 @@ class StudioBar final : public juce::Component,
         repaint();
     }
     int barHeight(int width) const {
-        return preferredHeight(width) + (scopeTitle.isEmpty() ? 0 : scopeHeight);
+        return preferredHeight(width) + (scopeTitle.isEmpty() ? 0 : scopeHeight) + partner.stripHeight();
     }
     std::function<void(TrackId)> onTrackChosen;
     std::function<void(int)> onWorkspace;
@@ -635,6 +637,11 @@ class StudioBar final : public juce::Component,
         layoutButton.setIcon(G::layout);
         find.setIcon(G::search);
         exportAudio.setIcon(G::exportFile);
+        addChildComponent(partner);
+        partner.onLayout = [this] {
+            if (auto* parent = getParentComponent())
+                parent->resized();
+        };
         addAndMakeVisible(history);
         history.setFont(FontManager::getInstance().getUIFont(13));
         history.setMinimumHorizontalScale(1.f);
@@ -658,7 +665,9 @@ class StudioBar final : public juce::Component,
         UndoManager::getInstance().removeListener(this);
     }
     void resized() override {
-        auto area = getLocalBounds().withTrimmedBottom(scopeTitle.isEmpty() ? 0 : scopeHeight).reduced(8, 3);
+        auto rows = getLocalBounds().withTrimmedBottom(scopeTitle.isEmpty() ? 0 : scopeHeight);
+        partner.setBounds(rows.removeFromBottom(partner.stripHeight()));
+        auto area = rows.reduced(8, 3);
         const int extra = getWidth() >= 1800 ? 24 : 0;
         const int panelExtra = extra ? (getWidth() >= 1920 ? 54 : 44) : 0;
         for (auto* tab : {&live, &arrange, &mix, &master, &browser, &samples, &rack, &piano, &chain,

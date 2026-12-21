@@ -96,7 +96,8 @@ class RemoteApiService {
      * rejected before the hop.
      */
     void dispatch(const juce::String& operationName, const juce::var& input,
-                  const RequestContext& context, Callback onComplete);
+                  const RequestContext& context, Callback onComplete,
+                  std::shared_ptr<const std::atomic_bool> abandoned = {});
 
     /**
      * @brief Synchronous form, for callers already on the message thread.

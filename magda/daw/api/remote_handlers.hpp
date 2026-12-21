@@ -15,6 +15,8 @@ const std::vector<juce::String>& batchStepOperations();
 
 namespace remote::handlers {
 
+// Pure schema, reference and permission checks, before the UI handoff.
+HandlerResult validateBatch(const juce::var&, const RequestContext&);
 HandlerResult batchApply(MagdaApi&, const juce::var&, const RequestContext&);
 
 /**

@@ -247,6 +247,39 @@ class SessionClipLaunchSettingsCommand final : public UndoableCommand {
     bool mutated_ = false;
 };
 
+// Arrangement placement only changes the new clip's stack order. Keeping two
+// whole-project snapshots for every new clip made a streamed score quadratic.
+class InsertMidiClip final : public UndoableCommand {
+  public:
+    InsertMidiClip(TrackId track, double start, double length)
+        : track_(track), start_(start), length_(length) {}
+
+    void execute() override {
+        auto& clips = ClipManager::getInstance();
+        ClipManager::BatchScope batch;
+        if (created_) {
+            clips.restoreClip(*created_);
+            return;
+        }
+        const auto id = clips.createMidiClipBeats(track_, start_, length_, ClipView::Arrangement,
+                                                   ClipOverlapPolicy::ResolveOverlaps);
+        if (const auto* clip = clips.getClip(id))
+            created_ = *clip;
+    }
+    void undo() override {
+        if (created_)
+            ClipManager::getInstance().deleteClip(created_->id);
+    }
+    bool didMutate() const override { return created_.has_value(); }
+    ClipId id() const { return created_ ? created_->id : INVALID_CLIP_ID; }
+    juce::String getDescription() const override { return "Create MIDI Clip"; }
+
+  private:
+    TrackId track_;
+    double start_, length_;
+    std::optional<ClipInfo> created_;
+};
+
 class AtomicClipPlacementCommand final : public UndoableCommand {
   public:
     using Action = std::function<ClipId(ClipManager&)>;
@@ -2657,6 +2690,14 @@ HandlerResult clipsCreateMidi(MagdaApi& api, const juce::var& input, const Reque
     }
 
     const auto lengthBeats = readDouble(input, "lengthBeats");
+    if (placement.view == ClipView::Arrangement) {
+        const auto created = runCommandAndRead<InsertMidiClip>(
+            api, [](const InsertMidiClip& command) { return command.id(); },
+            placement.trackId, placement.startBeat, lengthBeats);
+        if (created == INVALID_CLIP_ID)
+            return HandlerResult::fail(ErrorCode::InternalError, "clip creation failed");
+        return HandlerResult::ok(idResult(created));
+    }
     const auto id = runCommandAndRead<AtomicClipPlacementCommand>(
         api, [](const AtomicClipPlacementCommand& command) { return command.resultClipId(); },
         [placement, lengthBeats, occupant](ClipManager& clips) {

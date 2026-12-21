@@ -13,6 +13,7 @@
 #include "RemoteTestScopes.hpp"
 #include "magda/agents/agent_tool_bridge.hpp"
 #include "magda/daw/api/magda_api_live.hpp"
+#include "magda/daw/ui/windows/LiveEditStrip.hpp"
 #include "magda/daw/api/remote_engine_jobs.hpp"
 #include "magda/daw/api/remote_model_bridge.hpp"
 #include "magda/daw/api/remote_service.hpp"
@@ -2511,6 +2512,102 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
             // A read is safe at any revision; only writes are gated.
             const auto response = fixture.run("tracks.list", object({}), context);
             expect(response.ok);
+        }
+
+        beginTest("Background MCP edits yield to the player and stop on a touched track");
+        {
+            Fixture fixture;
+            auto& tracks = TrackManager::getInstance();
+            const auto local = tracks.createTrack("Bass");
+            const auto agent = tracks.createTrack("Drums");
+            LiveEditStrip strip;
+            auto& queue = *LiveEdits::active;
+            auto* mm = juce::MessageManager::getInstance();
+            auto context = fullyGrantedContext();
+            context.transport = "mcp";
+            context.clientName = "Composer";
+            std::vector<Response> completed;
+            auto send = [&](int track, const char* name) {
+                std::thread worker([&] {
+                    fixture.service.dispatch("tracks.update",
+                        object({{"trackId", track}, {"name", name}}), context,
+                        [&](Response result) { completed.push_back(std::move(result)); });
+                });
+                worker.join();
+            };
+            queue.mode = LiveEdits::Mode::paused;
+            send(agent, "Kit");
+            mm->runDispatchLoopUntil(70);
+            expect(completed.empty());
+            expect(strip.isVisible());
+            tracks.setTrackName(local, "My bass");
+            queue.mode = LiveEdits::Mode::running;
+            for (int i = 0; i < 100 && completed.empty(); ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 1 && completed.front().ok);
+            expect(queue.highlight == agent);
+            expectEquals(tracks.getTrack(agent)->name, juce::String("Kit"));
+            send(local, "Overwrite");
+            for (int i = 0; i < 100 && completed.size() < 2; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 2 && completed.back().error.code == ErrorCode::Conflict);
+            expect(queue.mode == LiveEdits::Mode::conflict);
+            expectEquals(tracks.getTrack(local)->name, juce::String("My bass"));
+            queue.unlock();
+            context.transport = "in-app";
+            auto abandoned = std::make_shared<std::atomic_bool>(false);
+            std::thread worker([&] {
+                fixture.service.dispatch("tracks.update", object({{"trackId", agent}, {"name", "Late"}}),
+                    context, [&](Response response) { completed.push_back(std::move(response)); },
+                    abandoned);
+            });
+            worker.join();
+            abandoned->store(true);
+            for (int i = 0; i < 100 && completed.size() < 3; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 3 && completed.back().error.code == ErrorCode::Cancelled);
+            expectEquals(tracks.getTrack(agent)->name, juce::String("Kit"));
+            queue.stop();
+        }
+
+        beginTest("A streamed clip and its events undo together without reverting other clips");
+        {
+            Fixture fixture;
+            auto& clips = ClipManager::getInstance();
+            auto& tracks = TrackManager::getInstance();
+            auto& undo = UndoManager::getInstance();
+            const auto track = tracks.createTrack("Test section");
+            const auto other = tracks.createTrack("Local");
+            const auto original = clips.createMidiClipBeats(other, 0, 4);
+            auto context = fullyGrantedContext();
+            context.transport = "mcp";
+            const auto ref = object({{"$ref", "0.id"}});
+            auto step = [](const char* method, juce::var params) {
+                return object({{"method", method}, {"params", std::move(params)}});
+            };
+            const auto note = object({{"type", "note"}, {"beat", 0.0}, {"lengthBeats", 1.0},
+                                      {"note", 60}, {"velocity", 80}});
+            juce::Array<juce::var> steps{
+                step("clips.createMidi", object({{"placement", arrangementDestination(track, 4)},
+                                                 {"lengthBeats", 4.0}})),
+                step("clips.addMidiEvents", object({{"clipId", ref},
+                                                   {"events", juce::Array<juce::var>{note}}})),
+                step("clips.update", object({{"clipId", ref}, {"name", "Verse"}}))};
+            const auto result = fixture.run("batch.apply", object({{"steps", steps}}), context);
+            expect(result.ok, result.error.message);
+            const auto id = static_cast<int>(result.result["results"][0]["id"]);
+            const auto written = [&] {
+                const auto* clip = clips.getClip(id);
+                return clip && clip->name == "Verse" && clip->midiEventState().notes.size() == 1;
+            };
+            expect(written());
+            clips.getClip(original)->name = "Local change";
+            expect(undo.undo());
+            expect(!clips.getClip(id));
+            expectEquals(clips.getClip(original)->name, juce::String("Local change"));
+            expect(undo.redo());
+            expect(written());
+            expectEquals(clips.getClip(original)->name, juce::String("Local change"));
         }
 
         beginTest("A batch builds content as one undo step and rolls back in full on failure");

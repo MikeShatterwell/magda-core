@@ -123,7 +123,7 @@ HandlerResult stepFailure(int index, const juce::String& method, Error error) {
 
 }  // namespace
 
-HandlerResult batchApply(MagdaApi& api, const juce::var& input, const RequestContext& context) {
+HandlerResult validateBatch(const juce::var& input, const RequestContext& context) {
     const auto& registry = OperationRegistry::instance();
     const auto& steps = *input["steps"].getArray();
     std::vector<const OperationDescriptor*> operations;
@@ -179,6 +179,13 @@ HandlerResult batchApply(MagdaApi& api, const juce::var& input, const RequestCon
         operations.push_back(operation);
     }
 
+    return HandlerResult::unchanged({});
+}
+
+// As for other handlers, the service validates input before dispatch. Only
+// resolution of live ids, mutation and rollback need the message thread.
+HandlerResult batchApply(MagdaApi& api, const juce::var& input, const RequestContext& context) {
+    const auto& steps = *input["steps"].getArray();
     std::vector<juce::var> results;
     bool mutated = false;
     const auto rollBack = [&](int index, Error error) {
@@ -189,6 +196,10 @@ HandlerResult batchApply(MagdaApi& api, const juce::var& input, const RequestCon
         juce::String missing;
         auto resolve = [&](const juce::String& text) {
             const auto reference = parseReference(text);
+            if (!reference || reference->step < 0 || reference->step >= index) {
+                missing = text;
+                return juce::var{};
+            }
             auto value =
                 walk(results[static_cast<std::size_t>(reference->step)], reference->path, false);
             if (value.isVoid())
@@ -200,7 +211,12 @@ HandlerResult batchApply(MagdaApi& api, const juce::var& input, const RequestCon
             return rollBack(index,
                             {ErrorCode::NotFound, "reference '" + missing + "' has no value"});
 
-        auto result = operations[static_cast<std::size_t>(index)]->handler(api, params, context);
+        const auto method = steps[index]["method"].toString();
+        const auto* operation = OperationRegistry::instance().find(method);
+        if (!operation || !std::ranges::contains(batchStepOperations(), method) ||
+            !context.scopes.has(operation->requiredScope))
+            return rollBack(index, {ErrorCode::PermissionDenied, "step not allowed"});
+        auto result = operation->handler(api, params, context);
         if (result.failed())
             return rollBack(index, *result.error);
         mutated = mutated || result.mutated;
