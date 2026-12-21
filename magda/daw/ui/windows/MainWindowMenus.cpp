@@ -189,15 +189,8 @@ void MainWindow::offerMissingMediaRecovery(std::vector<ProjectManager::MissingMe
                          "\n\n" + paths.joinIntoString("\n");
 
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
-    juce::AlertWindow::showAsync(
-        juce::MessageBoxOptions{}
-            .withIconType(juce::MessageBoxIconType::WarningIcon)
-            .withTitle(tr("missing_media.title"))
-            .withMessage(message)
-            .withButton(tr("missing_media.search_folder"), 1)
-            .withButton(tr("missing_media.locate_files"), 2)
-            .withButton(tr("missing_media.keep_offline"), 0)
-            .withAssociatedComponent(this),
+    ruin_prompts::offer(this, juce::MessageBoxIconType::WarningIcon, tr("missing_media.title"), message,
+        tr("missing_media.search_folder"), tr("missing_media.locate_files"), tr("missing_media.keep_offline"),
         [safeThis, missing = std::move(missing), generation](int result) mutable {
             if (safeThis == nullptr || !safeThis->isCurrentProjectGeneration(generation))
                 return;
@@ -276,14 +269,8 @@ void MainWindow::completeMissingMediaSearch(
                              .replace("{0}", juce::String(repaired))
                              .replace("{1}", juce::String(static_cast<int>(remaining.size())));
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
-    juce::AlertWindow::showAsync(
-        juce::MessageBoxOptions{}
-            .withIconType(juce::MessageBoxIconType::InfoIcon)
-            .withTitle(tr("missing_media.title"))
-            .withMessage(message)
-            .withButton(tr("missing_media.locate_remaining"), 1)
-            .withButton(tr("missing_media.keep_offline"), 0)
-            .withAssociatedComponent(this),
+    ruin_prompts::offer(this, juce::MessageBoxIconType::InfoIcon, tr("missing_media.title"), message,
+        tr("missing_media.locate_remaining"), {}, tr("missing_media.keep_offline"),
         [safeThis, remaining = std::move(remaining), generation, repaired](int result) mutable {
             if (safeThis == nullptr || !safeThis->isCurrentProjectGeneration(generation))
                 return;
@@ -363,14 +350,8 @@ void MainWindow::locateMissingMediaFiles(std::vector<ProjectManager::MissingMedi
                 }
 
                 const auto retrySafe = safeThis;
-                juce::AlertWindow::showAsync(
-                    juce::MessageBoxOptions{}
-                        .withIconType(juce::MessageBoxIconType::WarningIcon)
-                        .withTitle(tr("missing_media.title"))
-                        .withMessage(tr("missing_media.relink_failed"))
-                        .withButton(tr("missing_media.retry"), 1)
-                        .withButton(tr("missing_media.skip"), 0)
-                        .withAssociatedComponent(safeThis.getComponent()),
+                ruin_prompts::offer(safeThis.getComponent(), juce::MessageBoxIconType::WarningIcon, tr("missing_media.title"),
+                    tr("missing_media.relink_failed"), tr("missing_media.retry"), {}, tr("missing_media.skip"),
                     [retrySafe, missing = std::move(missing), index, generation,
                      repairedCount](int result) mutable {
                         if (retrySafe == nullptr ||
@@ -391,12 +372,7 @@ void MainWindow::finishMissingMediaRecovery(const juce::String& message, std::ui
     if (!isCurrentProjectGeneration(generation))
         return;
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
-    juce::AlertWindow::showAsync(juce::MessageBoxOptions{}
-                                     .withIconType(juce::MessageBoxIconType::InfoIcon)
-                                     .withTitle(tr("missing_media.title"))
-                                     .withMessage(message)
-                                     .withButton(tr("dialogs.ok"), 0)
-                                     .withAssociatedComponent(this),
+    ruin_prompts::offer(this, juce::MessageBoxIconType::InfoIcon, tr("missing_media.title"), message, tr("dialogs.ok"), {}, {},
                                  [safeThis, generation](int) {
                                      if (safeThis != nullptr &&
                                          safeThis->isCurrentProjectGeneration(generation))
@@ -1480,17 +1456,17 @@ void MainWindow::setupMenuCallbacks() {
             }
             UpdateChecker::markChecked();
             if (r.updateAvailable) {
-                juce::AlertWindow::showOkCancelBox(
+                ruin_prompts::confirm(
                     juce::AlertWindow::InfoIcon, tr("dialogs.updates.title"),
                     tr("dialogs.updates.available_body")
                         .replace("{0}", r.latestVersion)
                         .replace("{1}", r.currentVersion)
                         .replace("{2}", magda::technicalText(magda::TechnicalTextToken::Magda)),
-                    tr("dialogs.updates.view_release"), tr("dialogs.cancel"), nullptr,
-                    juce::ModalCallbackFunction::create([url = r.releaseUrl](int result) {
+                    tr("dialogs.updates.view_release"), tr("dialogs.cancel"),
+                    [url = r.releaseUrl](int result) {
                         if (result == 1 && url.isNotEmpty())
                             juce::URL(url).launchInDefaultBrowser();
-                    }));
+                    });
             } else {
                 ruin_prompts::alert(
                     juce::AlertWindow::InfoIcon, tr("dialogs.updates.title"),

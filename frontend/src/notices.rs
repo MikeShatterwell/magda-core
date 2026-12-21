@@ -7,12 +7,15 @@ pub(super) struct Notices {
     pub data: V,
     offset: usize,
     discard: bool,
+    checked: bool,
 }
 impl Workspace {
     pub(super) fn receive_notice(&mut self, data: V) {
         if data["id"] != self.notices.data["id"] {
             self.notices.offset = 0;
             self.notices.discard = false;
+            self.notices.checked = false;
+            self.nav.current = None;
             self.press = None;
             self.context = None;
         }
@@ -25,10 +28,15 @@ impl Workspace {
             return V::Null;
         }
         let choice = match name {
+            "noticeOption" if !s(&v["option"]).is_empty() => {
+                self.notices.checked = !self.notices.checked;
+                self.rebuild = true;
+                return V::Null;
+            }
             "noticeCancel" => 0,
             "noticeAccept" if !s(&v["accept"]).is_empty() => 1,
             "noticeAlternate" if !s(&v["alternate"]).is_empty() => {
-                if !self.notices.discard {
+                if !self.notices.discard && v["confirmAlternate"] != "" {
                     self.notices.discard = true;
                     self.rebuild = true;
                     return V::Null;
@@ -37,7 +45,11 @@ impl Workspace {
             }
             _ => return V::Null,
         };
-        op("workspace.notice", json!({"id":v["id"],"choice":choice}))
+        let mut args = json!({"id":v["id"],"choice":choice});
+        if !s(&v["option"]).is_empty() {
+            args["checked"] = self.notices.checked.into();
+        }
+        op("workspace.notice", args)
     }
     fn notice_lines(&self) -> Vec<String> {
         let mut lines = vec![];
@@ -155,6 +167,18 @@ impl Workspace {
                 );
             }
             return;
+        }
+        if !s(&v["option"]).is_empty() {
+            b.button(
+                "noticeOption",
+                (x + 22, y + 224, 188, 34),
+                &format!(
+                    "{}   {}",
+                    if self.notices.checked { "[x]" } else { "[ ]" },
+                    s(&v["option"])
+                ),
+                self.notices.checked,
+            );
         }
         if !s(&v["cancel"]).is_empty() {
             b.button(

@@ -12,6 +12,8 @@ struct Notice {
     int id = 0;
     juce::String title, body, accept, alternate, cancel;
     juce::String confirmAlternate = "Confirm discard";
+    juce::String option;
+    std::function<void()> onChecked;
     bool working = false, cancelling = false;
     double progress = 0;
     std::function<void(int)> respond;
@@ -45,7 +47,7 @@ inline Ticket post(juce::String title, juce::String text, juce::String accept,
 inline void finish(const Ticket& n) {
     std::erase(pending, n);
 }
-inline void respond(int id, int choice) {
+inline void respond(int id, int choice, bool checked = false) {
     if (pending.empty() || pending.front()->id != id)
         return;
     auto n = pending.front();
@@ -56,6 +58,8 @@ inline void respond(int id, int choice) {
         n->cancelling = true;
     else
         pending.pop_front();
+    if (checked && n->option.isNotEmpty() && n->onChecked)
+        n->onChecked();
     if (n->respond)
         n->respond(choice);
 }
@@ -72,6 +76,7 @@ inline juce::var snapshot() {
         o.setProperty("alternate", n.alternate);
         o.setProperty("confirmAlternate", n.confirmAlternate);
         o.setProperty("cancel", n.cancel);
+        o.setProperty("option", n.option);
         o.setProperty("working", n.working);
         o.setProperty("cancelling", n.cancelling);
         o.setProperty("progress", juce::roundToInt(n.progress * 1000));
@@ -94,6 +99,27 @@ inline int question(const juce::String& title, const juce::String& body, const j
     finish(ticket);
     ticket->respond = {};
     return choice;
+}
+// Non-destructive alternatives (for example, locate files manually) are immediate.
+inline void offer(juce::Component* parent, juce::MessageBoxIconType icon, const juce::String& title,
+                  const juce::String& body, const juce::String& accept,
+                  const juce::String& alternate, const juce::String& cancel,
+                  std::function<void(int)> callback) {
+    if (enabled) {
+        post(title, body, accept, alternate, cancel, std::move(callback))->confirmAlternate.clear();
+        return;
+    }
+    auto options = juce::MessageBoxOptions{}
+                       .withIconType(icon)
+                       .withTitle(title)
+                       .withMessage(body)
+                       .withAssociatedComponent(parent)
+                       .withButton(accept, cancel.isEmpty() ? 0 : 1);
+    if (alternate.isNotEmpty())
+        options = options.withButton(alternate, 2);
+    if (cancel.isNotEmpty())
+        options = options.withButton(cancel, 0);
+    juce::AlertWindow::showAsync(options, std::move(callback));
 }
 inline void confirm(juce::MessageBoxIconType icon, const juce::String& title,
                     const juce::String& body, const juce::String& accept,

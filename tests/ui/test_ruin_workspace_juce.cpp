@@ -323,6 +323,17 @@ class RustDesktopTest final : public juce::UnitTest {
             expectEquals(answer, 0);
             bus::respond(ticket->id, 2);
             expectEquals(answer, 0);
+            int checks = 0;
+            auto option = bus::post("Convert", "Test", "Save copy", {}, "Not now");
+            option->option = "Do not ask again";
+            option->onChecked = [&] { ++checks; };
+            expectEquals(bus::snapshot()["option"].toString(), option->option);
+            bus::respond(option->id + 1, 0, true);
+            bus::respond(option->id, 2, true);
+            expectEquals(checks, 0);
+            bus::respond(option->id, 0, true);
+            bus::respond(option->id, 1, true);
+            expectEquals(checks, 1);
             auto work = bus::post("Export", "Test", {}, {}, "Cancel", [&](int) { ++answer; }, true);
             bus::respond(work->id, 1);
             expectEquals(answer, 0);

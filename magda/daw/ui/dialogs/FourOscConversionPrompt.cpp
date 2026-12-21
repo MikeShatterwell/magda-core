@@ -12,6 +12,7 @@
 #include "core/TrackManager.hpp"
 #include "project/ProjectManager.hpp"
 #include "ui/components/common/MagdaAlertWindow.hpp"
+#include "ui/windows/RuinPrompts.hpp"
 
 namespace magda::daw::ui {
 
@@ -59,14 +60,10 @@ void convertAndSave() {
     // Copies rather than moves the media: the project being converted stays
     // where it is and its .mgd still names the files it always did.
     if (!projects.saveProjectAs(destination, ProjectManager::MediaTransfer::Copy))
-        juce::AlertWindow::showAsync(juce::MessageBoxOptions()
-                                         .withIconType(juce::MessageBoxIconType::WarningIcon)
-                                         .withTitle("Could not save the converted project")
-                                         .withMessage(projects.getLastError() +
-                                                      "\n\nThe conversion is still in this "
-                                                      "session. Save it somewhere with Save As.")
-                                         .withButton("OK", 0),
-                                     nullptr);
+        ruin_prompts::alert(
+            juce::MessageBoxIconType::WarningIcon, "Could not save the converted project",
+            projects.getLastError() +
+                "\n\nThe conversion is still in this session. Save it somewhere with Save As.");
 }
 
 }  // namespace
@@ -93,26 +90,11 @@ void offerFourOscConversion() {
 
     const auto candidates = audio::findFourOscDevices(tracks.getTracks(), *master);
 
-    auto prompt = std::make_shared<Prompt>(v1Copy ? "Save as a new v1 project?"
-                                                  : "Open as a MAGDA Engine project?",
-                                           audio::describeMigration(candidates, v1Copy));
-
-    if (!v1Copy) {
-        prompt->dontAskAgain.setSize(200, 24);
-        prompt->alert.addCustomComponent(&prompt->dontAskAgain);
-    }
-    prompt->alert.addButton(v1Copy ? "Save v1 copy" : "Create it", 1,
-                            juce::KeyPress(juce::KeyPress::returnKey));
-    prompt->alert.addButton("Not now", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-
+    const auto title = v1Copy ? "Save as a new v1 project?" : "Open as a MAGDA Engine project?";
+    const auto description = audio::describeMigration(candidates, v1Copy);
     const auto source = projects.getCurrentProjectFile();
     const auto generation = projects.getProjectGeneration();
-    const auto onDismissed = [prompt, source, generation](int result) {
-        // Remembered whichever button was pressed: somebody who ticks it and
-        // converts this project does not want asking about the next.
-        if (prompt->dontAskAgain.getToggleState())
-            Config::getInstance().setSkipFourOscConversionPrompt(true);
-
+    const auto finish = [source, generation](int result) {
         if (result != 1)
             return;
 
@@ -127,6 +109,29 @@ void offerFourOscConversion() {
         });
     };
 
+    if (ruin_prompts::enabled) {
+        auto notice = ruin_prompts::post(title, description, v1Copy ? "Save v1 copy" : "Create it",
+                                         {}, "Not now", finish);
+        if (!v1Copy) {
+            notice->option = "Don't ask again";
+            notice->onChecked = [] { Config::getInstance().setSkipFourOscConversionPrompt(true); };
+        }
+        return;
+    }
+    auto prompt = std::make_shared<Prompt>(title, description);
+    if (!v1Copy) {
+        prompt->dontAskAgain.setSize(200, 24);
+        prompt->alert.addCustomComponent(&prompt->dontAskAgain);
+    }
+    prompt->alert.addButton(v1Copy ? "Save v1 copy" : "Create it", 1,
+                            juce::KeyPress(juce::KeyPress::returnKey));
+    prompt->alert.addButton("Not now", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    const auto onDismissed = [prompt, finish](int result) {
+        if (prompt->dontAskAgain.getToggleState())
+            Config::getInstance().setSkipFourOscConversionPrompt(true);
+        finish(result);
+    };
     prompt->alert.enterModalState(true, juce::ModalCallbackFunction::create(onDismissed), false);
 }
 

@@ -1287,3 +1287,29 @@ fn database_results_keep_relevance_and_require_search_before_insertion() {
         "D:/Samples/Beat.wav"
     );
 }
+
+#[test]
+fn locate_is_immediate_and_conversion_choices_are_per_notice() {
+    let mut a = ui();
+    a.w = 640;
+    a.h = 410;
+    a.event(json!({"kind":"notice","id":98,"title":"Missing audio","body":"Samples missing","accept":"Search folder","alternate":"Locate files","confirmAlternate":"","cancel":"Keep offline"}));
+    assert_eq!(
+        click(&mut a, "noticeAlternate")["args"],
+        json!({"id":98,"choice":2})
+    );
+    let mut msg = json!({"kind":"notice","id":99,"title":"Open as a MAGDA Engine project?","body":"Save a converted copy alongside your project.","accept":"Create it","cancel":"Not now","option":"Don't ask again"});
+    a.event(msg.clone());
+    click(&mut a, "noticeOption");
+    check_frame(&mut a, "SmallConversion");
+    assert_eq!(
+        click(&mut a, "noticeCancel")["args"],
+        json!({"id":99,"choice":0,"checked":true})
+    );
+    msg["id"] = 100.into();
+    a.event(msg);
+    assert_eq!(
+        click(&mut a, "noticeAccept")["args"],
+        json!({"id":100,"choice":1,"checked":false})
+    );
+}

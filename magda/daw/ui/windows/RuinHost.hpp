@@ -636,7 +636,7 @@ class RuinHost final : public juce::Component,
         if (op == "workspace.notice") {
             if (!floating) {
                 const auto& args = action["args"];
-                ruin_prompts::respond(args["id"], args["choice"]);
+                ruin_prompts::respond(args["id"], args["choice"], args["checked"]);
                 timerCallback();
             }
             return;
