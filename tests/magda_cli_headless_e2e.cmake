@@ -9,6 +9,20 @@ endif()
 file(REMOVE_RECURSE "${MAGDA_CLI_WORK_DIR}")
 file(MAKE_DIRECTORY "${MAGDA_CLI_WORK_DIR}")
 
+set(ENV{MAGDA_DATA_DIR} "${MAGDA_CLI_WORK_DIR}/worker data")
+set(ENV{MAGDA_CONFIG_FILE} "${MAGDA_CLI_WORK_DIR}/worker data/config.json")
+file(MAKE_DIRECTORY "$ENV{MAGDA_DATA_DIR}")
+execute_process(
+    COMMAND "${MAGDA_CLI}" worker-paths
+    RESULT_VARIABLE paths_result
+    OUTPUT_VARIABLE worker_paths
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
+string(REPLACE "\\" "/" worker_paths "${worker_paths}")
+if(NOT paths_result EQUAL 0 OR NOT worker_paths STREQUAL "$ENV{MAGDA_DATA_DIR}\n$ENV{MAGDA_CONFIG_FILE}")
+    message(FATAL_ERROR "Worker profile overrides ignored: ${worker_paths}")
+endif()
+
 set(project_request "${MAGDA_CLI_WORK_DIR}/headless_fixture.mgd")
 set(project_file "${MAGDA_CLI_WORK_DIR}/headless_fixture/headless_fixture.mgd")
 set(mutated_request "${MAGDA_CLI_WORK_DIR}/headless_fixture_mutated.mgd")

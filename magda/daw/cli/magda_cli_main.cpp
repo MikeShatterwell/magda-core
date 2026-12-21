@@ -22,6 +22,7 @@
 #include "api/remote_api.hpp"
 #include "api/remote_openrpc.hpp"
 #include "api/track_api.hpp"
+#include "core/AppPaths.hpp"
 #include "core/TrackManager.hpp"
 #include "engine/AudioEngine.hpp"
 #include "project/ProjectInfo.hpp"
@@ -624,6 +625,7 @@ void printUsage(std::ostream& out) {
         << "\n"
         << "Usage:\n"
         << "  magda-cli boot\n"
+        << "  magda-cli worker-paths  (data directory and config file, one per line)\n"
         << "  magda-cli init <out.mgd>\n"
         << "  magda-cli run <project.mgd> [--out <out.mgd>]\n"
         << "  magda-cli run <project.mgd> --cmds <cmds.txt> [--out <out.mgd>] [--dump-json]\n"
@@ -1175,6 +1177,14 @@ int main(int argc, char* argv[]) {
         const auto command = args[1];
         args.remove(0);
 
+        // Resolve worker overrides before any engine service can open the desktop's
+        // plug-in database. Supervisors can check isolation without booting audio.
+        magda::paths::resolve();
+        if (command == "worker-paths") {
+            std::cout << magda::paths::dataDir().getFullPathName() << "\n"
+                      << magda::paths::configFile().getFullPathName() << "\n";
+            return 0;
+        }
         if (command == "boot")
             return bootOnly();
         if (command == "init")
