@@ -418,6 +418,14 @@ class RustDesktopTest final : public juce::UnitTest {
         {
             namespace bus = magda::ruin_prompts;
             int answer = -1;
+            int reviewAnswer = -1;
+            auto review =
+                bus::reviewEdit("Batch", "Details", [&](int result) { reviewAnswer = result; });
+            expect(bool(bus::snapshot()["review"]));
+            bus::declineReviews();
+            bus::respond(review->id, 2);
+            expectEquals(reviewAnswer, 0);
+            expect(bus::pending.empty());
             auto ticket = bus::post("Recover", "Test", "Recover", "Discard", "Cancel",
                                     [&](int choice) { answer = choice; });
             bus::respond(ticket->id + 1, 2);

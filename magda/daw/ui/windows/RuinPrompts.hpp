@@ -14,7 +14,7 @@ struct Notice {
     juce::String confirmAlternate = "Confirm discard";
     juce::String option;
     std::function<void()> onChecked;
-    bool working = false, cancelling = false;
+    bool working = false, cancelling = false, review = false;
     double progress = 0;
     std::function<void(int)> respond;
 };
@@ -44,6 +44,23 @@ inline Ticket post(juce::String title, juce::String text, juce::String accept,
     pending.push_back(n);
     return n;
 }
+inline Ticket reviewEdit(const juce::String& name, const juce::String& details,
+                         std::function<void(int)> callback) {
+    auto ticket = post("Review AI edit", name + "\n" + details, "Allow once", "Allow this request",
+                       "Decline changes", std::move(callback));
+    ticket->review = true;
+    ticket->confirmAlternate = "Confirm request";
+    return ticket;
+}
+inline void declineReviews() {
+    auto copy = pending;
+    for (auto& ticket : copy)
+        if (ticket->review) {
+            std::erase(pending, ticket);
+            if (auto callback = std::exchange(ticket->respond, {}))
+                callback(0);
+        }
+}
 inline void finish(const Ticket& n) {
     std::erase(pending, n);
 }
@@ -71,6 +88,7 @@ inline juce::var snapshot() {
         auto& n = *pending.front();
         o.setProperty("id", n.id);
         o.setProperty("title", n.title);
+        o.setProperty("review", n.review);
         o.setProperty("body", n.body);
         o.setProperty("accept", n.accept);
         o.setProperty("alternate", n.alternate);

@@ -2627,14 +2627,14 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         setLookAndFeel(nullptr);
         if(player.isRunning()) send("Quit");
     }
-    static void show() {
-
-        // Shift opens the original production tools, including release and diagnostics.
+    static bool launchWorkbench() {
         auto script = juce::File(juce::SystemStats::getEnvironmentVariable(
             "SAMURAI_OST", "P:/MCPMusic/ost")).getChildFile("workbench.py");
-        if (!juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown()
-            && script.existsAsFile()
-            && juce::Process::openDocument("pythonw.exe", script.getFullPathName().quoted()))
+        return script.existsAsFile() &&
+               juce::Process::openDocument("pythonw.exe", script.getFullPathName().quoted());
+    }
+    static void show() {
+        if (!juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown() && launchWorkbench())
             return;
 
         struct Stage final : juce::Component, private juce::ComponentListener {

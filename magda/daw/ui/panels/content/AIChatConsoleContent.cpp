@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "../../themes/RuinPaint.hpp"
+#include "../../windows/RuinPrompts.hpp"
 #include "../../themes/StudioIcons.hpp"
 #include "AIChatConsoleContent.hpp"
 #include "ProjectEditPreview.hpp"
@@ -202,11 +203,21 @@ std::string runAgentDefinition(const magda::agent::AgentDefinition& definition,
             juce::WaitableEvent done;
             std::atomic<int> result{-1};
             juce::Component::SafePointer<juce::AlertWindow> window;
+            std::weak_ptr<ruin_prompts::Notice> review;
         };
         auto pending=std::make_shared<Pending>();
         activity("Reviewing "+request.call.name);
         if(!juce::MessageManager::callAsync([pending,name=request.call.name,arguments=request.call.arguments.clone()]{
             if(pending->result.load()!=-1)return;
+            if (ruin_prompts::enabled) {
+                pending->review = ruin_prompts::reviewEdit(
+                    name, describeProjectEdits(name, arguments), [pending](int answer) {
+                        int waiting = -1;
+                        pending->result.compare_exchange_strong(waiting, answer);
+                        pending->done.signal();
+                    });
+                return;
+            }
             auto* dialog=new juce::AlertWindow("Review AI edit",name+"  /  Allow this change or all changes in this request?",juce::MessageBoxIconType::QuestionIcon);
             pending->window=dialog;
             auto editor=std::make_shared<juce::TextEditor>();
@@ -228,7 +239,12 @@ std::string runAgentDefinition(const magda::agent::AgentDefinition& definition,
         while(!pending->done.wait(75)){
             if(cancellation.isCancellationRequested()){
                 pending->result.store(0);
-                juce::MessageManager::callAsync([pending]{if(pending->window)pending->window->exitModalState(0);});
+                juce::MessageManager::callAsync([pending] {
+                    if (auto ticket = pending->review.lock())
+                        ruin_prompts::finish(ticket);
+                    if (pending->window)
+                        pending->window->exitModalState(0);
+                });
                 return Decision{false,"Request cancelled"};
             }
         }

@@ -25,6 +25,8 @@
 #include "RuinPrompts.hpp"
 #include "MenuManager.hpp"
 #include "RuinProject.hpp"
+#include "extensions/Extension.hpp"
+#include "magda.hpp"
 #include "audio/FourOscMigration.hpp"
 #include "core/Config.hpp"
 #include "core/StringTable.hpp"
@@ -1479,6 +1481,17 @@ void MainWindow::setupMenuCallbacks() {
 
     callbacks.onAbout = [this]() {
         auto* engine = mainComponent ? mainComponent->getAudioEngine() : nullptr;
+        if (ruin_prompts::enabled) {
+            const auto& edition = extensions::currentEdition();
+            const auto body = juce::String("MAGDA  ") + MAGDA_VERSION + "    /    Ruin desktop" +
+                              "\n" + (engine ? engine->engineName() : juce::String()) +
+                              "\n(C) 2026 Conceptual Machines\n" + edition.licenseNotice;
+            ruin_prompts::offer(this, juce::MessageBoxIconType::InfoIcon, "About MAGDA", body,
+                                "Close", "View license", {}, [url=edition.licenseUrl](int choice) {
+                                    if (choice == 2) url.launchInDefaultBrowser();
+                                });
+            return;
+        }
         AboutDialog::show(engine != nullptr ? engine->engineName() : juce::String());
     };
 

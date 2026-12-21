@@ -297,6 +297,7 @@ impl Workspace {
                 5 => return project::open("audio"),
                 7 => return project::open("settings"),
                 9 => return project::open("midi"),
+                0x5000 => return studio::open("help"),
                 0x6000 => return preferences::request("general"),
                 0x6001 => return preferences::request("hardware"),
                 0x4016 => return self.action("chatOpen"),
@@ -309,7 +310,7 @@ impl Workspace {
                     self.timeline_ui.notes = None;
                     return cmd(0x4015);
                 }
-                0x5000 | 0x5001 => return studio::open("help"),
+                0x5001 => return cmd(0x5001),
                 0x4010 => "instrument",
                 0x4018 => "samples",
                 0x4013 => "fold",
@@ -1581,7 +1582,7 @@ impl Workspace {
                     0x4019 => return studio::open("layouts"),
                     0x401a => return studio::open("history"),
                     0x401b => return self.action("studioFocus"),
-                    700 | 799 | 0x5000 | 0x5001 => return studio::open("help"),
+                    700 | 0x5000 => return studio::open("help"),
                     0x4018 => return self.action("samples"),
                     310 => return self.action("plus"),
                     311 => return self.action("minus"),

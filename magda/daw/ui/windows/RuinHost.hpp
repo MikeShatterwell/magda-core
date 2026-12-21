@@ -994,7 +994,11 @@ class RuinHost final : public juce::Component,
             return;
         }
         if (op == "workspace.ost") {
-            SamuraiPanel::show();
+            if (!SamuraiPanel::launchWorkbench())
+                ruin_prompts::post(
+                    "OST Maker",
+                    "Could not start the workbench. Check SAMURAI_OST and the Python installation.",
+                    "Close");
             return;
         }
         if (op == "workspace.copy") {
@@ -1285,6 +1289,8 @@ class RuinHost final : public juce::Component,
         if (show && (!state || failed))
             return;
         window.setMenuBar(show ? nullptr : MenuManager::getInstance().getMenuBarModel());
+        if (!show)
+            ruin_prompts::declineReviews();
         ruin_prompts::enabled = show;
         previous.setVisible(!show);
         previous.resized();
@@ -1469,6 +1475,7 @@ class RuinHost final : public juce::Component,
                 ruin_prompts::waitForChoice = {};
                 ruin_prompts::toastText.clear();
                 ruin_prompts::reviewClient.clear();
+                ruin_prompts::declineReviews();
                 ruin_prompts::pending.clear();
                 window.removeKeyListener(this);
                 previous.removeComponentListener(this);

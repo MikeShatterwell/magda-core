@@ -1611,3 +1611,21 @@ fn controller_ports_and_scripts_are_scoped_and_confirmed() {
     click(&mut a, "ctlClose");
     center(&a, "ctlOpen");
 }
+
+#[test]
+fn review_permission_is_explicit_and_scoped_to_the_pending_notice() {
+    let mut a = ui();
+    a.event(json!({"kind":"notice","id":77,"review":true,"title":"Review AI edit","body":"batch.apply\n".to_owned()+&"Update track gain  -4.0 dB to -3.0 dB\n".repeat(32),"accept":"Allow once","alternate":"Allow this request","confirmAlternate":"Confirm request","cancel":"Decline changes"}));
+    assert!(a.event(json!({"kind":"key","key":"return"}))["op"].is_null());
+    click(&mut a, "noticeNext");
+    check_frame(&mut a, "EditReview");
+    assert!(click(&mut a, "noticeAlternate")["op"].is_null());
+    assert_eq!(
+        click(&mut a, "noticeAlternate")["args"],
+        json!({"id":77,"choice":2})
+    );
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"escape"}))["args"]["choice"],
+        0
+    );
+}

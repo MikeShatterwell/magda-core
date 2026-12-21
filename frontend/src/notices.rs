@@ -27,6 +27,11 @@ impl Workspace {
         if yes(&v["cancelling"]) {
             return V::Null;
         }
+        if matches!(name, "noticePrev" | "noticeNext") {
+            let step = self.notice_capacity() as isize;
+            self.scroll_notice(if name == "noticePrev" { -step } else { step });
+            return V::Null;
+        }
         let choice = match name {
             "noticeOption" if !s(&v["option"]).is_empty() => {
                 self.notices.checked = !self.notices.checked;
@@ -51,13 +56,30 @@ impl Workspace {
         }
         op("workspace.notice", args)
     }
+    fn notice_capacity(&self) -> usize {
+        if yes(&self.notices.data["review"]) {
+            ((self.h - 200) / 23).clamp(5, 22) as usize
+        } else {
+            5
+        }
+    }
+    fn scroll_notice(&mut self, delta: isize) {
+        self.notices.offset = self.notices.offset.saturating_add_signed(delta).min(
+            self.notice_lines()
+                .len()
+                .saturating_sub(self.notice_capacity()),
+        );
+        self.rebuild = true;
+    }
     fn notice_lines(&self) -> Vec<String> {
         let mut lines = vec![];
-        let chars = (((self.w - 36).min(600) - 56) / 8).max(1) as usize;
+        let review = yes(&self.notices.data["review"]);
+        let chars = (((self.w - 36).min(if review { 850 } else { 600 }) - 56)
+            / if review { 10 } else { 8 })
+        .max(1) as usize;
         for line in s(&self.notices.data["body"]).lines() {
             let mut remaining = line.trim();
-            while remaining.chars().count() > chars {
-                let pos = remaining.char_indices().nth(chars).unwrap().0;
+            while let Some((pos, _)) = remaining.char_indices().nth(chars) {
                 let cut = remaining[..pos]
                     .rfind(' ')
                     .filter(|k| *k > pos / 2)
@@ -78,6 +100,8 @@ impl Workspace {
             return self.notice_action("noticeAccept");
         }
         let delta = match key.as_str() {
+            "page up" => -(self.notice_capacity() as isize),
+            "page down" => self.notice_capacity() as isize,
             "up" | "cursor up" => -1,
             "down" | "cursor down" => 1,
             _ if e["kind"] == "wheel" => {
@@ -89,20 +113,18 @@ impl Workspace {
             }
             _ => return V::Null,
         };
-        self.notices.offset = self
-            .notices
-            .offset
-            .saturating_add_signed(delta)
-            .min(self.notice_lines().len().saturating_sub(5));
-        self.rebuild = true;
+        self.scroll_notice(delta);
         V::Null
     }
     pub(super) fn draw_notice(&self, b: &mut PageMarkup) {
         b.controls.clear();
         let v = &self.notices.data;
-        let w = (self.w - 36).min(600);
+        let review = yes(&v["review"]);
+        let cap = self.notice_capacity();
+        let extra = (cap as i32 - 5) * 23;
+        let w = (self.w - 36).min(if review { 850 } else { 600 });
         let x = (self.w - w) / 2;
-        let y = (self.h - 278) / 2;
+        let y = (self.h - 278 - extra) / 2;
         let r = x + w - 20;
         b.add(
             "noticeBackdrop",
@@ -111,21 +133,33 @@ impl Workspace {
             "",
             "background:#050a13d6",
         );
-        b.add("noticeBody", "sheet", (x, y, w, 278), "", "");
+        b.add("noticeBody", "sheet", (x, y, w, 278 + extra), "", "");
         b.text("sheetTitle", (x + 22, y + 16, w - 44, 32), s(&v["title"]));
         let lines = self.notice_lines();
-        let start = self.notices.offset.min(lines.len().saturating_sub(5));
-        for (i, line) in lines.iter().skip(start).take(5).enumerate() {
+        let start = self.notices.offset.min(lines.len().saturating_sub(cap));
+        for (i, line) in lines.iter().skip(start).take(cap).enumerate() {
             b.text("", (x + 22, y + 58 + i as i32 * 23, w - 44, 23), line);
         }
-        if lines.len() > 5 {
+        let y = y + extra;
+        if review {
+            b.text(
+                "muted",
+                (x + 22, y + 194, w - 46, 23),
+                "Request access covers subsequent edits in this turn.",
+            );
+            if lines.len() > cap {
+                b.button("noticePrev", (r - 156, y + 171, 73, 25), "Back", false);
+                b.button("noticeNext", (r - 77, y + 171, 77, 25), "Next", false);
+            }
+        }
+        if lines.len() > cap {
             b.text(
                 "muted",
                 (x + 22, y + 175, 250, 24),
                 &format!(
                     "Lines {} - {} of {}    /    Scroll to read",
                     start + 1,
-                    start + 5,
+                    start + cap,
                     lines.len()
                 ),
             );
