@@ -1412,3 +1412,30 @@ fn startup_is_independent_of_project_and_audio_services() {
         &a.event(json!({"kind":"startupHit","x":0,"y":0}))["credits"]
     ));
 }
+
+#[test]
+fn monolith_capture_is_explicit_and_slice_targets_follow_the_map() {
+    let mut a = ui();
+    a.event(json!({"kind":"menu","entries":[{"name":"Monolith Recorder","id":918274}]}));
+    assert_eq!(a.action("invoke0")["args"]["mode"], "open");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    let peaks: Vec<_> = (0..256)
+        .map(|i| ((i as f64 * 0.15).cos() * 0.7).abs())
+        .collect();
+    a.event(json!({"kind":"monolith","visible":true,"slices":[[0.,0.27],[0.27,0.65],[0.65,1.]],"peaks":peaks,"selected":1,"gap":"200 ms","gate":"-48 dB","pitch":"C","takes":2,"history":"Studio jam","insert":true,"raw":true,"rebuild":true,"reveal":true,"root":"C3","mapping":"Velocity scans slice","status":"3 slices    /    7.6 s    /    Root C3","hint":"Velocity 1 to 127 runs through slice 2"}));
+    check_frame(&mut a, "SmallMonolith");
+    assert_eq!(click(&mut a, "monoWave")["args"]["index"], 1);
+    assert_eq!(click(&mut a, "monoNext")["args"]["index"], 2);
+    assert_eq!(click(&mut a, "monoInsert")["args"]["mode"], "insert");
+    assert!(click(&mut a, "monoRecord")["op"].is_null());
+    assert_eq!(click(&mut a, "monoRecord")["args"]["mode"], "record");
+    a.event(json!({"kind":"monolith","visible":true,"recording":true}));
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"escape"}))["args"]["mode"],
+        "hide"
+    );
+    a.event(json!({"kind":"monolith","visible":false,"recording":true}));
+    assert_eq!(click(&mut a, "monoOpen")["args"]["mode"], "open");
+    a.event(json!({"kind":"monolith","visible":true,"recording":true}));
+    assert_eq!(click(&mut a, "monoStop")["args"]["mode"], "stop");
+}

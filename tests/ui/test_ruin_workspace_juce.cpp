@@ -161,6 +161,7 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/core/ClipManager.hpp"
     #include "magda/daw/core/TrackManager.hpp"
     #include "magda/daw/core/UndoManager.hpp"
+    #include "magda/daw/ui/windows/MonolithRecorder.hpp"
     #include "magda/daw/ui/windows/RuinCurve.hpp"
     #include "magda/daw/ui/windows/RuinMedia.hpp"
     #include "magda/daw/ui/windows/RuinProject.hpp"
@@ -321,6 +322,24 @@ class RustDesktopTest final : public juce::UnitTest {
                 snapshot();
                 expectEquals(run("clips.list", empty).size(), 2);
             }
+        }
+        beginTest("Recorder session exposes only idle controls before a capture");
+        {
+            MonolithRecorder recorder;
+            auto req = juce::JSON::parse("{}");
+            auto act = [&](const char* mode) {
+                req.getDynamicObject()->setProperty("mode", mode);
+                return recorder.workspace(req);
+            };
+            auto idle = act("poll");
+            expect(!recorder.isShowing() && !recorder.capturing());
+            expect(!bool(idle["insert"]) && !bool(idle["rebuild"]));
+            expectEquals(idle["gate"].toString(), juce::String("-48 dB"));
+            expectEquals(act("gap")["gap"].toString(), juce::String("350 ms"));
+            expectEquals(act("pitch")["pitch"].toString(), juce::String("C#"));
+            expect(!bool(act("insert")["inserted"]));
+            expect(!bool(act("stop")["recording"]));
+            expect(!recorder.needsPoll());
         }
         beginTest("Modulation curves preserve handles and sample the engine evaluator");
         {

@@ -16,6 +16,7 @@
 #include "../panels/content/AIChatConsoleContent.hpp"
 #include "../state/TimelineController.hpp"
 #include "MainWindow.hpp"
+#include "MonolithRecorder.hpp"
 #include "RuinAnalysis.hpp"
 #include "RuinCurve.hpp"
 #include "RuinMedia.hpp"
@@ -49,6 +50,37 @@ class RuinHost final : public juce::Component,
     std::unique_ptr<ruin_analysis::Reader> analyzer;
     int analysisMode = -1, analysisTick = 0, analysisSeconds = 8;
     bool analysisHold = false;
+    std::unique_ptr<MonolithRecorder> recorder;
+    bool recorderVisible = false, recorderPolling = false;
+    int recorderTick = 0;
+    void monolith(const juce::var& args) {
+        const auto mode = args["mode"].toString();
+        if (floating) {
+            ruin_prompts::toast("Open Monolith Recorder in the main window.", 3000);
+            return;
+        }
+        if (mode == "open") {
+            if (!recorder)
+                recorder = std::make_unique<MonolithRecorder>();
+            recorderVisible = true;
+        }
+        if (!recorder || (!recorderVisible && mode != "poll"))
+            return;
+        if (mode == "hide")
+            recorderVisible = false;
+        juce::var data;
+        {
+            juce::ScopedValueSetter<bool> guard(busy, true);
+            if (mode == "preview" || mode == "record" || mode == "slice")
+                stopPreview();
+            data = recorder->workspace(args);
+            if (bool(data["inserted"]))
+                recorderVisible = false;
+            recorderPolling = recorder->needsPoll();
+            data.getDynamicObject()->setProperty("visible", recorderVisible);
+        }
+        deliver(data);
+    }
     bool consoleVisible = false;
     int consoleTick = 0;
     juce::String lastConsole;
@@ -373,6 +405,8 @@ class RuinHost final : public juce::Component,
     }
     void fail() {
         failed = true;
+        if (recorder)
+            recorder->detachDesktop();
         juce::Logger::writeToLog("[Ruin] Workspace unavailable, restoring previous view");
         showWorkspace(false);
     }
@@ -698,6 +732,18 @@ class RuinHost final : public juce::Component,
         }
         if (!ruin_prompts::pending.empty())
             return;
+        if (op == "workspace.monolith") {
+            const auto& args = action["args"];
+            const auto mode = args["mode"].toString();
+            if (mode != "hide" && mode != "stop" &&
+                (displayed != service.currentRevision() ||
+                 displayed !=
+                     static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"])))) {
+                ruin_prompts::toast("Project changed. Review the recorder and try again.", 3000);
+                return;
+            }
+            return monolith(args);
+        }
         if (op == "workspace.curve") {
             auto result = message("reply");
             auto& out = *result.getDynamicObject();
@@ -808,8 +854,11 @@ class RuinHost final : public juce::Component,
             timerCallback();
             return;
         }
-        if (op == "workspace.classic")
-            return showWorkspace(false);
+        if (op == "workspace.classic") {
+            if (!recorder || !recorder->capturing())
+                showWorkspace(false);
+            return;
+        }
         if (op == "workspace.preferences") {
             juce::var reply;
             {
@@ -1091,6 +1140,12 @@ class RuinHost final : public juce::Component,
             }
             return;
         }
+        if (recorder && recorderPolling && ++recorderTick >= 5) {
+            recorderTick = 0;
+            auto args = ruin_settings::object();
+            ruin_settings::put(args, "mode", "poll");
+            monolith(args);
+        }
         if (consoleVisible && ++consoleTick >= 5) {
             consoleTick = 0;
             console({});
@@ -1166,6 +1221,8 @@ class RuinHost final : public juce::Component,
             floating->closeButtonPressed();
             return;
         }
+        if (!show && recorder)
+            recorder->detachDesktop();
         if (!show)
             for (auto& p : panels)
                 p.second->setVisible(false);
@@ -1193,7 +1250,7 @@ class RuinHost final : public juce::Component,
     bool keyPressed(const juce::KeyPress& key, juce::Component*) override {
         if (key != juce::KeyPress::F4Key || failed)
             return false;
-        if (ruin_prompts::pending.empty())
+        if (ruin_prompts::pending.empty() && !(recorder && recorder->capturing()))
             showWorkspace(!isVisible());
         return true;
     }
@@ -1344,6 +1401,9 @@ class RuinHost final : public juce::Component,
     }
     ~RuinHost() override {
         stopTimer();
+        if (recorder)
+            recorder->detachDesktop();
+        recorder.reset();
         stopPreview();
         panels.clear();
         if (state) {

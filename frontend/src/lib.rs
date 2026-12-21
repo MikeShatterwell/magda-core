@@ -21,6 +21,7 @@ mod instrument;
 mod library;
 mod modulation;
 mod monitor;
+mod monolith;
 mod music;
 mod navigation;
 mod notes;
@@ -164,6 +165,7 @@ pub struct Workspace {
     startup: V,
     console: console::Console,
     recent: recent::Recent,
+    recorder: monolith::Recorder,
     modulation: modulation::Modulation,
     library: library::Library,
     lane_menu: automation::LaneMenu,
@@ -232,6 +234,7 @@ impl Workspace {
             startup: V::Null,
             console: Default::default(),
             recent: Default::default(),
+            recorder: Default::default(),
             modulation: Default::default(),
             library: Default::default(),
             lane_menu: Default::default(),
@@ -482,6 +485,13 @@ impl Workspace {
             }
             "console" => {
                 self.console.receive(data);
+                self.rebuild = true;
+            }
+            "monolith" => {
+                if yes(&data["inserted"]) {
+                    self.switch(Devices);
+                }
+                self.recorder.receive(data);
                 self.rebuild = true;
             }
             "recent" => {

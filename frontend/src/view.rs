@@ -235,7 +235,9 @@ impl Workspace {
                 self.console.data.is_object(),
             );
         }
-        if w >= x + 208 {
+        if self.recorder.active() {
+            self.recorder.button(&mut b, w);
+        } else if w >= x + 208 {
             b.button("ost", (w - 207, 60, 91, 28), "OST Maker", false);
             b.button(
                 "samples",
@@ -446,6 +448,9 @@ impl Workspace {
         }
         if self.music.open {
             self.draw_music(&mut b);
+        }
+        if self.recorder.visible() {
+            self.recorder.draw(&mut b, w, h);
         }
         if self.providers.is_object() {
             self.draw_providers(&mut b);

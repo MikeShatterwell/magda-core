@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "../themes/RuinPaint.hpp"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "../components/common/PreviewOutputCallback.hpp"
+#include "../themes/RuinPaint.hpp"
 #include "audio/io/AudioIOControl.hpp"
 #include "audio/plugins/DeviceCatalogParameters.hpp"
 #include "audio/plugins/MagdaSamplerPlugin.hpp"
@@ -542,10 +542,10 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
                 if (x(slices[i].end) - a <= 42)
                     continue;
                 ruin::drawText(g, juce::String(i + 1), int(a) + 5, wave.getY() + 3, 35, 16,
-                           juce::Justification::centredLeft);
+                               juce::Justification::centredLeft);
                 if (banded())
                     ruin::drawText(g, "v" + juce::String(velocitiesBelow(i) + 1), int(a) + 5,
-                               wave.getBottom() - 19, 35, 16, juce::Justification::centredLeft);
+                                   wave.getBottom() - 19, 35, 16, juce::Justification::centredLeft);
             }
             if (attached) {
                 g.setColour(juce::Colours::white);
@@ -553,11 +553,12 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             }
         } else {
             g.setColour(muted);
-            ruin::drawText(g, recording ? "Recording the master. Pause between sounds."
-                       : processing
-                           ? "Building slices..."
-                           : "Solo a sound, record the master and pause between variations.",
-                       wave, juce::Justification::centred);
+            ruin::drawText(g,
+                           recording ? "Recording the master. Pause between sounds."
+                           : processing
+                               ? "Building slices..."
+                               : "Solo a sound, record the master and pause between variations.",
+                           wave, juce::Justification::centred);
             if (recording) {
                 g.setColour(juce::Colour(0xffff746f));
                 g.fillRect(
@@ -597,6 +598,113 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         base.setBounds(245, 352, 100, 36);
         rootKey.setBounds(base.getBounds());
         insert.setBounds(362, 352, 218, 36);
+    }
+
+    // Headless adapter to this recorder's existing capture, processing and sampler
+    // session. The desktop chooses only among values already offered by the session.
+    bool capturing() const {
+        return recording;
+    }
+    bool needsPoll() const {
+        return attached || recording || processing || (ready() && !thumbnail.isFullyLoaded());
+    }
+    void detachDesktop() {
+        stopPreview();
+        if (recording)
+            toggle();
+    }
+    juce::var workspace(const juce::var& args) {
+        const auto action = args["mode"].toString();
+        juce::var data(new juce::DynamicObject());
+        auto& o = *data.getDynamicObject();
+        o.setProperty("kind", "monolith");
+        auto cycle = [&](juce::ComboBox& choices) {
+            const int count = choices.getNumItems();
+            if (!count || !choices.isEnabled())
+                return;
+            const auto current = choices.getSelectedItemIndex();
+            int item = current < 0 ? 0 : (current + (bool(args["back"]) ? count - 1 : 1)) % count;
+            choices.setSelectedItemIndex(item, juce::dontSendNotification);
+        };
+        if (action == "open" && !processing && !recording && !take.existsAsFile())
+            scan(output);
+        if (action == "hide")
+            stopPreview();
+        if (action == "record" && !recording && !processing)
+            toggle();
+        else if (action == "stop" && recording)
+            toggle();
+        else if (action == "rebuild" && rebuild.isEnabled())
+            build();
+        else if (action == "reveal" && reveal.isEnabled())
+            output.revealToUser();
+        else if (action == "raw" && raw.isEnabled())
+            take.revealToUser();
+        else if (action == "gap")
+            cycle(gap);
+        else if (action == "gate")
+            cycle(gate);
+        else if (action == "pitch")
+            cycle(pitch);
+        else if (action == "take" && history.isEnabled()) {
+            cycle(history);
+            if (history.getSelectedId() > 0)
+                loadMap(files[history.getSelectedId() - 1]);
+        } else if (ready()) {
+            if (action == "mapping" || action == "root") {
+                cycle(action == "mapping" ? mode : (mapped() ? base : rootKey));
+                refreshSampleControls();
+            } else if (action == "preview") {
+                if (attached)
+                    stopPreview();
+                else
+                    listen();
+            } else if (action == "slice" && args["index"].isInt())
+                choose(int(args["index"]), true);
+            else if (action == "insert" && insert.isEnabled()) {
+                openChain = [&] { o.setProperty("inserted", true); };
+                addTrack();
+                openChain = {};
+            }
+        }
+        o.setProperty("recording", recording);
+        o.setProperty("processing", processing);
+        o.setProperty("playing", attached);
+        o.setProperty("status", status.getText());
+        o.setProperty("history", history.getText());
+        o.setProperty("takes", history.getNumItems());
+        o.setProperty("hint", hint());
+        o.setProperty("gap", gap.getText());
+        o.setProperty("gate", gate.getText());
+        o.setProperty("pitch", pitch.getText());
+        o.setProperty("mapping", mode.getText());
+        o.setProperty("root", mapped() ? base.getText() : rootKey.getText());
+        o.setProperty("keyMode", mapped());
+        o.setProperty("insert", insert.isEnabled());
+        o.setProperty("rebuild", rebuild.isEnabled());
+        o.setProperty("raw", raw.isEnabled());
+        o.setProperty("reveal", reveal.isEnabled());
+        if (ready() && duration > 0) {
+            juce::Array<juce::var> regions, peaks;
+            for (const auto& part : slices)
+                regions.add(juce::Array<juce::var>{part.start / duration, part.end / duration});
+            if (thumbnail.getNumChannels() > 0) {
+                for (int i = 0; i < 256; ++i) {
+                    float lo = 0, hi = 0;
+                    thumbnail.getApproximateMinMax(duration * i / 256., duration * (i + 1) / 256.,
+                                                   0, lo, hi);
+                    peaks.add(juce::jlimit(0.f, 1.f, std::max(std::abs(lo), std::abs(hi))));
+                }
+            }
+            o.setProperty("peaks", peaks);
+            o.setProperty("slices", regions);
+            o.setProperty("selected", index());
+            o.setProperty("duration", duration);
+            if (attached)
+                o.setProperty("playhead",
+                              (slices[index()].start + transport.getCurrentPosition()) / duration);
+        }
+        return data;
     }
 
     static void show(std::function<void()> open) {

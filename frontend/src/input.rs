@@ -505,6 +505,18 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.recorder.visible() {
+            match kind {
+                "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
+                    return self.action("monoHide");
+                }
+                "key" if matches!(s(&e["key"]).to_lowercase().as_str(), "space" | "spacebar") => {
+                    return cmd(0x2000);
+                }
+                "key" | "wheel" | "paste" | "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.music.open {
             match kind {
                 "key" | "wheel" | "paste" => return self.music_input(e),
@@ -871,6 +883,7 @@ impl Workspace {
                 self.move_bar(&p, x, y);
                 return V::Null;
             }
+            "monoWave" if self.recorder.visible() => return self.recorder.pick(x, self.w),
             "musicOffset" => {
                 self.groove_offset(k as usize, dy, p.clicks >= 2);
                 return V::Null;
@@ -1320,6 +1333,9 @@ impl Workspace {
         if self.providers.is_object() || what == "providerOpen" {
             return self.provider_action(what, k as usize);
         }
+        if self.recorder.visible() || what == "monoOpen" {
+            return self.recorder.action(what);
+        }
         if self.music.open || what == "musicOpen" {
             return self.music_action(what, k as usize);
         }
@@ -1482,6 +1498,8 @@ impl Workspace {
                 let item = &self.menu[k as usize];
                 let code = id(&item["id"]);
                 match code {
+                    918274 => return self.action("monoOpen"),
+                    918273 => return self.action("ost"),
                     300..=302 => {
                         if self.page != Arrange {
                             self.switch(Arrange);

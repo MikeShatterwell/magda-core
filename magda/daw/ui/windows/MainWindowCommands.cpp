@@ -1328,8 +1328,15 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                     }
                     ruin_prompts::confirm(
                         juce::AlertWindow::WarningIcon, "Delete Track(s)", message, "Delete",
-                        "Cancel", [trackIds](int result) {
+                        "Cancel", [trackIds, generation = ProjectManager::getInstance().getProjectGeneration(),
+                                   state = UndoManager::getInstance().currentState()](int result) {
                             if (result == 1) {
+                                if (generation != ProjectManager::getInstance().getProjectGeneration() ||
+                                    state != UndoManager::getInstance().currentState()) {
+                                    ruin_prompts::alert(juce::AlertWindow::WarningIcon, "Delete tracks",
+                                                        "Project changed. Select the tracks again.");
+                                    return;
+                                }
                                 deleteTracks(trackIds);
                                 SelectionManager::getInstance().clearSelection();
                             }

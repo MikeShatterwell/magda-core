@@ -42,6 +42,8 @@ The Windows x64 development build renders startup information in a private Rust 
 
 - Preferences > API keys shows configured providers. Add or replace reads the clipboard only after confirming Paste and save. Keys stay in the host and MAGDA's existing configuration. Removing a key also requires confirmation. No connection test runs automatically.
 
+- Find Monolith Recorder in command search. Record master requires confirmation. Hide leaves capture running and the toolbar shows its state. Stop and build runs the existing slice processor. Click a waveform region to preview it. Change the mapping, octave and slice before adding an undoable sampler track. The native recorder supplies capture, map parsing and preview. The Rust surface owns the visible controls.
+
 ### Remaining coverage
 
 F4 restores Classic in the main window. This is still a development fallback. The Rust surface does not reproduce every specialized instrument, analysis settings, local model management, library and advanced settings workflow. Its keyboard navigation does not expose a full native accessibility tree. Some project and plug-in dialogs still run in JUCE. OST Maker normally opens the Python workbench with Ruin surfaces and still has its original Samurai panel as a fallback. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
