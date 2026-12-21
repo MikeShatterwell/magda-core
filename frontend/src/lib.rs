@@ -29,6 +29,7 @@ mod preferences;
 mod project;
 mod recent;
 mod session;
+mod startup;
 mod studio;
 #[cfg(test)]
 mod tests;
@@ -160,6 +161,7 @@ pub struct Workspace {
     rack: devices::Rack,
     clients: clients::Clients,
     providers: V,
+    startup: V,
     console: console::Console,
     recent: recent::Recent,
     modulation: modulation::Modulation,
@@ -227,6 +229,7 @@ impl Workspace {
             rack: Default::default(),
             clients: Default::default(),
             providers: V::Null,
+            startup: V::Null,
             console: Default::default(),
             recent: Default::default(),
             modulation: Default::default(),
@@ -452,6 +455,16 @@ impl Workspace {
     fn event(&mut self, mut data: V) -> V {
         let mut response = V::Null;
         match s(&data["kind"]) {
+            "startup" => {
+                self.w = 450;
+                self.h = 446;
+                self.startup = data;
+                self.rebuild = true;
+                response = json!({"startup":true});
+            }
+            "startupHit" if self.startup.is_object() => {
+                response = json!({"credits":self.target(n(&data["x"]),n(&data["y"]))=="credits"});
+            }
             "toast" => {
                 self.toast = s(&data["text"]).to_owned();
                 self.rebuild = true;

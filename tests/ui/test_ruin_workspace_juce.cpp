@@ -199,6 +199,17 @@ class RustDesktopTest final : public juce::UnitTest {
             expect(false);
             return;
         }
+        {
+            std::unique_ptr<void, decltype(destroy)> startup(create(2), destroy);
+            if (!startup) {
+                expect(false);
+                return;
+            }
+            const auto* reply =
+                send(startup.get(), R"({"kind":"startup","name":"MAGDA","status":"Starting"})");
+            expect(reply && bool(juce::JSON::parse(juce::String::fromUTF8(reply))["startup"]));
+            expect(pixels(startup.get(), 450, 446) != nullptr);
+        }
         MagdaApiLive api;
         RemoteApiService service(api);
         ModelChangeBridge bridge(service);

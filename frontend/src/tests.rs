@@ -1396,3 +1396,19 @@ fn internal_instruments_open_grouped_controls_and_preview_drags() {
     click(&mut a, "panelClose");
     center(&a, "panelOpen");
 }
+
+#[test]
+fn startup_is_independent_of_project_and_audio_services() {
+    let mut a = Workspace::new();
+    assert!(yes(&a.event(json!({"kind":"startup","name":"MAGDA","version":"Version 1.0","engine":"MAGDA Engine","status":"Opening audio devices..."}))["startup"]));
+    check_frame(&mut a, "Startup");
+    let (x, y) = center(&a, "credits");
+    assert!(yes(
+        &a.event(json!({"kind":"startupHit","x":x,"y":y}))["credits"]
+    ));
+    a.event(json!({"kind":"startup","name":"MAGDA","status":"<div id='fake'>"}));
+    assert!(a.doc.element_by_id("fake").is_none());
+    assert!(!yes(
+        &a.event(json!({"kind":"startupHit","x":0,"y":0}))["credits"]
+    ));
+}

@@ -80,6 +80,10 @@ impl Workspace {
             controls: vec![],
         };
         let (w, h) = (self.w, self.h);
+        if self.startup.is_object() {
+            self.startup_view(&mut b);
+            return b;
+        }
         if let Some(m) = &self.monitor {
             m.draw(&mut b, w, h);
             b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
