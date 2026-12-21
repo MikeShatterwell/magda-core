@@ -1173,6 +1173,19 @@ fn analyzer_and_load_views_use_only_passive_engine_data() {
         .collect::<Vec<_>>();
     a.event(json!({"kind":"analysis","mode":0,"short":-17.5,"momentary":-14.3,"integrated":-16.7,"peak":-2.2,"truePeak":true,"values":values,"dots":dots,"correlation":0.54,"high":20000.}));
     check_frame(&mut a, "Monitor");
+    for control in [
+        "monitorTrail",
+        "monitorPeak",
+        "monitorGrid",
+        "monitorRange",
+        "monitorScale",
+        "monitorStereo",
+    ] {
+        assert!(click(&mut a, control)["op"].is_null());
+    }
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallMonitor");
+    a.event(json!({"kind":"size","width":830,"height":495}));
     assert_eq!(click(&mut a, "monitorHold")["args"]["hold"], true);
     assert_eq!(click(&mut a, "monitorTab1")["args"]["mode"], 1);
     assert_eq!(click(&mut a, "monitorSpan")["args"]["seconds"], 16);

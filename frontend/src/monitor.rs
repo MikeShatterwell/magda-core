@@ -8,6 +8,16 @@ pub(super) struct Monitor {
     seconds: usize,
     offset: usize,
     detail: Option<i64>,
+    grid: bool,
+    range: i32,
+    stereo_hold: bool,
+    auto: bool,
+    trail: usize,
+    traces: std::collections::VecDeque<Vec<(f64, f64)>>,
+    correlation: V,
+    peak_hold: bool,
+    peak: Option<f64>,
+    true_peak: bool,
 }
 fn number(v: &V) -> String {
     v.as_f64().map_or("--".into(), |n| format!("{n:.1}"))
@@ -25,7 +35,41 @@ impl Monitor {
             seconds: 8,
             offset: 0,
             detail: None,
+            grid: true,
+            range: 90,
+            stereo_hold: false,
+            auto: false,
+            trail: 0,
+            traces: Default::default(),
+            correlation: V::Null,
+            peak_hold: false,
+            peak: None,
+            true_peak: false,
         }
+    }
+    pub fn receive(&mut self, data: V) {
+        if self.hold {
+            return;
+        }
+        let true_peak = yes(&data["truePeak"]);
+        if self.true_peak != true_peak {
+            self.peak = None;
+            self.true_peak = true_peak;
+        }
+        if let Some(peak) = data["peak"].as_f64() {
+            self.peak = Some(self.peak.unwrap_or(peak).max(peak));
+        }
+        if self.mode == 0 && !self.stereo_hold {
+            self.correlation = data["correlation"].clone();
+            let dots = rows(&data["dots"])
+                .chunks_exact(2)
+                .take(128)
+                .map(|p| (n(&p[0]), n(&p[1])))
+                .collect();
+            self.traces.push_front(dots);
+            self.traces.truncate([1, 3, 6][self.trail]);
+        }
+        self.data = data;
     }
     pub fn request(&self, reset: bool) -> V {
         op(
@@ -49,6 +93,35 @@ impl Monitor {
     pub fn action(&mut self, key: &str, k: usize) -> V {
         match key {
             "monitorClose" => return op("workspace.detach", json!({"page":8})),
+            "monitorGrid" => {
+                self.grid = !self.grid;
+                return V::Null;
+            }
+            "monitorRange" => {
+                self.range = match self.range {
+                    90 => 120,
+                    120 => 60,
+                    _ => 90,
+                };
+                return V::Null;
+            }
+            "monitorStereo" => {
+                self.stereo_hold = !self.stereo_hold;
+                return V::Null;
+            }
+            "monitorScale" => {
+                self.auto = !self.auto;
+                return V::Null;
+            }
+            "monitorTrail" => {
+                self.trail = (self.trail + 1) % 3;
+                self.traces.truncate([1, 3, 6][self.trail]);
+                return V::Null;
+            }
+            "monitorPeak" => {
+                self.peak_hold = !self.peak_hold;
+                return V::Null;
+            }
             "monitorHold" => self.hold = !self.hold,
             "monitorSpan" => {
                 self.seconds = if self.seconds == 16 {
@@ -60,6 +133,10 @@ impl Monitor {
                 self.data = V::Null;
             }
             "monitorReset" => {
+                self.peak = None;
+                self.traces.clear();
+                self.correlation = V::Null;
+                self.stereo_hold = false;
                 self.hold = false;
                 self.data = V::Null;
             }
@@ -138,7 +215,11 @@ impl Monitor {
                     } else {
                         "PEAK"
                     },
-                    number(&data["peak"]),
+                    if self.peak_hold {
+                        self.peak.map_or("--".into(), |v| format!("{v:.1}"))
+                    } else {
+                        number(&data["peak"])
+                    },
                 ),
             ]
         };
@@ -152,7 +233,15 @@ impl Monitor {
                 "nohit",
                 (x + 13, 94, cell - 23, 42),
                 value,
-                if i == 3 && !cpu && data["peak"].as_f64().is_some_and(|n| n >= 0.) {
+                if i == 3
+                    && !cpu
+                    && (if self.peak_hold {
+                        self.peak
+                    } else {
+                        data["peak"].as_f64()
+                    })
+                    .is_some_and(|n| n >= 0.)
+                {
                     "font-size:24px;font-weight:700;color:#ff8293"
                 } else {
                     "font-size:24px;font-weight:700;color:#74e8ce"
@@ -238,7 +327,33 @@ impl Monitor {
             );
             return;
         }
-        let bottom = h - 52;
+        let bottom = h - 87;
+        let controls = if self.mode == 0 { 6 } else { 3 };
+        let stride = ((w - 24) / controls).min(152);
+        for (i, (name, label, on)) in [
+            ("monitorGrid", "Grid".to_owned(), self.grid),
+            ("monitorRange", format!("{} dB", self.range), false),
+            ("monitorPeak", "Peak hold".into(), self.peak_hold),
+            ("monitorStereo", "Freeze field".into(), self.stereo_hold),
+            ("monitorScale", "Auto scale".into(), self.auto),
+            (
+                "monitorTrail",
+                ["No trails", "Short trails", "Long trails"][self.trail].into(),
+                self.trail != 0,
+            ),
+        ]
+        .into_iter()
+        .take(controls as usize)
+        .enumerate()
+        {
+            b.button(
+                name,
+                (15 + stride * i as i32, h - 41, stride - 6, 28),
+                &label,
+                on,
+            );
+        }
+        let range = self.range as f64;
         let top = 183;
         let ph = bottom - top;
         let values = rows(&data["values"]);
@@ -264,7 +379,7 @@ impl Monitor {
                 let (col, row) = (i as i32 / 24, i as i32 % 24);
                 let px = x + col * width / 60;
                 let py = top + row * ph / 24;
-                let index = ((n(v) + 90.) / 10.).clamp(0., 8.) as usize;
+                let index = ((n(v) + range) * 9. / range).clamp(0., 8.) as usize;
                 if index > 0 {
                     b.add(
                         "",
@@ -277,6 +392,24 @@ impl Monitor {
                         ),
                         "",
                         &format!("background:{}", colour[index]),
+                    );
+                }
+            }
+            if self.grid {
+                for i in 1..4 {
+                    b.add(
+                        "",
+                        "nohit",
+                        (x + width * i / 4, top, 1, ph),
+                        "",
+                        "background:#b7cee333",
+                    );
+                    b.add(
+                        "",
+                        "nohit",
+                        (x, top + ph * i / 4, width, 1),
+                        "",
+                        "background:#b7cee333",
                     );
                 }
             }
@@ -302,11 +435,17 @@ impl Monitor {
             b.text("cap", (x, 149, width, 30), "MASTER SPECTRUM    /    dBFS");
             for i in 0..=6 {
                 let y = top + i * ph / 6;
-                b.text("muted", (7, y - 9, 33, 18), &format!("{}", -15 * i));
-                b.rect("grid", (x, y, width, 1));
+                b.text(
+                    "muted",
+                    (7, y - 9, 33, 18),
+                    &format!("{}", -self.range * i / 6),
+                );
+                if self.grid {
+                    b.rect("grid", (x, y, width, 1));
+                }
             }
             for (i, v) in values.iter().take(96).enumerate() {
-                let height = (((n(v) + 90.) / 90.).clamp(0., 1.) * ph as f64) as i32;
+                let height = (((n(v) + range) / range).clamp(0., 1.) * ph as f64) as i32;
                 let px = x + i as i32 * width / 96;
                 let size = (x + (i as i32 + 1) * width / 96 - px - 1).max(1);
                 b.add(
@@ -353,20 +492,42 @@ impl Monitor {
             );
             b.rect("grid", (cx, top, 1, size));
             b.rect("grid", (cx - size / 2, cy, size, 1));
-            for pair in rows(&data["dots"]).chunks_exact(2) {
-                let map = |v: &V| (n(v).clamp(-2., 2.) * size as f64 * 0.245) as i32;
-                b.add(
-                    "",
-                    "nohit",
-                    (cx + map(&pair[0]), cy - map(&pair[1]), 3, 3),
-                    "",
-                    "background:#ffae7aba",
-                );
+            let radius = if self.auto {
+                self.traces
+                    .iter()
+                    .flatten()
+                    .map(|(a, b)| a.hypot(*b))
+                    .fold(0.05, f64::max)
+            } else {
+                2.0
+            };
+            for (age, line) in self.traces.iter().enumerate().rev() {
+                for &(a, beta) in line {
+                    let scale = (size as f64 - 6.) * 0.5 / radius.max(a.hypot(beta));
+                    b.add(
+                        "",
+                        "nohit",
+                        (
+                            cx + (a * scale) as i32 - 1,
+                            cy - (beta * scale) as i32 - 1,
+                            3,
+                            3,
+                        ),
+                        "",
+                        if age == 0 {
+                            "background:#ffae7aba"
+                        } else if age < 3 {
+                            "background:#ffae7a52"
+                        } else {
+                            "background:#ffae7a24"
+                        },
+                    );
+                }
             }
             b.text(
                 "title",
                 (cx - size / 2, top + size + 6, size, 28),
-                &format!("Correlation   {}", number(&data["correlation"])),
+                &format!("Corr   {}", number(&self.correlation)),
             );
         }
         if values.is_empty() {

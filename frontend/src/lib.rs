@@ -521,7 +521,7 @@ impl Workspace {
                 if let Some(m) = self.monitor.as_mut()
                     && data["mode"] == m.mode
                 {
-                    m.data = data;
+                    m.receive(data);
                     self.rebuild = true;
                 }
             }
