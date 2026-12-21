@@ -11,6 +11,7 @@
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/ClipOperations.hpp"
 #include "magda/daw/core/TrackManager.hpp"
+#include "magda/daw/project/ProjectManager.hpp"
 
 using namespace magda;
 
@@ -598,12 +599,13 @@ TEST_CASE("Session MIDI clip loop offset", "[session][midi][loop]") {
     auto& cm = ClipManager::getInstance();
     cm.clearAllClips();
 
-    constexpr double bpm = 120.0;
+    // Other project tests leave their own tempo in the shared ProjectManager.
+    // Exercise the seconds-to-beats boundary with an eight-beat pass at that tempo.
+    const auto bpm = ProjectManager::getInstance().getCurrentProjectInfo().tempo;
+    REQUIRE(bpm > 0.0);
     TrackId trackId = 1;
     int sceneIndex = 0;
-
-    // Create a 4-second session MIDI clip, 8 beats at 120 bpm (loop on by default)
-    ClipId clipId = cm.createMidiClip(trackId, 0.0, 4.0, ClipView::Session);
+    ClipId clipId = cm.createMidiClip(trackId, 0.0, 8.0 * 60.0 / bpm, ClipView::Session);
     REQUIRE(clipId != INVALID_CLIP_ID);
     cm.setClipSceneIndex(clipId, sceneIndex);
 
