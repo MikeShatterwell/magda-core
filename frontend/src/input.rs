@@ -496,6 +496,16 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.models.data.is_object() {
+            match kind {
+                "key" | "wheel" => {
+                    self.rebuild = true;
+                    return self.models.input(e);
+                }
+                "drop" | "paste" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.controllers.data.is_object() {
             match kind {
                 "key" | "wheel" => {
@@ -1362,6 +1372,9 @@ impl Workspace {
         let (what, k) = split(name);
         if self.notices.data.is_object() {
             return self.notice_action(name);
+        }
+        if self.models.data.is_object() || what == "modelOpen" {
+            return self.models.action(what, k as usize);
         }
         if self.controllers.data.is_object() || what == "ctlOpen" {
             return self.controllers.action(what, k as usize);

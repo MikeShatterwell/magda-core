@@ -20,6 +20,7 @@ mod graph;
 mod input;
 mod instrument;
 mod library;
+mod models;
 mod modulation;
 mod monitor;
 mod monolith;
@@ -164,6 +165,7 @@ pub struct Workspace {
     rack: devices::Rack,
     clients: clients::Clients,
     controllers: controllers::Controllers,
+    models: models::Models,
     providers: V,
     startup: V,
     console: console::Console,
@@ -234,6 +236,7 @@ impl Workspace {
             rack: Default::default(),
             clients: Default::default(),
             controllers: Default::default(),
+            models: Default::default(),
             providers: V::Null,
             startup: V::Null,
             console: Default::default(),
@@ -498,6 +501,10 @@ impl Workspace {
                 self.rebuild = true;
             }
             "notice" => self.receive_notice(data),
+            "models" => {
+                self.models.receive(data);
+                self.rebuild = true;
+            }
             "controllers" => {
                 self.press = None;
                 self.controllers.receive(data);

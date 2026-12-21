@@ -452,6 +452,9 @@ impl Workspace {
         if self.recorder.visible() {
             self.recorder.draw(&mut b, w, h);
         }
+        if self.models.data.is_object() {
+            self.models.draw(&mut b, w, h);
+        }
         if self.controllers.data.is_object() {
             self.controllers.draw(&mut b, w, h);
         }

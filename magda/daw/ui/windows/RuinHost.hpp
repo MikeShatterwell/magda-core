@@ -22,6 +22,7 @@
 #include "RuinControllers.hpp"
 #include "RuinCurve.hpp"
 #include "RuinMedia.hpp"
+#include "RuinModels.hpp"
 #include "RuinProject.hpp"
 #include "RuinPrompts.hpp"
 #include "RuinSampler.hpp"
@@ -83,6 +84,21 @@ class RuinHost final : public juce::Component,
             data.getDynamicObject()->setProperty("visible", recorderVisible);
         }
         deliver(data);
+    }
+    std::shared_ptr<std::shared_ptr<ruin_models::Store>> models =
+        std::make_shared<std::shared_ptr<ruin_models::Store>>();
+    bool modelsVisible = false;
+    int modelTick = 0;
+    juce::String modelDisplay;
+    void showModels() {
+        if (!*models)
+            *models = std::make_shared<ruin_models::Store>();
+        auto data = (*models)->list();
+        const auto display = juce::JSON::toString(data, true);
+        if (display != modelDisplay) {
+            modelDisplay = display;
+            deliver(data);
+        }
     }
     ruin_controllers::Session controllers;
     ruin_sampler::Map samplerMap;
@@ -391,6 +407,7 @@ class RuinHost final : public juce::Component,
                 return;
             }
             view->viewRevision = viewRevision;
+            view->models = models;
             panel->setContentOwned(view.release(), false);
             panel->centreAroundComponent(&window, juce::jlimit(640, 1240, getWidth() - 50),
                                          juce::jlimit(410, 780, getHeight() - 60));
@@ -845,6 +862,17 @@ class RuinHost final : public juce::Component,
             return console(action["args"]);
         if (op == "workspace.recent")
             return recent(action);
+        if (op == "workspace.models") {
+            const auto& args = action["args"];
+            modelsVisible = args["mode"] != "close";
+            modelDisplay.clear();
+            if (modelsVisible) {
+                if (*models && args["mode"] == "change")
+                    (*models)->apply(args);
+                showModels();
+            }
+            return;
+        }
         if (op == "workspace.controllers") {
             juce::var result;
             {
@@ -1198,6 +1226,10 @@ class RuinHost final : public juce::Component,
                 deliver(data);
             }
             return;
+        }
+        if (modelsVisible && ++modelTick >= 10) {
+            modelTick = 0;
+            showModels();
         }
         if (recorder && recorderPolling && ++recorderTick >= 5) {
             recorderTick = 0;

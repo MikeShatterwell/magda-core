@@ -1629,3 +1629,24 @@ fn review_permission_is_explicit_and_scoped_to_the_pending_notice() {
         0
     );
 }
+
+#[test]
+fn model_operations_require_a_current_choice_and_confirmation() {
+    let mut a = ui();
+    a.event(json!({"kind":"preferences","mode":"general","values":{"AutoSaveEnabled":true}}));
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallGeneral");
+    assert_eq!(click(&mut a, "modelOpen")["op"], "workspace.models");
+    let mut msg = json!({"kind":"models","entries":(0..7).map(|_|json!({"action":"download","name":"Audio encoder","size":"318 MB","location":"D:/Music/Models","source":"Example model bundle"})).collect::<Vec<_>>()});
+    a.event(msg.clone());
+    click(&mut a, "modelSelect2");
+    assert!(click(&mut a, "modelChange0")["op"].is_null());
+    msg["entries"][2] = json!({"name":"Demucs v4","action":"cancel","progress":0.45,"running":true,"size":"318 MB","location":"D:/Music/Models","source":"Example model bundle"});
+    a.event(msg);
+    check_frame(&mut a, "SmallDownloads");
+    assert!(click(&mut a, "modelChange0")["op"].is_null());
+    let cancel = click(&mut a, "modelChange0");
+    assert_eq!(cancel["args"]["action"], "cancel");
+    assert_eq!(cancel["args"]["index"], 2);
+    assert_eq!(click(&mut a, "modelClose")["args"]["mode"], "close");
+}

@@ -501,16 +501,17 @@ impl Preferences {
         b.add("prefsPanel", "sheet", (x, y, w, h), "", "");
         b.text(
             "sheetTitle",
-            (l, y + 10, if keys || io { w - 60 } else { w - 400 }, 38),
+            (l, y + 10, if keys || io { w - 60 } else { w - 467 }, 38),
             title,
         );
         if io {
             b.button("ctlOpen", (r - 226, y + 14, 120, 28), "Controllers", false);
         }
         if !keys && !io {
+            b.button("modelOpen", (r - 422, y + 14, 91, 28), "Downloads", false);
             b.button(
                 "prefMore",
-                (r - 350, y + 14, 94, 28),
+                (r - 325, y + 14, 91, 28),
                 if self.section < SECTIONS.len() {
                     "Advanced"
                 } else {
@@ -518,10 +519,10 @@ impl Preferences {
                 },
                 false,
             );
-            b.button("providerOpen", (r - 250, y + 14, 98, 28), "API keys", false);
+            b.button("providerOpen", (r - 228, y + 14, 87, 28), "API keys", false);
             b.button(
                 "clientOpen",
-                (r - 145, y + 14, 145, 28),
+                (r - 135, y + 14, 135, 28),
                 "Remote clients",
                 false,
             );
