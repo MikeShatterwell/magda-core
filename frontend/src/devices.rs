@@ -4,6 +4,7 @@ use view::PageMarkup;
 
 #[derive(Default)]
 pub(super) struct Rack {
+    pub panel: instrument::Panel,
     pub tab: usize,
     pub data: V,
     pub replace: bool,
@@ -271,6 +272,10 @@ impl Workspace {
                 b.button(key, (x + i as i32 * width, y, width - 4, 27), title, false);
             }
             y += 39;
+            if tab == 0 && self.rack.confirm.is_none() {
+                b.button("panelOpen", (x, y, w, 27), "Expand controls", false);
+                y += 35;
+            }
         }
         if self.rack.confirm.is_some() {
             b.text(

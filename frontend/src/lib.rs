@@ -17,6 +17,7 @@ mod devices;
 mod docks;
 mod graph;
 mod input;
+mod instrument;
 mod library;
 mod modulation;
 mod monitor;
@@ -345,6 +346,7 @@ impl Workspace {
             .is_some_and(|p| p.revision != id(&data["revision"]))
         {
             self.press = None;
+            self.rack.panel.draft = None;
             self.status = "Project changed. Gesture cancelled.".into();
         }
         if self.model["revision"] != data["revision"] {
@@ -525,6 +527,10 @@ impl Workspace {
             "size" => {
                 self.w = id(&data["width"]) as i32;
                 self.h = id(&data["height"]) as i32;
+                if self.page == Devices && self.rack.panel.open {
+                    self.panel_scroll(0);
+                    self.rack.panel.draft = None;
+                }
                 self.rebuild = true;
                 self.press = None;
             }

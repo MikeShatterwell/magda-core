@@ -23,6 +23,7 @@ impl Workspace {
         self.docks.manager = false;
         self.timeline_ui.palette = false;
         self.page = page;
+        self.rack.panel = Default::default();
         self.rebuild = true;
         self.scroll = 0;
         self.side_scroll = 0;
@@ -121,6 +122,7 @@ impl Workspace {
         let tracks = rows(&self.model["tracks"]).len() as i32;
         let shift = yes(&e["shift"]);
         match self.page {
+            Devices if self.rack.panel.open => self.panel_scroll(step(dy).signum()),
             Devices if side => {
                 self.side_scroll =
                     (self.side_scroll + step(dy)).clamp(0, (self.rack_count() as i32 - 1).max(0))
@@ -188,6 +190,15 @@ impl Workspace {
     fn key(&mut self, e: &V) -> V {
         let key = s(&e["key"]).to_lowercase();
         if key == "escape" {
+            self.rack.panel.draft = None;
+            if self.page == Devices
+                && self.rack.panel.open
+                && self.editing.is_none()
+                && self.press.is_none()
+                && self.context.is_none()
+            {
+                return self.panel_action("panelClose", 0);
+            }
             if self.page == Notes
                 && self.editing.is_none()
                 && self.context.is_none()
@@ -620,6 +631,7 @@ impl Workspace {
                 self.rebuild = true;
             }
             "blur" => {
+                self.rack.panel.draft = None;
                 self.press = None;
                 self.rebuild = true;
             }
@@ -639,6 +651,13 @@ impl Workspace {
                         return V::Null;
                     }
                     let (what, k) = split(&p.target);
+                    if what == "param" && self.rack.panel.open {
+                        self.rack.panel.draft = self
+                            .drag_value(k as usize, (x - p.x) - (y - p.y), yes(&e["shift"]))
+                            .map(|v| (k as usize, v));
+                        self.rebuild = true;
+                        return V::Null;
+                    }
                     let mut left = p.x.min(x);
                     let top;
                     let mut width = (p.x - x).abs();
@@ -819,6 +838,7 @@ impl Workspace {
                 });
             }
             "up" => {
+                self.rack.panel.draft = None;
                 self.doc.input(
                     u,
                     Input::PointerUp {
@@ -1263,19 +1283,9 @@ impl Workspace {
                 );
             }
             "param" if drag => {
-                let v = &self.params[k as usize];
-                let a = n(&v["minValue"]);
-                let z = n(&v["maxValue"]);
-                if v.is_null() || z <= a {
-                    return V::Null;
-                }
-                let movement = (dx - dy) / if shift { 2600. } else { 260. };
-                let value = if v["scale"] == "logarithmic" && a > 0. {
-                    n(&v["currentValue"]) * (z / a).powf(movement)
-                } else {
-                    n(&v["currentValue"]) + movement * (z - a)
-                };
-                return self.param_value(k as usize, value);
+                return self
+                    .drag_value(k as usize, dx - dy, shift)
+                    .map_or(V::Null, |v| self.param_value(k as usize, v));
             }
             _ => {
                 if self.target(x, y) == p.target {
@@ -1369,6 +1379,9 @@ impl Workspace {
         }
         if what.starts_with("node") {
             return self.graph_action(what, k as usize);
+        }
+        if what.starts_with("panel") {
+            return self.panel_action(what, k as usize);
         }
         if what.starts_with("rack") {
             return self.rack_action(what, k as usize);
@@ -1723,6 +1736,7 @@ impl Workspace {
                         self.status = "Enter a number in the parameter's displayed units.".into();
                     }
                     Some("Search") => {
+                        self.rack.panel.section = 0;
                         self.side_scroll = 0;
                         return if self.catalog.is_null() {
                             op(
@@ -1816,7 +1830,9 @@ impl Workspace {
                 if self.page != Devices {
                     self.switch(Devices);
                 }
-                return self.action(&format!("device{k}"));
+                let request = self.action(&format!("device{k}"));
+                self.rack.panel.open = true;
+                return request;
             }
             "open" => return op("devices.openEditor", json!({"devicePath":d["devicePath"]})),
             "bypass" => {

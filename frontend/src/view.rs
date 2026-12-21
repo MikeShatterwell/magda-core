@@ -258,6 +258,7 @@ impl Workspace {
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag a channel fader or pan control. Double-click to reset.",
      Automation=>"Double-click to add a point or region. Right-click for curves and loop options.",
+     Devices if self.rack.panel.open=>"Double-click a control to reset it.",
      Devices=>"Drag a parameter to adjust it. Click its value to type or choose Auto to add an automation lane.",
      Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",
      Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
@@ -1365,6 +1366,9 @@ impl Workspace {
         }
     }
     fn devices(&self, b: &mut PageMarkup) {
+        if self.rack.panel.open {
+            return self.draw_panel(b);
+        }
         let mid = (self.w * 44 / 100).max(346);
         let right = self.w - mid - 24;
         b.text(

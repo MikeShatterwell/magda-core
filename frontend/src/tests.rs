@@ -1362,3 +1362,37 @@ fn provider_setup_never_uses_general_paste_or_sends_an_edited_key() {
     click(&mut a, "providerClose");
     center(&a, "providerOpen");
 }
+
+#[test]
+fn internal_instruments_open_grouped_controls_and_preview_drags() {
+    let mut a = ui();
+    let mut model = example();
+    model["devices"][0]["format"] = json!("internal");
+    model["devices"][0]["instrument"] = json!(true);
+    model["devices"][0]["name"] = json!("Poly Synth");
+    a.event(model);
+    let open = a.event(json!({"kind":"key","key":"F11","command":0x4010}));
+    assert_eq!(open["op"], "devices.listParameters");
+    let params:Vec<V>=["Osc 1 Wave","Osc 1 Level","Osc 1 Coarse","Osc 1 Fine","Filter Type","Cutoff","Resonance","Drive","Amp Attack","Amp Decay","Amp Sustain","Amp Release","LFO rate","LFO depth","Glide","Output","Unison Voices","Filter Routing","Noise","Osc 2 Level"].into_iter().enumerate().map(|(i,name)|json!({"index":i+16,"name":name,"minValue":0,"maxValue":100,"currentValue":20+i*3,"defaultValue":50,"normalizedValue":(20+i*3)as f64/100.,"unit":"%"})).collect();
+    a.event(json!({"kind":"reply","op":"devices.listParameters","value":params}));
+    check_frame(&mut a, "Instrument");
+    click(&mut a, "panelSection3");
+    let p = center(&a, "param8");
+    a.event(json!({"kind":"down","x":p.0,"y":p.1,"count":1}));
+    assert!(a.event(json!({"kind":"drag","x":p.0,"y":p.1-26}))["op"].is_null());
+    assert!(a.rack.panel.draft.is_some());
+    let moved = a.event(json!({"kind":"up","x":p.0,"y":p.1-26}));
+    assert_eq!(moved["args"]["parameterIndex"], 24);
+    assert_eq!(moved["args"]["value"], 54.);
+    assert!(a.rack.panel.draft.is_none());
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallInstrument");
+    assert_eq!(click(&mut a, "panelStep17")["args"]["value"], 45.);
+    click(&mut a, "panelNext");
+    center(&a, "param10");
+    a.event(json!({"kind":"size","width":1536,"height":900}));
+    center(&a, "param8");
+    assert_eq!(a.side_scroll, 0);
+    click(&mut a, "panelClose");
+    center(&a, "panelOpen");
+}
