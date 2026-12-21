@@ -1,7 +1,16 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
+#include "../themes/RuinControls.hpp"
 #include "MainWindow.hpp"
+#include "RuinPrompts.hpp"
+#include "RuinSong.hpp"
+
+#include "AnalyzerWidgetWindow.hpp"
+#include "PluginGalleryWindow.hpp"
+#include "PluginThumbnailBatch.hpp"
+#include "PluginThumbnails.hpp"
 
 #include <BinaryData.h>
 
@@ -16,6 +25,7 @@
 #include "../../core/SelectionManager.hpp"
 #include "../../engine/AudioEngine.hpp"
 #include "../../profiling/PerformanceProfiler.hpp"
+#include "../components/common/EditTool.hpp"
 #include "../components/common/ResizeSeam.hpp"
 #include "../debug/DebugDialog.hpp"
 #include "../debug/DebugSettings.hpp"
@@ -30,6 +40,7 @@
 #include "../panels/PanelFocusTracker.hpp"
 #include "../panels/RightPanel.hpp"
 #include "../panels/TransportPanel.hpp"
+#include "../panels/state/PanelController.hpp"
 #include "../state/KeyMappingStore.hpp"
 #include "../state/TimelineController.hpp"
 #include "../state/TimelineEvents.hpp"
@@ -48,9 +59,15 @@
 #include "AppShortcuts.hpp"
 #include "CpuLoadWindow.hpp"
 #include "FloatingWindows.hpp"
+#include "RoutingGraph.hpp"
+#include "core/AppPaths.hpp"
+#include "StudioBar.hpp"
+#include "MasterDesk.hpp"
 #include "audio/MidiBridge.hpp"
 #include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "audio/plugins/engine/EngineExternalDevice.hpp"
+#include "audio/plugins/engine/EditorAutomation.hpp"
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "audio/transport/AbletonLinkSession.hpp"
 #include "audio/transport/MidiClockFollower.hpp"
 #include "core/AutomationManager.hpp"
@@ -123,7 +140,7 @@ class MainWindow::MainComponent::LoadingOverlay : public juce::Component, privat
 
         // Box background with rounded corners
         g.setColour(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND).withAlpha(bgAlpha));
-        g.fillRoundedRectangle(notificationBounds.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, notificationBounds.toFloat(), 6.0f);
 
         // Box border
         g.setColour(juce::Colour(0xff4a90d9).withAlpha(bgAlpha));  // Blue accent
@@ -136,7 +153,7 @@ class MainWindow::MainComponent::LoadingOverlay : public juce::Component, privat
         // Message text
         g.setColour(juce::Colours::white.withAlpha(alpha_));
         g.setFont(12.0f);
-        g.drawFittedText(message_, notificationBounds.reduced(8, 4),
+        ruin::drawFittedText(g, message_, notificationBounds.reduced(8, 4),
                          juce::Justification::centredLeft, 2);
     }
 
@@ -259,10 +276,11 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
             if (!kb)
                 return;
             kb->setEnabled(enabled);
+            // JUCE visits listeners in reverse registration order. Handle notes
+            // on the content component before its own command mappings.
+            mainComponent->removeKeyListener(kb);
             if (enabled)
-                addKeyListener(kb);
-            else
-                removeKeyListener(kb);
+                mainComponent->addKeyListener(kb);
 
             // Enable/disable the QWERTY device and notify the routing
             // selectors to refresh their cached device lists.
@@ -270,6 +288,9 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
             MidiBridge::getInstance().notifyMidiDeviceListChanged();
             DBG("QWERTY keyboard " << (enabled ? "ON" : "OFF"));
         };
+        mainComponent->getQwertyKeyboard()->setBaseOctave(5);
+        mainComponent->transportPanel->setQwertyKeyboardEnabled(true);
+        mainComponent->transportPanel->onQwertyKeyboardToggled(true);
     }
 
     // Setup menu bar
@@ -304,13 +325,15 @@ MainWindow::MainWindow(AudioEngine* audioEngine)
     // Listen for project changes to update window title
     ProjectManager::getInstance().addListener(this);
     Config::getInstance().addListener(this);
+    if (Config::getInstance().getFlStyleNoteEditing())
+        EditToolState::midiEditor().setTool(EditTool::Pencil);
     applyThemeFromConfig();
     applyDensityFromConfig();
     updateWindowTitle();
 
     // Start modulation engine at 60 FPS (updates LFO values in background)
     magda::ModulatorEngine::getInstance().startTimer(16);
-    startTimer(500);
+    startTimer(125);
 }
 
 MainWindow::~MainWindow() {
@@ -320,7 +343,7 @@ MainWindow::~MainWindow() {
     // Remove QWERTY keyboard listener from this window before content is destroyed
     if (mainComponent) {
         if (auto* kb = mainComponent->getQwertyKeyboard()) {
-            removeKeyListener(kb);
+            mainComponent->removeKeyListener(kb);
             kb->setEnabled(false);
         }
     }
@@ -355,7 +378,18 @@ void MainWindow::minimisationStateChanged(bool isNowMinimised) {
 }
 
 void MainWindow::timerCallback() {
-    if (permissionPromptActive_)
+    if (ruin_prompts::enabled && !ruin_prompts::pending.empty()) return;
+    if (!permissionPromptActive_ && !songPromptActive_)
+        followOSTSelection();
+    if (++focusTicks_ % 4 != 0)
+        return;
+    focusTicks_ = 0;
+    if (mainComponent)
+        mainComponent->syncStudioBar();
+    if (permissionPromptActive_ || songPromptActive_)
+        return;
+    checkSongRevision();
+    if (songPromptActive_)
         return;
     auto* host = remote::activeHost();
     if (host == nullptr)
@@ -380,6 +414,20 @@ void MainWindow::timerCallback() {
             ? "Keep read-only"
             : "Keep current access";
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
+    if (ruin_prompts::enabled) {
+        auto notice = ruin_prompts::post(
+            "Remote client permissions", message, "Review", "Allow and save", keepLabel,
+            [safeThis, host, request = *request](int result) {
+                if (!safeThis) return;
+                if (remote::activeHost() == host) {
+                    host->clients().resolvePermissionRequest(request.client, request.scopes, result == 2);
+                    if (result == 1) ruin_prompts::reviewClient = request.client;
+                }
+                safeThis->permissionPromptActive_ = false;
+            });
+        notice->confirmAlternate = "Confirm access";
+        return;
+    }
     juce::AlertWindow::showAsync(juce::MessageBoxOptions{}
                                      .withIconType(juce::MessageBoxIconType::QuestionIcon)
                                      .withTitle("Remote client permissions")
@@ -598,8 +646,140 @@ void MainWindow::updateWindowTitle() {
     setName(title);
 }
 
+namespace {
+/** @brief Whether a track and everything nested under it hold no clips. */
+bool holdsNoClips(const TrackManager& tracks, TrackId trackId) {
+    if (!ClipManager::getInstance().getClipsOnTrack(trackId).empty())
+        return false;
+    const auto* track = tracks.getTrack(trackId);
+    return track == nullptr || std::ranges::all_of(track->childIds, [&tracks](TrackId child) {
+        return holdsNoClips(tracks, child);
+    });
+}
+
+/** @brief Simple headers open a project with clip-less child rows (drum pads, outputs) folded. */
+void collapseEmptyChildRows() {
+    auto& tracks = TrackManager::getInstance();
+    std::vector<TrackId> toCollapse;
+    for (const auto& track : tracks.getTracks()) {
+        const auto empty = [&tracks](TrackId child) { return holdsNoClips(tracks, child); };
+        if (track.hasChildren() && !track.isCollapsedIn(ViewMode::Arrange) &&
+            std::ranges::all_of(track.childIds, empty))
+            toCollapse.push_back(track.id);
+    }
+    for (auto id : toCollapse)
+        tracks.setTrackCollapsed(id, true);
+}
+}  // namespace
+
+void MainWindow::rememberSongRevision() {
+    const auto file = ProjectManager::getInstance().getCurrentProjectFile();
+    ruin_song::disk.reset(file);
+    const bool linked = file.getFileName().equalsIgnoreCase("Song.mgd") &&
+                        file.getParentDirectory().getFileName().equalsIgnoreCase("master");
+    if (mainComponent && mainComponent->studioBar_ && (!linked || linkedSong_ != file)) {
+        const auto scope = file == juce::File{} ? juce::var{} :
+            juce::JSON::parse(file.withFileExtension(".ost-scope.json"));
+        auto title = scope.getProperty("title", "").toString();
+        auto detail = scope.getProperty("detail", "").toString();
+        if (linked) {
+            title = "SONG  /  GLOBAL";
+            detail = "Instrument, FX and mixer: all sections on this track     |     MIDI: clip     |     Automation: lane range     |     Master: entire song";
+        }
+        const int target = scope.getProperty("track", -1);
+        if (ruin_song::current.file != file || ruin_song::current.title != title ||
+            ruin_song::current.detail != detail || ruin_song::current.track != target)
+            ruin_song::current.set(file, title, detail, target);
+        mainComponent->studioBar_->setEditScope(title, detail);
+        mainComponent->resized();
+    }
+    linkedSong_ = linked ? file : juce::File{};
+    const bool scoped = file != juce::File{} && file.withFileExtension(".ost-scope.json").existsAsFile();
+    reloadable_ = linked || scoped ? file : juce::File{};
+    songRevision_ = reloadable_ != juce::File{} ? file.getLastModificationTime() : juce::Time{};
+}
+
+void MainWindow::followOSTSelection() {
+    if (focusFile_ == juce::File{} || !mainComponent || !mainComponent->mainView)
+        return;
+    const auto stamp = focusFile_.getLastModificationTime();
+    if (stamp == focusStamp_ || stamp == juce::Time{})
+        return;
+    const auto current = ProjectManager::getInstance().getCurrentProjectFile();
+    if (current == juce::File{} || current.withFileExtension(".ost-focus.json") != focusFile_)
+        return;
+    auto& timeline = mainComponent->mainView->getTimelineController();
+    if (!ruin_prompts::enabled && mainComponent->mainView->getWidth() <= 0)
+        return;
+    focusStamp_ = stamp;
+    if (focusFile_.getSize() > 4096)
+        return;
+    const auto focus = juce::JSON::parse(focusFile_);
+    const double first = focus.getProperty("first", -1.0);
+    const double last = focus.getProperty("last", -1.0);
+    if (!StudioBar::focusSection(timeline, first, last))
+        return;
+    ruin_song::current.select(current, first, last, focus.getProperty("section", "").toString(),
+                              linkedSong_ != juce::File{});
+    if (linkedSong_ != juce::File{}) {
+        const auto label = focus.getProperty("section", "").toString().substring(0, 45);
+        mainComponent->studioBar_->setEditScope("SONG  /  " + label,
+            "ALL SECTIONS   Instrument, FX and track mix       |       LOCAL   Clip notes and automation range       |       GLOBAL   Master");
+    }
+}
+
+void MainWindow::checkSongRevision() {
+    if (ruin_prompts::enabled) return;
+    if (reloadable_ == juce::File{} || !reloadable_.existsAsFile())
+        return;
+    const auto revision = reloadable_.getLastModificationTime();
+    if (revision == songRevision_ || juce::Time::getCurrentTime() - revision < juce::RelativeTime::seconds(1))
+        return;
+    auto& projects = ProjectManager::getInstance();
+    if (projects.getCurrentProjectFile() != reloadable_)
+        return;
+    songRevision_ = revision;
+    if (projects.isDirty()) {
+        daw::ui::Toast::showGlobal("OST Maker changed " + reloadable_.getFileName() +
+                                       ". Save As to keep your edits before reopening.", 9000);
+        return;
+    }
+    songPromptActive_ = true;
+    ruin_prompts::confirm(juce::MessageBoxIconType::QuestionIcon, "Samurai OST Maker",
+        reloadable_.getFileName() + " changed on disk. Reload the updated arrangement and devices?",
+        "Reload song", "Keep open",
+        [safe = juce::Component::SafePointer<MainWindow>(this), file = reloadable_,
+         generation = projectOpenGeneration_, revision](int result) {
+            if (!safe)
+                return;
+            safe->songPromptActive_ = false;
+            auto& pm = ProjectManager::getInstance();
+            if (result == 1 && safe->projectOpenGeneration_ == generation &&
+                pm.getCurrentProjectFile() == file && !pm.isDirty() &&
+                file.getLastModificationTime() == revision)
+                safe->openProjectFile(file);
+        });
+}
+
 void MainWindow::projectOpened(const ProjectInfo&) {
+    rememberSongRevision();
+    const auto opened = ProjectManager::getInstance().getCurrentProjectFile();
+    focusStamp_ = juce::Time{};
+    focusFile_ = juce::File{};
+    if (opened != juce::File{} && mainComponent && mainComponent->studioBar_) {
+        if (linkedSong_ != juce::File{} || opened.withFileExtension(".ost-scope.json").existsAsFile())
+            focusFile_ = opened.withFileExtension(".ost-focus.json");
+        const auto scope = juce::JSON::parse(opened.withFileExtension(".ost-scope.json"));
+        const auto id = static_cast<int>(scope.getProperty("track", -1));
+        if (id >= 0 && TrackManager::getInstance().getTrack(id)) {
+            mainComponent->studioBar_->onTrackChosen(id);
+            if (!ruin_prompts::enabled)
+                mainComponent->getCommandManager().invokeDirectly(CommandIDs::showTrackChain, true);
+        }
+    }
     updateWindowTitle();
+    if (Config::getInstance().getSimpleTrackHeaders())
+        collapseEmptyChildRows();
     const auto generation = ++projectOpenGeneration_;
     if (!ProjectManager::getInstance().interactiveRecoveryAllowedForCurrentOpen())
         return;
@@ -624,10 +804,20 @@ void MainWindow::projectOpened(const ProjectInfo&) {
 }
 
 void MainWindow::projectSaved(const ProjectInfo&) {
+    rememberSongRevision();
     updateWindowTitle();
 }
 
 void MainWindow::projectClosed() {
+    ruin_song::disk.reset({});
+    ruin_song::current.set({}, {}, {});
+    linkedSong_ = juce::File{};
+    reloadable_ = juce::File{};
+    focusFile_ = juce::File{};
+    if (mainComponent && mainComponent->studioBar_) {
+        mainComponent->studioBar_->setEditScope({}, {});
+        mainComponent->resized();
+    }
     ++projectOpenGeneration_;
     updateWindowTitle();
 }
@@ -677,8 +867,16 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     // MAGDA's own floating windows route unconsumed keys the same way.
     setAppShortcuts(&commandManager, this);
     setFloatingWindowOwner(this);
-    daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(&floatOverMainWindow,
-                                                                             &releaseToMainWindow);
+    EditorAutomation::onCreate = [](const ChainNodePath& path, int slot, float value) {
+        createTimelineAutomationClip(ControlTarget::pluginParam(path, slot), value);
+    };
+    // Each plugin editor is also photographed for its card in the plugin gallery.
+    daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(
+        +[](juce::Component& window) {
+            floatOverMainWindow(window);
+            plugin_thumbs::editorOpened(window);
+        },
+        &releaseToMainWindow);
 
     // Use external engine if provided, otherwise create our own
     if (externalEngine) {
@@ -747,10 +945,45 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     juce::Logger::writeToLog("[MainComponent] Creating TransportPanel...");
     transportPanel = std::make_unique<TransportPanel>();
     addAndMakeVisible(*transportPanel);
+    studioBar_ = std::make_unique<StudioBar>(commandManager);
+    studioBar_->onWorkspace = [this](int id) { openProductionView(id); };
+    studioBar_->onTrackChosen = [this](TrackId id) {
+        SelectionManager::getInstance().selectTrack(id);
+        if (currentViewMode == ViewMode::Mix) {
+            mixerView->revealChannel(id);
+        } else if (showsTimeline(currentViewMode)) {
+            const auto& ids = mainView->getTrackContentPanel()->getVisibleTrackIds();
+            const auto it = std::ranges::find(ids,id);
+            if (it != ids.end())
+                mainView->scrollToTrack(static_cast<int>(it - ids.begin()));
+        }
+    };
+    studioBar_->onToggleAI = [this] {
+        auto& panels = daw::ui::PanelController::getInstance();
+        const auto location = daw::ui::PanelLocation::Right;
+        if (leftPanelVisible && !leftPanelCollapsed &&
+            panels.getPanelState(location).getActiveContentType() ==
+                daw::ui::PanelContentType::AIChatConsole)
+            panels.setCollapsed(location, true);
+        else
+            commandManager.invokeDirectly(CommandIDs::showAIChat, false);
+    };
+    studioBar_->onToggleAnalyzer = [this] { toggleAnalyzer(); };
+    studioBar_->onHidePanel = [this](int id) {
+        if (id == CommandIDs::showPluginBrowser)
+            showPluginGallery(false);
+        else if (id == CommandIDs::showSampleBrowser)
+            daw::ui::PanelController::getInstance().setCollapsed(daw::ui::PanelLocation::Left, true);
+        else
+            setBottomPanelCollapsed(true);
+        resized();
+    };
+    addAndMakeVisible(*studioBar_);
 
     juce::Logger::writeToLog("[MainComponent] Creating LeftPanel...");
     leftPanel = std::make_unique<LeftPanel>();
     leftPanel->setAudioEngine(externalEngine);
+    leftPanel->onActiveContentChanged = [this] { syncStudioBar(); };
     leftPanel->onCollapseChanged = [this](bool collapsed) {
         leftPanelCollapsed = collapsed;
         resized();
@@ -760,6 +993,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     juce::Logger::writeToLog("[MainComponent] Creating RightPanel...");
     rightPanel = std::make_unique<RightPanel>();
     rightPanel->setAudioEngine(externalEngine);
+    rightPanel->onActiveContentChanged = [this] { syncStudioBar(); };
     rightPanel->onCollapseChanged = [this](bool collapsed) {
         rightPanelCollapsed = collapsed;
         resized();
@@ -828,6 +1062,24 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
     juce::Logger::writeToLog("[MainComponent] Creating MixerView...");
     mixerView = std::make_unique<MixerView>(externalEngine);
     addChildComponent(*mixerView);
+    masterDesk_ = std::make_unique<MasterDesk>();
+    masterDesk_->connect([this] {
+        SelectionManager::getInstance().selectTrack(MASTER_TRACK_ID);
+        showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
+    }, [this] { commandManager.invokeDirectly(CommandIDs::exportAudio, true); });
+    addChildComponent(*masterDesk_);
+    addChildComponent(mixerView->masterAnalyzer());
+    mixerView->onAnalyzerChanged = [this] { resized(); };
+    mixerView->masterAnalyzer().onToggleFloating = [this] {
+        auto& config = Config::getInstance();
+        config.setAnalyzerFloating(!config.getAnalyzerFloating());
+        config.save();
+        resized();
+    };
+    daw::ui::PluginBrowserContent::onOpenGallery = [this] { showPluginGallery(true); };
+    daw::ui::PluginBrowserContent::onShowTrackChain = [this] {
+        showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
+    };
     juce::Logger::writeToLog("[MainComponent] MixerView created");
 
     SettingsWindow::setContext(&commandManager, getAudioEngine());
@@ -946,10 +1198,7 @@ MainWindow::MainComponent::MainComponent(AudioEngine* externalEngine) {
 
     // A track header's double-click has already selected it, so the expanded panel shows its chain.
     mainView->onTrackChainRequested = [this]() {
-        if (bottomPanelCollapsed) {
-            setBottomPanelCollapsed(false);
-            resized();
-        }
+        showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
     };
     // Wire render time selection callback
     mainView->onRenderTimeSelectionRequested = [this]() {
@@ -1163,6 +1412,7 @@ void MainWindow::MainComponent::setupResizeHandles() {
 
     // Bottom panel resizer
     bottomResizer = std::make_unique<ResizeHandle>(ResizeHandle::Vertical);
+    bottomResizer->onDoubleClick=[this]{toggleEditorFullscreen();};
     bottomResizer->onResize = [this, &layout](int delta) {
         // Manual drag exits piano-roll fullscreen so the toggle doesn't
         // jump back to a stale saved height (issue #1282).
@@ -1327,8 +1577,10 @@ void MainWindow::MainComponent::setupAudioEngineCallbacks(AudioEngine* engine) {
     };
 
     transportPanel->onLoop = [this](bool enabled) {
-        mainView->getTimelineController().dispatch(SetLoopEnabledEvent{enabled});
         mainView->setLoopEnabled(enabled);
+        // The button flipped itself first; show what the loop really is now.
+        const auto& loop = mainView->getTimelineController().getState().loop;
+        transportPanel->setLoopRegion(loop.startTime, loop.endTime, loop.enabled);
     };
 
     transportPanel->onBackToArrangement = [this]() {
@@ -1481,17 +1733,10 @@ void MainWindow::MainComponent::setupLoadingOverlay() {
 void MainWindow::MainComponent::warnAboutLoadFailures() {
     const auto failures = std::exchange(pendingLoadFailures_, {});
     const auto single = failures.size() == 1;
-    juce::AlertWindow::showAsync(
-        juce::MessageBoxOptions()
-            .withIconType(juce::MessageBoxIconType::WarningIcon)
-            .withTitle(tr(single ? "plugin_settings.dialog.load_failed_title"
-                                 : "plugin_settings.dialog.load_failed_title_other"))
-            .withMessage(tr(single ? "plugin_settings.dialog.load_failed_message"
-                                   : "plugin_settings.dialog.load_failed_message_other") +
-                         "\n\n" + failures.joinIntoString("\n"))
-            .withButton(tr("dialogs.ok"), 0)
-            .withAssociatedComponent(this),
-        nullptr);
+    ruin_prompts::alert(juce::MessageBoxIconType::WarningIcon,
+        tr(single ? "plugin_settings.dialog.load_failed_title" : "plugin_settings.dialog.load_failed_title_other"),
+        tr(single ? "plugin_settings.dialog.load_failed_message" : "plugin_settings.dialog.load_failed_message_other") +
+            "\n\n" + failures.joinIntoString("\n"));
 }
 
 void MainWindow::MainComponent::applySyncSource() {
@@ -1509,6 +1754,16 @@ void MainWindow::MainComponent::applySyncSource() {
 }
 
 MainWindow::MainComponent::~MainComponent() {
+    plugin_thumbs::stopBatch();
+    daw::ui::PluginBrowserContent::onShowTrackChain = nullptr;
+    daw::ui::PluginBrowserContent::onOpenGallery = nullptr;
+    pluginGallery_.reset();
+    analyzerWidget_.reset();
+    for (auto& window : detached_) if(window){
+        window->removeKeyListener(commandManager.getKeyMappings());
+        window->clearContentComponent();
+        window.reset();
+    }
     DBG("    [5d] MainComponent::~MainComponent start");
     // Link's session lets the engine go itself; the follower is let go of here.
     if (clockFollower_ != nullptr && clockFollower_->isEnabled())
@@ -1549,6 +1804,7 @@ MainWindow::MainComponent::~MainComponent() {
     // Stop plugin editor windows referencing this command manager once it's gone.
     daw::audio::engine_adapter::EngineExternalDevice::setApplicationCommands(nullptr, nullptr);
     setAppShortcuts(nullptr, nullptr);
+    EditorAutomation::onCreate = nullptr;
     daw::audio::engine_adapter::EngineExternalDevice::setFloatingWindowHooks(nullptr, nullptr);
     setFloatingWindowOwner(nullptr);
 
@@ -1598,10 +1854,12 @@ MainWindow::MainComponent::~MainComponent() {
     sessionView.reset();
 
     DBG("    [5l] Destroying mixerView...");
+    masterDesk_.reset();
     mixerView.reset();
 
     DBG("    [5m] Destroying panels...");
     capturePanel.reset();
+    studioBar_.reset();
     transportPanel.reset();
     leftPanel.reset();
     rightPanel.reset();
@@ -1628,7 +1886,7 @@ juce::ApplicationCommandTarget* MainWindow::MainComponent::getNextCommandTarget(
 }
 
 void MainWindow::MainComponent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::surface(g, getLocalBounds(), ruin::Surface::panel, ActiveTheme::getBackgroundColour());
 }
 
 void MainWindow::MainComponent::resized() {
@@ -1672,11 +1930,27 @@ void MainWindow::MainComponent::resized() {
         toast_->toFront(false);
     }
 
-    layoutTransportArea(bounds);
-    layoutFooterArea(bounds);
+    // The chrome occupies fixed rows around the flexible editing workspace.
+    const int bar = getHeight() < 610 || editorFullscreen_ ? 0 : studioBar_->barHeight(getWidth());
+    const int captions = getHeight() >= 740 && !editorFullscreen_ ? 16 : 0;
+    const int capture = capturePanel && capturePanel->isVisible() ? CapturePanel::kHeight : 0;
+    const std::array<int,6> heights{bar, layout.transportHeight + TransportPanel::switchSpace + captions,
+        capture, layout.panelPadding, -1, layout.footerHeight};
+    std::array<ruin::Rect,6> chrome;
+    if (ruin::flow(bounds, ruin::Axis::column, heights, chrome)) {
+        studioBar_->setBounds(chrome[0]);
+        transportPanel->setBounds(chrome[1]);
+        if (capture) capturePanel->setBounds(chrome[2]);
+        bounds = chrome[4];
+        footerBar->setBounds(chrome[5]);
+    } else {
+        layoutTransportArea(bounds);
+        layoutFooterArea(bounds);
+    }
     layoutBottomPanel(bounds);
     layoutSidePanels(bounds);
     layoutContentArea(bounds);
+    syncStudioBar();
 
     if (!relayingOut_ && !bottomPanelCollapsed && bottomPanelHeight < minimumBottomPanelHeight() &&
         bottomPanelHeight < maxBottomHeight) {
@@ -1696,7 +1970,9 @@ void MainWindow::MainComponent::toggleCapturePanel() {
 void MainWindow::MainComponent::layoutTransportArea(juce::Rectangle<int>& bounds) {
     auto& layout = LayoutConfig::getInstance();
 
-    transportPanel->setBounds(bounds.removeFromTop(layout.transportHeight));
+    studioBar_->setBounds(bounds.removeFromTop(getHeight() < 610 || editorFullscreen_ ? 0 : studioBar_->barHeight(getWidth())));
+    const int captions = getHeight() >= 740 && !editorFullscreen_ ? 16 : 0;
+    transportPanel->setBounds(bounds.removeFromTop(layout.transportHeight + TransportPanel::switchSpace + captions));
     if (capturePanel != nullptr && capturePanel->isVisible())
         capturePanel->setBounds(bounds.removeFromTop(CapturePanel::kHeight));
     bounds.removeFromTop(layout.panelPadding);  // Spacing below transport
@@ -1709,6 +1985,7 @@ void MainWindow::MainComponent::layoutFooterArea(juce::Rectangle<int>& bounds) {
 }
 
 void MainWindow::MainComponent::layoutBottomPanel(juce::Rectangle<int>& bounds) {
+    if(detached_[2]){bottomResizer->setVisible(false);detached_[2]->setVisible(bottomPanelVisible&&!bottomPanelCollapsed);return;}
     auto& layout = LayoutConfig::getInstance();
 
     if (!bottomPanelVisible) {
@@ -1732,8 +2009,16 @@ void MainWindow::MainComponent::layoutBottomPanel(juce::Rectangle<int>& bounds) 
     const int maxAllowed = std::max(layout.minBottomPanelHeight, bounds.getHeight() - reserved);
     bottomPanelHeight = std::min(bottomPanelHeight, maxAllowed);
 
-    bottomPanel->setBounds(bounds.removeFromBottom(bottomPanelHeight));
-    bottomResizer->setBounds(bounds.removeFromBottom(layout.resizeHandleSize));
+    const std::array<int,3> heights{-1, layout.resizeHandleSize, bottomPanelHeight};
+    std::array<ruin::Rect,3> stack;
+    if (ruin::flow(bounds, ruin::Axis::column, heights, stack)) {
+        bottomPanel->setBounds(stack[2]);
+        bottomResizer->setBounds(stack[1]);
+        bounds = stack[0];
+    } else {
+        bottomPanel->setBounds(bounds.removeFromBottom(bottomPanelHeight));
+        bottomResizer->setBounds(bounds.removeFromBottom(layout.resizeHandleSize));
+    }
     bottomPanel->setCollapsed(false);
     bottomPanel->setVisible(true);
     bottomResizer->setVisible(true);
@@ -1745,6 +2030,34 @@ int MainWindow::MainComponent::minimumBottomPanelHeight() const {
                        : layoutMinimum;
 }
 
+void MainWindow::MainComponent::showBottomPanelContent(daw::ui::PanelContentType content) {
+    bottomPanelVisible = true;
+    setBottomPanelCollapsed(false);
+    if (content != daw::ui::PanelContentType::Empty)
+        daw::ui::PanelController::getInstance().setActiveTabByType(
+            daw::ui::PanelLocation::Bottom, content);
+    resized();
+    if(detached_[2])detached_[2]->toFront(true);
+}
+
+void MainWindow::MainComponent::applyFlStudioWorkflowSettings() {
+    auto& config = Config::getInstance();
+    config.setTheme("slate-studio");
+    config.setMixerShowFxChain(true);
+    config.setFlStyleNoteEditing(true);
+    config.save();  // Broadcasts, which applies the theme and relays the mixer out.
+    EditToolState::midiEditor().setTool(EditTool::Pencil);
+}
+
+TrackId MainWindow::MainComponent::navigationTrack() const {
+    if (const auto trackId = TrackManager::getInstance().getSelectedTrack();
+        trackId != INVALID_TRACK_ID)
+        return trackId;
+    const auto* clip =
+        ClipManager::getInstance().getClip(ClipManager::getInstance().getSelectedClip());
+    return clip != nullptr ? clip->trackId : INVALID_TRACK_ID;
+}
+
 void MainWindow::MainComponent::setBottomPanelCollapsed(bool collapsed) {
     if (collapsed == bottomPanelCollapsed)
         return;
@@ -1753,6 +2066,7 @@ void MainWindow::MainComponent::setBottomPanelCollapsed(bool collapsed) {
 }
 
 void MainWindow::MainComponent::toggleEditorFullscreen() {
+    if(detached_[2]) { detached_[2]->setFullScreen(!detached_[2]->isFullScreen());return; }
     if (!bottomPanel)
         return;
 
@@ -1779,18 +2093,65 @@ void MainWindow::MainComponent::toggleEditorFullscreen() {
     resized();
 }
 
+#include "StudioWorkspaces.inc"
+
+void MainWindow::MainComponent::toggleAnalyzer() {
+    mixerView->toggleAnalyzer();
+}
+
+void MainWindow::MainComponent::showPluginGallery(bool show) {
+    if (show && pluginGallery_ == nullptr) {
+        pluginGallery_ = std::make_unique<PluginGalleryWindow>(*this);
+        pluginGallery_->onVisibilityChanged = [this] { syncStudioBar(); };
+    }
+    if (pluginGallery_ == nullptr)
+        return;
+    if (show)
+        pluginGallery_->open();
+    else if (pluginGallery_->isVisible())
+        pluginGallery_->close();
+}
+
+void MainWindow::MainComponent::syncStudioBar() {
+    if (!studioBar_ || !mixerView || !bottomPanel || !rightPanel || !leftPanel)
+        return;
+    using namespace daw::ui;
+    const auto& panels = PanelController::getInstance();
+    const auto bottom = bottomPanelVisible && !bottomPanelCollapsed
+        ? panels.getPanelState(PanelLocation::Bottom).getActiveContentType()
+        : PanelContentType::Empty;
+    studioBar_->setAIVisible(leftPanelVisible && !leftPanelCollapsed &&
+        panels.getPanelState(PanelLocation::Right).getActiveContentType() == PanelContentType::AIChatConsole);
+    const auto& automation = AutomationManager::getInstance();
+    const bool lanesShown = std::ranges::any_of(automation.getLanes(), [&](const auto& lane) {
+        return lane.visible && automation.areLanesShownFor(lane.target.isEditScoped() ? MASTER_TRACK_ID : lane.target.devicePath.trackId);
+    });
+    studioBar_->setPanels(pluginGallery_ != nullptr && pluginGallery_->isVisible(),
+        bottom == PanelContentType::ChannelRack, bottom == PanelContentType::PianoRoll,
+        bottom == PanelContentType::TrackChain,
+        showsTimeline(currentViewMode) && lanesShown,
+        mixerView->masterAnalyzer().isVisible(),
+        rightPanel->isVisible() && !rightPanelCollapsed &&
+        panels.getPanelState(PanelLocation::Left).getActiveContentType() == PanelContentType::MediaExplorer);
+}
+
 void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
     auto& layout = LayoutConfig::getInstance();
 
     // Left panel
-    if (leftPanelVisible) {
+    if(detached_[0]){leftResizer->setVisible(false);detached_[0]->setVisible(leftPanelVisible&&!leftPanelCollapsed);}else if(leftPanelVisible){
         int effectiveWidth = leftPanelCollapsed ? layout.collapsedPanelSize : leftPanelWidth;
-        leftPanel->setBounds(bounds.removeFromLeft(effectiveWidth));
+        const int handle = leftPanelCollapsed ? 0 : layout.resizeHandleSize;
+        const std::array<int,3> widths{effectiveWidth, handle, -1};
+        std::array<ruin::Rect,3> columns;
+        const bool styled = ruin::flow(bounds, ruin::Axis::row, widths, columns);
+        leftPanel->setBounds(styled ? columns[0] : bounds.removeFromLeft(effectiveWidth));
+        if (styled) bounds = columns[2];
         leftPanel->setCollapsed(leftPanelCollapsed);
         leftPanel->setVisible(true);
 
         if (!leftPanelCollapsed) {
-            leftResizer->setBounds(bounds.removeFromLeft(layout.resizeHandleSize));
+            leftResizer->setBounds(styled ? columns[1] : bounds.removeFromLeft(layout.resizeHandleSize));
             leftResizer->setVisible(true);
         } else {
             leftResizer->setVisible(false);
@@ -1800,15 +2161,72 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
         leftResizer->setVisible(false);
     }
 
-    // Right panel
-    if (rightPanelVisible) {
+    // The analyzer is the same in every view: a floating widget, or a column of its own at the
+    // right edge. Either way it leaves the browser panel alone.
+    auto& analyzer = mixerView->masterAnalyzer();
+    auto& config = Config::getInstance();
+    const bool analyzing = config.getMixerShowAnalyzer();
+    bool floating = analyzing && config.getAnalyzerFloating();
+    if (ruin_prompts::enabled) {
+        if (analyzerWidget_) analyzerWidget_->setVisible(false);
+        analyzer.setVisible(false);
+    } else if (floating && analyzerWidget_ == nullptr && !isShowing()) {
+        // No main window on screen yet to place the widget over: come back once there is.
+        floating = false;
+        if (!analyzerWidgetPending_) {
+            analyzerWidgetPending_ = true;
+            juce::Timer::callAfterDelay(
+                300, [safe = juce::Component::SafePointer<MainComponent>(this)] {
+                    if (safe != nullptr) {
+                        safe->analyzerWidgetPending_ = false;
+                        safe->resized();
+                    }
+                });
+        }
+        analyzer.setVisible(false);
+    } else {
+        if (analyzing && !analyzer.isVisible()) {
+            MasterAnalyzerPanel::ensureDevices();
+            analyzer.refreshSources();
+        }
+        analyzer.setFloating(floating);
+        if (floating) {
+            if (analyzerWidget_ == nullptr) {
+                removeChildComponent(&analyzer);
+                analyzerWidget_ = std::make_unique<AnalyzerWidgetWindow>(
+                    analyzer, *this, [safe = juce::Component::SafePointer<MainComponent>(this)] {
+                        if (safe != nullptr)
+                            safe->toggleAnalyzer();
+                    });
+            }
+            analyzer.setVisible(true);
+            analyzerWidget_->setVisible(true);
+        } else {
+            if (analyzerWidget_ != nullptr) {
+                analyzerWidget_.reset();
+                config.save();
+                addChildComponent(analyzer);
+            }
+            analyzer.setVisible(analyzing);
+            if (analyzing)
+                analyzer.setBounds(bounds.removeFromRight(
+                    juce::jlimit(MasterAnalyzerPanel::kWidth, 380, getWidth() / 6)));
+        }
+    }
+    if(detached_[1]){rightResizer->setVisible(false);detached_[1]->setVisible(rightPanelVisible&&!rightPanelCollapsed);return;}
+    if(rightPanelVisible) {
         int effectiveWidth = rightPanelCollapsed ? layout.collapsedPanelSize : rightPanelWidth;
-        rightPanel->setBounds(bounds.removeFromRight(effectiveWidth));
+        const int handle = rightPanelCollapsed ? 0 : layout.resizeHandleSize;
+        const std::array<int,3> widths{-1, handle, effectiveWidth};
+        std::array<ruin::Rect,3> columns;
+        const bool styled = ruin::flow(bounds, ruin::Axis::row, widths, columns);
+        rightPanel->setBounds(styled ? columns[2] : bounds.removeFromRight(effectiveWidth));
+        if (styled) bounds = columns[0];
         rightPanel->setCollapsed(rightPanelCollapsed);
         rightPanel->setVisible(true);
 
         if (!rightPanelCollapsed) {
-            rightResizer->setBounds(bounds.removeFromRight(layout.resizeHandleSize));
+            rightResizer->setBounds(styled ? columns[1] : bounds.removeFromRight(layout.resizeHandleSize));
             rightResizer->setVisible(true);
         } else {
             rightResizer->setVisible(false);
@@ -1820,6 +2238,17 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
 }
 
 void MainWindow::MainComponent::layoutContentArea(juce::Rectangle<int>& bounds) {
+    if (masterDesk_ && masterDesk_->isVisible()) {
+        const int height = juce::jlimit(165, 230, bounds.getHeight()/2);
+        const std::array<int,2> heights{height, -1};
+        std::array<ruin::Rect,2> stack;
+        if (ruin::flow(bounds, ruin::Axis::column, heights, stack)) {
+            masterDesk_->setBounds(stack[0]);
+            bounds = stack[1];
+        } else {
+            masterDesk_->setBounds(bounds.removeFromTop(height));
+        }
+    }
     mainView->setBounds(bounds);
     sessionView->setBounds(bounds);
     mixerView->setBounds(bounds);
@@ -1881,6 +2310,7 @@ void MainWindow::MainComponent::trackPropertyChanged(int /*trackId*/) {
 }
 
 void MainWindow::MainComponent::switchToView(ViewMode mode) {
+    masterDesk_->setVisible(mode == ViewMode::Master);
     // Hide all views first
     mainView->setVisible(false);
     sessionView->setVisible(false);
@@ -1901,6 +2331,7 @@ void MainWindow::MainComponent::switchToView(ViewMode mode) {
             break;
     }
 
+    resized();
     DBG("Switched to view mode: " << getViewModeName(mode));
 }
 

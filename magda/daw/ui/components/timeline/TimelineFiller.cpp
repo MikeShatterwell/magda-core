@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "TimelineFiller.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -13,7 +14,7 @@ TimelineFiller::TimelineFiller() {
 
 void TimelineFiller::paint(juce::Graphics& g) {
     // Fill with timeline background color to match the timeline
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
 
     // Draw border to match timeline
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));

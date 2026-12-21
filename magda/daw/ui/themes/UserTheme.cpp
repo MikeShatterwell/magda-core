@@ -113,6 +113,8 @@ const FactoryThemeAsset kFactoryThemeAssets[] = {
     {"concrete-warehouse", BinaryData::concrete_warehouse_json,
      BinaryData::concrete_warehouse_jsonSize},
     {"neon-cyberpunk", BinaryData::neon_cyberpunk_json, BinaryData::neon_cyberpunk_jsonSize},
+    {"samurai-studio", BinaryData::samurai_studio_json, BinaryData::samurai_studio_jsonSize},
+    {"slate-studio", BinaryData::slate_studio_json, BinaryData::slate_studio_jsonSize},
 };
 
 }  // namespace

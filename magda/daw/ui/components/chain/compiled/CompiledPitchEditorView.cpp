@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledPitchEditorView.hpp"
 
 #include <cmath>
@@ -94,7 +95,7 @@ void CompiledPitchEditorView::timerCallback() {
 void CompiledPitchEditorView::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
 
     auto plot = bounds.reduced(kPadX, kPadY);
     if (plot.getWidth() < 32.0f || plot.getHeight() < 16.0f)
@@ -125,7 +126,7 @@ void CompiledPitchEditorView::paint(juce::Graphics& g) {
         g.fillEllipse(x - 4.0f, baselineY - 4.0f, 8.0f, 8.0f);
         if (tag.isNotEmpty()) {
             g.setColour(textColour.withAlpha(0.55f));
-            g.drawFittedText(tag,
+            ruin::drawFittedText(g, tag,
                              juce::Rectangle<int>(static_cast<int>(x) - 12,
                                                   static_cast<int>(baselineY) + 6, 24, 12),
                              juce::Justification::centred, 1);
@@ -148,7 +149,7 @@ void CompiledPitchEditorView::paint(juce::Graphics& g) {
 
     // Engine label, top-right corner - matches Dimension / Reverb.
     g.setColour(textColour.withAlpha(0.55f));
-    g.drawFittedText(engineLabel(engine_),
+    ruin::drawFittedText(g, engineLabel(engine_),
                      juce::Rectangle<int>(static_cast<int>(plot.getRight()) - 96,
                                           static_cast<int>(plot.getY()) + 2, 92, 14),
                      juce::Justification::right, 1);

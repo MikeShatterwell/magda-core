@@ -8,8 +8,10 @@
 #include <iterator>
 #include <magda/sdk/curve/AutomationCurve.hpp>
 #include <ranges>
+#include <utility>
 
 #include "ClipLaneFlattener.hpp"
+#include "Config.hpp"
 #include "GridDivision.hpp"
 #include "ParameterInfo.hpp"
 #include "ParameterUtils.hpp"
@@ -462,6 +464,11 @@ void AutomationManager::setLaneName(AutomationLaneId laneId, const juce::String&
 void AutomationManager::setLaneVisible(AutomationLaneId laneId, bool visible) {
     if (auto* lane = getLane(laneId)) {
         lane->visible = visible;
+        // Showing a lane opens its track's fold; tempo and the like live with the master.
+        if (visible) {
+            revealTrack(lane->target.isEditScoped() ? MASTER_TRACK_ID
+                                                    : lane->target.devicePath.trackId);
+        }
         notifyLanePropertyChanged(laneId);
     }
 }
@@ -470,6 +477,52 @@ void AutomationManager::setGlobalLaneVisibility(bool enabled) {
     if (globalLaneVisibilityEnabled_ == enabled)
         return;
     globalLaneVisibilityEnabled_ = enabled;
+    notifyLanesChanged();
+}
+
+bool AutomationManager::areTrackLanesFolded(TrackId trackId) const {
+    if (auto it = trackFolds_.find(trackId); it != trackFolds_.end())
+        return it->second;
+    return Config::getInstance().getSimpleTrackHeaders();
+}
+
+void AutomationManager::revealTrack(TrackId trackId) {
+    if (!globalLaneVisibilityEnabled_) {
+        // Convert the global hide to individual folds before opening just this track.
+        for (const auto& lane : lanes_)
+            trackFolds_[lane.target.isEditScoped() ? MASTER_TRACK_ID
+                                                   : lane.target.devicePath.trackId] = true;
+        globalLaneVisibilityEnabled_ = true;
+    }
+    trackFolds_[trackId] = false;
+}
+
+void AutomationManager::setTrackLanesFolded(TrackId trackId, bool folded) {
+    if (folded) {
+        trackFolds_[trackId] = true;
+    } else {
+        revealTrack(trackId);
+        // Preserve a partial filter. If everything was hidden, restore the track.
+        const auto belongs = [trackId](const AutomationLaneInfo& lane) {
+            return (lane.target.isEditScoped() ? MASTER_TRACK_ID
+                                               : lane.target.devicePath.trackId) == trackId;
+        };
+        if (std::none_of(lanes_.begin(), lanes_.end(),
+                         [&](const auto& lane) { return belongs(lane) && lane.visible; }))
+            for (auto& lane : lanes_)
+                if (belongs(lane))
+                    lane.visible = true;
+    }
+    notifyLanesChanged();
+}
+
+void AutomationManager::showAllTrackLanes() {
+    globalLaneVisibilityEnabled_ = true;
+    for (auto& lane : lanes_) {
+        lane.visible = true;
+        trackFolds_[lane.target.isEditScoped() ? MASTER_TRACK_ID : lane.target.devicePath.trackId] =
+            false;
+    }
     notifyLanesChanged();
 }
 
@@ -1097,25 +1150,41 @@ void AutomationManager::removeListener(AutomationManagerListener* listener) {
     listeners_.remove(listener);
 }
 
+namespace {
+void addPendingLane(std::vector<AutomationLaneId>& pending, AutomationLaneId laneId) {
+    if (std::ranges::find(pending, laneId) == pending.end())
+        pending.push_back(laneId);
+}
+}  // namespace
+
 void AutomationManager::notifyLanesChanged() {
+    if (notificationBatchDepth_ > 0) {
+        pendingLanesChanged_ = true;
+        return;
+    }
     listeners_.call([](AutomationManagerListener& l) { l.automationLanesChanged(); });
 }
 
 void AutomationManager::notifyLanePropertyChanged(AutomationLaneId laneId) {
+    if (notificationBatchDepth_ > 0) {
+        addPendingLane(pendingLanePropertyLanes_, laneId);
+        return;
+    }
     listeners_.call(
         [laneId](AutomationManagerListener& l) { l.automationLanePropertyChanged(laneId); });
 }
 
 void AutomationManager::notifyClipsChanged(AutomationLaneId laneId) {
+    if (notificationBatchDepth_ > 0) {
+        addPendingLane(pendingClipsChangedLanes_, laneId);
+        return;
+    }
     listeners_.call([laneId](AutomationManagerListener& l) { l.automationClipsChanged(laneId); });
 }
 
 void AutomationManager::notifyPointsChanged(AutomationLaneId laneId) {
     if (notificationBatchDepth_ > 0) {
-        if (std::ranges::find(pendingPointsChangedLanes_, laneId) ==
-            pendingPointsChangedLanes_.end()) {
-            pendingPointsChangedLanes_.push_back(laneId);
-        }
+        addPendingLane(pendingPointsChangedLanes_, laneId);
         return;
     }
     listeners_.call([laneId](AutomationManagerListener& l) { l.automationPointsChanged(laneId); });
@@ -1131,9 +1200,23 @@ void AutomationManager::endNotificationBatch() {
     --notificationBatchDepth_;
     if (notificationBatchDepth_ > 0)
         return;
-    auto pending = std::move(pendingPointsChangedLanes_);
-    pendingPointsChangedLanes_.clear();
-    for (auto laneId : pending) {
+    // Take everything first so notifications raised during the flush fire normally.
+    const bool lanesChanged = std::exchange(pendingLanesChanged_, false);
+    auto laneProperties = std::exchange(pendingLanePropertyLanes_, {});
+    auto clipsChanged = std::exchange(pendingClipsChangedLanes_, {});
+    auto pointsChanged = std::exchange(pendingPointsChangedLanes_, {});
+
+    if (lanesChanged)
+        listeners_.call([](AutomationManagerListener& l) { l.automationLanesChanged(); });
+    for (auto laneId : laneProperties) {
+        listeners_.call(
+            [laneId](AutomationManagerListener& l) { l.automationLanePropertyChanged(laneId); });
+    }
+    for (auto laneId : clipsChanged) {
+        listeners_.call(
+            [laneId](AutomationManagerListener& l) { l.automationClipsChanged(laneId); });
+    }
+    for (auto laneId : pointsChanged) {
         listeners_.call(
             [laneId](AutomationManagerListener& l) { l.automationPointsChanged(laneId); });
     }
@@ -1159,6 +1242,7 @@ void AutomationManager::notifyPointDragPreview(AutomationLaneId laneId, Automati
 void AutomationManager::clearAll() {
     lanes_.clear();
     clips_.clear();
+    trackFolds_.clear();
     userTouchedTargets_.clear();
     touchBaselines_.clear();
     nextLaneId_ = 1;

@@ -42,6 +42,8 @@ class MasterAutomationHeaderPanel : public juce::Component, public AutomationMan
     ~MasterAutomationHeaderPanel() override;
 
     void setVerticalZoom(double zoom);
+    /// Follows the content viewport once the band is taller than its capped height.
+    void setScrollY(int scrollY);
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -56,6 +58,7 @@ class MasterAutomationHeaderPanel : public juce::Component, public AutomationMan
 
     std::vector<std::unique_ptr<AutoLaneHeaderButtons>> buttons_;
     double verticalZoom_ = 1.0;
+    int scrollY_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MasterAutomationHeaderPanel)
 };

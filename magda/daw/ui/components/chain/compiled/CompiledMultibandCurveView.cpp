@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledMultibandCurveView.hpp"
 
 #include <algorithm>
@@ -656,7 +657,7 @@ void CompiledMultibandCurveView::paintGraph(juce::Graphics& g) {
     const auto plot = geometry_.plot.toFloat();
     plotArea_ = plot;
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(plot, 4.0f);
+    ruin::fillRoundedRectangle(g, plot, 4.0f);
     if (plot.getWidth() < 8.0f || plot.getHeight() < 8.0f)
         return;
 
@@ -676,7 +677,7 @@ void CompiledMultibandCurveView::paintGraph(juce::Graphics& g) {
     for (float hz : {50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f}) {
         const auto label = hz >= 1000.0f ? juce::String(juce::roundToInt(hz / 1000.0f)) + "k"
                                          : juce::String(juce::roundToInt(hz));
-        g.drawText(
+        ruin::drawText(g,
             label,
             juce::Rectangle<float>(freqToX(hz) - 15.0f, plot.getBottom() - 14.0f, 30.0f, 12.0f),
             juce::Justification::centred, false);
@@ -752,7 +753,7 @@ void CompiledMultibandCurveView::paintGraph(juce::Graphics& g) {
                              ? colour
                              : ActiveTheme::getColour(ActiveTheme::MULTIBAND_LIMIT))
                             .withAlpha(0.95f));
-            g.drawText(label, labelArea.toNearestInt(), juce::Justification::centred);
+            ruin::drawText(g, label, labelArea.toNearestInt(), juce::Justification::centred);
         }
     }
 
@@ -771,9 +772,9 @@ void CompiledMultibandCurveView::paintGraph(juce::Graphics& g) {
             juce::Rectangle<float>(x - width / 2.0f, plot.getY() + 4.0f, width, 18.0f)
                 .constrainedWithin(plot);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(label, 3.0f);
+        ruin::fillRoundedRectangle(g, label, 3.0f);
         g.setColour(amber);
-        g.drawText(text, label, juce::Justification::centred, false);
+        ruin::drawText(g, text, label, juce::Justification::centred, false);
     };
     drawXo(lowX, Handle::LowXo, lowXoHz_);
     drawXo(highX, Handle::HighXo, highXoHz_);
@@ -829,7 +830,7 @@ void CompiledMultibandCurveView::paintTabs(juce::Graphics& g) {
         const auto tab = tabBounds(band);
         const auto colour = device_shell::chainColour(band);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(tab, 4.0f);
+        ruin::fillRoundedRectangle(g, tab, 4.0f);
         if (band == selectedBand_) {
             g.setColour(colour);
             g.drawRoundedRectangle(tab.reduced(0.75f), 4.0f, 1.5f);
@@ -841,10 +842,10 @@ void CompiledMultibandCurveView::paintTabs(juce::Graphics& g) {
         inner.removeFromLeft(16.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
         g.setFont(fonts.getMonoFont(11.0f).boldened().withExtraKerningFactor(0.08f));
-        g.drawText(kNames[band], inner, juce::Justification::centredLeft, false);
+        ruin::drawText(g, kNames[band], inner, juce::Justification::centredLeft, false);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(fonts.getMonoFont(10.0f));
-        g.drawText(ranges[static_cast<size_t>(band)], inner, juce::Justification::centredRight,
+        ruin::drawText(g, ranges[static_cast<size_t>(band)], inner, juce::Justification::centredRight,
                    false);
     }
 }
@@ -861,7 +862,7 @@ void CompiledMultibandCurveView::paintEditor(juce::Graphics& g) {
     if (geometry_.editor.isEmpty())
         return;
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(geometry_.editor.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, geometry_.editor.toFloat(), 4.0f);
 
     auto title = geometry_.editorTitle.toFloat();
     g.setColour(device_shell::chainColour(selectedBand_));
@@ -871,7 +872,7 @@ void CompiledMultibandCurveView::paintEditor(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
     g.setFont(
         FontManager::getInstance().getMonoFont(11.0f).boldened().withExtraKerningFactor(0.08f));
-    g.drawText(kNames[selectedBand_], title, juce::Justification::centredLeft, false);
+    ruin::drawText(g, kNames[selectedBand_], title, juce::Justification::centredLeft, false);
 }
 
 const CompiledPresentationSpec& getMagdaMultibandPresentation() {

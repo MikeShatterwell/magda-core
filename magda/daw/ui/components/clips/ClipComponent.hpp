@@ -189,6 +189,9 @@ class ClipComponent : public juce::Component,
     bool pendingCopyDragAction_ =
         false;  // copy-drag modifier: copy on drag, edit cursor on release
     bool pendingCopyDragIsGhost_ = false;  // the pending copy is a ghost copy
+    // Ctrl on the body (Windows/Linux): toggle selection on click, copy on drag.
+    bool pendingToggleClick_ = false;
+    bool copyDragForced_ = false;  // the copy came from Ctrl, which the gesture router doesn't bind
 
     // Audio clip drag state
     double dragStartSpeedRatio_ = 1.0;
@@ -222,11 +225,7 @@ class ClipComponent : public juce::Component,
     bool hoverLeftEdge_ = false;
     bool hoverRightEdge_ = false;
 
-    // Lower half of the clip body is a time-selection zone (I-beam), mirroring
-    // empty-lane behaviour. hoverLowerZone_ drives the cursor; while a lower-zone
-    // gesture is active its mouse events are forwarded to the parent panel so the
-    // panel's time-selection machinery runs instead of moving the clip.
-    bool hoverLowerZone_ = false;
+    // Middle-button pan and touch erase forward their mouse events to the panel.
     bool forwardingToPanel_ = false;
 
     // Fade handle state
@@ -317,7 +316,7 @@ class ClipComponent : public juce::Component,
     void commitGainDrag();
 
     // Interaction helpers
-    static bool isOnLeftEdge(int x);
+    bool isOnLeftEdge(int x) const;
     bool isOnRightEdge(int x) const;
     bool isOnFadeInHandle(int x, int y) const;
     bool isOnFadeOutHandle(int x, int y) const;
@@ -349,6 +348,7 @@ class ClipComponent : public juce::Component,
     size_t cachedClipHash_ = 0;
     bool waveformCacheDirty_ = true;
     bool mouseIsOver_ = false;
+    juce::ModifierKeys lastHoverMods_;  // keyboard modifiers the hover timer last saw
 
     static size_t computeWaveformHash(const ClipInfo& clip);
     void paintAudioClipDirect(juce::Graphics& g, const ClipInfo& clip,

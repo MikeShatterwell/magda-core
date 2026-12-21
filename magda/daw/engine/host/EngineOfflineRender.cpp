@@ -48,6 +48,33 @@ constexpr float kRenderShareWhenNormalising = 0.9f;
 
 using BorrowedDevices = std::map<engine::DeviceKey, std::shared_ptr<engine::EngineDevice>>;
 
+/**
+ * @brief A hosted plugin the session loaded because the live session had none.
+ *
+ * Kept for the session's later passes: loading is most of a pass's setup
+ * (~1.2 s for three Serum 2 instances, against ~70 ms for the rest). A reused
+ * instance keeps its own free-running state, so a plugin with random phase no
+ * longer repeats an earlier pass sample for sample; neither did two fresh loads.
+ */
+struct SessionPlugin {
+    std::shared_ptr<engine::EngineDevice> device;
+    juce::String loadedFrom;
+    std::optional<DeviceInfo> resolvedDevice;
+    std::vector<RestoredParameter> restoredParameters;
+};
+
+using SessionPlugins = std::map<engine::DeviceKey, SessionPlugin>;
+
+/// What a load restores the plugin from, so a pass reuses an instance only for an unchanged device.
+juce::String savedStateOf(const DeviceInfo& device) {
+    juce::String state;
+    state << device.uniqueId << '|' << device.fileOrIdentifier << '|' << device.pluginState << '|'
+          << device.vst3Preset;
+    for (const auto& parameter : device.parameters)
+        state << '|' << juce::String(parameter.currentValue, 9);
+    return state;
+}
+
 void report(const juce::String& what, const std::vector<std::string>& messages) {
     for (const auto& message : messages)
         juce::Logger::writeToLog("[engine] offline " + what + ": " + juce::String(message));
@@ -136,6 +163,9 @@ class BorrowedDevice final : public engine::EngineDevice {
     void process(engine::DeviceBlock& block) override {
         device_->process(block);
     }
+    const char* profileName() const override {
+        return device_->profileName();
+    }
 
   private:
     std::shared_ptr<engine::EngineDevice> device_;
@@ -149,8 +179,9 @@ class BorrowedDevice final : public engine::EngineDevice {
  */
 class OfflineRuntimeFactory final : public engine::RuntimeStateFactory {
   public:
-    OfflineRuntimeFactory(const OfflineRenderHost& host, BorrowedDevices& borrowed)
-        : host_(host), borrowed_(borrowed) {}
+    OfflineRuntimeFactory(const OfflineRenderHost& host, BorrowedDevices& borrowed,
+                          const SessionPlugins& plugins)
+        : host_(host), borrowed_(borrowed), plugins_(plugins) {}
 
     void setModel(const OfflineRenderModel& model) {
         devices_.clear();
@@ -167,17 +198,12 @@ class OfflineRuntimeFactory final : public engine::RuntimeStateFactory {
         return host_.liveDevice(key) != nullptr;
     }
 
-    /// A plugin loaded for this render because the live session had none.
-    void holdLoaded(engine::DeviceKey key, std::unique_ptr<engine::EngineDevice> device) {
-        loaded_[key] = std::move(device);
-    }
-
     std::unique_ptr<engine::EngineDevice> createDevice(engine::DeviceKey key) override {
         if (auto live = host_.liveDevice(key))
             return lend(key, std::move(live));
 
-        if (auto loaded = loaded_.extract(key); !loaded.empty())
-            return std::move(loaded.mapped());
+        if (const auto loaded = plugins_.find(key); loaded != plugins_.end())
+            return std::make_unique<BorrowedDevice>(loaded->second.device);
 
         const auto model = devices_.find(key);
         if (model == devices_.end() || adapter::isExternalDevice(model->second))
@@ -219,8 +245,8 @@ class OfflineRuntimeFactory final : public engine::RuntimeStateFactory {
 
     const OfflineRenderHost& host_;
     BorrowedDevices& borrowed_;
+    const SessionPlugins& plugins_;
     std::map<engine::DeviceKey, DeviceInfo> devices_;
-    std::map<engine::DeviceKey, std::unique_ptr<engine::EngineDevice>> loaded_;
     engine::CaptureWindow insertWindow_;
     engine::RenderContext context_;
     engine::ClipSnapshotFeed* clips_ = nullptr;
@@ -315,7 +341,7 @@ bool copyScaled(const juce::File& source, engine::AudioFileSink& target, float g
  */
 struct OfflineRuntime {
     OfflineRuntime(const OfflineRenderRequest& renderRequest, const OfflineRenderHost& host,
-                   BorrowedDevices& borrowed)
+                   BorrowedDevices& borrowed, SessionPlugins& plugins)
         : request(renderRequest),
           context{.sampleRate = request.sampleRate,
                   .maxBlockSize = request.blockSize,
@@ -324,7 +350,8 @@ struct OfflineRuntime {
           metadata(renderFileMetadata(ProjectManager::getInstance().getCurrentProjectInfo(), 0.0,
                                       "MAGDA offline render")),
           services(host.pluginServices()),
-          factory(host, borrowed) {
+          plugins(plugins),
+          factory(host, borrowed, plugins) {
         services.context = context;
     }
 
@@ -348,6 +375,7 @@ struct OfflineRuntime {
     engine::TempoMap tempo;
     engine::AudioFileMetadata metadata;
     adapter::ExternalPluginServices services;
+    SessionPlugins& plugins;
 
     EngineFileReaders files;
     engine::PrefetchThread reader{false};
@@ -376,7 +404,8 @@ struct OfflineRuntime {
      * @brief Open every hosted plugin the plan uses and the live session does not hold.
      *
      * Blocking, and before the final compile: an instance is allowed to correct
-     * the bus widths and role the plan is compiled from.
+     * the bus widths and role the plan is compiled from. One an earlier pass of the
+     * session loaded from the same saved state is reused, corrections included.
      */
     juce::String loadPluginsTheLiveSessionLacks(OfflineRenderModel& model) {
         std::set<engine::DeviceKey> planned;
@@ -389,14 +418,26 @@ struct OfflineRuntime {
                 factory.lendsFromLive(key))
                 continue;
 
-            auto made = adapter::createEngineExternalDevice(*device, services, true);
-            if (made.device == nullptr)
-                return "Could not load " + device->name + ": " + made.failure;
+            auto saved = savedStateOf(*device);
+            auto kept = plugins.find(key);
+            if (kept == plugins.end() || kept->second.loadedFrom != saved) {
+                auto made = adapter::createEngineExternalDevice(*device, services, true);
+                if (made.device == nullptr)
+                    return "Could not load " + device->name + ": " + made.failure;
 
-            if (made.resolvedDevice.has_value())
-                *device = *made.resolvedDevice;
-            applyRestoredParameters(*device, made.restoredParameters);
-            factory.holdLoaded(key, std::move(made.device));
+                kept = plugins
+                           .insert_or_assign(key, SessionPlugin{
+                                                      .device = std::move(made.device),
+                                                      .loadedFrom = std::move(saved),
+                                                      .resolvedDevice = std::move(made.resolvedDevice),
+                                                      .restoredParameters =
+                                                          std::move(made.restoredParameters)})
+                           .first;
+            }
+
+            if (kept->second.resolvedDevice.has_value())
+                *device = *kept->second.resolvedDevice;
+            applyRestoredParameters(*device, kept->second.restoredParameters);
         }
 
         return {};
@@ -649,7 +690,7 @@ class EngineOfflineRenderSession final : public OfflineRenderSession {
         if (!model.has_value())
             return nullptr;
 
-        auto runtime = std::make_unique<OfflineRuntime>(request, host_, borrowed_);
+        auto runtime = std::make_unique<OfflineRuntime>(request, host_, borrowed_, plugins_);
         auto failure = runtime->prepare(std::move(*model));
         return std::make_unique<EngineOfflineRenderTask>(std::move(runtime), std::move(failure));
     }
@@ -682,6 +723,7 @@ class EngineOfflineRenderSession final : public OfflineRenderSession {
     OfflineRenderHost& host_;
     bool resume_ = false;
     BorrowedDevices borrowed_;
+    SessionPlugins plugins_;
 };
 
 }  // namespace

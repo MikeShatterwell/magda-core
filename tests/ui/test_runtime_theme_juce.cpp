@@ -139,10 +139,13 @@ class RuntimeThemeTest final : public juce::UnitTest {
         expect(icon != nullptr);
         if (icon) {
             magda::ActiveTheme::applyToSvgIcon(*icon);
+            // Direct2D must finish drawing before the pixel assertions read the bitmap.
             juce::Image image(juce::Image::ARGB, 10, 10, true);
-            juce::Graphics graphics(image);
-            icon->drawWithin(graphics, {0.0f, 0.0f, 10.0f, 10.0f},
-                             juce::RectanglePlacement::stretchToFit, 1.0f);
+            {
+                juce::Graphics graphics(image);
+                icon->drawWithin(graphics, {0.0f, 0.0f, 10.0f, 10.0f},
+                                 juce::RectanglePlacement::stretchToFit, 1.0f);
+            }
             expect(image.getPixelAt(5, 5).getARGB() == 0xFFD0D0D0);
         }
 
@@ -164,9 +167,11 @@ class RuntimeThemeTest final : public juce::UnitTest {
         if (transportIcon) {
             magda::ActiveTheme::applyToSvgIcon(*transportIcon);
             juce::Image image(juce::Image::ARGB, 8, 1, true);
-            juce::Graphics graphics(image);
-            transportIcon->drawWithin(graphics, {0.0f, 0.0f, 8.0f, 1.0f},
-                                      juce::RectanglePlacement::stretchToFit, 1.0f);
+            {
+                juce::Graphics graphics(image);
+                transportIcon->drawWithin(graphics, {0.0f, 0.0f, 8.0f, 1.0f},
+                                          juce::RectanglePlacement::stretchToFit, 1.0f);
+            }
             expect(image.getPixelAt(0, 0).getARGB() == 0xFF080808);
             expect(image.getPixelAt(1, 0).getARGB() == 0xFF909090);
             expect(image.getPixelAt(2, 0).getARGB() == 0xFFD8D8D8);
@@ -201,9 +206,11 @@ class RuntimeThemeTest final : public juce::UnitTest {
         if (sharedIcon) {
             magda::ActiveTheme::applyToSvgIcon(*sharedIcon);
             juce::Image image(juce::Image::ARGB, 14, 1, true);
-            juce::Graphics graphics(image);
-            sharedIcon->drawWithin(graphics, {0.0f, 0.0f, 14.0f, 1.0f},
-                                   juce::RectanglePlacement::stretchToFit, 1.0f);
+            {
+                juce::Graphics graphics(image);
+                sharedIcon->drawWithin(graphics, {0.0f, 0.0f, 14.0f, 1.0f},
+                                       juce::RectanglePlacement::stretchToFit, 1.0f);
+            }
             expect(image.getPixelAt(0, 0).getARGB() == 0xFF54C7FF);
             expect(image.getPixelAt(1, 0).getARGB() == 0xFF9DCCFF);
             expect(image.getPixelAt(2, 0).getARGB() == 0xFFF0F0F0);
@@ -238,16 +245,20 @@ class RuntimeThemeTest final : public juce::UnitTest {
                                                  magda::ActiveTheme::TEXT_BRIGHT);
 
         juce::Image inactiveImage(juce::Image::ARGB, 3, 1, true);
-        juce::Graphics inactiveGraphics(inactiveImage);
-        statefulButton.paintButton(inactiveGraphics, false, false);
+        {
+            juce::Graphics inactiveGraphics(inactiveImage);
+            statefulButton.paintButton(inactiveGraphics, false, false);
+        }
         expect(inactiveImage.getPixelAt(0, 0).getARGB() == 0xFF080808);
         expect(inactiveImage.getPixelAt(1, 0).getARGB() == 0xFFD8D8D8);
         expect(inactiveImage.getPixelAt(2, 0).getARGB() == 0xFF909090);
 
         statefulButton.setActive(true);
         juce::Image activeImage(juce::Image::ARGB, 3, 1, true);
-        juce::Graphics activeGraphics(activeImage);
-        statefulButton.paintButton(activeGraphics, false, false);
+        {
+            juce::Graphics activeGraphics(activeImage);
+            statefulButton.paintButton(activeGraphics, false, false);
+        }
         expect(activeImage.getPixelAt(0, 0).getARGB() == 0xFF4DA3FF);
         expect(activeImage.getPixelAt(1, 0).getARGB() == 0xFFFFFFFF);
         expect(activeImage.getPixelAt(2, 0).getARGB() == 0xFF909090);
@@ -266,15 +277,19 @@ class RuntimeThemeTest final : public juce::UnitTest {
 
         statefulButton.setActive(false);
         juce::Image lightInactiveImage(juce::Image::ARGB, 3, 1, true);
-        juce::Graphics lightInactiveGraphics(lightInactiveImage);
-        statefulButton.paintButton(lightInactiveGraphics, false, false);
+        {
+            juce::Graphics lightInactiveGraphics(lightInactiveImage);
+            statefulButton.paintButton(lightInactiveGraphics, false, false);
+        }
         expect(lightInactiveImage.getPixelAt(0, 0).getARGB() == 0xFFF2F2F2);
         expect(lightInactiveImage.getPixelAt(1, 0).getARGB() == 0xFF303030);
 
         statefulButton.setActive(true);
         juce::Image lightActiveImage(juce::Image::ARGB, 3, 1, true);
-        juce::Graphics lightActiveGraphics(lightActiveImage);
-        statefulButton.paintButton(lightActiveGraphics, false, false);
+        {
+            juce::Graphics lightActiveGraphics(lightActiveImage);
+            statefulButton.paintButton(lightActiveGraphics, false, false);
+        }
         expect(lightActiveImage.getPixelAt(0, 0).getARGB() == 0xFF1769CC);
         expect(lightActiveImage.getPixelAt(1, 0).getARGB() == 0xFF101010);
 
@@ -298,12 +313,14 @@ class RuntimeThemeTest final : public juce::UnitTest {
                                              magda::ActiveTheme::ICON_ON_ACCENT);
         dualButton.setActive(true);
         juce::Image dualActiveImage(juce::Image::ARGB, 1, 1, true);
-        juce::Graphics dualActiveGraphics(dualActiveImage);
-        dualButton.paintButton(dualActiveGraphics, false, false);
+        {
+            juce::Graphics dualActiveGraphics(dualActiveImage);
+            dualButton.paintButton(dualActiveGraphics, false, false);
+        }
         expect(dualActiveImage.getPixelAt(0, 0).getARGB() == 0xFF202020);
 
         beginTest("Factory themes load from the embedded assets");
-        expect(magda::factoryThemes().size() == 2);
+        expect(magda::factoryThemes().size() == 4);
 
         const auto neon = magda::loadFactoryTheme("neon-cyberpunk");
         expect(neon.has_value());
@@ -322,6 +339,11 @@ class RuntimeThemeTest final : public juce::UnitTest {
             expect(concrete->name == "Concrete Warehouse");
             expect(concrete->warnings.empty());
         }
+
+        const auto samurai = magda::loadFactoryTheme("samurai-studio");
+        expect(samurai.has_value());
+        if (samurai)
+            expect(samurai->warnings.empty());
 
         expect(!magda::loadFactoryTheme("missing-factory-theme").has_value());
 

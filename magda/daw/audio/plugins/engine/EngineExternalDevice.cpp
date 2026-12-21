@@ -5,6 +5,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "EditorAutomation.hpp"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -26,6 +27,28 @@ namespace {
 /// derives it.
 constexpr int kMidiEventOverheadBytes =
     magda::engine::kMidiShortMessageBytes - 3;  // a short message is three bytes of data
+
+/// A panic's sixteen all-notes-off, plus a release and a press of the held pedal per channel.
+constexpr int kPanicBytes = 48 * magda::engine::kMidiShortMessageBytes;
+
+/** @brief Whether @p event ends sound: a note-off, CC120 or CC123. */
+bool releasesSound(const juce::MidiMessageMetadata& event) {
+    if (event.numBytes != 3)
+        return false;
+
+    const auto status = event.data[0] & 0xF0;
+    if (status == 0x80)
+        return true;
+    if (status == 0x90)
+        return event.data[2] == 0;
+
+    return status == 0xB0 && (event.data[1] == 120 || event.data[1] == 123);
+}
+
+/** @brief Whether @p event moves the sustain pedal. */
+bool isPedal(const juce::MidiMessageMetadata& event) {
+    return event.numBytes == 3 && (event.data[0] & 0xF0) == 0xB0 && event.data[1] == 64;
+}
 
 /// Below this the dry level is off and the mix is skipped.
 constexpr float kDryLevelFloor = 0.00004f;
@@ -118,12 +141,18 @@ void EngineExternalDevice::setFloatingWindowHooks(void (*opened)(juce::Component
  * Its close button tells the owner rather than deleting itself. It sits outside the main window's
  * key chain, so keys the editor leaves unhandled go to the app's shortcuts.
  */
-class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow {
+class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow,
+                                                  public juce::AudioProcessorEditorHostContext,
+                                                  public magda::EditorAutomation {
   public:
-    EditorWindow(juce::AudioPluginInstance& plugin, std::function<void()> closed)
+    EditorWindow(EngineExternalDevice& device, juce::AudioPluginInstance& plugin, std::function<void()> closed)
         : juce::DocumentWindow(plugin.getName(), juce::Colours::black,
                                juce::DocumentWindow::closeButton),
-          closed_(std::move(closed)) {
+          device_(device), closed_(std::move(closed)) {
+        addAndMakeVisible(automate_);
+        automate_.setEnabled(false);
+        automate_.setTooltip("Move a plug-in control, then click here to create an automation clip");
+        automate_.onClick = [this] { automate(lastSlot_); };
         // A native title bar stops the main window repainting on Windows while the
         // editor is open (#3150).
         setUsingNativeTitleBar(false);
@@ -134,11 +163,59 @@ class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow {
         // Over MAGDA, so clicking back into the app does not bury it.
         if (editorFloatingWindowHook != nullptr)
             editorFloatingWindowHook(*this);
+        if (editor)
+            editor->setHostContext(this);
         setContentOwned(editor, true);
         if (editor != nullptr)
             editor->addKeyListener(&shortcuts_);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
+    }
+
+    void resized() override {
+        juce::DocumentWindow::resized();
+        automate_.setBounds(6, 4, juce::jmin(156, getWidth() / 3), getTitleBarHeight() - 4);
+    }
+
+    void touched(int slot) override {
+        auto* p = parameter(slot);
+        if (!p || !p->isAutomatable() || !createClip)
+            return;
+        lastSlot_ = slot;
+        automate_.setButtonText("Automate " + p->getName(16));
+        automate_.setEnabled(true);
+    }
+
+    struct Menu final : juce::HostProvidedContextMenu {
+        juce::Component::SafePointer<EditorWindow> window;
+        int slot = -1;
+        juce::PopupMenu getEquivalentPopupMenu() const override {
+            juce::PopupMenu menu;
+            menu.addItem("Create Automation Clip", [safe = window, index = slot] {
+                if (safe) safe->automate(index);
+            });
+            return menu;
+        }
+        void showNativeMenu(juce::Point<int>) const override {
+            if (window)
+                getEquivalentPopupMenu().showMenuAsync(juce::PopupMenu::Options());
+        }
+    };
+
+    std::unique_ptr<juce::HostProvidedContextMenu> getContextMenuForParameter(
+        const juce::AudioProcessorParameter* p) const override {
+        if (!p || !p->isAutomatable() || !createClip)
+            return {};
+        const auto index = p->getParameterIndex();
+        if (!juce::isPositiveAndBelow(index, static_cast<int>(device_.slotOfParameter_.size())))
+            return {};
+        const auto slot = device_.slotOfParameter_[static_cast<size_t>(index)];
+        if (slot < 0 || parameter(slot) != p)
+            return {};
+        auto menu = std::make_unique<Menu>();
+        menu->window = const_cast<EditorWindow*>(this);
+        menu->slot = slot;
+        return menu;
     }
 
     /// The editor goes while the plugin is still there to be told.
@@ -161,6 +238,20 @@ class EngineExternalDevice::EditorWindow final : public juce::DocumentWindow {
     }
 
   private:
+    juce::AudioProcessorParameter* parameter(int slot) const {
+        if (!juce::isPositiveAndBelow(slot, static_cast<int>(device_.parameters_.size())))
+            return nullptr;
+        return device_.parameters_[static_cast<size_t>(slot)].parameter;
+    }
+
+    void automate(int slot) {
+        if (auto* p = parameter(slot); p && createClip && p->isAutomatable())
+            createClip(slot, p->getValue());
+    }
+
+    EngineExternalDevice& device_;
+    juce::TextButton automate_{"Automate last touched"};
+    int lastSlot_ = -1;
     std::function<void()> closed_;
     EditorShortcutListener shortcuts_;
 };
@@ -228,7 +319,7 @@ class EngineExternalDevice::PluginListener final : public juce::AudioProcessorLi
 
     /// A VST3's kParamTitlesChanged arrives as parameterInfoChanged.
     void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails& details) override {
-        if (details.parameterInfoChanged)
+        if (details.parameterInfoChanged || details.programChanged)
             catalogStale_.store(true, std::memory_order_release);
 
         // Pro-L 2 reports 0 when prepared and its lookahead once it has processed.
@@ -459,7 +550,8 @@ std::optional<EngineExternalDevice::QueuedEdit> EngineExternalDevice::queueParam
     // The wrapper pair is the model's own, and nothing of it exists on the
     // plugin to write.
     const auto& mapping = parameters_[at];
-    if (mapping.parameter == nullptr || mapping.role != magda::WrapperRole::None)
+    if (mapping.parameter == nullptr || mapping.role != magda::WrapperRole::None ||
+        !mapping.parameter->isAutomatable())
         return std::nullopt;
 
     if (++nextEditSequence_ == 0)
@@ -637,6 +729,7 @@ void EngineExternalDevice::prepare(const magda::engine::RenderContext& context) 
         context.maxBlockSize != preparedBlockSize_) {
         instance_->prepareToPlay(context.sampleRate, context.maxBlockSize);
         instance_->setRateAndBufferSizeDetails(context.sampleRate, context.maxBlockSize);
+        dropPending_.store(true, std::memory_order_release);
     }
 
     prepared_ = true;
@@ -667,13 +760,22 @@ void EngineExternalDevice::prepare(const magda::engine::RenderContext& context) 
     dryScratch_.setSize(std::max(processChannels_, context.numChannels), context.maxBlockSize,
                         false, true, false);
 
+    reserveMidi();
+}
+
+void EngineExternalDevice::reserveMidi() {
     // What comes in, plus room for a plugin that answers with more.
-    midi_.ensureSize(static_cast<std::size_t>(midiInputBoundBytes_) +
-                     magda::engine::kMaxMidiBytesPerPort);
+    const auto bound = midiInputBoundBytes_ + magda::engine::kMaxMidiBytesPerPort;
+
+    // Held releases are merged ahead of a block's own, or a panic in their place.
+    pendingReleases_.ensureSize(static_cast<std::size_t>(bound));
+    midi_.ensureSize(static_cast<std::size_t>(2 * bound + kPanicBytes));
+    pendingReleaseCapacity_.store(bound, std::memory_order_release);
 }
 
 void EngineExternalDevice::reset() {
     instance_->reset();
+    dropPending_.store(true, std::memory_order_release);
 }
 
 void EngineExternalDevice::setOfflineRender(bool offline) {
@@ -684,8 +786,7 @@ void EngineExternalDevice::setMidiInputBoundBytes(int bytes) {
     midiInputBoundBytes_ = bytes;
 
     if (prepared_)
-        midi_.ensureSize(static_cast<std::size_t>(midiInputBoundBytes_) +
-                         magda::engine::kMaxMidiBytesPerPort);
+        reserveMidi();
 }
 
 void EngineExternalDevice::setMidiOutputBoundBytes(int bytes) {
@@ -755,16 +856,89 @@ void EngineExternalDevice::writeParameters(const magda::engine::DeviceParams& pa
     }
 }
 
-void EngineExternalDevice::readMidiIn(const juce::MidiBuffer& in, bool allNotesOff) {
+void EngineExternalDevice::holdReleases(const magda::engine::DeviceBlock& block) {
+    if (block.midiInAllNotesOff) {
+        pendingReleases_.clear();
+        pendingReleaseBytes_ = 0;
+        pendingAllNotesOff_ = true;
+    }
+
+    if (block.midiIn == nullptr)
+        return;
+
+    const auto capacity = pendingReleaseCapacity_.load(std::memory_order_acquire);
+
+    // Only what ends sound, and the pedal as state: a note-on or a controller
+    // played late is a wrong note. A panic stands in for the note-offs.
+    for (const auto event : *block.midiIn) {
+        if (isPedal(event)) {
+            const auto channel = event.data[0] & 0x0F;
+            heldPedal_[static_cast<std::size_t>(channel)] = event.data[2];
+            if (event.data[2] < 64)
+                heldPedalReleased_ |= static_cast<std::uint16_t>(1u << channel);
+            continue;
+        }
+
+        if (pendingAllNotesOff_ || !releasesSound(event))
+            continue;
+
+        const auto cost = kMidiEventOverheadBytes + event.numBytes;
+        if (pendingReleaseBytes_ + cost > capacity) {
+            pendingReleases_.clear();
+            pendingReleaseBytes_ = 0;
+            pendingAllNotesOff_ = true;
+            continue;
+        }
+
+        pendingReleases_.addEvent(event.data, event.numBytes, 0);
+        pendingReleaseBytes_ += cost;
+    }
+}
+
+void EngineExternalDevice::forgetHeld() {
+    pendingReleases_.clear();
+    pendingReleaseBytes_ = 0;
+    pendingAllNotesOff_ = false;
+    heldPedal_.fill(-1);
+    heldPedalReleased_ = 0;
+}
+
+void EngineExternalDevice::readMidiIn(const juce::MidiBuffer* in, bool allNotesOff) {
     midi_.clear();
 
     // The panic travels beside the buffer (#2418); every channel, ahead of
-    // the block's own events.
-    if (allNotesOff)
+    // the block's own events. It also stands in for releases that did not fit.
+    if ((in != nullptr && allNotesOff) || pendingAllNotesOff_) {
         for (int channel = 1; channel <= 16; ++channel)
             midi_.addEvent(juce::MidiMessage::allNotesOff(channel), 0);
+    } else {
+        // Ahead of the block's own events, so a release never follows a new note on its key.
+        for (const auto metadata : pendingReleases_)
+            midi_.addEvent(metadata.data, metadata.numBytes, 0);
+    }
 
-    for (const auto metadata : in)
+    // The pedal after the notes it held; CC123 does not release what it sustains.
+    for (int channel = 0; channel < 16; ++channel) {
+        const auto value = heldPedal_[static_cast<std::size_t>(channel)];
+        if (value < 0)
+            continue;
+
+        const auto status = static_cast<juce::uint8>(0xB0 | channel);
+        if (value >= 64 && (heldPedalReleased_ & (1u << channel)) != 0) {
+            const juce::uint8 up[] = {status, 64, 0};
+            midi_.addEvent(up, 3, 0);
+        }
+
+        const juce::uint8 last[] = {status, 64, static_cast<juce::uint8>(value)};
+        midi_.addEvent(last, 3, 0);
+    }
+
+    forgetHeld();
+
+    if (in == nullptr)
+        return;
+
+    for (const auto metadata : *in)
         midi_.addEvent(metadata.data, metadata.numBytes, metadata.samplePosition);
 }
 
@@ -906,13 +1080,20 @@ void EngineExternalDevice::processThroughScratch(magda::engine::DeviceBlock& blo
 }
 
 void EngineExternalDevice::process(magda::engine::DeviceBlock& block) {
+    if (dropPending_.load(std::memory_order_acquire) &&
+        dropPending_.exchange(false, std::memory_order_acq_rel))
+        forgetHeld();
+
     // A state read or write holds the callback lock and sets suspended
     // (ExternalPluginState.hpp). Tried, not waited on: a block that arrives
-    // mid-transaction passes through. Parameter writes are inside the gate so
-    // a capture's chunk and parameter values agree.
+    // mid-transaction passes through, its releases kept for the next block.
+    // Parameter writes are inside the gate so a capture's chunk and parameter
+    // values agree.
     const juce::ScopedTryLock guard(instance_->getCallbackLock());
-    if (!guard.isLocked() || instance_->isSuspended())
+    if (!guard.isLocked() || instance_->isSuspended()) {
+        holdReleases(block);
         return;
+    }
 
     // One-off edits before the table, so a slot both carry ends on the table's value.
     const auto editsApplied = applyParameterEdits();
@@ -923,10 +1104,7 @@ void EngineExternalDevice::process(magda::engine::DeviceBlock& block) {
 
     playHead_->setBlock(block.block, sampleRate_);
 
-    if (block.midiIn != nullptr)
-        readMidiIn(*block.midiIn, block.midiInAllNotesOff);
-    else
-        midi_.clear();
+    readMidiIn(block.midiIn, block.midiInAllNotesOff);
 
     if (destChannels == processChannels_ && sidechainInputChannels_ == 0 &&
         outputChannels_ >= destChannels && block.extraOutputs.empty()) {
@@ -1029,7 +1207,7 @@ bool EngineExternalDevice::showEditor() {
     if (!instance_->hasEditor())
         return false;
 
-    editor_ = std::make_unique<EditorWindow>(*instance_, [this] { hideEditor(); });
+    editor_ = std::make_unique<EditorWindow>(*this, *instance_, [this] { hideEditor(); });
     if (attachment_ != nullptr)
         attachment_->editorOpened();
     return true;
@@ -1046,6 +1224,9 @@ void EngineExternalDevice::whileUnprepared(const std::function<void()>& change) 
     change();
     if (prepared_)
         instance_->prepareToPlay(sampleRate_, preparedBlockSize_);
+
+    // Released and prepared again, the plugin holds no notes to end.
+    dropPending_.store(true, std::memory_order_release);
 }
 
 void EngineExternalDevice::hideEditor() {
@@ -1099,13 +1280,19 @@ void EngineExternalDevice::reportEveryParameter() {
 
 magda::HostParameters EngineExternalDevice::describeParameters() const {
     const auto stale = catalogStale_.exchange(false, std::memory_order_acq_rel);
-    if (stale || !catalog_.has_value()) {
+    // Kontakt can finish naming slots after the preset call returns. Re-read
+    // JUCE's view even without a second program event. The format can still
+    // cache values, so this does not prove that a write changed the audio.
+    if (stale || !catalog_.has_value() || instance_->getName().startsWithIgnoreCase("Kontakt")) {
         // Over the slots writes go through, not a fresh hostParameterOrder():
         // a plugin re-flagging what is automatable would shift every slot after it.
         std::vector<juce::AudioProcessorParameter*> order;
         order.reserve(parameters_.size());
-        for (const auto& mapping : parameters_)
-            order.push_back(mapping.parameter);
+        for (const auto& mapping : parameters_) {
+            auto* parameter = mapping.parameter;
+            const bool available = parameter != nullptr && parameter->isAutomatable();
+            order.push_back(available ? parameter : nullptr);
+        }
 
         catalog_ = magda::describeHostParameters(order, magda::DeviceInfo{});
     }

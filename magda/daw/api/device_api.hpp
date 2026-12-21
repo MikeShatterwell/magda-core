@@ -307,6 +307,16 @@ class DeviceApi {
     virtual DeviceId addDevice(const ChainNodePath& parentPath, const juce::String& catalogId,
                                int index) = 0;
 
+    /**
+     * Add a chromatic Sampler playing the host-local audio file at `samplePath`,
+     * as dropping the file onto the chain does. `rootNote` is the MIDI note that
+     * plays the file at its own pitch. The path is write input only and is never
+     * projected. Returns INVALID_DEVICE_ID if the file or the placement does not
+     * resolve.
+     */
+    virtual DeviceId addSampler(const ChainNodePath& parentPath, const juce::String& samplePath,
+                                int rootNote, int index) = 0;
+
     /** Remove the device at `devicePath`. */
     virtual bool removeDevice(const ChainNodePath& devicePath) = 0;
 

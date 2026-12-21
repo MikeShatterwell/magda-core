@@ -61,6 +61,9 @@ class SettingsSection {
         juce::ignoreUnused(before);
     }
 
+    /** Return a user-facing explanation if pending changes cannot be applied. */
+    virtual juce::String validationError() { return {}; }
+
     /** @brief How many settings differ from what was loaded. */
     virtual int countChanges();
     /** @brief Show the default values as pending edits. */

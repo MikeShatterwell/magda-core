@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/StrumOnsetsPanel.hpp"
 
 #include "audio/plugins/MidiStrumPlugin.hpp"
@@ -39,13 +40,13 @@ void StrumOnsetsPanel::paint(juce::Graphics& g) {
     auto area = getLocalBounds();
     g.setFont(FontManager::getInstance().getMonoFont(10.0f).withExtraKerningFactor(0.12f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-    g.drawText("ONSETS", area.removeFromTop(kHeaderHeight), juce::Justification::centredLeft,
+    ruin::drawText(g, "ONSETS", area.removeFromTop(kHeaderHeight), juce::Justification::centredLeft,
                false);
     area.removeFromTop(4);
 
     const auto plot = area.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(plot, 4.0f);
+    ruin::fillRoundedRectangle(g, plot, 4.0f);
 
     const auto inner = plot.reduced(14.0f, 12.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_GRID));

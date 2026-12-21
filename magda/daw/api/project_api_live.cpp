@@ -44,6 +44,10 @@ bool ProjectApiLive::saveProject() {
     return ProjectManager::getInstance().saveProject();
 }
 
+void ProjectApiLive::saveProjectInBackground(std::function<void(bool, const juce::String&)> done) {
+    ProjectManager::getInstance().saveProjectInBackground(std::move(done));
+}
+
 bool ProjectApiLive::newProject(bool discardUnsavedChanges) {
     const auto created = ProjectManager::getInstance().newProject(
         discardUnsavedChanges ? ProjectManager::UnsavedChangesPolicy::Discard

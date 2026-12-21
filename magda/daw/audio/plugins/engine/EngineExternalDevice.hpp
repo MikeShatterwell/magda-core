@@ -6,6 +6,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -335,7 +336,17 @@ class EngineExternalDevice final : public magda::engine::EngineDevice {
     /// For a plugin whose width differs from the chain's or has a sidechain.
     void processThroughScratch(magda::engine::DeviceBlock& block, int numSamples, int destChannels);
 
-    void readMidiIn(const juce::MidiBuffer& in, bool allNotesOff);
+    /** @brief Sizes the MIDI buffers for the input bound, off the audio thread. */
+    void reserveMidi();
+
+    /** @brief Keeps a skipped block's releases and pedal for the next block the plugin runs. */
+    void holdReleases(const magda::engine::DeviceBlock& block);
+
+    /** @brief Forgets what skipped blocks left pending. Audio thread only. */
+    void forgetHeld();
+
+    /** @brief The block's MIDI into midi_, behind whatever skipped blocks left pending. */
+    void readMidiIn(const juce::MidiBuffer* in, bool allNotesOff);
     void writeMidiOut(juce::MidiBuffer& out, int numSamples) const;
 
     /// The plugin's further output pairs, onto the ports the plan opened.
@@ -493,6 +504,26 @@ class EngineExternalDevice final : public magda::engine::EngineDevice {
     juce::AudioBuffer<float> dryScratch_;
 
     juce::MidiBuffer midi_;
+
+    /// Note-offs, sustain releases and CC120/123 from blocks skipped while the
+    /// plugin was held, all at sample 0. Audio thread only, sized in reserveMidi().
+    juce::MidiBuffer pendingReleases_;
+    int pendingReleaseBytes_ = 0;
+
+    /// Published after pendingReleases_ is sized, since the audio thread may be holding.
+    std::atomic<int> pendingReleaseCapacity_{0};
+
+    /// What was held overflowed, or a skipped block carried a panic.
+    bool pendingAllNotesOff_ = false;
+
+    /// Per channel, the last sustain value skipped blocks carried, or -1; kept through a panic.
+    std::array<int, 16> heldPedal_{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+
+    /// Channels whose pedal went up in skipped blocks, so a later press still releases first.
+    std::uint16_t heldPedalReleased_ = 0;
+
+    /// Set off the audio thread so the next block forgets what is pending.
+    std::atomic<bool> dropPending_{false};
 
     double sampleRate_ = 44100.0;
 

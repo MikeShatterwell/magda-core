@@ -261,6 +261,11 @@ class PluginService : private juce::ChangeListener {
     std::uint64_t attachment_ = 0;
 
     bool scanning_ = false;
+    bool discovering_ = false;
+    bool discardDiscovery_ = false;
+    void discover(bool full, std::function<void(float, const juce::String&)> progress,
+                  std::function<void(PluginScanPhase, const juce::String&)> status,
+                  std::function<void(bool, int, int, const juce::StringArray&)> complete);
     bool metadataLoaded_ = false;
     mutable std::unique_ptr<PluginScanCoordinator> coordinator_;
     std::thread discoveryThread_;

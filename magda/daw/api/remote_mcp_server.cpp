@@ -1101,7 +1101,9 @@ struct RemoteMcpServer::Impl {
 
         unregisterWaiter(waiter);
 
-        const auto& reply = waiter->reply;
+        auto& reply = waiter->reply;
+        if (call.deferToolText && !reply.failed())
+            McpEndpoint::finishToolText(reply.result);
         if (reply.failed()) {
             writeJson(response, reply.error->httpStatus, jsonRpcError(id, *reply.error));
             return;
@@ -1348,6 +1350,7 @@ struct RemoteMcpServer::Impl {
 
         McpEndpoint::Call call;
         call.method = method;
+        call.deferToolText = method == "tools/call";
         call.params = params;
         call.era = resolution.era;
         call.protocolVersion = resolution.version;

@@ -135,9 +135,17 @@ void MediaDbContext::preloadModels() {
 }
 
 void MediaDbContext::unloadModels() {
-    audioEnc_.reset();
-    textEnc_.reset();
-    tokenizer_.reset();
+    // Destroyed after the lock is released; in-flight jobs keep their copies.
+    std::shared_ptr<ClapAudioEncoder> audio;
+    std::shared_ptr<ClapTextEncoder> text;
+    std::shared_ptr<RobertaTokenizer> tok;
+    std::lock_guard lock(modelMutex_);
+    audio = std::move(audioEnc_);
+    text = std::move(textEnc_);
+    tok = std::move(tokenizer_);
+    audioLoaded_.store(false, std::memory_order_release);
+    textLoaded_.store(false, std::memory_order_release);
+    tokenizerLoaded_.store(false, std::memory_order_release);
 }
 
 bool MediaDbContext::wipeAll() {
@@ -209,17 +217,13 @@ void MediaDbContext::bumpMediaRevision() noexcept {
 }
 
 void MediaDbContext::resetForReopen() {
-    audioEnc_.reset();
-    textEnc_.reset();
-    tokenizer_.reset();
+    unloadModels();
     db_.reset();
     initAttempted_ = false;
 }
 
 void MediaDbContext::shutdown() {
-    audioEnc_.reset();
-    textEnc_.reset();
-    tokenizer_.reset();
+    unloadModels();
     db_.reset();
     initAttempted_ = false;
 }
@@ -250,13 +254,13 @@ bool MediaDbContext::hasTextSearch() const noexcept {
 }
 
 bool MediaDbContext::isAudioEncoderLoaded() const noexcept {
-    return audioEnc_ != nullptr;
+    return audioLoaded_.load(std::memory_order_acquire);
 }
 bool MediaDbContext::isTextEncoderLoaded() const noexcept {
-    return textEnc_ != nullptr;
+    return textLoaded_.load(std::memory_order_acquire);
 }
 bool MediaDbContext::isTokenizerLoaded() const noexcept {
-    return tokenizer_ != nullptr;
+    return tokenizerLoaded_.load(std::memory_order_acquire);
 }
 bool MediaDbContext::isLoadInProgress() const noexcept {
     return loadInProgress_.load() > 0;
@@ -275,6 +279,36 @@ struct LoadGuard {
         counter.fetch_sub(1, std::memory_order_relaxed);
     }
 };
+
+// Double-checked load: the short pointer lock is never held while the model
+// is built, and loadMutex keeps a second thread from building it again.
+template <typename Model>
+std::shared_ptr<Model> loadShared(std::shared_ptr<Model>& slot, std::atomic<bool>& loaded,
+                                  std::mutex& slotMutex, std::mutex& loadMutex,
+                                  std::atomic<int>& inProgress,
+                                  const std::filesystem::path& path) {
+    const auto current = [&] {
+        std::lock_guard lock(slotMutex);
+        return slot;
+    };
+    if (auto model = current()) {
+        return model;
+    }
+    std::lock_guard loadLock(loadMutex);
+    if (auto model = current()) {
+        return model;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        return nullptr;
+    }
+    LoadGuard guard(inProgress);
+    auto model = std::make_shared<Model>(path);
+    std::lock_guard lock(slotMutex);
+    slot = model;
+    loaded.store(true, std::memory_order_release);
+    return model;
+}
 }  // namespace
 
 MediaDatabase& MediaDbContext::db() {
@@ -289,55 +323,31 @@ MediaDatabase& MediaDbContext::db() {
 // (~100 MB for audio, ~480 MB for text) plus mmaps/allocates working
 // buffers, so deferring keeps app launch cheap and lets MAGDA hold zero
 // model state when the user only browses by filename / filters.
-ClapAudioEncoder* MediaDbContext::audioEncoder() noexcept {
-    if (audioEnc_) {
-        return audioEnc_.get();
-    }
+std::shared_ptr<ClapAudioEncoder> MediaDbContext::audioEncoder() noexcept {
     try {
-        std::error_code ec;
-        if (!std::filesystem::exists(audioModelPath(), ec)) {
-            return nullptr;
-        }
-        LoadGuard guard(loadInProgress_);
-        audioEnc_ = std::make_unique<ClapAudioEncoder>(audioModelPath());
-    } catch (const std::exception&) {
-        audioEnc_.reset();
+        return loadShared(audioEnc_, audioLoaded_, modelMutex_, audioLoadMutex_, loadInProgress_,
+                          audioModelPath());
+    } catch (...) {
+        return nullptr;
     }
-    return audioEnc_.get();
 }
 
-ClapTextEncoder* MediaDbContext::textEncoder() noexcept {
-    if (textEnc_) {
-        return textEnc_.get();
-    }
+std::shared_ptr<ClapTextEncoder> MediaDbContext::textEncoder() noexcept {
     try {
-        std::error_code ec;
-        if (!std::filesystem::exists(textModelPath(), ec)) {
-            return nullptr;
-        }
-        LoadGuard guard(loadInProgress_);
-        textEnc_ = std::make_unique<ClapTextEncoder>(textModelPath());
-    } catch (const std::exception&) {
-        textEnc_.reset();
+        return loadShared(textEnc_, textLoaded_, modelMutex_, textLoadMutex_, loadInProgress_,
+                          textModelPath());
+    } catch (...) {
+        return nullptr;
     }
-    return textEnc_.get();
 }
 
-RobertaTokenizer* MediaDbContext::tokenizer() noexcept {
-    if (tokenizer_) {
-        return tokenizer_.get();
-    }
+std::shared_ptr<RobertaTokenizer> MediaDbContext::tokenizer() noexcept {
     try {
-        std::error_code ec;
-        if (!std::filesystem::exists(tokenizerJsonPath(), ec)) {
-            return nullptr;
-        }
-        LoadGuard guard(loadInProgress_);
-        tokenizer_ = std::make_unique<RobertaTokenizer>(tokenizerJsonPath());
-    } catch (const std::exception&) {
-        tokenizer_.reset();
+        return loadShared(tokenizer_, tokenizerLoaded_, modelMutex_, tokenizerLoadMutex_,
+                          loadInProgress_, tokenizerJsonPath());
+    } catch (...) {
+        return nullptr;
     }
-    return tokenizer_.get();
 }
 
 }  // namespace magda::media

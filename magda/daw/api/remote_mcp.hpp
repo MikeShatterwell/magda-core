@@ -279,6 +279,8 @@ class McpEndpoint {
         /// Scopes the idempotency key so two clients cannot collide in it. Empty
         /// disables caching for this call — see `requestContext`.
         juce::String idempotencyScope;
+        // HTTP finishes the duplicate text projection on its waiting worker.
+        bool deferToolText = false;
     };
 
     using Completion = std::function<void(McpReply)>;
@@ -296,6 +298,7 @@ class McpEndpoint {
      * Use `isStreamMethod` to route it.
      */
     void handle(const Call& call, Completion onComplete);
+    static void finishToolText(juce::var& result);
 
     // -----------------------------------------------------------------------
     // Catalogue

@@ -28,6 +28,12 @@ class MixerToggleRail : public juce::Component, public MixAnalysisService::Liste
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void mouseUp(const juce::MouseEvent&) override;
+    void toggleAnalyzer() { analyzerButton_->onClick(); }
+    bool showsLabels() const { return getWidth() >= 102; }
+    int presetHeight() const {
+        return getHeight() < 305 ? 0 : showsLabels() ? 32 : getHeight() >= 410 ? 78 : 0;
+    }
 
     // MixAnalysisService::Listener -- reflect busy/capturing on the analyze button.
     void mixAnalysisChanged() override;
@@ -38,6 +44,7 @@ class MixerToggleRail : public juce::Component, public MixAnalysisService::Liste
     std::function<void()> onToggleChanged;
 
   private:
+    std::vector<std::pair<SvgButton*, juce::String>> rows_;
     std::unique_ptr<SvgButton> analyzeButton_;  // whole-mix analysis (action, not a toggle)
     std::unique_ptr<SvgButton> sendsButton_;
     std::unique_ptr<SvgButton> routingButton_;
@@ -45,6 +52,8 @@ class MixerToggleRail : public juce::Component, public MixAnalysisService::Liste
     std::unique_ptr<SvgButton> oscilloscopeButton_;
     std::unique_ptr<SvgButton> spectrumButton_;
     std::unique_ptr<SvgButton> fxChainButton_;
+    std::unique_ptr<SvgButton> waveformButton_;
+    std::unique_ptr<SvgButton> analyzerButton_;
 
     void setupButton(std::unique_ptr<SvgButton>& btn, const juce::String& name, const char* svgData,
                      size_t svgSize, const juce::String& tooltip, bool initialState,

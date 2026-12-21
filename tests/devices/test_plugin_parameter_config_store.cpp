@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <limits>
 
+#include "../TestAudioEngine.hpp"
 #include "magda/daw/api/device_api_live.hpp"
 #include "magda/daw/core/AppPaths.hpp"
 #include "magda/daw/core/ChainWalk.hpp"
@@ -82,6 +83,27 @@ magda::DeviceInfo makeExternalDevice() {
     device.parameters[2].stableId = "mode";
     return device;
 }
+
+class DescribingEngine final : public magda::test::TestAudioEngine {
+  public:
+    magda::EditStatus status = magda::EditStatus::Busy;
+    int slot = -1;
+    float requested = -1.0f;
+    magda::EditReceipt editHostedParameter(const magda::ChainNodePath&, int index, float value,
+                                           magda::EditOrigin origin,
+                                           std::function<void(magda::EditCompletion)>) override {
+        CHECK(origin == magda::EditOrigin::Api);
+        slot = index;
+        requested = value;
+        return {.status = status, .requested = value};
+    }
+
+    magda::HostParameters describeDeviceParameters(const magda::ChainNodePath&) const override {
+        magda::HostParameters reported;
+        reported.parameters = makeExternalDevice().parameters;
+        return reported;
+    }
+};
 
 }  // namespace
 
@@ -553,4 +575,64 @@ TEST_CASE("A partial config update keeps the selections of a device with no conf
     CHECK(live.aiSoundDesignerParameters == std::vector<int>{0});
 
     tm.clearAllTracks();
+}
+
+TEST_CASE("A hosted device that mirrors no parameters can still be configured",
+          "[param-config-store]") {
+    TempDataDir temp;
+    auto& tm = magda::TrackManager::getInstance();
+    tm.clearAllTracks();
+    DescribingEngine engine;
+    auto* previous = tm.getAudioEngine();
+    tm.setAudioEngine(&engine);
+
+    const auto trackId = tm.createTrack("Track");
+    auto device = makeExternalDevice();
+    device.parameters.clear();
+    const auto deviceId = tm.addDeviceToTrack(trackId, device);
+    const auto path = tm.findDevicePath(deviceId);
+
+    magda::DeviceApiLive devices;
+    magda::DeviceParameterConfigUpdate update;
+    update.aiAgentParameters = std::vector<int>{0, 2};
+    REQUIRE(devices.setDeviceParameterConfig(path, update));
+
+    const auto* live = devices.getDevice(path);
+    REQUIRE(live != nullptr);
+    CHECK(live->aiSoundDesignerParameters == std::vector<int>{0, 2});
+
+    // Disallowed and unavailable edits must not be acknowledged as applied.
+    CHECK_FALSE(devices.setDeviceParameter(path, 1, 50.0f));
+    CHECK(engine.slot == -1);
+    CHECK_FALSE(devices.setDeviceParameter(path, 2, 1.0f));
+    CHECK(engine.slot == 2);
+    CHECK(engine.requested == 0.5f);
+    engine.status = magda::EditStatus::Accepted;
+    CHECK(devices.setDeviceParameter(path, 2, 1.0f));
+
+    tm.setAudioEngine(previous);
+    tm.clearAllTracks();
+}
+
+TEST_CASE("An open parameter editor cannot overwrite another client's changes",
+          "[param-config-store][ruin]") {
+    TempDataDir temp;
+    const auto device = makeExternalDevice();
+    auto draft = store::fromDevice(device);
+    const auto key = device.uniqueId;
+    REQUIRE(store::saveIfUnchanged(key, draft, std::nullopt));
+    CHECK_FALSE(store::saveIfUnchanged(key, draft, std::nullopt));
+    juce::MemoryBlock snapshot;
+    REQUIRE(store::configFileFor(key).loadFileAsData(snapshot));
+    auto agent = draft;
+    agent.aiPrompt = "Use the gentle filter";
+    REQUIRE(store::save(key, agent));
+    draft.entries[1].miniMixer = true;
+    CHECK_FALSE(store::saveIfUnchanged(key, draft, snapshot));
+    const auto latest = store::load(key);
+    REQUIRE(latest.has_value());
+    CHECK(latest->aiPrompt == agent.aiPrompt);
+    CHECK_FALSE(latest->entries[1].miniMixer);
+    REQUIRE(store::remove(key));
+    CHECK_FALSE(store::saveIfUnchanged(key, draft, snapshot));
 }

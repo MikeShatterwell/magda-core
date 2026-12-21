@@ -41,16 +41,26 @@ class QwertyKeyboardPopup : public juce::Component, private juce::Timer {
         bool isBlack;      // Drawn as a black key when true
     };
 
-    static constexpr std::array<KeyCell, 9> kWhiteKeys_ = {{
-        {'A', 0, 0, false},
-        {'S', 2, 0, false},
-        {'D', 4, 0, false},
-        {'F', 5, 0, false},
-        {'G', 7, 0, false},
-        {'H', 9, 0, false},
-        {'J', 11, 0, false},
-        {'K', 0, 1, false},
-        {'L', 2, 1, false},
+    static constexpr std::array<KeyCell, 19> kWhiteKeys_ = {{
+        {'Z', 0, 0, false},
+        {'X', 2, 0, false},
+        {'C', 4, 0, false},
+        {'V', 5, 0, false},
+        {'B', 7, 0, false},
+        {'N', 9, 0, false},
+        {'M', 11, 0, false},
+        {'Q', 0, 1, false},
+        {'W', 2, 1, false},
+        {'E', 4, 1, false},
+        {'R', 5, 1, false},
+        {'T', 7, 1, false},
+        {'Y', 9, 1, false},
+        {'U', 11, 1, false},
+        {'I', 0, 2, false},
+        {'O', 2, 2, false},
+        {'P', 4, 2, false},
+        {'[', 5, 2, false},
+        {']', 7, 2, false},
     }};
 
     // Black keys are positioned by their anchoring white-key index
@@ -61,14 +71,20 @@ class QwertyKeyboardPopup : public juce::Component, private juce::Timer {
         int octaveOffset;
         int anchorWhiteIndex;  // black key sits above the right edge of whites_[anchorWhiteIndex]
     };
-    static constexpr std::array<BlackKey, 7> kBlackKeys_ = {{
-        {'W', 1, 0, 0},   // C# between A(C) and S(D)
-        {'E', 3, 0, 1},   // D# between S(D) and D(E)
-        {'T', 6, 0, 3},   // F# between F(F) and G(G)
-        {'Y', 8, 0, 4},   // G# between G(G) and H(A)
-        {'U', 10, 0, 5},  // A# between H(A) and J(B)
-        {'O', 1, 1, 7},   // C# (upper) between K(C) and L(D)
-        {'P', 3, 1, 8},   // D# (upper) after L(D) — drawn against the next (implicit) white
+    static constexpr std::array<BlackKey, 13> kBlackKeys_ = {{
+        {'S', 1, 0, 0},
+        {'D', 3, 0, 1},
+        {'G', 6, 0, 3},
+        {'H', 8, 0, 4},
+        {'J', 10, 0, 5},
+        {'2', 1, 1, 7},
+        {'3', 3, 1, 8},
+        {'5', 6, 1, 10},
+        {'6', 8, 1, 11},
+        {'7', 10, 1, 12},
+        {'9', 1, 2, 14},
+        {'0', 3, 2, 15},
+        {'=', 6, 2, 17},
     }};
 
     juce::Rectangle<float> whiteKeyBounds(size_t index) const;
@@ -77,8 +93,8 @@ class QwertyKeyboardPopup : public juce::Component, private juce::Timer {
     static juce::String noteName(int semitone, int octave);
 
     QwertyMidiKeyboard& keyboard_;
-    juce::TextButton octaveDownButton_{"Z"};
-    juce::TextButton octaveUpButton_{"X"};
+    juce::TextButton octaveDownButton_{"-"};
+    juce::TextButton octaveUpButton_{"+"};
     juce::Label octaveLabel_;
     juce::Label hintLabel_;
 

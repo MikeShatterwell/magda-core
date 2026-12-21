@@ -40,6 +40,9 @@ class RecoverySession {
     const juce::File& root() const {
         return root_;
     }
+    const juce::File& directory() const {
+        return directory_;
+    }
     juce::File snapshot() const;
     RecoveryEntry startupCandidate() const;
     RecoveryEntry projectCandidate(const juce::File& project, bool includeOffered = false) const;
@@ -51,7 +54,7 @@ class RecoverySession {
     bool discard(const RecoveryEntry& entry);
     void clear();
     void finish(const juce::File& copiedRoot = {});
-    void pruneEmptySessions(juce::Time cutoff);
+    void pruneEmptySessions();
 
   private:
     static RecoveryEntry read(const juce::File& directory);

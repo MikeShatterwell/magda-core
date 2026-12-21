@@ -18,8 +18,18 @@ namespace magda {
  * Time ruler component displaying time markers and labels.
  * Supports both time-based (seconds) and musical (bars/beats) display modes.
  */
-class TimeRuler : public juce::Component, private juce::Timer {
+class TimeRuler : public juce::Component, public juce::TooltipClient, private juce::Timer {
   public:
+    juce::String getTooltip() override {
+        const int y = getMouseXYRelative().y;
+        if (loopEnabled && y >= loopStripTop() && y < loopStripTop() + loopStripHeight())
+            return "Drag a loop edge to resize, or drag the strip to move the loop.";
+        if (isPianoRuler())
+            return "Drag to scrub. Scroll to step the playhead. Alt bypasses snap. Double-click ticks for the edit cursor.";
+        return onTicks(y) ? "Click to position playback. Alt bypasses snap."
+                          : "Double-click to fit the loop or clip.";
+    }
+
     enum class DisplayMode { Seconds, BarsBeats };
 
     TimeRuler();
@@ -237,7 +247,7 @@ class TimeRuler : public juce::Component, private juce::Timer {
     void initLoopInteraction();
 
     // Drag state (zoom or scroll)
-    enum class DragMode { None, Zooming, Scrolling, PhaseDrag };
+    enum class DragMode { None, Zooming, Scrolling, PhaseDrag, Scrub };
     DragMode dragMode = DragMode::None;
     GestureAxis dragGestureAxis = GestureAxis::Vertical;
     int mouseDownX = 0;
@@ -250,10 +260,13 @@ class TimeRuler : public juce::Component, private juce::Timer {
     // Tick zone vs. lens. Leaving the ticks upward holds the tick zone for LENS_DELAY_MS,
     // cursor and clicks alike, so the lens shows only when the pointer stays up there (#3341).
     static constexpr int LENS_DELAY_MS = 250;
-    bool overTicks(int y) const {
-        return y >= getHeight() - tickHeightMajor();
-    }
+    bool overTicks(int y) const;
     bool onTicks(int y) const;
+    /** @brief Put the playhead under the mouse, snapped unless Alt is held. */
+    void scrubTo(const juce::MouseEvent& event);
+    bool isPianoRuler() const {
+        return compact_ && gestureContext_ == GestureContext::PianoRoll;
+    }
     void trackTickZone(int y);
     void endTickHold();
     juce::MouseCursor cursorAt(int x, int y, juce::ModifierKeys mods) const;

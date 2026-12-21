@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/StepSequencerUI.hpp"
 
 #include "core/GestureRouter.hpp"
@@ -450,7 +451,7 @@ void StepSequencerUI::NoteEditor::paint(juce::Graphics& g) {
     }
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-    g.drawText("Octave", labelArea_.withTrimmedRight(2), juce::Justification::centredRight);
+    ruin::drawText(g, "Octave", labelArea_.withTrimmedRight(2), juce::Justification::centredRight);
     drawOctaveButtons(g);
 
     const auto& selected = owner_.pattern_.step(owner_.selectedStep_);
@@ -462,7 +463,7 @@ void StepSequencerUI::NoteEditor::paint(juce::Graphics& g) {
 void StepSequencerUI::NoteEditor::drawOctaveButtons(juce::Graphics& g) {
     const auto box = downArea_.getUnion(upArea_).toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(box, 4.0f);
+    ruin::fillRoundedRectangle(g, box, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(box.reduced(0.5f), 4.0f, 1.0f);
 
@@ -523,7 +524,7 @@ void StepSequencerUI::NoteEditor::paintRoll(juce::Graphics& g) {
         g.fillRect(key.reduced(0.0f, 0.5f));
         if (note % 12 == 0) {
             g.setColour(sf::kBlackKey.withAlpha(0.7f));
-            g.drawText(sf::noteName(note), key.withTrimmedLeft(3.0f).toNearestInt(),
+            ruin::drawText(g, sf::noteName(note), key.withTrimmedLeft(3.0f).toNearestInt(),
                        juce::Justification::centredLeft, false);
         }
     }

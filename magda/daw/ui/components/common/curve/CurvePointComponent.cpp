@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinControls.hpp"
 #include "CurvePointComponent.hpp"
 
 #include "CurveEditorBase.hpp"
@@ -50,11 +51,9 @@ void CurvePointComponent::paint(juce::Graphics& g) {
     const auto pointRect =
         juce::Rectangle<float>(centerX - radius, centerY - radius, pointSize, pointSize);
 
-    g.setColour(isHovered_ ? accent.brighter(0.25f) : accent);
-    if (isHardPoint)
-        g.fillRect(pointRect);
-    else
-        g.fillEllipse(pointRect);
+    ruin::surface(g, pointRect.toNearestInt(), ruin::Surface::selection,
+                  isHovered_ ? accent.brighter(.25f) : accent, juce::Colours::transparentBlack,
+                  isHardPoint ? 0 : juce::roundToInt(radius));
 
     if (isSelected_) {
         const auto rr = radius + 2.0f;
@@ -119,6 +118,12 @@ void CurvePointComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void CurvePointComponent::mouseDrag(const juce::MouseEvent& e) {
+    // Retired by a rebuild while the mouse is held: the editor no longer shows
+    // this component, so the gesture ends here (CurveEditorBase::retireChildComponents).
+    if (getParentComponent() == nullptr) {
+        isDragging_ = false;
+        return;
+    }
     if (!isDragging_ || !parentEditor_)
         return;
 
@@ -143,6 +148,12 @@ void CurvePointComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void CurvePointComponent::mouseUp(const juce::MouseEvent& e) {
+    // Retired by a rebuild while the mouse is held: the editor no longer shows
+    // this component, so the gesture ends here (CurveEditorBase::retireChildComponents).
+    if (getParentComponent() == nullptr) {
+        isDragging_ = false;
+        return;
+    }
     if (isRightClickPending_ || e.mods.isPopupMenu()) {
         isRightClickPending_ = false;
         return;
@@ -196,6 +207,8 @@ void CurvePointComponent::mouseExit(const juce::MouseEvent& e) {
 
 void CurvePointComponent::mouseDoubleClick(const juce::MouseEvent& e) {
     juce::ignoreUnused(e);
+    if (getParentComponent() == nullptr)
+        return;
     // Double-click to delete point
     if (onPointDeleted) {
         onPointDeleted(pointId_);

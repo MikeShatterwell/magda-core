@@ -18,6 +18,7 @@
 #include <iostream>
 
 #include "version.hpp"
+#include "IsolatedWorker.hpp"
 
 // Global log file for debugging - scanner stdout isn't visible when run as child process
 // Uses juce::FileOutputStream for Unicode-safe paths on Windows
@@ -232,6 +233,13 @@ class PluginScannerApplication : public juce::JUCEApplicationBase {
     }
 
     void initialise(const juce::String& commandLine) override {
+#if JUCE_WINDOWS && JUCE_PLUGINHOST_VST3
+        if(commandLine.startsWith("--isolated-vst3=")){
+            isolated=std::make_unique<magda::isolation::Worker>();
+            if(!isolated->start(commandLine.fromFirstOccurrenceOf("=",false,false).trim()))quit();
+            return;
+        }
+#endif
         initLog();
         log("[Scanner] Starting with args: " + commandLine.toStdString());
 
@@ -248,6 +256,9 @@ class PluginScannerApplication : public juce::JUCEApplicationBase {
     }
 
     void shutdown() override {
+#if JUCE_WINDOWS && JUCE_PLUGINHOST_VST3
+        if(isolated){isolated.reset();return;}
+#endif
         log("[Scanner] Shutting down");
         worker_.reset();
         cleanupLog();
@@ -265,6 +276,9 @@ class PluginScannerApplication : public juce::JUCEApplicationBase {
     }
 
   private:
+#if JUCE_WINDOWS && JUCE_PLUGINHOST_VST3
+    std::unique_ptr<magda::isolation::Worker> isolated;
+#endif
     std::unique_ptr<PluginScannerWorker> worker_;
 };
 

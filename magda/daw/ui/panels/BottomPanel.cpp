@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
+#include "../themes/StudioIcons.hpp"
 #include "BottomPanel.hpp"
 
 #include "../components/common/DraggableValueLabel.hpp"
@@ -10,6 +12,7 @@
 #include "../components/common/SvgButton.hpp"
 #include "../components/pianoroll/MidiEditTool.hpp"
 #include "../components/pianoroll/MidiEditorKey.hpp"
+#include "content/PianoRollAssist.hpp"
 #include "../state/TimelineController.hpp"
 #include "../state/TimelineEvents.hpp"
 #include "../themes/ActiveTheme.hpp"
@@ -34,6 +37,7 @@
 #include "core/ClipPropertyCommands.hpp"
 #include "core/MidiNoteCommands.hpp"
 #include "core/PluginPreferences.hpp"
+#include "content/ChannelRackContent.hpp"
 #include "core/SelectionManager.hpp"
 #include "core/TrackCommands.hpp"
 #include "core/UndoManager.hpp"
@@ -175,21 +179,21 @@ class BottomPanel::KeyChip : public juce::Component, public juce::SettableToolti
         g.setColour(lit ? violet.withAlpha(0.2f)
                         : ActiveTheme::getColour(ActiveTheme::MIDI_TOOL_ACTIVE)
                               .withAlpha(isMouseOver() ? 1.0f : 0.0f));
-        g.fillRoundedRectangle(bounds, 6.0f);
+        ruin::fillRoundedRectangle(g, bounds, 6.0f);
         g.setColour(lit ? violet : ActiveTheme::getColour(ActiveTheme::MIDI_TOOL_ACTIVE_BORDER));
         g.drawRoundedRectangle(bounds, 6.0f, 1.0f);
 
         auto content = getLocalBounds().reduced(9, 0);
         auto swatch = content.removeFromLeft(8).withSizeKeepingCentre(8, 8).toFloat();
         g.setColour(lit ? violet.brighter(0.6f) : ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.fillRoundedRectangle(swatch, 1.5f);
+        ruin::fillRoundedRectangle(g, swatch, 1.5f);
         content.removeFromLeft(6);
 
         auto& fonts = FontManager::getInstance();
         if (!key.valid()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
             g.setFont(fonts.getUIFont(12.0f));
-            g.drawText("No key", content, juce::Justification::centredLeft);
+            ruin::drawText(g, "No key", content, juce::Justification::centredLeft);
             return;
         }
         const auto root = music::NotationSettings::getInstance().formatRoot(
@@ -199,10 +203,10 @@ class BottomPanel::KeyChip : public juce::Component, public juce::SettableToolti
         g.setColour(lit ? ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY)
                         : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         const int rootWidth = juce::GlyphArrangement::getStringWidthInt(rootFont, root);
-        g.drawText(root, content.removeFromLeft(rootWidth + 4), juce::Justification::centredLeft);
+        ruin::drawText(g, root, content.removeFromLeft(rootWidth + 4), juce::Justification::centredLeft);
         g.setFont(fonts.getUIFont(12.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-        g.drawText(key.quality == 1 ? "min" : "maj", content, juce::Justification::centredLeft);
+        ruin::drawText(g, key.quality == 1 ? "min" : "maj", content, juce::Justification::centredLeft);
     }
 
     void mouseEnter(const juce::MouseEvent&) override {
@@ -240,12 +244,12 @@ class BottomPanel::ClipNameChip : public juce::Component {
         auto content = getLocalBounds().reduced(kPadding, 0);
         auto swatch = content.removeFromLeft(kSwatch).withSizeKeepingCentre(kSwatch, kSwatch);
         g.setColour(clip->colour);
-        g.fillRoundedRectangle(swatch.toFloat(), 1.5f);
+        ruin::fillRoundedRectangle(g, swatch.toFloat(), 1.5f);
         content.removeFromLeft(kSwatchGap);
 
         g.setFont(font());
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-        g.drawText(clip->name, content, juce::Justification::centredLeft, true);
+        ruin::drawText(g, clip->name, content, juce::Justification::centredLeft, true);
     }
 
   private:
@@ -343,6 +347,7 @@ BottomPanel::BottomPanel() : TabbedPanel(daw::ui::PanelLocation::Bottom) {
     hideButton_->setNormalColor(ActiveTheme::DEVICE_ICON);
     hideButton_->setHoverColor(ActiveTheme::DEVICE_ICON_HOVER);
     hideButton_->onClick = [this] { setCollapsed(!isCollapsed()); };
+    hideButton_->setTooltip("Collapse this panel");
     addAndMakeVisible(*hideButton_);
 
     toolButtons_ = std::make_unique<EditToolButtons>(
@@ -586,6 +591,7 @@ void BottomPanel::setupHeaderControls() {
 
     // AUTO toggle
     autoGridButton_ = std::make_unique<juce::TextButton>("AUTO");
+    autoGridButton_->setTooltip("Auto grid: follow the zoom level");
     autoGridButton_->setConnectedEdges(
         juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight |
         juce::Button::ConnectedOnTop | juce::Button::ConnectedOnBottom);
@@ -614,6 +620,7 @@ void BottomPanel::setupHeaderControls() {
 
     // SNAP toggle
     snapButton_ = std::make_unique<juce::TextButton>("SNAP");
+    snapButton_->setTooltip("Snap notes and edits to the grid");
     snapButton_->setConnectedEdges(juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight |
                                    juce::Button::ConnectedOnTop | juce::Button::ConnectedOnBottom);
     snapButton_->setWantsKeyboardFocus(false);
@@ -726,6 +733,35 @@ void BottomPanel::setupHeaderControls() {
         updateContentBasedOnSelection();
     };
     headerBar_->addChildComponent(bendButton_.get());
+
+    theoryButton_ = std::make_unique<SvgButton>("ScaleTools", BinaryData::chord_svg,
+                                                BinaryData::chord_svgSize);
+    theoryButton_->setTooltip("Scale tools: snap to scale, transpose by scale step, harmonise, "
+                              "insert scale runs, chords and progressions");
+    styleButton(*theoryButton_);
+    theoryButton_->onClick = [this]() {
+        if (auto* editor = dynamic_cast<daw::ui::MidiEditorContent*>(getActiveContent()))
+            daw::ui::piano_assist::showTheoryMenu(*theoryButton_, editor->getEditingClipId(),
+                                                  editor->getGridResolutionBeats());
+    };
+    headerBar_->addChildComponent(theoryButton_.get());
+
+    aiAssistButton_ = std::make_unique<SvgButton>("AiAssist", BinaryData::aisounddesigner_svg,
+                                                  BinaryData::aisounddesigner_svgSize);
+    aiAssistButton_->setTooltip("AI assist: have the AI write a melody, chords, a bassline or a "
+                                "variation in this clip, in the song key");
+    styleButton(*aiAssistButton_);
+    aiAssistButton_->onClick = [this]() {
+        if (auto* editor = dynamic_cast<daw::ui::MidiEditorContent*>(getActiveContent()))
+            daw::ui::piano_assist::showAiMenu(*aiAssistButton_, editor->getEditingClipId(),
+                                              editor->getGridResolutionBeats());
+    };
+    headerBar_->addChildComponent(aiAssistButton_.get());
+    daw::ui::piano_assist::setAiBusyCallback(
+        [safe = juce::Component::SafePointer<SvgButton>(aiAssistButton_.get())](bool busy) {
+            if (safe != nullptr)
+                safe->setActive(busy);
+        });
 
     chordWheelButton_ = std::make_unique<SvgButton>("ChordWheel", BinaryData::mechordwheel_svg,
                                                     BinaryData::mechordwheel_svgSize);
@@ -1329,6 +1365,18 @@ void BottomPanel::updateContentBasedOnSelection() {
         targetContent = daw::ui::PanelContentType::TrackChain;
     }
 
+    // A selection made by the embedded editor must not replace its parent tab.
+    if (auto* rack = dynamic_cast<daw::ui::ChannelRackContent*>(getActiveContent());
+        rack && selectedClip != INVALID_CLIP_ID && rack->editingPattern() == selectedClip) {
+        needsTabs = false;
+        targetContent = daw::ui::PanelContentType::ChannelRack;
+    }
+    // The channel rack stays open while tracks are picked from it; only an editor replaces it.
+    if (getActiveContentType() == daw::ui::PanelContentType::ChannelRack &&
+        (targetContent == daw::ui::PanelContentType::TrackChain ||
+         targetContent == daw::ui::PanelContentType::Empty))
+        targetContent = daw::ui::PanelContentType::ChannelRack;
+
     // Update tab icons and controls visibility
     showEditorTabs_ = needsTabs;
     showChordEditor_ = targetContent == daw::ui::PanelContentType::ChordClipView;
@@ -1531,6 +1579,8 @@ void BottomPanel::addMidiControlsToHeader() {
     clipNameChip_->setVisible(!showEditorTabs_);
     toolButtons_->setVisible(showEditorTabs_);
     keyChip_->setVisible(showEditorTabs_);
+    theoryButton_->setVisible(showEditorTabs_);
+    aiAssistButton_->setVisible(showEditorTabs_);
     overlayTracksButton_->setVisible(showEditorTabs_);
     updateOverlayTracksButtonState();
 }
@@ -1574,6 +1624,10 @@ void BottomPanel::hideMidiHeaderControls() {
         sampleToolButtons_->setVisible(false);
     if (keyChip_)
         keyChip_->setVisible(false);
+    if (theoryButton_)
+        theoryButton_->setVisible(false);
+    if (aiAssistButton_)
+        aiAssistButton_->setVisible(false);
     if (overlayTracksButton_)
         overlayTracksButton_->setVisible(false);
     if (clipNameChip_)
@@ -1769,7 +1823,9 @@ void BottomPanel::layoutV1Toolbar(juce::Rectangle<int> headerBounds) {
                 .divider()
                 .button(*bendButton_)
                 .divider()
-                .item(*keyChip_, 80, kV1Button);
+                .item(*keyChip_, 80, kV1Button)
+                .button(*theoryButton_)
+                .button(*aiAssistButton_);
         });
     } else if (chordWheelButton_->isVisible()) {
         Row::centred(decor, headerBounds, [&](Row& row) { row.button(*chordWheelButton_); });
@@ -1878,6 +1934,20 @@ void BottomPanel::showKeyChipMenu() {
     menu.addItem(kQualityIdBase, "Major", key.valid(), key.valid() && key.quality == 0);
     menu.addItem(kQualityIdBase + 1, "Minor", key.valid(), key.valid() && key.quality == 1);
 
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case kLitId:
+                return {G::fold, true};
+            case kNoKeyId:
+                return {G::power};
+            case kQualityIdBase:
+            case kQualityIdBase + 1:
+                return {G::notes};
+            default:
+                return G::piano;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(keyChip_.get()),
                        [key](int result) {
                            auto& projects = ProjectManager::getInstance();
@@ -1939,7 +2009,7 @@ void BottomPanel::showDrumGridTabContextMenu(juce::Point<int> screenPos) {
                                  : nullptr;
 
     if (instrument == nullptr) {
-        menu.addItem(0, "No instrument plugin on this track", false, false);
+        menu.addItem(2, "No instrument plugin on this track", false, false);
     } else {
         auto& prefs = magda::PluginPreferences::getInstance();
         const auto identifier = magda::PluginPreferences::identifierForDevice(*instrument);
@@ -1951,6 +2021,15 @@ void BottomPanel::showDrumGridTabContextMenu(juce::Point<int> screenPos) {
                                         ? magda::PluginPreferences::identifierForDevice(*instrument)
                                         : juce::String();
     auto rect = juce::Rectangle<int>(screenPos.x, screenPos.y, 1, 1);
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::grid, true};
+            default:
+                return G::info;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(rect),
                        [identifier](int result) {
                            if (result != 1 || identifier.isEmpty())

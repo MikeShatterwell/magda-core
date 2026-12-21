@@ -195,6 +195,18 @@ class GainStagingManager : private juce::Timer {
      *  Keyed by path so post-FX and FX devices that share an id stay distinct. */
     void applyAiMoves(const std::vector<std::pair<ChainNodePath, float>>& deviceNewGainDb);
 
+    // A frontend may review a frozen pass while the project stays editable.
+    // The serial distinguishes a replacement capture on the same track.
+    uint64_t passSerial() const {
+        return passSerial_;
+    }
+    template <typename Visit> void visitCapture(Visit visit) const {
+        for (const auto& device : staged_)
+            if (const auto* info = getDeviceInfo(device.path))
+                visit(device.path, *info);
+    }
+    bool stillMatches(const DeviceSnapshot& captured) const;
+
     /** Per-device staging info for the *current* pass, or nullptr. Transient:
      *  cleared by reset(). */
     const DeviceGainStageInfo* getDeviceInfo(const ChainNodePath& devicePath) const;
@@ -250,6 +262,7 @@ class GainStagingManager : private juce::Timer {
     TrackId activeTrackId_ = INVALID_TRACK_ID;
     float targetDb_ = kGainStageDefaultTargetDb;
     bool useAi_ = false;
+    uint64_t passSerial_ = 0;
 
     std::vector<StagedDevice> staged_;
     std::map<ChainNodePath, DeviceGainStageInfo> info_;  // transient: current pass

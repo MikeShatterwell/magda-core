@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/StruckInstrumentUI.hpp"
 
 #include <algorithm>
@@ -273,7 +274,7 @@ void StruckInstrumentUI::paintBody(juce::Graphics& g) {
             juce::Rectangle<float> tube(gr.getCentreX() - tubeW * 0.5f, bar.getBottom() + 6.0f,
                                         tubeW, gr.getHeight() * 0.32f);
             g.setColour(kPanel.brighter(0.18f));
-            g.fillRoundedRectangle(tube, 4.0f);
+            ruin::fillRoundedRectangle(g, tube, 4.0f);
             g.setColour(kBorder);
             g.drawRoundedRectangle(tube.reduced(0.5f), 4.0f, 1.0f);
             g.setColour(kExc.withAlpha(0.20f));
@@ -345,15 +346,15 @@ void StruckInstrumentUI::paintBody(juce::Graphics& g) {
     // Caption.
     g.setColour(kDim);
     g.setFont(FontManager::getInstance().getUIFont(9.5f));
-    g.drawText("STRIKE POSITION", bodyArea_.reduced(10, 6), juce::Justification::bottomLeft, false);
+    ruin::drawText(g, "STRIKE POSITION", bodyArea_.reduced(10, 6), juce::Justification::bottomLeft, false);
 }
 
 void StruckInstrumentUI::paint(juce::Graphics& g) {
-    g.fillAll(kBg);
+    ruin::fillAll(g, kBg);
 
     auto panel = [&](juce::Rectangle<int> r) {
         g.setColour(kPanel);
-        g.fillRoundedRectangle(r.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, r.toFloat(), 6.0f);
         g.setColour(kBorder);
         g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 6.0f, 1.0f);
     };
@@ -365,7 +366,7 @@ void StruckInstrumentUI::paint(juce::Graphics& g) {
     auto sectionTitle = [&](juce::Rectangle<int> a, const juce::String& s, juce::Colour c) {
         g.setColour(c);
         g.setFont(FontManager::getInstance().getUIFontBold(9.5f));
-        g.drawText(s, a.reduced(12, 8).removeFromTop(13), juce::Justification::topLeft, false);
+        ruin::drawText(g, s, a.reduced(12, 8).removeFromTop(13), juce::Justification::topLeft, false);
     };
     if (controlsShown_) {
         sectionTitle(exciterArea_, "EXCITER", kExc);

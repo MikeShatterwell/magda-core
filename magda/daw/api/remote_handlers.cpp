@@ -223,6 +223,39 @@ class SessionClipLaunchSettingsCommand final : public UndoableCommand {
     bool mutated_ = false;
 };
 
+// Arrangement placement only changes the new clip's stack order. Keeping two
+// whole-project snapshots for every new clip made a streamed score quadratic.
+class InsertMidiClip final : public UndoableCommand {
+  public:
+    InsertMidiClip(TrackId track, double start, double length)
+        : track_(track), start_(start), length_(length) {}
+
+    void execute() override {
+        auto& clips = ClipManager::getInstance();
+        ClipManager::BatchScope batch;
+        if (created_) {
+            clips.restoreClip(*created_);
+            return;
+        }
+        const auto id = clips.createMidiClipBeats(track_, start_, length_, ClipView::Arrangement,
+                                                   ClipOverlapPolicy::ResolveOverlaps);
+        if (const auto* clip = clips.getClip(id))
+            created_ = *clip;
+    }
+    void undo() override {
+        if (created_)
+            ClipManager::getInstance().deleteClip(created_->id);
+    }
+    bool didMutate() const override { return created_.has_value(); }
+    ClipId id() const { return created_ ? created_->id : INVALID_CLIP_ID; }
+    juce::String getDescription() const override { return "Create MIDI Clip"; }
+
+  private:
+    TrackId track_;
+    double start_, length_;
+    std::optional<ClipInfo> created_;
+};
+
 class AtomicClipPlacementCommand final : public UndoableCommand {
   public:
     using Action = std::function<ClipId(ClipManager&)>;
@@ -933,7 +966,7 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
                               .ownerClientId = context.clientId,
                               .requiredScope = Scope::Edit,
                               .acceptedRevision = context.revision,
-                              .revisionPolicy = JobRevisionPolicy::StableUntilCompletion,
+                              .revisionPolicy = JobRevisionPolicy::CheckAtStartOnly,
                               .projectBound = true,
                               .cancellable = true},
                              [cancelled] { cancelled->store(true, std::memory_order_release); });
@@ -961,6 +994,8 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
 
     auto jobs = context.jobsOwner;
     auto revision = context.revisionOwner;
+    auto content = context.contentRevisionOwner;
+    const auto acceptedContent = context.contentRevision;
     const auto owner = context.clientId;
     const auto started = context.engineJobs->renderRange(
         std::move(request), cancelled,
@@ -968,7 +1003,7 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
             if (jobs)
                 jobs->reportProgress(jobId, std::clamp(progress, 0.0, 1.0));
         },
-        [jobs, revision, temporary, jobId, owner, format,
+        [jobs, revision, content, acceptedContent, temporary, jobId, owner, format,
          overwriteExisting](EngineJobResult result) {
             if (!jobs)
                 return;
@@ -984,6 +1019,20 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
                            currentRevision);
                 return;
             }
+            // Checked before the destination is touched; the temporary deletes itself.
+            // A cancel or content change between here and complete() still publishes.
+            Error stateError;
+            const auto running = jobs->get(jobId, owner, allScopes(), stateError);
+            if (!running || isTerminal(running->state))
+                return;
+            if (content && content->load(std::memory_order_acquire) != acceptedContent) {
+                jobs->fail(jobId,
+                           {ErrorCode::Conflict,
+                            "project content changed while the render was running",
+                            {}},
+                           currentRevision);
+                return;
+            }
             if (temporary->getTargetFile().existsAsFile() && !overwriteExisting) {
                 jobs->fail(jobId, {ErrorCode::Conflict, "render destination now exists", {}},
                            currentRevision);
@@ -996,9 +1045,10 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
             }
             jobs->complete(jobId, engineArtifactResult("render_range", format), currentRevision,
                            {{.kind = "audio", .mediaType = mediaType(format)}});
+            // A replaced destination is kept: deleting it would lose the old and new audio.
             Error lookupError;
             const auto completed = jobs->get(jobId, owner, allScopes(), lookupError);
-            if (!completed || completed->state != RemoteJobState::Completed)
+            if (!overwriteExisting && (!completed || completed->state != RemoteJobState::Completed))
                 temporary->getTargetFile().deleteFile();
         });
 
@@ -2461,6 +2511,14 @@ HandlerResult clipsCreateMidi(MagdaApi& api, const juce::var& input, const Reque
     }
 
     const auto lengthBeats = readDouble(input, "lengthBeats");
+    if (placement.view == ClipView::Arrangement) {
+        const auto created = runCommandAndRead<InsertMidiClip>(
+            api, [](const InsertMidiClip& command) { return command.id(); },
+            placement.trackId, placement.startBeat, lengthBeats);
+        if (created == INVALID_CLIP_ID)
+            return HandlerResult::fail(ErrorCode::InternalError, "clip creation failed");
+        return HandlerResult::ok(idResult(created));
+    }
     const auto id = runCommandAndRead<AtomicClipPlacementCommand>(
         api, [](const AtomicClipPlacementCommand& command) { return command.resultClipId(); },
         [placement, lengthBeats, occupant](ClipManager& clips) {
@@ -3219,6 +3277,43 @@ HandlerResult devicesAdd(MagdaApi& api, const juce::var& input, const RequestCon
     return HandlerResult::ok(juce::var(object));
 }
 
+HandlerResult devicesAddSampler(MagdaApi& api, const juce::var& input, const RequestContext&) {
+    ChainNodePath parent;
+    if (const auto& parentPath = input["parentPath"]; parentPath.isObject()) {
+        const auto resolved = toChainNodePath(devicePathFromJson(parentPath));
+        if (!resolved)
+            return HandlerResult::fail(ErrorCode::ValidationFailed, "parentPath does not resolve");
+        parent = *resolved;
+    } else if (has(input, "trackId")) {
+        const auto trackId = static_cast<TrackId>(static_cast<int>(input["trackId"]));
+        if (api.tracks().getTrack(trackId) == nullptr)
+            return notFound("track", trackId);
+        parent = ChainNodePath::trackLevel(trackId);
+    } else {
+        return HandlerResult::fail(ErrorCode::ValidationFailed,
+                                   "provide trackId (main FX chain) or parentPath (a chain)");
+    }
+
+    const auto samplePath = input["samplePath"].toString();
+    if (!juce::File::isAbsolutePath(samplePath) || !juce::File(samplePath).existsAsFile())
+        return HandlerResult::fail(ErrorCode::ValidationFailed,
+                                   "samplePath must be an absolute path to an audio file on the "
+                                   "MAGDA host");
+
+    const auto id = api.devices().addSampler(parent, samplePath, readInt(input, "rootNote", 60),
+                                             readInt(input, "index", -1));
+    if (id == INVALID_DEVICE_ID)
+        return HandlerResult::fail(ErrorCode::Conflict, "sampler could not be added");
+
+    const auto devicePath = parent.getType() == ChainNodeType::Track
+                                ? ChainNodePath::topLevelDevice(parent.trackId, id)
+                                : parent.withDevice(id);
+    auto* object = new juce::DynamicObject();
+    object->setProperty("id", id);
+    object->setProperty("devicePath", toJson(makeDevicePathDto(devicePath)));
+    return HandlerResult::ok(juce::var(object));
+}
+
 HandlerResult devicesRemove(MagdaApi& api, const juce::var& input, const RequestContext&) {
     const auto path = toChainNodePath(devicePathFromJson(input["devicePath"]));
     if (!path)
@@ -3296,9 +3391,19 @@ HandlerResult devicesListParameters(MagdaApi& api, const juce::var& input, const
 
     const auto query = input["query"].toString();
     std::vector<juce::var> items;
-    for (const auto& parameter : makeDeviceParameterDtos(*device, *path))
-        if (query.isEmpty() || parameter.name.containsIgnoreCase(query))
+    const bool live = input["live"];
+    const bool assignedOnly = input["assignedOnly"];
+    const auto parameters = makeDeviceParameterDtos(*device, *path, true, live);
+    if (live && device->format != PluginFormat::Internal && parameters.empty())
+        return HandlerResult::fail(ErrorCode::Conflict, "no live plugin parameters available");
+    for (const auto& parameter : parameters) {
+        const auto& name = parameter.name;
+        if (assignedOnly && name.startsWithChar('#') && name.length() > 1 &&
+            name.substring(1).containsOnly("0123456789"))
+            continue;
+        if (query.isEmpty() || name.containsIgnoreCase(query))
             items.push_back(toJson(parameter));
+    }
     return HandlerResult::ok(pagedJsonArray(items, input));
 }
 
@@ -3378,7 +3483,7 @@ HandlerResult devicesSetParameterConfig(MagdaApi& api, const juce::var& input,
                     override_.minValue = static_cast<float>(static_cast<double>(item["minValue"]));
                 if (has(item, "maxValue"))
                     override_.maxValue = static_cast<float>(static_cast<double>(item["maxValue"]));
-                const auto& info = device->parameters[static_cast<size_t>(override_.index)];
+                const auto& info = parameters[static_cast<size_t>(override_.index)];
                 if (override_.minValue.value_or(info.minValue) >=
                     override_.maxValue.value_or(info.maxValue))
                     return HandlerResult::fail(ErrorCode::ValidationFailed,
@@ -4607,7 +4712,8 @@ HandlerResult automationSetPoints(MagdaApi& api, const juce::var& input, const R
         point.curveType = *curve;
         points.push_back(point);
     }
-    std::ranges::sort(points, {}, &AutomationPoint::beatPosition);
+    // Stable, so two points at one beat (a vertical step) keep the caller's order.
+    std::ranges::stable_sort(points, {}, &AutomationPoint::beatPosition);
 
     const auto samePoint = [](const AutomationPoint& current, const AutomationPoint& requested) {
         return current.beatPosition == requested.beatPosition && current.value == requested.value &&

@@ -461,6 +461,7 @@ struct DeviceParameterDto {
     double normalizedValue = 0.0;
     ParameterScale scale = ParameterScale::Linear;  // serialized as the store's wire strings
     std::vector<juce::String> choices;  // labels for discrete parameters; empty otherwise
+    juce::String displayValue;          // the plugin's own text for the current value, if any
     bool visible = false;
     bool miniMixer = false;
     bool aiAgentEnabled = false;
@@ -729,6 +730,10 @@ struct RequestContext {
     // Async completions use the live shared counter for their terminal
     // revision and optimistic-concurrency check.
     std::shared_ptr<std::atomic<Revision>> revisionOwner;
+    // Like revision, but selection-only changes leave it alone. Installed by
+    // RemoteApiService for jobs whose output does not depend on the selection.
+    Revision contentRevision = INITIAL_REVISION;
+    std::shared_ptr<std::atomic<Revision>> contentRevisionOwner;
     /**
      * The transport's own handle for the caller — `ws:3:7`, `mcp:sess-…`.
      *
@@ -1014,6 +1019,8 @@ InvalidatedSendConnectionDto makeInvalidatedSendConnectionDto(
 ChordTrackDto makeChordTrackDto(const TrackInfo* track, ClipApi& clips);
 /// @p tempo places the clip's read in its file; null reports an empty read at the anchor.
 ClipDto makeClipDto(const ClipInfo& clip, const TempoMap* tempo);
+/// Desktop snapshot metadata for a clip whose event arrays are already on the client.
+ClipDto makeClipSummaryDto(const ClipInfo& clip, const TempoMap* tempo);
 std::vector<MidiEventDto> makeMidiEventDtos(const ClipInfo& clip);
 DeviceGraphDto makeDeviceGraphDto(const std::vector<TrackInfo>& tracks);
 /// A pad with a mixer channel in @p tracks reads its level, pan and switches off it (#3010).
@@ -1028,8 +1035,11 @@ DevicePresetDto makeDevicePresetDto(const DevicePresetEntry& entry);
  * The list comes from DeviceParameterList.hpp, so a hosted plugin reports what
  * its instance has (#2634); the flags come from @p device's own selections.
  */
+/// @p withDisplayText asks the plugin to name every value, so only listings should set it.
 std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device,
-                                                        const ChainNodePath& devicePath);
+                                                        const ChainNodePath& devicePath,
+                                                        bool withDisplayText = false,
+                                                        bool live = false);
 SelectionDto makeSelectionDto(MagdaApi& api);
 /// @p target converts the clip's points into its lane target's units.
 AutomationClipDto makeAutomationClipDto(const AutomationClipInfo& clip,

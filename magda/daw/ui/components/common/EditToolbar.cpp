@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "EditToolbar.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -26,7 +27,7 @@ void styleButton(SvgButton& button) {
 
 void paintWell(juce::Graphics& g, juce::Rectangle<int> well) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_LANE));
-    g.fillRoundedRectangle(well.toFloat(), 7.0f);
+    ruin::fillRoundedRectangle(g, well.toFloat(), 7.0f);
 }
 
 void paintDivider(juce::Graphics& g, int x, int toolbarHeight) {
@@ -112,6 +113,10 @@ std::pair<const char*, int> editToolIcon(EditTool tool) {
         case EditTool::Pointer:
         case EditTool::Line:  // the arrow
             return {BinaryData::mepointer_svg, BinaryData::mepointer_svgSize};
+        case EditTool::Paint: {
+            static constexpr char roller[] = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M2 3h16v8H2zM19 6h3v8l-9 2v6H9v-8l11-2V8h-1z"/></svg>)svg";
+            return {roller, static_cast<int>(sizeof(roller) - 1)};
+        }
         case EditTool::Pencil:
             return {BinaryData::mepencil_svg, BinaryData::mepencil_svgSize};
         case EditTool::Slice:
@@ -132,24 +137,29 @@ std::pair<const char*, int> editToolIcon(EditTool tool) {
 
 namespace {
 
-std::vector<std::pair<EditTool, const char*>> allTools(const std::array<const char*, 5>& tooltips) {
-    return {{EditTool::Pointer, tooltips[0]},
+std::vector<std::pair<EditTool, const char*>> allTools(const std::array<const char*, 5>& tooltips,
+                                                   bool arrangement) {
+    std::vector<std::pair<EditTool, const char*>> tools{
+            {EditTool::Pointer, tooltips[0]},
             {EditTool::Pencil, tooltips[1]},
             {EditTool::Slice, tooltips[2]},
             {EditTool::Glue, tooltips[3]},
             {EditTool::Erase, tooltips[4]}};
+    if (arrangement)
+        tools.emplace_back(EditTool::Paint, "Paint (6): select a clip, then drag in an empty lane to repeat it");
+    return tools;
 }
 
 }  // namespace
 
 EditToolButtons::EditToolButtons(EditToolState& state, const std::array<const char*, 5>& tooltips)
-    : EditToolButtons(state, allTools(tooltips)) {}
+    : EditToolButtons(state, allTools(tooltips, &state == &EditToolState::arrangement())) {}
 
 EditToolButtons::EditToolButtons(EditToolState& state,
                                  const std::vector<std::pair<EditTool, const char*>>& tools)
     : state_(state) {
-    static constexpr std::array<const char*, 9> kNames{
-        "Pointer", "Pencil", "Slice", "Glue", "Erase", "Line", "Flat", "Marker", "Label"};
+    static constexpr std::array<const char*, 10> kNames{
+        "Pointer", "Pencil", "Slice", "Glue", "Erase", "Line", "Flat", "Marker", "Label", "Paint"};
     for (const auto& [tool, tooltip] : tools) {
         const auto [svg, svgSize] = editToolIcon(tool);
         auto button = std::make_unique<SvgButton>(kNames[static_cast<size_t>(tool)], svg,

@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 
 namespace magda::media {
 
@@ -87,9 +88,11 @@ class MediaDbContext {
     void resetForReopen();
 
     MediaDatabase& db();
-    ClapAudioEncoder* audioEncoder() noexcept;
-    ClapTextEncoder* textEncoder() noexcept;
-    RobertaTokenizer* tokenizer() noexcept;
+    // Lazy-load on first call (blocks for seconds), then shared: a caller's
+    // reference keeps the model alive through unloadModels().
+    std::shared_ptr<ClapAudioEncoder> audioEncoder() noexcept;
+    std::shared_ptr<ClapTextEncoder> textEncoder() noexcept;
+    std::shared_ptr<RobertaTokenizer> tokenizer() noexcept;
 
     // Path helpers. The DB file is fixed at dataDir/MediaDB/media.db; model
     // files live in dataDir/MediaDB/models/ (Phase F's download UI will place
@@ -110,9 +113,18 @@ class MediaDbContext {
     ~MediaDbContext();
 
     std::unique_ptr<MediaDatabase> db_;
-    std::unique_ptr<ClapAudioEncoder> audioEnc_;
-    std::unique_ptr<ClapTextEncoder> textEnc_;
-    std::unique_ptr<RobertaTokenizer> tokenizer_;
+    // modelMutex_ guards the three pointers and is never held across a load;
+    // each *LoadMutex_ serialises construction so two threads can't both load.
+    std::shared_ptr<ClapAudioEncoder> audioEnc_;
+    std::shared_ptr<ClapTextEncoder> textEnc_;
+    std::shared_ptr<RobertaTokenizer> tokenizer_;
+    mutable std::mutex modelMutex_;
+    std::mutex audioLoadMutex_;
+    std::mutex textLoadMutex_;
+    std::mutex tokenizerLoadMutex_;
+    std::atomic<bool> audioLoaded_{false};
+    std::atomic<bool> textLoaded_{false};
+    std::atomic<bool> tokenizerLoaded_{false};
     bool initAttempted_ = false;
     // Counter rather than bool so concurrent loads (audio + text + tokenizer
     // from preloadModels, or a worker triggering text-encoder load while

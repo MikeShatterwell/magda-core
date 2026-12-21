@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
@@ -38,7 +39,7 @@ class SegmentStrip : public juce::Component, public juce::SettableTooltipClient 
         const float alpha = isEnabled() ? 1.0f : 0.4f;
         const auto accent = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE).withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(bounds, 2.0f);
+        ruin::fillRoundedRectangle(g, bounds, 2.0f);
 
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
         for (int i = 0; i < options_.size(); ++i) {
@@ -54,7 +55,7 @@ class SegmentStrip : public juce::Component, public juce::SettableTooltipClient 
             g.setColour(
                 (i == selected_ ? accent : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY))
                     .withMultipliedAlpha(alpha));
-            g.drawText(options_[i], segment, juce::Justification::centred, false);
+            ruin::drawText(g, options_[i], segment, juce::Justification::centred, false);
         }
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withMultipliedAlpha(alpha));

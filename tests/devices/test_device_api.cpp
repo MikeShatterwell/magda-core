@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <juce_cryptography/juce_cryptography.h>
 #include <limits>
 #include <memory>
 #include <set>
@@ -18,6 +19,10 @@
 #include "magda/daw/core/TrackCommands.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/core/UndoManager.hpp"
+
+namespace magda::detail {
+juce::String pluginPresetId(const DeviceInfo& device, const juce::File& file);
+}
 
 using namespace magda;
 
@@ -1529,6 +1534,39 @@ TEST_CASE("Drum Grid facade edits pads and their device chains as undoable steps
     tm.clearAllTracks();
 }
 
+TEST_CASE("addSampler loads a file into a chromatic Sampler on the track's chain",
+          "[device-api][sampler]") {
+    auto& tm = TrackManager::getInstance();
+    const auto trackId = freshTrack("Monolith");
+    DeviceApiLive devices;
+
+    const auto sampleFile = juce::File::createTempFile(".wav");
+    REQUIRE(sampleFile.create().wasOk());
+    const unsigned char wav[] = {'R', 'I', 'F', 'F', 38,  0,  0, 0, 'W', 'A', 'V', 'E',
+                                 'f', 'm', 't', ' ', 16,  0,  0, 0, 1,   0,   1,   0,
+                                 68,  172, 0,   0,   136, 88, 1, 0, 2,   0,   16,  0,
+                                 'd', 'a', 't', 'a', 2,   0,  0, 0, 0,   0};
+    REQUIRE(sampleFile.appendData(wav, sizeof(wav)));
+
+    const auto trackPath = ChainNodePath::trackLevel(trackId);
+    const auto id = devices.addSampler(trackPath, sampleFile.getFullPathName(), 36, -1);
+    REQUIRE(id != INVALID_DEVICE_ID);
+    const auto* device = devices.getDevice(ChainNodePath::topLevelDevice(trackId, id));
+    REQUIRE(device != nullptr);
+    REQUIRE(device->pluginId == "magdasampler");
+    REQUIRE(device->isInstrument);
+    UndoManager::getInstance().undo();
+    REQUIRE(devices.getDevice(ChainNodePath::topLevelDevice(trackId, id)) == nullptr);
+
+    REQUIRE(devices.addSampler(trackPath, sampleFile.getFullPathName(), 128, -1) ==
+            INVALID_DEVICE_ID);
+    REQUIRE(sampleFile.deleteFile());
+    REQUIRE(devices.addSampler(trackPath, sampleFile.getFullPathName(), 36, -1) ==
+            INVALID_DEVICE_ID);
+
+    tm.clearAllTracks();
+}
+
 TEST_CASE("A device added fresh opens with its default preset; a copy keeps its own state",
           "[device-api][presets][default][3311]") {
     PresetDirectoryScope scope;
@@ -1564,4 +1602,36 @@ TEST_CASE("A device added fresh opens with its default preset; a copy keeps its 
     CHECK(kept->pluginState == "its-own-patch");
 
     tracks.clearAllTracks();
+}
+
+TEST_CASE("A plugin preset id is a content hash that follows edits to the file",
+          "[device-api][presets]") {
+    DeviceInfo device;
+    device.format = PluginFormat::VST3;
+    device.manufacturer = "Vendor";
+    device.name = "Synth";
+    device.pluginId = "VST3-Synth";
+
+    const auto expectedId = [&](const juce::String& content) {
+        const auto identity = device.getFormatString() + "|" + device.manufacturer + "|" +
+                              device.name + "|" + device.pluginId + "|" +
+                              juce::SHA256(content.toUTF8()).toHexString();
+        return "plugin-preset:" + juce::SHA256(identity.toUTF8()).toHexString();
+    };
+
+    const auto file = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                          .getNonexistentChildFile("magda-preset-id", ".vstpreset");
+    REQUIRE(file.replaceWithText("first patch", false, false, nullptr));
+
+    const auto first = detail::pluginPresetId(device, file);
+    CHECK(first == expectedId("first patch"));
+    CHECK(detail::pluginPresetId(device, file) == first);
+
+    REQUIRE(file.replaceWithText("a longer second patch", false, false, nullptr));
+    const auto second = detail::pluginPresetId(device, file);
+    CHECK(second != first);
+    CHECK(second == expectedId("a longer second patch"));
+
+    REQUIRE(file.deleteFile());
+    CHECK(detail::pluginPresetId(device, file).isEmpty());
 }

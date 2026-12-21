@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "WaveformEditorContent.hpp"
 
 #include <cmath>
@@ -88,16 +89,49 @@ class WaveformEditorContent::PlayheadOverlay : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        const auto playhead = owner_.playheadDisplayPositions().playback;
-        if (!playhead)
-            return;
-        const int x = owner_.displayPositionToX(*playhead);
-        if (x >= 0 && x < getWidth())
+        const int x = visibleX();
+        if (x != requestedX_)
+            needsRepaint_ = true;
+        if (x >= 0)
             paintPlayheadLine(g, static_cast<float>(x), 0.0f, static_cast<float>(getHeight()));
     }
 
+    /// Repaints the strips at the old and new line when it moves on screen.
+    void playheadMoved() {
+        const int x = visibleX();
+        if (needsRepaint_) {
+            needsRepaint_ = false;
+            requestedX_ = x;
+            repaint();
+            return;
+        }
+        if (x == requestedX_)
+            return;
+        repaintStrip(requestedX_);
+        repaintStrip(x);
+        requestedX_ = x;
+    }
+
   private:
+    // Covers paintPlayheadLine's 1.5 px anti-aliased line.
+    void repaintStrip(int x) {
+        if (x >= 0)
+            repaint(x - 3, 0, 7, getHeight());
+    }
+
+    int visibleX() const {
+        const auto playhead = owner_.playheadDisplayPositions().playback;
+        if (!playhead)
+            return -1;
+        const int x = owner_.displayPositionToX(*playhead);
+        return x >= 0 && x < getWidth() ? x : -1;
+    }
+
     WaveformEditorContent& owner_;
+    // x of the last requested repaint; -1 when not drawn.
+    int requestedX_ = -1;
+    // Set when paint() drew the line where no repaint asked for it (zoom, clip edit).
+    bool needsRepaint_ = false;
 };
 
 int WaveformEditorContent::displayPositionToX(double displayPosition) const {
@@ -171,7 +205,7 @@ void WaveformEditorContent::refreshPlayhead() {
         timeRuler_->setPlayheadHandlePosition(positions.edit.value_or(-1.0));
     }
     if (playheadOverlay_)
-        playheadOverlay_->repaint();
+        playheadOverlay_->playheadMoved();
 }
 
 // ============================================================================
@@ -581,7 +615,7 @@ WaveformEditorContent::~WaveformEditorContent() {
 void WaveformEditorContent::paint(juce::Graphics& g) {
     if (getWidth() <= 0 || getHeight() <= 0)
         return;
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::MIDI_LANE));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::MIDI_LANE));
 }
 
 void WaveformEditorContent::paintOverChildren(juce::Graphics& g) {
@@ -593,10 +627,10 @@ void WaveformEditorContent::paintOverChildren(juce::Graphics& g) {
         g.setFont(FontManager::getInstance().getUIFont(14.0f));
         auto headline = juce::String(multiClipNames_.size()) + " clips selected";
         auto textArea = bounds.withSizeKeepingCentre(bounds.getWidth() - 40, 60);
-        g.drawText(headline, textArea.removeFromTop(24), juce::Justification::centred);
+        ruin::drawText(g, headline, textArea.removeFromTop(24), juce::Justification::centred);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.6f));
         g.setFont(FontManager::getInstance().getUIFont(12.0f));
-        g.drawText(multiClipNames_.joinIntoString(", "), textArea, juce::Justification::centredTop,
+        ruin::drawText(g, multiClipNames_.joinIntoString(", "), textArea, juce::Justification::centredTop,
                    true);
     }
 
@@ -617,7 +651,7 @@ void WaveformEditorContent::paintOverChildren(juce::Graphics& g) {
         return;
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE).withAlpha(0.88f));
-    g.fillRoundedRectangle(area.toFloat(), 6.0f);
+    ruin::fillRoundedRectangle(g, area.toFloat(), 6.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.9f));
     g.drawRoundedRectangle(area.toFloat().reduced(0.5f), 6.0f, 1.0f);
 
@@ -635,7 +669,7 @@ void WaveformEditorContent::paintOverChildren(juce::Graphics& g) {
 
     g.setColour(ActiveTheme::getTextColour());
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-    g.drawText("Updating transients", area.reduced(0, 1), juce::Justification::centredLeft, false);
+    ruin::drawText(g, "Updating transients", area.reduced(0, 1), juce::Justification::centredLeft, false);
 }
 
 void WaveformEditorContent::resized() {

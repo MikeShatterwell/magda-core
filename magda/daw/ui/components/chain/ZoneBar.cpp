@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ZoneBar.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -82,7 +83,7 @@ void ZoneBar::paint(juce::Graphics& g) {
     const auto f = fields();
     const auto bar = getLocalBounds().toFloat().reduced(0.0f, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(bar, 3.0f);
+    ruin::fillRoundedRectangle(g, bar, 3.0f);
 
     const int low = zones_.*f.low;
     const int high = zones_.*f.high;
@@ -119,7 +120,7 @@ void ZoneBar::paint(juce::Graphics& g) {
     const auto text =
         fade_ ? juce::String(zones_.*f.fadeLow) + " / " + juce::String(zones_.*f.fadeHigh)
               : label(low) + juce::String::fromUTF8("\xe2\x80\x93") + label(high);
-    g.drawText(text, getLocalBounds(), juce::Justification::centred, false);
+    ruin::drawText(g, text, getLocalBounds(), juce::Justification::centred, false);
 }
 
 void ZoneBar::mouseDown(const juce::MouseEvent& event) {

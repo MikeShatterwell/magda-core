@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ZoomControls.hpp"
 
 #include "ActiveTheme.hpp"
@@ -31,7 +32,7 @@ ZoomControls::ZoomControls() {
 void ZoomControls::paint(juce::Graphics& g) {
     // Background
     g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND_ALT));
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 4.0f);
 
     // Subtle border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.5f));

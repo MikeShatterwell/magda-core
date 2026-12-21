@@ -3,6 +3,7 @@
 
 #include "MenuManager.hpp"
 
+#include "../themes/StudioIcons.hpp"
 #include "CommandIDs.hpp"
 #include "Config.hpp"
 #include "core/StringTable.hpp"
@@ -10,7 +11,47 @@
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
 
+#include "MonolithRecorder.hpp"
+#include "SamuraiPanel.hpp"
+
 namespace magda {
+
+namespace {
+// OST Maker retains its original render inputs when an editable project is named.
+juce::File recentProjectFile(const juce::String& path) {
+    const juce::File file(path);
+    if (!file.getFileName().equalsIgnoreCase("Revoice.mgd"))
+        return file;
+    const auto folder = file.getParentDirectory();
+    if (folder.getParentDirectory().getParentDirectory().getFileName() != "workspaces")
+        return file;
+    const auto link = folder.getChildFile("ost-edit.json");
+    if (!link.existsAsFile() || link.getSize() > 1024)
+        return file;
+    const auto title = juce::JSON::parse(link).getProperty("title", "").toString();
+    if (title.isEmpty() || title == "." || title == ".." || title.containsAnyOf("/\\:"))
+        return file;
+    const auto edit = folder.getChildFile(title).getChildFile(title + ".mgd");
+    return edit.existsAsFile() ? edit : file;
+}
+
+juce::String recentProjectName(const juce::File& file) {
+    const auto name = file.getFileNameWithoutExtension();
+    const auto parent = file.getParentDirectory();
+    if (name == "Low") {
+        const bool packaged = parent.getFileName() == name;
+        const auto take = packaged ? parent.getParentDirectory() : parent;
+        const auto round = take.getParentDirectory();
+        if (round.getParentDirectory().getFileName() == "rounds")
+            return "R" + round.getFileName() + " - Take " + take.getFileName() +
+                   (packaged ? " - Low (saved)" : " - Low (original)");
+    }
+    if (name == "Revoice" && parent.getParentDirectory().getFileName().startsWith("flash-"))
+        return "ACE - " + parent.getParentDirectory().getFileName().substring(6) + " - " +
+               parent.getFileName();
+    return name;
+}
+}  // namespace
 
 MenuManager& MenuManager::getInstance() {
     static MenuManager instance;
@@ -132,6 +173,7 @@ juce::String MenuManager::settingsItemText() const {
 juce::PopupMenu MenuManager::getAppleMenuItems() const {
     juce::PopupMenu menu;
     menu.addItem(Preferences, settingsItemText(), true, false);
+    studio_icons::style(menu, [](int) { return studio_icons::Glyph::settings; });
     return menu;
 }
 
@@ -149,7 +191,6 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
         {
             menu.addItem(NewProject, tr("menu.file.new_project") + keyHint(CommandIDs::newProject),
                          true, false);
-            menu.addSeparator();
             menu.addItem(OpenProject,
                          trEllipsis("menu.file.open_project") + keyHint(CommandIDs::openProject),
                          true, false);
@@ -166,12 +207,16 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
                     recentMenu.addSectionHeader(tr("menu.file.no_recent"));
                 } else {
                     int idx = 0;
+                    juce::StringArray shown;
                     for (const auto& path : recentPaths) {
                         if (idx >= 10)
                             break;
-                        auto name = juce::File(juce::String(path)).getFileNameWithoutExtension();
-                        recentMenu.addItem(RecentProjectBase + idx, name, true, false);
-                        ++idx;
+                        const auto file = recentProjectFile(juce::String(path));
+                        const auto id = RecentProjectBase + idx++;
+                        if (shown.contains(file.getFullPathName(), true))
+                            continue;
+                        shown.add(file.getFullPathName());
+                        recentMenu.addItem(id, recentProjectName(file), file.existsAsFile(), false);
                     }
                     recentMenu.addSeparator();
                     recentMenu.addItem(RecentProjectBase + 10, tr("menu.file.clear_recent"), true,
@@ -200,7 +245,7 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
             menu.addItem(CollectFiles,
                          trEllipsis("menu.file.collect_files") + keyHint(CommandIDs::collectFiles),
                          true, false);
-            menu.addSeparator();
+            menu.addSectionHeader("Import and export");
             menu.addItem(ExportAudio,
                          trEllipsis("menu.file.export_audio") + keyHint(CommandIDs::exportAudio),
                          true, false);
@@ -275,7 +320,7 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
             menu.addItem(MakeClipUnique, "Make Clip Unique", hasSelection_, false);
             menu.addItem(Delete, tr("menu.edit.delete") + keyHint(CommandIDs::deleteCmd),
                          hasSelection_, false);
-            menu.addSeparator();
+            menu.addSectionHeader("Clips");
             menu.addItem(SplitOrTrim, tr("menu.edit.split_trim") + keyHint(CommandIDs::splitOrTrim),
                          true, false);
             menu.addItem(SplitAllTracksAtCursor,
@@ -343,20 +388,46 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
 
         case 2:  // View
         {
-            menu.addItem(ShowTrackManager, trEllipsis("menu.view.track_manager"), true, false);
+            const auto addCommand = [this, &menu](int id, const juce::String& text,
+                                                  juce::CommandID command) {
+                menu.addItem(id, text + keyHint(command), true, false);
+            };
+            menu.addSectionHeader("Workspace");
+            if (commandManager_) {
+                for (auto id :
+                     {CommandIDs::workspaces, CommandIDs::focusEditor, CommandIDs::editHistory})
+                    menu.addCommandItem(commandManager_, id);
+            }
+            menu.addItem(ApplyFlStudioWorkflow, "Apply FL Studio Workflow");
+            menu.addSectionHeader("Editors");
+            addCommand(ShowPlaylist, "Playlist", CommandIDs::showArrangeView);
+            addCommand(ShowChannelRack, "Channel Rack", CommandIDs::showChannelRack);
+            addCommand(ShowPianoRoll, "Piano Roll", CommandIDs::showPianoRoll);
+            addCommand(ShowPluginBrowser, "Plugin Browser", CommandIDs::togglePluginBrowser);
+            addCommand(ShowMixer, "Mixer", CommandIDs::showMixView);
+            addCommand(ShowEffectsChain, "Effects Chain", CommandIDs::showTrackChain);
+            addCommand(OpenInstrument, "Open Instrument", CommandIDs::openInstrumentEditor);
             menu.addSeparator();
+            addCommand(ToggleAutomationLanes, "Show/Hide Automation Lanes",
+                       CommandIDs::toggleAutomationLanes);
+            addCommand(FoldAutomationLanes, "Fold/Unfold Automation Lanes",
+                       CommandIDs::toggleAutomationLanesExpanded);
+            menu.addSectionHeader("Tracks");
+            menu.addItem(918274, "Monolith Recorder");
+            menu.addItem(918273, "Samurai OST Maker");
+            menu.addItem(ShowTrackManager, trEllipsis("menu.view.track_manager"), true, false);
             bool headersOnRight = Config::getInstance().getScrollbarOnLeft();
             menu.addItem(ToggleScrollbarPosition, tr("menu.view.headers_right"), true,
                          headersOnRight);
-            menu.addSeparator();
-            menu.addItem(ZoomIn, tr("menu.view.zoom_in") + keyHint(CommandIDs::zoomIn), true,
+            juce::PopupMenu zoom;
+            zoom.addItem(ZoomIn, tr("menu.view.zoom_in") + keyHint(CommandIDs::zoomIn), true,
                          false);
-            menu.addItem(ZoomOut, tr("menu.view.zoom_out") + keyHint(CommandIDs::zoomOut), true,
+            zoom.addItem(ZoomOut, tr("menu.view.zoom_out") + keyHint(CommandIDs::zoomOut), true,
                          false);
-            menu.addItem(ZoomToFit, tr("menu.view.zoom_to_fit"), true, false);
-            menu.addItem(ZoomLoopToFit, tr("menu.view.zoom_loop"), true, false);
-            menu.addItem(ZoomSelectionToFit, tr("menu.view.zoom_selection"), true, false);
-            menu.addSeparator();
+            zoom.addItem(ZoomToFit, tr("menu.view.zoom_to_fit"), true, false);
+            zoom.addItem(ZoomLoopToFit, tr("menu.view.zoom_loop"), true, false);
+            zoom.addItem(ZoomSelectionToFit, tr("menu.view.zoom_selection"), true, false);
+            menu.addSubMenu("Zoom", zoom);
             menu.addItem(ToggleFullscreen, tr("menu.view.fullscreen"), true, false);
             break;
         }
@@ -367,9 +438,9 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
                          true, false);
             menu.addItem(Stop, tr("menu.transport.stop"), true, false);
             menu.addItem(Record, tr("menu.transport.record"), true, isRecording_);
-            menu.addSeparator();
-            menu.addItem(ToggleLoop, tr("menu.transport.loop"), true, isLooping_);
-            menu.addSeparator();
+            // L is handled by the arrangement view, not a command, so its hint is spelled out.
+            menu.addItem(ToggleLoop, tr("menu.transport.loop") + "\tL", true, isLooping_);
+            menu.addSectionHeader("Navigation");
             menu.addItem(GoToStart, tr("menu.transport.go_to_start"), true, false);
             menu.addItem(GoToEnd, tr("menu.transport.go_to_end"), true, false);
             menu.addSeparator();
@@ -396,7 +467,7 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
             menu.addItem(AddChordTrack, tr("menu.track.add_chord"),
                          !TrackManager::getInstance().hasChordTrack(), false);
             menu.addItem(AddSeparatorTrack, tr("menu.track.add_separator"), true, false);
-            menu.addSeparator();
+            menu.addSectionHeader("Edit tracks");
             menu.addItem(DeleteTrack, tr("menu.track.delete") + keyHint(CommandIDs::deleteCmd),
                          true, false);
             menu.addItem(DuplicateTrack,
@@ -445,11 +516,183 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
             break;
     }
 
+    using G = studio_icons::Glyph;
+    studio_icons::style(menu,
+                        [](int id) -> studio_icons::Mark {
+                            if (id == CommandIDs::workspaces)
+                                return G::layout;
+                            if (id == CommandIDs::focusEditor)
+                                return G::expand;
+                            if (id == CommandIDs::editHistory)
+                                return G::clock;
+                            if (id == RecentProjectBase + 10)
+                                return G::trash;
+                            switch (id) {
+                                case NewProject:
+                                case MakeClipUnique:
+                                    return G::file;
+                                case OpenProject:
+                                case CollectFiles:
+                                    return G::folder;
+                                case SaveProject:
+                                case SaveProjectAs:
+                                    return G::save;
+                                case CloseProject:
+                                    return G::close;
+                                case ExportAudio:
+                                case ExportMidi:
+                                case ExportDawProject:
+                                case RenderClip:
+                                case RenderTimeSelection:
+                                    return G::exportFile;
+                                case ImportDawProject:
+                                    return G::importFile;
+                                case RecoverProject:
+                                    return G::clock;
+                                case ProjectSettings:
+                                case Preferences:
+                                    return G::settings;
+                                case Quit:
+                                    return G::power;
+                                case Undo:
+                                    return G::undo;
+                                case Redo:
+                                    return G::redo;
+                                case Cut:
+                                case CutTimeRange:
+                                case CutLoopRange:
+                                    return G::cut;
+                                case Copy:
+                                case Duplicate:
+                                case DuplicateClipWithAutomation:
+                                case DuplicateClipWithoutAutomation:
+                                case DuplicateTimeRange:
+                                case DuplicateLoopRange:
+                                case CopyTimeRange:
+                                case CopyLoopRange:
+                                case DuplicateTrack:
+                                case DuplicateTrackNoContent:
+                                case DuplicateTrackContentOnly:
+                                    return G::copy;
+                                case Paste:
+                                case PasteRipple:
+                                    return G::paste;
+                                case Delete:
+                                case DeleteTrack:
+                                case DeleteLoopRange:
+                                case DeleteTimeRange:
+                                    return G::trash;
+                                case SplitOrTrim:
+                                case SplitAllTracksAtCursor:
+                                    return G::split;
+                                case JoinClips:
+                                case DuplicateClipAsGhost:
+                                    return G::link;
+                                case InsertTime:
+                                case AddTrack:
+                                    return G::plus;
+                                case SelectAll:
+                                    return G::select;
+                                case ToggleLeftPanel:
+                                case ToggleRightPanel:
+                                case ToggleBottomPanel:
+                                case ApplyFlStudioWorkflow:
+                                    return G::layout;
+                                case ShowTrackManager:
+                                    return G::track;
+                                case ZoomIn:
+                                    return G::zoomIn;
+                                case ZoomOut:
+                                    return G::zoomOut;
+                                case Zoom:
+                                case ZoomToFit:
+                                case ToggleFullscreen:
+                                    return G::expand;
+                                case ZoomLoopToFit:
+                                    return G::loop;
+                                case ZoomSelectionToFit:
+                                    return G::range;
+                                case ShowPlaylist:
+                                    return G::arrange;
+                                case ShowChannelRack:
+                                    return G::grid;
+                                case ShowPianoRoll:
+                                case OpenInstrument:
+                                    return G::piano;
+                                case ShowPluginBrowser:
+                                    return G::plugin;
+                                case ShowMixer:
+                                    return G::mixer;
+                                case ShowEffectsChain:
+                                    return G::rack;
+                                case ToggleAutomationLanes:
+                                    return G::automation;
+                                case FoldAutomationLanes:
+                                    return G::fold;
+                                case Play:
+                                    return G::play;
+                                case Stop:
+                                    return G::stop;
+                                case GoToStart:
+                                case GoToPreviousMarker:
+                                    return G::prev;
+                                case GoToEnd:
+                                case GoToNextMarker:
+                                    return G::next;
+                                case AddMarker:
+                                    return G::marker;
+                                case CaptureRecentAudio:
+                                    return G::audio;
+                                case AddGroupTrack:
+                                case BringAllToFront:
+                                    return G::stack;
+                                case AddAuxTrack:
+                                    return G::route;
+                                case AddChordTrack:
+                                    return G::notes;
+                                case AddSeparatorTrack:
+                                case Minimize:
+                                    return G::minus;
+                                case MuteTrack:
+                                    return G::mute;
+                                case SoloTrack:
+                                    return G::solo;
+                                case ShowHelp:
+                                case About:
+                                    return G::info;
+                                case OpenManual:
+                                    return G::book;
+                                case CheckForUpdates:
+                                    return G::refresh;
+                                case Record:
+                                    return {G::record, true};
+                                case ToggleLoop:
+                                    return {G::loop, true};
+                                case ToggleScrollbarPosition:
+                                    return {G::layout, true};
+                                default:
+                                    return G::file;
+                            }
+                        },
+                        {topLevelMenuIndex == 0   ? G::clock
+                         : topLevelMenuIndex == 1 ? G::range
+                                                  : G::zoomIn});
     return menu;
 }
 
 void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
+    const auto runCommand = [this](juce::CommandID command) {
+        if (callbacks_.onInvokeCommand)
+            callbacks_.onInvokeCommand(command);
+    };
     switch (menuItemID) {
+        case 918274:
+            MonolithRecorder::show([this] {
+                if (callbacks_.onInvokeCommand)
+                    callbacks_.onInvokeCommand(CommandIDs::showTrackChain);
+            });
+            break;
+        case 918273: SamuraiPanel::show(); break;
         // File menu
         case NewProject:
             invokeApplicationCommand(CommandIDs::newProject);
@@ -609,6 +852,36 @@ void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
             break;
 
         // View menu
+        case ShowPlaylist:
+            runCommand(CommandIDs::showArrangeView);
+            break;
+        case ShowChannelRack:
+            runCommand(CommandIDs::showChannelRack);
+            break;
+        case ShowPianoRoll:
+            runCommand(CommandIDs::showPianoRoll);
+            break;
+        case ShowPluginBrowser:
+            runCommand(CommandIDs::togglePluginBrowser);
+            break;
+        case ShowMixer:
+            runCommand(CommandIDs::showMixView);
+            break;
+        case ShowEffectsChain:
+            runCommand(CommandIDs::showTrackChain);
+            break;
+        case OpenInstrument:
+            runCommand(CommandIDs::openInstrumentEditor);
+            break;
+        case ToggleAutomationLanes:
+            runCommand(CommandIDs::toggleAutomationLanes);
+            break;
+        case FoldAutomationLanes:
+            runCommand(CommandIDs::toggleAutomationLanesExpanded);
+            break;
+        case ApplyFlStudioWorkflow:
+            runCommand(CommandIDs::applyFlStudioWorkflow);
+            break;
         case ToggleLeftPanel:
             if (callbacks_.onToggleLeftPanel)
                 callbacks_.onToggleLeftPanel(!leftPanelVisible_);
@@ -780,7 +1053,8 @@ void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
                 int idx = menuItemID - RecentProjectBase;
                 auto recentPaths = Config::getInstance().getRecentProjects();
                 if (idx < static_cast<int>(recentPaths.size()) && callbacks_.onOpenRecentProject) {
-                    callbacks_.onOpenRecentProject(juce::String(recentPaths[idx]));
+                    callbacks_.onOpenRecentProject(
+                        recentProjectFile(juce::String(recentPaths[idx])).getFullPathName());
                 }
             }
             // Clear Recent Projects (ID 160)

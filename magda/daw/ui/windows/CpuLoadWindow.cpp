@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "CpuLoadWindow.hpp"
 
 #include <algorithm>
@@ -153,7 +154,7 @@ class TrackLoadList : public juce::Component {
                 g.fillPath(triangle);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
             }
-            g.drawText(row.name, name, juce::Justification::centredLeft, true);
+            ruin::drawText(g, row.name, name, juce::Justification::centredLeft, true);
 
             auto bar = area.removeFromLeft(barWidth).reduced(0, 6);
             const auto label = bar.removeFromRight(40);
@@ -169,13 +170,13 @@ class TrackLoadList : public juce::Component {
             g.fillRect(bar.withX(bar.getX() + callbackWidth).withWidth(aheadWidth));
             g.setFont(fonts.getMonoFont(11.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-            g.drawText(percent(row.share.total()), label, juce::Justification::centredRight);
+            ruin::drawText(g, percent(row.share.total()), label, juce::Justification::centredRight);
 
             g.setFont(fonts.getUIFont(11.0f));
-            g.drawText(whereOf(row.share), area.removeFromLeft(whereWidth).withTrimmedLeft(10),
+            ruin::drawText(g, whereOf(row.share), area.removeFromLeft(whereWidth).withTrimmedLeft(10),
                        juce::Justification::centredLeft);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-            g.drawText(row.detail, area, juce::Justification::centredLeft, true);
+            ruin::drawText(g, row.detail, area, juce::Justification::centredLeft, true);
         }
     }
 
@@ -208,7 +209,7 @@ class CpuLoadView : public juce::Component, private juce::Timer {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
         paintSummary(g);
         paintGraph(g);
     }
@@ -258,7 +259,7 @@ class CpuLoadView : public juce::Component, private juce::Timer {
         auto top = area.removeFromTop(24);
         g.setFont(fonts.getUIFontBold(16.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-        g.drawText(tr("transport.cpu.cpu") + " " + percent(latest.cpu), top,
+        ruin::drawText(g, tr("transport.cpu.cpu") + " " + percent(latest.cpu), top,
                    juce::Justification::centredLeft);
 
         g.setFont(fonts.getUIFont(12.0f));
@@ -269,7 +270,7 @@ class CpuLoadView : public juce::Component, private juce::Timer {
             g.fillRect(slot.removeFromLeft(12).withSizeKeepingCentre(10, 3));
             slot.removeFromLeft(6);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-            g.drawText(text, slot, juce::Justification::centredLeft);
+            ruin::drawText(g, text, slot, juce::Justification::centredLeft);
         };
         item(callbackColour(), tr("cpu_load.callback") + " " + percent(latest.render.callback));
         item(aheadColour(), tr("cpu_load.ahead") + " " + percent(latest.render.ahead));
@@ -317,8 +318,8 @@ class CpuLoadView : public juce::Component, private juce::Timer {
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("100%", graph_.reduced(4, 2), juce::Justification::topLeft);
-        g.drawText(tr("cpu_load.last_30s"), graph_.reduced(4, 2), juce::Justification::bottomRight);
+        ruin::drawText(g, "100%", graph_.reduced(4, 2), juce::Justification::topLeft);
+        ruin::drawText(g, tr("cpu_load.last_30s"), graph_.reduced(4, 2), juce::Justification::bottomRight);
     }
 
     /** @brief One half-second window, every figure a share of the machine's CPU. */

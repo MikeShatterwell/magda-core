@@ -46,7 +46,7 @@ bool UndoManager::executeCommand(std::unique_ptr<UndoableCommand> command) {
     // Check if we can merge with the previous command
     // Do not merge across the saved checkpoint: doing so would make the exact
     // on-disk state unreachable by undo.
-    if (!undoStack_.empty() && beforeStateId != savedStateId_ &&
+    if (!undoStack_.empty() && beforeStateId != savedStateId_ && !checkpoints_.contains(beforeStateId) &&
         undoStack_.back().command->canMergeWith(command.get())) {
         undoStack_.back().command->mergeWith(command.get());
         undoStack_.back().afterStateId = currentStateId_;
@@ -62,6 +62,49 @@ bool UndoManager::executeCommand(std::unique_ptr<UndoableCommand> command) {
     updateProjectDirtyState();
     notifyListeners();
     return true;
+}
+
+std::vector<UndoManager::Step> UndoManager::history() const {
+    std::vector<Step> steps;
+    if (compoundDepth_ > 0)
+        return steps;
+    auto add = [&](std::uint64_t id, juce::String text) {
+        const auto named = checkpoints_.find(id);
+        steps.push_back({id, std::move(text), named == checkpoints_.end() ? juce::String{} : named->second,
+                         id == currentStateId_, id == savedStateId_});
+    };
+    add(undoStack_.empty() ? currentStateId_ : undoStack_.front().beforeStateId, "Start of history");
+    for (const auto& entry : undoStack_)
+        add(entry.afterStateId, entry.command->getDescription());
+    for (auto i = redoStack_.rbegin(); i != redoStack_.rend(); ++i)
+        add(i->afterStateId, i->command->getDescription());
+    return steps;
+}
+
+bool UndoManager::goToState(std::uint64_t id) {
+    const auto states = history();
+    auto target = std::find_if(states.begin(), states.end(), [id](const auto& s) { return s.id == id; });
+    auto cursor = std::find_if(states.begin(), states.end(), [](const auto& s) { return s.current; });
+    if (target == states.end() || cursor == states.end())
+        return false;
+    while (cursor != target) {
+        if (cursor < target) {
+            if (!redo()) return false;
+            ++cursor;
+        } else {
+            if (!undo()) return false;
+            --cursor;
+        }
+        if (cursor->id != currentStateId_) return false;
+    }
+    return true;
+}
+
+void UndoManager::nameCheckpoint(juce::String name) {
+    if (compoundDepth_ != 0) return;
+    if (name.trim().isEmpty()) checkpoints_.erase(currentStateId_);
+    else checkpoints_[currentStateId_] = name.trim().substring(0, 80);
+    notifyListeners();
 }
 
 bool UndoManager::undo() {
@@ -135,6 +178,7 @@ void UndoManager::clearHistory() {
     // route back to the saved state but not the fact that current state differs
     // from it, so undoHistoryDirty_ stays correct and a later save still clears
     // it through markCurrentStateSaved().
+    checkpoints_.clear();
     undoStack_.clear();
     redoStack_.clear();
     compoundCommands_.clear();
@@ -143,7 +187,11 @@ void UndoManager::clearHistory() {
 }
 
 void UndoManager::markCurrentStateSaved() {
-    savedStateId_ = currentStateId_;
+    markStateSaved(currentStateId_);
+}
+
+void UndoManager::markStateSaved(std::uint64_t id) {
+    savedStateId_ = id;
     updateProjectDirtyState();
 }
 

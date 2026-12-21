@@ -18,7 +18,7 @@ class EditToolPalette final : public juce::Component {
         addAndMakeVisible(buttons_);
         buttons_.addMouseListener(this, true);
         setWantsKeyboardFocus(true);
-        setSize(EditToolButtons::kWidth, EditToolButtons::kHeight);
+        setSize(EditToolButtons::widthFor(buttons_.getNumTools()), EditToolButtons::kHeight);
     }
 
     void resized() override {
@@ -38,8 +38,8 @@ class EditToolPalette final : public juce::Component {
 
     bool keyPressed(const juce::KeyPress& key) override {
         const auto c = key.getTextCharacter();
-        if (!key.getModifiers().isAnyModifierKeyDown() && c >= '1' && c <= '5') {
-            state_.setTool(static_cast<EditTool>(c - '1'));
+        if (!key.getModifiers().isAnyModifierKeyDown() && c >= '1' && c <= '0' + buttons_.getNumTools()) {
+            state_.setTool(c == '6' ? EditTool::Paint : static_cast<EditTool>(c - '1'));
             dismiss();
             return true;
         }

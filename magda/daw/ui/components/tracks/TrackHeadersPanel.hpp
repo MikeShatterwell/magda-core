@@ -156,6 +156,9 @@ class TrackHeadersPanel : public juce::Component,
 
     // I/O routing column, shown for every track at once.
     void toggleIORouting();
+    /** Simple headers show name, mute, solo and the instrument only. */
+    bool simpleHeaders() const;
+    void setSimpleHeaders(bool simple);
 
     /** @brief The add-track menu (audio, group, aux, chord), opened over @p screenArea. */
     static void showAddTrackMenu(juce::Rectangle<int> screenArea);
@@ -199,6 +202,7 @@ class TrackHeadersPanel : public juce::Component,
         bool isSeparator = false;   // A row with no head: a rule and an optional name (#3228)
         bool isGroupTrack = false;  // A real group, with a strip beside its own row (#3228)
         bool isCollapsed = false;   // Is group collapsed?
+        std::unique_ptr<juce::TextButton> laneDisclosure;
         // Which controls this track type exposes — shared with the inspector
         // so the two views can't drift. Set from TrackControlsPolicy::forTrack.
         TrackControlsPolicy policy;
@@ -242,6 +246,7 @@ class TrackHeadersPanel : public juce::Component,
         std::unique_ptr<juce::Label> masterPeakLabel;          // Master-only compact peak readout
         std::unique_ptr<juce::DrawableButton> collapseButton;  // For groups
         std::unique_ptr<SvgButton> automationButton;           // Show automation lanes
+        std::unique_ptr<juce::TextButton> instrumentButton;    // Simple headers: instrument menu
         std::unique_ptr<InputTypeSelector> inputTypeSelector;  // Hidden, kept for internal state
         std::unique_ptr<RoutingSelector> audioInputSelector;   // Audio input
         std::unique_ptr<RoutingSelector> inputSelector;        // MIDI input
@@ -270,6 +275,7 @@ class TrackHeadersPanel : public juce::Component,
         ~TrackHeader() = default;
     };
 
+    TrackId agentTrack_ = INVALID_TRACK_ID;
     std::vector<std::unique_ptr<TrackHeader>> trackHeaders;
     std::vector<TrackId> visibleTrackIds_;  // Track IDs in display order
     std::unordered_map<TrackId, std::vector<AutomationLaneId>> visibleAutomationLanes_;
@@ -301,6 +307,13 @@ class TrackHeadersPanel : public juce::Component,
 
     // I/O routing visibility
     bool showIORouting_ = true;
+    bool ioColumnShown() const;
+    void showInstrumentMenu(TrackId trackId, juce::Component& anchor);
+    /** @brief Places mute, solo and the instrument button at the right of the name row. */
+    void layoutSimpleControls(TrackHeader& header, juce::Rectangle<int>& nameRow);
+    /** @brief Re-reads every row's height; simple headers show them scaled down. */
+    void reloadTrackHeights();
+    bool lastSimpleHeaders_ = false;
 
     // Header orientation (true = headers on right side of content)
     bool headersOnRight_ = false;
@@ -455,6 +468,7 @@ class TrackHeadersPanel : public juce::Component,
 
     // Automation lane header painting
     void paintAutomationLaneHeaders(juce::Graphics& g, int trackIndex);
+    AutoLaneHeaderInsets laneHeaderInsets(int trackIndex) const;
 
     // Automation lane header button management
     void rebuildLaneHeaderButtons();

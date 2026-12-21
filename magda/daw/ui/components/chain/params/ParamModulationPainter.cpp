@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "params/ParamModulationPainter.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -12,11 +13,11 @@ void drawHorizontalBar(juce::Graphics& g, juce::Colour colour, int startX, int y
                        int height) {
     g.setColour(colour);
     if (width > 0)
-        g.fillRoundedRectangle(static_cast<float>(startX), static_cast<float>(y),
+        ruin::fillRoundedRectangle(g, static_cast<float>(startX), static_cast<float>(y),
                                static_cast<float>(juce::jmax(1, width)), static_cast<float>(height),
                                1.0f);
     else if (width < 0)
-        g.fillRoundedRectangle(static_cast<float>(startX + width), static_cast<float>(y),
+        ruin::fillRoundedRectangle(g, static_cast<float>(startX + width), static_cast<float>(y),
                                static_cast<float>(juce::jmax(1, -width)),
                                static_cast<float>(height), 1.0f);
 }
@@ -25,11 +26,11 @@ void drawVerticalBar(juce::Graphics& g, juce::Colour colour, int x, int startY, 
                      int height) {
     g.setColour(colour);
     if (height > 0)
-        g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(startY - height),
+        ruin::fillRoundedRectangle(g, static_cast<float>(x), static_cast<float>(startY - height),
                                static_cast<float>(width), static_cast<float>(juce::jmax(1, height)),
                                1.0f);
     else if (height < 0)
-        g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(startY),
+        ruin::fillRoundedRectangle(g, static_cast<float>(x), static_cast<float>(startY),
                                static_cast<float>(width),
                                static_cast<float>(juce::jmax(1, -height)), 1.0f);
 }

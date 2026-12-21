@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../../../utils/ScopedListener.hpp"
+#include "../../interaction/ArrangementPan.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../state/TimelineController.hpp"
 #include "LoopMarkerInteraction.hpp"
@@ -22,8 +23,18 @@ class TimelineController;
 
 // TimeDisplayMode and ArrangementSection are now defined in TimelineState.hpp
 
-class TimelineComponent : public juce::Component, public TimelineStateListener {
+class TimelineComponent : public juce::Component, public juce::TooltipClient, public TimelineStateListener {
   public:
+    juce::String getTooltip() override {
+        const auto p = getMouseXYRelative();
+        const auto rows = rulerRows();
+        if (rows.target(p.y) == RulerRows::range)
+            return "Drag to select time across all tracks. Drag a diamond to resize. Click to clear.";
+        if (rows.target(p.y) == RulerRows::loop && loopInteraction_.getStartPosition() >= 0)
+            return "Drag the loop or its ends. Double-click an enabled loop to fit it.";
+        return "Drag to scrub. Hold Alt for free positioning. Right-click for markers and punch points.";
+    }
+
     TimelineComponent();
     ~TimelineComponent() override;
 
@@ -152,11 +163,9 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
     std::function<void(double, bool)> onPlayheadPositionBeatsChanged;
     std::function<void(int, const ArrangementSection&)> onSectionChanged;
     std::function<void(const juce::String&, double, double)> onSectionAddedBeats;
-    std::function<void(double, double, int)>
-        onZoomChanged;  // Callback for zoom changes (newZoom, anchorBeats, anchorScreenX)
-    std::function<void()> onZoomEnd;  // Callback when zoom operation ends
-    std::function<void(double, double)>
-        onLoopRegionBeatsChanged;  // Callback when loop region changes
+    // Start, end, and whether the change turns the loop on: drawing a new loop does,
+    // editing an existing one keeps its on/off state.
+    std::function<void(double, double, bool)> onLoopRegionBeatsChanged;
     std::function<void(const ResolvedGesture&)>
         onArrangementGesture;  // Wheel gesture resolved via GestureRouter (#21/#26)
     // Fires when the user drags the ruler strip beneath the loop marker area to
@@ -172,6 +181,7 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
 
   private:
     // RAII listener guard — destroyed before cached state below
+    interaction::ArrangementPan pan_;
     ScopedListener<TimelineController, TimelineStateListener> timelineListener_{this};
 
     // Layout: use LayoutConfig::TIMELINE_LEFT_PADDING directly
@@ -217,15 +227,9 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
     bool secondsRulerVisible_ = false;  // Splits the ruler into bars + seconds rows
 
     // Mouse interaction state
-    bool isZooming = false;
-    bool isPendingPlayheadClick = false;  // True if we might set playhead on mouseUp
-    int mouseDownX = 0;
-    int mouseDownY = 0;
-    double zoomStartValue = 1.0;
-    double zoomAnchorBeats = 0.0;  // Beat position to keep stable during zoom
-    int zoomAnchorScreenX = 0;     // Screen X position where anchor should stay
-    GestureAxis zoomDragAxis = GestureAxis::Vertical;
-    static constexpr int DRAG_THRESHOLD = 5;  // Pixels of movement before it's a drag
+    bool isScrubbing_ = false;
+    bool loopBypassSnap_ = false;  // Alt held during a loop-row gesture
+    void scrubTo(const juce::MouseEvent& event);
 
     // Helper methods — beats are the native domain
     int beatsToPixel(double beats) const;
@@ -240,7 +244,6 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
     double snapBeatsToGrid(double beats) const;
     int secondsDurationToPixels(double durationSeconds) const;  // Seconds display mode only
     void drawTimeMarkers(juce::Graphics& g);
-    void drawPlayhead(juce::Graphics& g);
     void drawArrangementSections(juce::Graphics& g);
     void drawSection(juce::Graphics& g, const ArrangementSection& section, bool isSelected) const;
     void drawLoopMarkerFlags(juce::Graphics& g);  // Draws the loop strip (rail + endpoint caps)
@@ -257,14 +260,17 @@ class TimelineComponent : public juce::Component, public TimelineStateListener {
     // Bar numbers grow when the seconds row is hidden (the bars row is taller).
     float barLabelFontSize() const;
 
-    // The ruler is a fixed-height stack of four rows. When the seconds row is
+    // The ruler is a fixed-height stack of five rows. When the seconds row is
     // hidden its height folds into the bars row, so the total never changes.
     struct RulerRows {
         int barsTop, barsBottom;
         int secondsTop, secondsBottom;  // equal (zero height) when hidden
         int loopTop, loopBottom;
+        int rangeTop, rangeBottom;
         int playheadTop, playheadBottom;
         bool hasSeconds;
+        enum Band { sections, bars, seconds, loop, range, playhead };
+        Band target(int y) const;
     };
     RulerRows rulerRows() const;
 

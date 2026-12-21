@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/SamplerZoneEditor.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -357,7 +358,7 @@ void SamplerZoneEditor::showZoneMenu(int index) {
 void SamplerZoneEditor::paint(juce::Graphics& g) {
     for (const auto& tile : tiles_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(tile.toFloat(), 5.0f);
+        ruin::fillRoundedRectangle(g, tile.toFloat(), 5.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
         g.drawRoundedRectangle(tile.toFloat().reduced(0.5f), 5.0f, 1.0f);
     }
@@ -378,7 +379,7 @@ void SamplerZoneEditor::paint(juce::Graphics& g) {
             g.drawVerticalLine(juce::roundToInt(x0), static_cast<float>(grid_.getY()),
                                static_cast<float>(grid_.getBottom()));
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-            g.drawText(noteName(key),
+            ruin::drawText(g, noteName(key),
                        juce::Rectangle<float>(x0 + 2.0f, grid_.getBottom() - 12.0f, 40.0f, 12.0f),
                        juce::Justification::centredLeft, false);
         }
@@ -399,7 +400,7 @@ void SamplerZoneEditor::paint(juce::Graphics& g) {
     if (zones_.empty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
         g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-        g.drawText("Drop samples or a folder to map them by note", grid_,
+        ruin::drawText(g, "Drop samples or a folder to map them by note", grid_,
                    juce::Justification::centred);
     }
 }

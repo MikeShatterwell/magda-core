@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "ProjectInfo.hpp"
+#include "ProjectFileStamp.hpp"
 #include "RecoverySession.hpp"
 
 namespace magda {
@@ -145,6 +146,16 @@ class ProjectManager {
      * @return true on success, false if no current file or save failed
      */
     bool saveProject();
+
+    /**
+     * Save to the current file, writing it on a background thread so the UI keeps running.
+     * Falls back to saveProject() when the save also moves media. onDone runs on the
+     * message thread with the outcome; edits made during the write stay unsaved.
+     */
+    void saveProjectInBackground(std::function<void(bool saved, const juce::String& error)> onDone);
+
+    /// Wait for a background save and apply its result. Lifecycle calls do this themselves.
+    void finishPendingSave();
 
     /// A v0 project must be saved into a separate v1 project folder.
     bool requiresV1ProjectCopy() const;
@@ -345,6 +356,23 @@ class ProjectManager {
     std::function<void()> onBeforeSave;
 
     /**
+     * @brief What the timer's autosave captures instead of onBeforeSave: the same state
+     * without reading any plugin. Unset, the autosave falls back to onBeforeSave.
+     */
+    std::function<void()> onBeforeAutosave;
+
+    /**
+     * @brief One step per hosted plugin, each reading that plugin's state into the model.
+     *
+     * The timer's autosave runs one step per message-loop turn, so a project with dozens
+     * of Kontakt instances no longer freezes the UI for seconds while they are all read.
+     */
+    std::function<std::vector<std::function<void()>>()> pluginStateCaptures;
+
+    /// True while the transport plays or records; the timer's autosave then reads no plugin.
+    std::function<bool()> isTransportRunning;
+
+    /**
      * @brief Callback invoked after loading a project to restore UI state (zoom, view mode)
      */
     std::function<void(const ProjectInfo&)> onAfterLoad;
@@ -370,6 +398,35 @@ class ProjectManager {
     bool isAutoSaveEnabled() const {
         return autoSaveEnabled_;
     }
+
+    static constexpr int kAutosaveSettleMs = 4000;
+    static constexpr int kAutosaveMaxDeferMs = 60 * 1000;
+
+    /**
+     * @brief Whether the timer's autosave should wait for an edit to settle: it is younger
+     * than kAutosaveSettleMs and the deferral (0 = starting now) younger than
+     * kAutosaveMaxDeferMs. A running transport never defers it (2026-12-19: an autosave
+     * held "until the transport stops" lost seven minutes of edits to a crash).
+     */
+    static bool shouldDeferAutosave(juce::int64 nowMs, juce::int64 lastEditMs,
+                                    juce::int64 deferredSinceMs);
+
+    /// An open autosave deferral: its start (0 = none).
+    struct AutosaveDeferral {
+        juce::int64 sinceMs = 0;
+    };
+    /// SaveModel snapshots the model with the plugin states it already holds: reading a
+    /// plugin suspends it, which would be heard while the transport runs.
+    enum class AutosaveStep { Skip, Defer, Save, SaveModel };
+
+    /**
+     * @brief One autosave tick: with no edit since the last snapshot the deferral closes and
+     * the tick skips; otherwise the deferral opens if needed and shouldDeferAutosave() decides.
+     * A snapshot taken while the transport runs is SaveModel.
+     */
+    static AutosaveStep stepAutosave(AutosaveDeferral& deferral, bool unsnapshottedEdit,
+                                     juce::int64 nowMs, juce::int64 lastEditMs,
+                                     bool transportRunning);
 
     /** Run the same dirty/enabled check and save used by the autosave timer. */
     bool performAutosave();
@@ -528,6 +585,7 @@ class ProjectManager {
 
     ProjectInfo currentProject_;
     juce::File currentFile_;
+    ProjectFileStamp diskStamp_;
     juce::File mediaDirectory_;
     bool isDirty_ = false;
     bool externalDirty_ = false;
@@ -543,6 +601,37 @@ class ProjectManager {
     /// juce::Timer that lives as long as this singleton outlives the message
     /// system it needs, and JUCE tears the two down in that order.
     std::unique_ptr<juce::TimedCallback> autoSaveTimer_;
+    int autoSaveIntervalMs_ = 60000;
+
+    // The timer's autosave writes its snapshot on this thread; see autoSaveTick().
+    std::thread autosaveThread_;
+    bool autosaveWriting_ = false;
+    std::uint64_t autosavedRevision_ = 0;
+    std::uint64_t autosavedGeneration_ = 0;
+    std::uint64_t autosaveEpoch_ = 0;  // bumped by saves; a stale background snapshot is dropped
+    AutosaveDeferral autosaveDeferral_;
+    ProjectInfo prepareAutosave(RecoveryEntry& entry, bool readPlugins);
+    void startBackgroundAutosave(bool readPlugins, double pluginCaptureMs = 0.0);
+    void joinAutosaveThread();
+
+    // The timer's autosave reading its plugins one message-loop turn at a time.
+    struct AutosaveCapture {
+        std::vector<std::function<void()>> steps;
+        std::size_t next = 0;
+        std::uint64_t epoch = 0;
+        std::uint64_t generation = 0;
+        double totalMs = 0.0;
+        double longestMs = 0.0;
+    };
+    std::unique_ptr<AutosaveCapture> autosaveCapture_;
+    void startSteppedAutosave();
+    void runAutosaveCaptureStep();
+
+    // Interactive Save writes on this thread; see saveProjectInBackground().
+    struct BackgroundSave;
+    std::shared_ptr<BackgroundSave> pendingSave_;
+    std::thread saveThread_;
+    void applyBackgroundSave(const std::shared_ptr<BackgroundSave>& save);
 
     std::vector<ProjectManagerListener*> listeners_;
     juce::String lastError_;

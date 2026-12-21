@@ -72,6 +72,9 @@ class MainView : public juce::Component,
 
     // Loop controls
     void setLoopEnabled(bool enabled);
+    void toggleLoop();
+    /** Loop the time selection, or else the selected clip; false if there is neither. */
+    bool loopToSelectionOrClip();
 
     // Snap controls
     void syncSnapState();
@@ -145,6 +148,7 @@ class MainView : public juce::Component,
     bool keyPressed(const juce::KeyPress& key) override;
     /** @brief Opens the edit tools at the mouse; false while the arrangement is not showing. */
     bool showToolPalette();
+    void setAllTrackHeights(int height);
 
     // Mouse handling for zoom
     void mouseDown(const juce::MouseEvent& event) override;
@@ -213,6 +217,7 @@ class MainView : public juce::Component,
     std::unique_ptr<juce::Viewport> masterAutomationViewport;
     std::unique_ptr<MasterAutomationContentPanel> masterAutomationContentPanel;
     int masterAutomationHeight = 0;  // computed band height; 0 collapses the band
+    int cappedMasterAutomationHeight() const;
     ViewMode currentViewMode_ = ViewMode::Arrange;
     bool masterVisible_ = true;
 
@@ -253,10 +258,6 @@ class MainView : public juce::Component,
 
     // Initial zoom setup flag
     bool initialZoomSet = false;
-
-    // Zoom anchor tracking (for smooth zoom centering)
-    bool isZoomActive = false;
-    int zoomAnchorViewportX = 0;  // Viewport-relative position to keep stable
 
     // Layout - uses LayoutConfig for centralized configuration
     // The marker lane folds away while the project has no markers.
@@ -344,7 +345,6 @@ class MainView : public juce::Component,
     void setupCallbacks();
     void resetZoomToFitTimeline();
     void zoomToSelection();
-    void setAllTrackHeights(int height);
     void syncStateFromController();
 
     // Resize handle helper methods
@@ -356,7 +356,6 @@ class MainView : public juce::Component,
     // Selection and loop helper methods
     void setupSelectionCallbacks();
     void clearTimeSelection();
-    void createLoopFromSelection();
 
     // Zoom scroll bar synchronization
     void updateHorizontalZoomScrollBar();
@@ -618,6 +617,15 @@ class MainView::AuxHeadersPanel : public juce::Component,
         return static_cast<int>(auxRows_.size());
     }
 
+    static constexpr int FOLD_BAR_HEIGHT = 20;
+    /** @brief Height of the "Returns" bar simple headers put above the rows, else 0. */
+    static int foldBarHeight();
+    /** @brief Whether the rows are folded into the bar (simple headers only). */
+    bool folded() const {
+        return folded_ && foldBarHeight() > 0;
+    }
+    std::function<void()> onFoldChanged;
+
   private:
     struct AuxRow {
         TrackId trackId = INVALID_TRACK_ID;
@@ -630,6 +638,10 @@ class MainView::AuxHeadersPanel : public juce::Component,
     };
 
     std::vector<std::unique_ptr<AuxRow>> auxRows_;
+    bool folded_ = true;  // session only
+    juce::Rectangle<int> rowsArea() const {
+        return getLocalBounds().withTrimmedTop(foldBarHeight());
+    }
     void rebuildAuxRows();
     juce::Rectangle<int> rowBounds(size_t index) const;
     // The self-listener delivers a click on the panel itself twice.
@@ -646,13 +658,16 @@ class MainView::AuxContentPanel : public juce::Component {
 
     void paint(juce::Graphics& g) override;
 
-    void setAuxTrackCount(int count) {
+    /** @brief @p topInset is the headers' fold bar, which has no rows beside it. */
+    void setAuxTrackCount(int count, int topInset) {
         auxTrackCount_ = count;
+        topInset_ = topInset;
         repaint();
     }
 
   private:
     int auxTrackCount_ = 0;
+    int topInset_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AuxContentPanel)
 };

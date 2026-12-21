@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledEqCurveView.hpp"
 
 #include <algorithm>
@@ -401,13 +402,13 @@ void CompiledEqCurveView::paint(juce::Graphics& g) {
         vacated.setBottom(geometry_.editor.getY());
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-    g.drawText("The curve is in the arrangement", vacated, juce::Justification::centred, false);
+    ruin::drawText(g, "The curve is in the arrangement", vacated, juce::Justification::centred, false);
 }
 
 void CompiledEqCurveView::paintCurve(juce::Graphics& g) {
     auto& fonts = FontManager::getInstance();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(plotArea_, 4.0f);
+    ruin::fillRoundedRectangle(g, plotArea_, 4.0f);
     if (plotArea_.getWidth() < 8.0f || plotArea_.getHeight() < 8.0f)
         return;
 
@@ -421,7 +422,7 @@ void CompiledEqCurveView::paintCurve(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
     g.setFont(fonts.getMonoFont(9.0f));
     for (float db : {12.0f, 6.0f, -6.0f})
-        g.drawText((db > 0.0f ? "+" : "") + juce::String(juce::roundToInt(db)),
+        ruin::drawText(g, (db > 0.0f ? "+" : "") + juce::String(juce::roundToInt(db)),
                    juce::Rectangle<float>(plotArea_.getRight() - 34.0f,
                                           dbToY(db, plotArea_) - 13.0f, 28.0f, 12.0f),
                    juce::Justification::centredRight, false);
@@ -501,7 +502,7 @@ void CompiledEqCurveView::paintCurve(juce::Graphics& g) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
             g.drawEllipse(node.reduced(0.75f), 1.5f);
         }
-        g.drawText(juce::String(b + 1), node, juce::Justification::centred, false);
+        ruin::drawText(g, juce::String(b + 1), node, juce::Justification::centred, false);
     }
 
     paintChips(g);
@@ -514,7 +515,7 @@ void CompiledEqCurveView::paintChips(juce::Graphics& g) {
         const auto chip = chipBounds(b);
         const auto colour = device_shell::chainColour(b);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(chip, 4.0f);
+        ruin::fillRoundedRectangle(g, chip, 4.0f);
         if (b == selectedBand_) {
             g.setColour(colour);
             g.drawRoundedRectangle(chip.reduced(0.75f), 4.0f, 1.5f);
@@ -531,10 +532,10 @@ void CompiledEqCurveView::paintChips(juce::Graphics& g) {
         inner.removeFromLeft(16.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
         g.setFont(fonts.getMonoFont(11.0f).boldened());
-        g.drawText(juce::String(b + 1), inner, juce::Justification::centredLeft, false);
+        ruin::drawText(g, juce::String(b + 1), inner, juce::Justification::centredLeft, false);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(fonts.getMonoFont(10.0f));
-        g.drawText(compactFrequency(band.freq), inner, juce::Justification::centredRight, false);
+        ruin::drawText(g, compactFrequency(band.freq), inner, juce::Justification::centredRight, false);
     }
 }
 
@@ -602,7 +603,7 @@ void CompiledEqCurveView::paintEditor(juce::Graphics& g) {
         return;
     const auto editor = geometry_.editor.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(editor, 4.0f);
+    ruin::fillRoundedRectangle(g, editor, 4.0f);
 
     paintNoteTile(g, bands_[static_cast<size_t>(selectedBand_)].freq);
 
@@ -623,13 +624,13 @@ void CompiledEqCurveView::paintNoteTile(juce::Graphics& g, float freqHz) {
     auto& fonts = FontManager::getInstance();
     const auto tile = geometry_.note.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(tile, 5.0f);
+    ruin::fillRoundedRectangle(g, tile, 5.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(tile.reduced(0.5f), 5.0f, 1.0f);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
     g.setFont(fonts.getUIFont(10.5f));
-    g.drawText("Note", geometry_.noteLabel, juce::Justification::centredLeft, false);
+    ruin::drawText(g, "Note", geometry_.noteLabel, juce::Justification::centredLeft, false);
     if (noteInput_.isBeingEdited())
         return;
     const auto inner = geometry_.noteValue;
@@ -641,11 +642,11 @@ void CompiledEqCurveView::paintNoteTile(juce::Graphics& g, float freqHz) {
     const int cents = juce::roundToInt((midi - std::round(midi)) * 100.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_VALUE_TEXT));
     g.setFont(fonts.getUIFontMedium(13.5f));
-    g.drawText(note, inner, juce::Justification::centredLeft, false);
+    ruin::drawText(g, note, inner, juce::Justification::centredLeft, false);
     if (cents != 0) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(fonts.getMonoFont(10.0f));
-        g.drawText((cents > 0 ? "+" : "") + juce::String(cents) +
+        ruin::drawText(g, (cents > 0 ? "+" : "") + juce::String(cents) +
                        juce::String::fromUTF8("\xc2\xa2"),
                    inner, juce::Justification::centredRight, false);
     }
@@ -777,6 +778,9 @@ void CompiledEqCurveView::mouseDrag(const juce::MouseEvent& e) {
         return;
 
     const auto& band = bands_[draggedBand_];
+    // An off band is skipped by the curve, so moving one turns it on, or its node leaves the curve.
+    if (!band.enabled)
+        setBandEnabled(draggedBand_, true);
     const float newFreq = juce::jlimit(kFreqMinHz, kFreqMaxHz, xToFreq(e.position.x));
     writeBandParam(draggedBand_, Plugin::kBandFreqOffset, newFreq);
 

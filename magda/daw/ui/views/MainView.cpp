@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "MainView.hpp"
 
 #include <BinaryData.h>
@@ -12,6 +13,8 @@
 #include <set>
 #include <utility>
 
+#include "../state/TimelineSelection.hpp"
+#include "../components/automation/AutomationLaneComponent.hpp"
 #include "../components/automation/AutomationMenu.hpp"
 #include "../components/automation/MasterAutomationLanes.hpp"
 #include "../components/common/EditToolPalette.hpp"
@@ -26,6 +29,7 @@
 #include "../themes/FontManager.hpp"
 #include "ArrangementViewportPolicy.hpp"
 #include "Config.hpp"
+#include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "TrackHeightPresetsPanel.hpp"
 #include "audio/TrackMeters.hpp"
 #include "audio/controllers/ControllerParamWriter.hpp"
@@ -49,6 +53,21 @@
 #include "ui/components/timeline/PlayheadStyle.hpp"
 
 namespace magda {
+
+namespace {
+
+/// A viewport that reports its vertical scroll, for a fixed column that has to follow it.
+class ScrollReportingViewport : public juce::Viewport {
+  public:
+    std::function<void(int)> onScrollY;
+
+    void visibleAreaChanged(const juce::Rectangle<int>& area) override {
+        if (onScrollY)
+            onScrollY(area.getY());
+    }
+};
+
+}  // namespace
 
 // dB conversion helpers for meters
 namespace {
@@ -246,9 +265,10 @@ void MainView::setupComponents() {
     // Create grid overlay component (vertical time grid lines - below selection and playhead)
     gridOverlay = std::make_unique<GridOverlayComponent>();
     gridOverlay->setController(timelineController.get());
-    gridOverlay->getOccludedAreas = [this]() {
+    gridOverlay->getOccludedAreas = [this](juce::Rectangle<int> dirty) {
         juce::RectangleList<int> areas;
-        for (const auto& clip : trackContentPanel->getVisibleClipBounds())
+        const auto within = trackContentPanel->getLocalArea(gridOverlay.get(), dirty);
+        for (const auto& clip : trackContentPanel->getVisibleClipBounds(within))
             areas.add(gridOverlay->getLocalArea(trackContentPanel.get(), clip));
         return areas;
     };
@@ -265,6 +285,7 @@ void MainView::setupComponents() {
 
     // Create fixed aux track section (above master)
     auxHeadersPanel = std::make_unique<AuxHeadersPanel>();
+    auxHeadersPanel->onFoldChanged = [this] { tracksChanged(); };
     addAndMakeVisible(*auxHeadersPanel);
     auxHeadersPanel->setVisible(false);
     auxContentPanel = std::make_unique<AuxContentPanel>();
@@ -284,10 +305,16 @@ void MainView::setupComponents() {
     // a content viewport scroll-synced to the arrangement.
     masterAutomationHeaderPanel = std::make_unique<MasterAutomationHeaderPanel>();
     addAndMakeVisible(*masterAutomationHeaderPanel);
-    masterAutomationViewport = std::make_unique<juce::Viewport>();
+    auto bandViewport = std::make_unique<ScrollReportingViewport>();
+    bandViewport->onScrollY = [this](int scrollY) {
+        masterAutomationHeaderPanel->setScrollY(scrollY);
+    };
+    masterAutomationViewport = std::move(bandViewport);
     masterAutomationContentPanel = std::make_unique<MasterAutomationContentPanel>();
     masterAutomationViewport->setViewedComponent(masterAutomationContentPanel.get(), false);
-    masterAutomationViewport->setScrollBarsShown(false, false);
+    // The band is capped (cappedMasterAutomationHeight), so it scrolls its lanes vertically.
+    masterAutomationViewport->setScrollBarsShown(true, false, true, false);
+    masterAutomationViewport->setScrollBarThickness(8);
     addAndMakeVisible(*masterAutomationViewport);
     // The time grid and the playhead line both extend down through this band, so
     // re-raise them above the band components (created after them). Both are
@@ -541,6 +568,13 @@ void MainView::setupComponents() {
         ioToggleButton->setActive(trackHeadersPanel->isIORoutingVisible());
         resized();
         updateContentSizes();
+        if (masterAutomationHeaderPanel)
+            masterAutomationHeaderPanel->resized();  // its buttons follow the header mode
+        if (auxHeadersPanel) {
+            tracksChanged();  // the returns' fold bar comes and goes with simple headers
+            auxHeadersPanel->resized();
+            auxHeadersPanel->repaint();
+        }
     };
     ioToggleButton->setTooltip("Toggle I/O routing");
     ioToggleButton->setActive(trackHeadersPanel->isIORoutingVisible());
@@ -583,6 +617,8 @@ void MainView::setupCallbacks() {
     // Set up timeline callbacks
     timeline->onPlayheadPositionBeatsChanged = [this](double positionBeats, bool bypassSnap) {
         dispatchUserPlayheadPositionBeats(positionBeats, bypassSnap);
+        if (audioEngine_ && audioEngine_->isPlaying() && !audioEngine_->isRecording())
+            audioEngine_->locate(timelineController->getState().playhead.editPosition);
     };
 
     // Mouse-wheel gestures over the arrangement (ruler + track content) resolve
@@ -604,7 +640,7 @@ void MainView::setupCallbacks() {
         if (startBeats < 0 || endBeats < 0) {
             timelineController->dispatch(ClearTimeSelectionEvent{});
         } else {
-            timelineController->dispatch(
+            selectTimelineRange(*timelineController,
                 SetTimeSelectionBeatsEvent::allTracks(startBeats, endBeats));
             // Snap the playhead to the selection start only when the selection is
             // first created; resizing an existing edge leaves the playhead alone.
@@ -779,7 +815,8 @@ void MainView::timelineStateChanged(const TimelineState& state, ChangeFlags chan
         markerLaneViewport->setViewPosition(state.zoom.scrollX, 0);
         timelineViewport->setViewPosition(state.zoom.scrollX, 0);
         if (masterAutomationViewport)
-            masterAutomationViewport->setViewPosition(state.zoom.scrollX, 0);
+            masterAutomationViewport->setViewPosition(
+                state.zoom.scrollX, masterAutomationViewport->getViewPositionY());
         // Preserve current vertical scroll — state.zoom.scrollY may be stale
         // since vertical scrolling doesn't always dispatch to the controller
         int currentScrollY = trackContentViewport->getViewPositionY();
@@ -815,10 +852,9 @@ void MainView::timelineStateChanged(const TimelineState& state, ChangeFlags chan
         // the right edge (or jumps back, e.g. on loop), page the arrangement so
         // it sits near the left. Dispatching re-enters with a Scroll flag, which
         // syncs every horizontal surface (handled above).
-        // A ruler or scrollbar zoom drag re-pins its own anchor on every move, so
+        // A scrollbar zoom drag re-pins its own anchor on every move, so
         // paging here would make the view ping-pong between the two.
         const bool userZoomDragActive =
-            isZoomActive ||
             scrollContainer_->getScrollBar(MainViewScrollContainer::Axis::Horizontal).isDragging();
         if (state.playhead.isPlaying && Config::getInstance().getFollowPlayhead() &&
             !userZoomDragActive) {
@@ -1034,7 +1070,7 @@ juce::Rectangle<int> MainView::trackAreaBounds(const ArrangementLayout& layout) 
 }
 
 void MainView::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
     // Draw top border for visual separation from transport above
     g.setColour(ActiveTheme::getBorderColour());
@@ -1183,13 +1219,20 @@ MainView::ArrangementLayout MainView::computeArrangementLayout() const {
     return result;
 }
 
+int MainView::cappedMasterAutomationHeight() const {
+    // Pinned above the master, the band takes its height from the tracks: past a third of the
+    // view it scrolls its lanes instead.
+    const int cap = juce::jmax(AutomationLaneComponent::HEADER_HEIGHT * 3, getHeight() / 3);
+    return juce::jmin(masterAutomationBandHeight(verticalZoom), cap);
+}
+
 void MainView::resized() {
     scrollContainer_->setBounds(getLocalBounds());
     scrollContainer_->setAutoHideEnabled(Config::getInstance().getMainViewScrollbarsAutoHide());
 
     // Band height must be known before computeArrangementLayout carves the
     // band area above the master strip.
-    masterAutomationHeight = masterVisible_ ? masterAutomationBandHeight(verticalZoom) : 0;
+    masterAutomationHeight = masterVisible_ ? cappedMasterAutomationHeight() : 0;
 
     auto arrangementLayout = computeArrangementLayout();
     auto& layout = LayoutConfig::getInstance();
@@ -1263,7 +1306,8 @@ void MainView::resized() {
         masterAutomationContentPanel->setPixelsPerBeat(horizontalZoom);
         masterAutomationContentPanel->setTempoBPM(trackContentPanel->getTempo());
         masterAutomationContentPanel->setTimelineWidth(trackContentPanel->getWidth());
-        masterAutomationViewport->setViewPosition(trackContentViewport->getViewPositionX(), 0);
+        masterAutomationViewport->setViewPosition(trackContentViewport->getViewPositionX(),
+                                                  masterAutomationViewport->getViewPositionY());
     }
 
     if (auxVisible_) {
@@ -1451,7 +1495,8 @@ void MainView::scrollToPosition(double timePosition) {
     markerLaneViewport->setViewPosition(pixelPosition, 0);
     timelineViewport->setViewPosition(pixelPosition, 0);
     if (masterAutomationViewport)
-        masterAutomationViewport->setViewPosition(pixelPosition, 0);
+        masterAutomationViewport->setViewPosition(pixelPosition,
+                                                  masterAutomationViewport->getViewPositionY());
     trackContentViewport->setViewPosition(pixelPosition, trackContentViewport->getViewPositionY());
 }
 
@@ -1505,14 +1550,32 @@ bool MainView::isArrangementLocked() const {
 }
 
 void MainView::setLoopEnabled(bool enabled) {
-    // If enabling loop and there's an active time selection, create loop from it
-    if (enabled && timelineController->getState().selection.isActive()) {
-        timelineController->dispatch(CreateLoopFromSelectionEvent{});
+    // Turning the loop on keeps the loop there is. Only with none does it take the time
+    // selection, then the selected clip, then (in the controller) one bar at the playhead.
+    if (enabled && !timelineController->getState().loop.isValid() && loopToSelectionOrClip())
         return;
-    }
-
-    // Dispatch to controller
     timelineController->dispatch(SetLoopEnabledEvent{enabled});
+}
+
+void MainView::toggleLoop() {
+    setLoopEnabled(!timelineController->getState().loop.enabled);
+}
+
+bool MainView::loopToSelectionOrClip() {
+    if (timelineController->getState().selection.isActive()) {
+        timelineController->dispatch(CreateLoopFromSelectionEvent{});
+        return true;
+    }
+    const auto selectedClipId = SelectionManager::getInstance().getSelectedClip();
+    const auto* clip = selectedClipId != INVALID_CLIP_ID
+                           ? ClipManager::getInstance().getClip(selectedClipId)
+                           : nullptr;
+    if (clip == nullptr)
+        return false;
+    const double bpm = timelineController->getState().tempo.bpm;
+    timelineController->dispatch(
+        SetLoopRegionEvent{timelineStartSeconds(*clip, bpm), timelineEndSeconds(*clip, bpm)});
+    return true;
 }
 
 void MainView::syncSnapState() {
@@ -1551,22 +1614,10 @@ bool MainView::keyPressed(const juce::KeyPress& key) {
         return true;
     }
 
-    // Check for 'L' to create loop from time selection or selected clip
-    if (key == juce::KeyPress('l') || key == juce::KeyPress('L')) {
-        if (timelineController->getState().selection.isActive()) {
-            timelineController->dispatch(CreateLoopFromSelectionEvent{});
-        } else {
-            // Set loop from selected clip bounds
-            ClipId selectedClipId = SelectionManager::getInstance().getSelectedClip();
-            if (selectedClipId != INVALID_CLIP_ID) {
-                const auto* clip = ClipManager::getInstance().getClip(selectedClipId);
-                if (clip) {
-                    const double bpm = timelineController->getState().tempo.bpm;
-                    timelineController->dispatch(SetLoopRegionEvent{
-                        timelineStartSeconds(*clip, bpm), timelineEndSeconds(*clip, bpm)});
-                }
-            }
-        }
+    // L turns the transport loop on or off; Ctrl+L (a command) sets it to the selection.
+    if ((key == juce::KeyPress('l') || key == juce::KeyPress('L')) &&
+        !QwertyMidiKeyboard::claimsKey(key)) {
+        toggleLoop();
         return true;
     }
 
@@ -1690,7 +1741,8 @@ void MainView::scrollBarMoved(juce::ScrollBar* scrollBarThatHasMoved, double new
         markerLaneViewport->setViewPosition(scrollX, 0);
         timelineViewport->setViewPosition(scrollX, 0);
         if (masterAutomationViewport)
-            masterAutomationViewport->setViewPosition(scrollX, 0);
+            masterAutomationViewport->setViewPosition(
+                scrollX, masterAutomationViewport->getViewPositionY());
 
         // Update zoom scroll bar
         updateHorizontalZoomScrollBar();
@@ -1868,34 +1920,6 @@ void MainView::revealVerticalArrangementScrollbar() {
 }
 
 void MainView::setupTimelineCallbacks() {
-    // Set up timeline zoom callback - dispatches to TimelineController
-    timeline->onZoomChanged = [this](double newZoom, double anchorBeats, int anchorContentX) {
-        revealHorizontalArrangementScrollbar();
-
-        // Set crosshair cursor during zoom operations
-        setMouseCursor(juce::MouseCursor::CrosshairCursor);
-
-        // On first zoom callback, capture the viewport-relative position
-        if (!isZoomActive) {
-            isZoomActive = true;
-            int currentScrollX = trackContentViewport->getViewPositionX();
-            zoomAnchorViewportX = anchorContentX - currentScrollX;
-        }
-
-        // Dispatch to controller with anchor information
-        timelineController->dispatch(
-            SetZoomAnchoredBeatsEvent{newZoom, anchorBeats, zoomAnchorViewportX});
-    };
-
-    // Set up timeline zoom end callback
-    timeline->onZoomEnd = [this]() {
-        // Reset zoom anchor tracking for next zoom operation
-        isZoomActive = false;
-
-        // Reset cursor to normal when zoom ends
-        setMouseCursor(juce::MouseCursor::NormalCursor);
-    };
-
     // Set up zoom-to-fit callback (e.g., double-click to fit loop region)
     timeline->onZoomToFitBeatsRequested = [this](double startBeats, double endBeats) {
         if (endBeats <= startBeats)
@@ -2269,16 +2293,6 @@ void MainView::clearTimeSelection() {
     timelineController->dispatch(ClearTimeSelectionEvent{});
 }
 
-void MainView::createLoopFromSelection() {
-    // Dispatch to controller - it handles clearing selection after creating loop
-    timelineController->dispatch(CreateLoopFromSelectionEvent{});
-
-    const auto& state = timelineController->getState();
-    if (state.loop.isValid()) {
-        DBG("LOOP CREATED: " << state.loop.startTime << "s - " << state.loop.endTime << "s");
-    }
-}
-
 void MainView::setupSelectionCallbacks() {
     // Set up snap to grid callback for track content panel
     // This uses the controller's state for snapping
@@ -2376,7 +2390,7 @@ void MainView::setupSelectionCallbacks() {
         if (startBeats < 0 || endBeats < 0) {
             timelineController->dispatch(ClearTimeSelectionEvent{});
         } else {
-            timelineController->dispatch(
+            selectTimelineRange(*timelineController,
                 SetTimeSelectionBeatsEvent{startBeats, endBeats, std::move(trackIndices)});
             // Move playhead to follow the left side of selection
             timelineController->dispatch(SetPlayheadPositionBeatsEvent{startBeats});
@@ -2389,7 +2403,7 @@ void MainView::setupSelectionCallbacks() {
             if (startBeats < 0 || endBeats < 0) {
                 timelineController->dispatch(ClearTimeSelectionEvent{});
             } else {
-                timelineController->dispatch(SetTimeSelectionBeatsEvent{
+                selectTimelineRange(*timelineController, SetTimeSelectionBeatsEvent{
                     startBeats, endBeats, std::move(trackIndices), false, std::move(laneIds)});
                 timelineController->dispatch(SetPlayheadPositionBeatsEvent{startBeats});
             }
@@ -2401,7 +2415,7 @@ void MainView::setupSelectionCallbacks() {
             if (startBeats < 0 || endBeats < 0) {
                 timelineController->dispatch(ClearTimeSelectionEvent{});
             } else {
-                timelineController->dispatch(SetTimeSelectionBeatsEvent{
+                selectTimelineRange(*timelineController, SetTimeSelectionBeatsEvent{
                     startBeats, endBeats, std::move(trackIndices), true, std::move(laneIds)});
                 timelineController->dispatch(SetPlayheadPositionBeatsEvent{startBeats});
             }
@@ -2413,7 +2427,7 @@ void MainView::setupSelectionCallbacks() {
     };
 
     // Set up loop region callback from timeline
-    timeline->onLoopRegionBeatsChanged = [this](double startBeats, double endBeats) {
+    timeline->onLoopRegionBeatsChanged = [this](double startBeats, double endBeats, bool enable) {
         // Prevent recursive updates - only dispatch if user changed it, not programmatic update
         if (isUpdatingLoopRegion) {
             return;
@@ -2422,7 +2436,7 @@ void MainView::setupSelectionCallbacks() {
         if (startBeats < 0 || endBeats < 0) {
             timelineController->dispatch(ClearLoopRegionEvent{});
         } else {
-            timelineController->dispatch(SetLoopRegionBeatsEvent{startBeats, endBeats});
+            timelineController->dispatch(SetLoopRegionBeatsEvent{startBeats, endBeats, enable});
         }
     };
 }
@@ -2654,9 +2668,9 @@ void MainView::SelectionOverlayComponent::drawRecordingRegion(juce::Graphics& g)
         if (drawHeight > 0) {
             // Use the same style as a MIDI clip: darker fill of the default clip color
             auto clipColour = juce::Colour(projectDefaults.colourForIndex(
-                static_cast<int>(ClipManager::getInstance().getArrangementClips().size())));
+                static_cast<int>(ClipManager::getInstance().getArrangementClipCount())));
             g.setColour(clipColour.darker(0.3f));
-            g.fillRoundedRectangle(startX, drawY, endX - startX, drawHeight, 3.0f);
+            ruin::fillRoundedRectangle(g, startX, drawY, endX - startX, drawHeight, 3.0f);
 
             // Red recording border
             g.setColour(juce::Colours::red);
@@ -2726,6 +2740,12 @@ void MainView::MasterHeaderPanel::setupControls() {
             am.setGlobalLaneVisibility(!am.isGlobalLaneVisibilityEnabled());
             return;
         }
+        auto& am = AutomationManager::getInstance();
+        if (!juce::ModifierKeys::getCurrentModifiers().isShiftDown() &&
+            (!am.getLanesForTrack(MASTER_TRACK_ID).empty() || !am.getEditScopedLanes().empty())) {
+            am.setTrackLanesFolded(MASTER_TRACK_ID, automationButton->isActive());
+            return;
+        }
         showMasterAutomationMenu(automationButton.get());
     };
     addAndMakeVisible(*automationButton);
@@ -2766,7 +2786,7 @@ void MainView::MasterHeaderPanel::setupControls() {
 void MainView::MasterHeaderPanel::paint(juce::Graphics& g) {
     // The track headers' selected body.
     const bool selected = SelectionManager::getInstance().isTrackSelected(MASTER_TRACK_ID);
-    g.fillAll(ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
+    ruin::fillAll(g, ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
                                               : ActiveTheme::PANEL_BACKGROUND));
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRect(getLocalBounds(), 1);
@@ -2882,9 +2902,16 @@ void MainView::MasterHeaderPanel::automationLanePropertyChanged(AutomationLaneId
 }
 
 void MainView::MasterHeaderPanel::updateAutomationButtonState() {
-    if (automationButton)
-        automationButton->setActive(
-            !AutomationManager::getInstance().getLanesForTrack(MASTER_TRACK_ID).empty());
+    if (!automationButton)
+        return;
+    auto& am = AutomationManager::getInstance();
+    const bool open = am.areLanesShownFor(MASTER_TRACK_ID) &&
+        std::ranges::any_of(am.getLanes(), [](const auto& lane) {
+            return lane.visible && (lane.target.isEditScoped() ||
+                                     lane.target.devicePath.trackId == MASTER_TRACK_ID);
+        });
+    automationButton->setActive(open);
+    automationButton->setTooltip("Master automation | Click to unfold or fold, Shift-click to manage parameters");
 }
 
 void MainView::MasterHeaderPanel::setPeakLevels(float leftPeak, float rightPeak) {
@@ -2929,7 +2956,7 @@ MainView::MasterOutputPanel::~MasterOutputPanel() {
 void MainView::MasterOutputPanel::paint(juce::Graphics& g) {
     // The track headers' selected I/O column (paintIOColumn).
     const auto base = ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND);
-    g.fillAll(
+    ruin::fillAll(g,
         SelectionManager::getInstance().isTrackSelected(MASTER_TRACK_ID)
             ? base.interpolatedWith(ActiveTheme::getColour(ActiveTheme::DEVICE_ICON_HOVER_BG), 0.3f)
             : base);
@@ -2948,7 +2975,7 @@ void MainView::MasterOutputPanel::resized() {
     row = row.withSizeKeepingCentre(row.getWidth(), juce::jmin(row.getHeight(), 24));
     icon_->setBounds(row.removeFromRight(18).withSizeKeepingCentre(15, 15));
     row.removeFromRight(4);
-    selector_->setBounds(row.removeFromLeft((row.getWidth() - 6) / 2));
+    selector_->setBounds(row);
 }
 
 void MainView::MasterOutputPanel::tracksChanged() {
@@ -2979,7 +3006,7 @@ MainView::MasterContentPanel::MasterContentPanel() = default;
 
 void MainView::MasterContentPanel::paint(juce::Graphics& g) {
     // Background matching track content area
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
 
     // Border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -2988,7 +3015,7 @@ void MainView::MasterContentPanel::paint(juce::Graphics& g) {
     // Draw a subtle indicator that this is the master output area
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.3f));
     g.setFont(FontManager::getInstance().getUIFont(11.0f));
-    g.drawText(tr("common.master_output"), getLocalBounds(), juce::Justification::centred);
+    ruin::drawText(g, tr("common.master_output"), getLocalBounds(), juce::Justification::centred);
 }
 
 // ===== TrackManagerListener — aux track management =====
@@ -3002,13 +3029,15 @@ void MainView::tracksChanged() {
             ++auxCount;
     }
 
-    auxSectionHeight = auxCount * AUX_ROW_HEIGHT;
+    const bool folded = auxHeadersPanel->folded();
+    const int foldBar = AuxHeadersPanel::foldBarHeight();
+    auxSectionHeight = foldBar + (folded ? 0 : auxCount * AUX_ROW_HEIGHT);
     bool newAuxVisible = auxCount > 0;
 
     auxVisible_ = newAuxVisible;
     auxHeadersPanel->setVisible(auxVisible_ && !trackAreaReplaced());
     auxContentPanel->setVisible(auxVisible_ && !trackAreaReplaced());
-    auxContentPanel->setAuxTrackCount(auxCount);
+    auxContentPanel->setAuxTrackCount(folded ? 0 : auxCount, foldBar);
     resized();
 }
 
@@ -3095,9 +3124,16 @@ MainView::AuxHeadersPanel::~AuxHeadersPanel() {
     TrackManager::getInstance().removeListener(this);
 }
 
+int MainView::AuxHeadersPanel::foldBarHeight() {
+    return Config::getInstance().getSimpleTrackHeaders() ? FOLD_BAR_HEIGHT : 0;
+}
+
 juce::Rectangle<int> MainView::AuxHeadersPanel::rowBounds(size_t index) const {
-    const int rowHeight = getHeight() / juce::jmax(1, static_cast<int>(auxRows_.size()));
-    return {0, static_cast<int>(index) * rowHeight, getWidth(), rowHeight};
+    if (folded())
+        return {};
+    const auto rows = rowsArea();
+    const int rowHeight = rows.getHeight() / juce::jmax(1, static_cast<int>(auxRows_.size()));
+    return {0, rows.getY() + static_cast<int>(index) * rowHeight, getWidth(), rowHeight};
 }
 
 void MainView::AuxHeadersPanel::tracksChanged() {
@@ -3216,7 +3252,7 @@ void MainView::AuxHeadersPanel::rebuildAuxRows() {
 
 void MainView::AuxHeadersPanel::paint(juce::Graphics& g) {
     // Slightly different background to distinguish from regular tracks
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.1f));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.1f));
 
     // The track headers' selected body.
     auto& selection = SelectionManager::getInstance();
@@ -3225,14 +3261,23 @@ void MainView::AuxHeadersPanel::paint(juce::Graphics& g) {
         if (selection.isTrackSelected(auxRows_[i]->trackId))
             g.fillRect(rowBounds(i));
 
-    // Draw borders between rows
-    int rowHeight = getHeight() / juce::jmax(1, static_cast<int>(auxRows_.size()));
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRect(getLocalBounds(), 1);
+    for (size_t i = (foldBarHeight() > 0 ? 0 : 1); i < auxRows_.size() && !folded(); ++i)
+        g.drawHorizontalLine(rowBounds(i).getY(), 0.0f, static_cast<float>(getWidth()));
 
-    for (size_t i = 1; i < auxRows_.size(); ++i) {
-        int y = static_cast<int>(i) * rowHeight;
-        g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
+    // Fold bar: the returns' names stand in for their rows while folded.
+    if (const int bar = foldBarHeight(); bar > 0) {
+        juce::StringArray names;
+        for (const auto& row : auxRows_)
+            names.add(row->nameLabel->getText());
+        const auto text = juce::String::fromUTF8(folded() ? "\xe2\x96\xb8" : "\xe2\x96\xbe") +
+                          "  Returns (" + juce::String(names.size()) + ")" +
+                          (folded() ? "   " + names.joinIntoString(", ") : juce::String());
+        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+        g.setFont(FontManager::getInstance().getUIFont(11.0f));
+        ruin::drawText(g, text, getLocalBounds().removeFromTop(bar).reduced(8, 0),
+                   juce::Justification::centredLeft, true);
     }
 }
 
@@ -3252,9 +3297,20 @@ void MainView::AuxHeadersPanel::mouseDown(const juce::MouseEvent& event) {
         return;
     lastMouseDownEventTime_ = event.eventTime;
 
-    int rowHeight = getHeight() / static_cast<int>(auxRows_.size());
     const auto localEvent = event.getEventRelativeTo(this);
-    int rowIndex = localEvent.getPosition().getY() / rowHeight;
+    const auto rows = rowsArea();
+    if (localEvent.getPosition().getY() < rows.getY()) {
+        folded_ = !folded_;
+        if (onFoldChanged)
+            onFoldChanged();
+        resized();
+        repaint();
+        return;
+    }
+    if (folded())
+        return;
+    int rowHeight = rows.getHeight() / static_cast<int>(auxRows_.size());
+    int rowIndex = (localEvent.getPosition().getY() - rows.getY()) / rowHeight;
 
     if (rowIndex >= 0 && rowIndex < static_cast<int>(auxRows_.size())) {
         const auto trackId = auxRows_[rowIndex]->trackId;
@@ -3276,8 +3332,16 @@ void MainView::AuxHeadersPanel::resized() {
     if (auxRows_.empty())
         return;
 
-    int rowHeight = getHeight() / static_cast<int>(auxRows_.size());
-    auto bounds = getLocalBounds();
+    auto bounds = rowsArea();
+    int rowHeight = bounds.getHeight() / static_cast<int>(auxRows_.size());
+    const bool shown = !folded();
+    for (const auto& auxRow : auxRows_)
+        for (juce::Component* c :
+             {static_cast<juce::Component*>(auxRow->nameLabel.get()),
+              static_cast<juce::Component*>(auxRow->muteButton.get()),
+              static_cast<juce::Component*>(auxRow->soloButton.get()),
+              static_cast<juce::Component*>(auxRow->peakMeter.get())})
+            c->setVisible(shown);
 
     for (const auto& auxRow : auxRows_) {
         auto& row = *auxRow;
@@ -3287,7 +3351,11 @@ void MainView::AuxHeadersPanel::resized() {
 
         // Layout: [Name] [M] [S] [Vol] [Pan] [stereo meter].  Reserve the
         // controls from the right so a wider header benefits the track name.
-        constexpr int controlsWidth = 4 + 18 + 2 + 18 + 4 + 40 + 4 + 32 + 4 + 24;
+        // Simple headers leave volume and pan to the mixer.
+        const bool simple = Config::getInstance().getSimpleTrackHeaders();
+        row.volumeLabel->setVisible(!simple && shown);
+        row.panLabel->setVisible(!simple && shown);
+        const int controlsWidth = 4 + 18 + 2 + 18 + 4 + (simple ? 0 : 40 + 4 + 32 + 4) + 24;
         row.nameLabel->setBounds(
             controlArea.removeFromLeft(juce::jmax(24, controlArea.getWidth() - controlsWidth)));
         controlArea.removeFromLeft(4);
@@ -3295,10 +3363,12 @@ void MainView::AuxHeadersPanel::resized() {
         controlArea.removeFromLeft(2);
         row.soloButton->setBounds(controlArea.removeFromLeft(18).withSizeKeepingCentre(16, 16));
         controlArea.removeFromLeft(4);
-        row.volumeLabel->setBounds(controlArea.removeFromLeft(40));
-        controlArea.removeFromLeft(4);
-        row.panLabel->setBounds(controlArea.removeFromLeft(32));
-        controlArea.removeFromLeft(4);
+        if (!simple) {
+            row.volumeLabel->setBounds(controlArea.removeFromLeft(40));
+            controlArea.removeFromLeft(4);
+            row.panLabel->setBounds(controlArea.removeFromLeft(32));
+            controlArea.removeFromLeft(4);
+        }
         row.peakMeter->setBounds(controlArea.removeFromLeft(24));
     }
 }
@@ -3319,7 +3389,7 @@ void MainView::AuxHeadersPanel::updateMetering(AudioEngine* engine) {
 
 void MainView::AuxContentPanel::paint(juce::Graphics& g) {
     // Background matching track content but slightly different to distinguish aux
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND).darker(0.05f));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND).darker(0.05f));
 
     // Border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -3327,9 +3397,9 @@ void MainView::AuxContentPanel::paint(juce::Graphics& g) {
 
     if (auxTrackCount_ > 0) {
         // Draw row separators
-        int rowHeight = getHeight() / auxTrackCount_;
-        for (int i = 1; i < auxTrackCount_; ++i) {
-            int y = i * rowHeight;
+        int rowHeight = (getHeight() - topInset_) / auxTrackCount_;
+        for (int i = topInset_ > 0 ? 0 : 1; i < auxTrackCount_; ++i) {
+            int y = topInset_ + i * rowHeight;
             g.drawHorizontalLine(y, 0.0f, static_cast<float>(getWidth()));
         }
     }

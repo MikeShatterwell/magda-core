@@ -1,5 +1,7 @@
 target_sources(magda_daw PRIVATE
     ActiveTheme.cpp
+    Ruin.cpp
+    RuinControls.cpp
     ThemeSerialization.cpp
     UserTheme.cpp
     ThemePrompt.cpp
@@ -25,6 +27,7 @@ target_sources(magda_daw_app PRIVATE
     LocalizedText.hpp
     CursorManager.hpp
     FocusHighlight.hpp
+    Skeuo.hpp
     MixerLookAndFeel.hpp
     StyledText.hpp
 )

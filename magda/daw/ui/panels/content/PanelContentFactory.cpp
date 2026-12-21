@@ -6,6 +6,7 @@
 // Include all content implementations for registration
 #include "AIChatConsoleContent.hpp"
 #include "AutomationClipEditorContent.hpp"
+#include "ChannelRackContent.hpp"
 #include "ChordClipContent.hpp"
 #include "DrumGridClipContent.hpp"
 #include "EmptyContent.hpp"
@@ -34,7 +35,7 @@ void PanelContentFactory::registerBuiltinTypes() {
     registerContentType(PanelContentType::Empty, []() { return std::make_unique<EmptyContent>(); });
 
     registerContentType(PanelContentType::PluginBrowser,
-                        []() { return std::make_unique<PluginBrowserContent>(); });
+                        []() { return std::make_unique<PluginBrowserContent>(true, true); });
 
     registerContentType(PanelContentType::MediaExplorer,
                         []() { return std::make_unique<MediaExplorerContent>(); });
@@ -67,6 +68,19 @@ void PanelContentFactory::registerBuiltinTypes() {
 
     registerContentType(PanelContentType::ChordClipView,
                         []() { return std::make_unique<ChordClipContent>(); });
+
+    registerContentType(PanelContentType::ChannelRack, []() {
+        return std::make_unique<ChannelRackContent>(
+            [](ClipId id, bool drums) -> std::unique_ptr<PanelContent> {
+                std::unique_ptr<MidiEditorContent> editor;
+                if (drums)
+                    editor = std::make_unique<DrumGridClipContent>();
+                else
+                    editor = std::make_unique<PianoRollContent>();
+                editor->pinPattern(id);
+                return editor;
+            });
+    });
 }
 
 void PanelContentFactory::registerContentType(PanelContentType type, ContentCreator creator) {

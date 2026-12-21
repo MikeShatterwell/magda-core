@@ -1,9 +1,40 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MiniChainList.hpp"
 
+#include "../../themes/ActiveTheme.hpp"
+#include "../../themes/FontManager.hpp"
+#include "../../utils/InvokeCommand.hpp"
+#include "../../windows/CommandIDs.hpp"
+#include "core/SelectionManager.hpp"
+
 namespace magda {
+
+MiniChainList::MiniChainList() {
+    addSlot_.setTooltip("Add an effect: opens the plugin browser for this track");
+    addAndMakeVisible(addSlot_);
+}
+
+void MiniChainList::AddSlot::paint(juce::Graphics& g) {
+    const auto bounds = getLocalBounds().reduced(2, 1).toFloat();
+    const bool over = isMouseOver();
+    g.setColour(ActiveTheme::getColour(over ? ActiveTheme::SURFACE_HOVER : ActiveTheme::SURFACE)
+                    .withAlpha(over ? 1.0f : 0.6f));
+    ruin::fillRoundedRectangle(g, bounds, 2.0f);
+    g.setColour(ActiveTheme::getColour(over ? ActiveTheme::TEXT_PRIMARY : ActiveTheme::TEXT_DIM));
+    g.setFont(FontManager::getInstance().getUIFont(10.0f));
+    ruin::drawText(g, "+ effect", bounds, juce::Justification::centred, true);
+}
+
+void MiniChainList::AddSlot::mouseUp(const juce::MouseEvent& event) {
+    if (trackId == INVALID_TRACK_ID || !getLocalBounds().contains(event.getPosition()))
+        return;
+    // The browser adds to the selected track.
+    SelectionManager::getInstance().selectTrack(trackId);
+    invokeAppCommand(*this, CommandIDs::showPluginBrowser);
+}
 
 std::vector<MiniChainList::SignatureEntry> MiniChainList::buildSignature(const TrackInfo& track) {
     std::vector<SignatureEntry> signature;
@@ -21,6 +52,7 @@ std::vector<MiniChainList::SignatureEntry> MiniChainList::buildSignature(const T
 }
 
 void MiniChainList::sync(const TrackInfo& track, AudioEngine* engine) {
+    addSlot_.trackId = track.id;
     auto signature = buildSignature(track);
     if (track.id == trackId_ && signature == signature_)
         return;
@@ -69,7 +101,7 @@ int MiniChainList::preferredHeight() const {
     int height = 0;
     for (const auto& row : rows_)
         height += row->preferredHeight() + kRowGap;
-    return height;
+    return height + kAddSlotHeight;
 }
 
 void MiniChainList::resized() {
@@ -78,6 +110,7 @@ void MiniChainList::resized() {
         row->setBounds(bounds.removeFromTop(row->preferredHeight()));
         bounds.removeFromTop(kRowGap);
     }
+    addSlot_.setBounds(bounds.removeFromTop(kAddSlotHeight));
 }
 
 }  // namespace magda

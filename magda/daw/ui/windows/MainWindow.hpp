@@ -15,6 +15,7 @@
 #include "../dialogs/ExportAudioDialog.hpp"
 #include "../dialogs/ExportMidiDialog.hpp"
 #include "../layout/LayoutConfig.hpp"
+#include "../panels/content/PanelContent.hpp"
 #include "CommandIDs.hpp"
 #include "MenuManager.hpp"
 #include "core/TrackManager.hpp"
@@ -25,6 +26,10 @@
 
 namespace magda {
 
+class MasterDesk;
+class StudioBar;
+class PluginGalleryWindow;
+class AnalyzerWidgetWindow;
 class TransportPanel;
 class CapturePanel;
 class ThemeFileWatcher;
@@ -77,6 +82,9 @@ class MainWindow : public juce::DocumentWindow,
     /** Restore a selected recovery snapshot as the current project. */
     bool recoverProject(const RecoveryEntry& entry);
     void showRecoveryBrowser();
+    BeatRange exportTimeSelection() const;
+    void selectWorkspaceRange(BeatRange range);
+    juce::var projectForm(const juce::var& data, bool submit);
     void offerRecovery(const RecoveryEntry& entry);
 
     /** Import a .dawproject interchange archive as a new unsaved project. */
@@ -135,12 +143,23 @@ class MainWindow : public juce::DocumentWindow,
     std::string appliedFontFamily_;
     double appliedFontScale_ = 1.0;
     bool permissionPromptActive_ = false;
+    void rememberSongRevision();
+    void checkSongRevision();
+    void followOSTSelection();
+    juce::File focusFile_;
+    juce::Time focusStamp_;
+    int focusTicks_ = 0;
+    juce::File linkedSong_;
+    juce::File reloadable_;  // Song.mgd or a project OST Maker scoped; it may rewrite either
+    juce::Time songRevision_;
+    bool songPromptActive_ = false;
 
     // Hot-reload for user JSON themes: armed while a user theme is active,
     // idle for built-ins. activeThemeFile_ is the file currently watched.
     std::unique_ptr<ThemeFileWatcher> themeWatcher_;
     juce::File activeThemeFile_;
 
+    void browseOlderAutosave();
     void setupMenuBar();
     void setupMenuCallbacks();
 
@@ -215,6 +234,26 @@ class MainWindow::MainComponent : public juce::Component,
     bool rightPanelCollapsed = false;
     bool bottomPanelCollapsed = false;
 
+    std::unique_ptr<StudioBar> studioBar_;
+    std::unique_ptr<MasterDesk> masterDesk_;
+    std::array<juce::var, 3> productionLayouts_;
+    void openProductionView(int id);
+    void syncStudioBar();
+    void toggleAnalyzer();
+    /// The big plugin gallery window, and the analyzer when it floats as a widget.
+    std::unique_ptr<PluginGalleryWindow> pluginGallery_;
+    std::unique_ptr<AnalyzerWidgetWindow> analyzerWidget_;
+    bool analyzerWidgetPending_ = false;
+    void showPluginGallery(bool show);
+    void showWorkspaceMenu();
+    void switchWorkspace(int id);
+    void floatPanel(int index, bool detach);
+    std::array<std::unique_ptr<juce::DocumentWindow>, 3> detached_;
+    std::array<juce::String, 3> detachedBounds_;
+    juce::var previousWorkspace_;
+    juce::var captureWorkspace() const;
+    void restoreWorkspace(const juce::var& data);
+    void showHistory();
     std::unique_ptr<TransportPanel> transportPanel;
     std::unique_ptr<CapturePanel> capturePanel;  // under the transport, opened from capture
     void toggleCapturePanel();
@@ -289,6 +328,12 @@ class MainWindow::MainComponent : public juce::Component,
 
     /** @brief Collapse or expand the bottom panel, keeping the footer toggle in step. */
     void setBottomPanelCollapsed(bool collapsed);
+    /// Opens the bottom panel on @p content, whatever the selection had it showing.
+    void showBottomPanelContent(daw::ui::PanelContentType content);
+    /// The track a navigation command acts on: the selected one, else the selected clip's.
+    TrackId navigationTrack() const;
+    /// Slate theme, mixer effect slots and FL-style note editing, saved to the config.
+    void applyFlStudioWorkflowSettings();
 
     // Resize handles
     class ResizeHandle;

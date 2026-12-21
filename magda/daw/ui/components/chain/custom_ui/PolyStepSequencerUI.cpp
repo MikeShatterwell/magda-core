@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/PolyStepSequencerUI.hpp"
 
 #include <algorithm>
@@ -213,7 +214,7 @@ class PolyStepSequencerUI::KeysView : public PolyStepSequencerUI::PatternView {
             g.fillRect(key.reduced(0.0f, 0.5f));
             if (note % 12 == 0) {
                 g.setColour(sf::kBlackKey.withAlpha(0.7f));
-                g.drawText(sf::noteName(note), key.withTrimmedLeft(3.0f).toNearestInt(),
+                ruin::drawText(g, sf::noteName(note), key.withTrimmedLeft(3.0f).toNearestInt(),
                            juce::Justification::centredLeft, false);
             }
         }
@@ -470,7 +471,7 @@ class PolyStepSequencerUI::DrumLanesView : public PolyStepSequencerUI::PatternVi
 
             g.setColour(ActiveTheme::getColour(lane.orphan ? ActiveTheme::DEVICE_DIM2
                                                            : ActiveTheme::DEVICE_DIM));
-            g.drawText(lane.label,
+            ruin::drawText(g, lane.label,
                        juce::Rectangle<float>(static_cast<float>(labelArea_.getX()), y,
                                               static_cast<float>(labelArea_.getWidth()), laneH)
                            .toNearestInt(),

@@ -19,6 +19,7 @@ class ProjectApiLive : public ProjectApi {
     juce::String getCurrentProjectPath() const override;
     juce::File saveTargetFor(const juce::File& requested) const override;
     bool saveProject() override;
+    void saveProjectInBackground(std::function<void(bool, const juce::String&)> done) override;
     bool newProject(bool discardUnsavedChanges) override;
     bool closeProject(bool discardUnsavedChanges) override;
     void openProjectAsync(const juce::File& source, ProjectOpenOptions options,

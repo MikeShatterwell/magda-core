@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AutomationLaneHeader.hpp"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 
 #include "../../../core/AutomationCommands.hpp"
 #include "../../../core/AutomationManager.hpp"
+#include "../../../core/Config.hpp"
 #include "../../../core/ParameterUtils.hpp"
 #include "../../../core/RangesHelpers.hpp"
 #include "../../../core/TrackManager.hpp"
@@ -52,7 +54,7 @@ class LaneHeaderButton : public juce::Button {
             bg = bg.brighter(0.1f);
 
         g.setColour(bg);
-        g.fillRoundedRectangle(bounds, corner);
+        ruin::fillRoundedRectangle(g, bounds, corner);
         g.setColour(bg.darker(0.15f));
         g.drawRoundedRectangle(bounds, corner, 1.0f);
 
@@ -128,7 +130,7 @@ class DeleteLaneButton : public LaneHeaderButton {
             bg = accent.interpolatedWith(surface, 0.78f);
 
         g.setColour(bg);
-        g.fillRoundedRectangle(bounds, corner);
+        ruin::fillRoundedRectangle(g, bounds, corner);
         g.setColour(bg.darker(0.15f));
         g.drawRoundedRectangle(bounds, corner, 1.0f);
 
@@ -172,7 +174,7 @@ class LaneModeButton : public LaneHeaderButton {
             bg = bg.brighter(0.1f);
 
         g.setColour(bg);
-        g.fillRoundedRectangle(bounds, corner);
+        ruin::fillRoundedRectangle(g, bounds, corner);
         g.setColour(bg.darker(0.15f));
         g.drawRoundedRectangle(bounds, corner, 1.0f);
         paintGlyph(g, accent.brighter(0.5f));
@@ -186,8 +188,8 @@ class LaneModeButton : public LaneHeaderButton {
         if (getToggleState()) {
             // Clip mode: two blocks on the lane.
             const float w = glyph.getWidth() * 0.44f;
-            g.fillRoundedRectangle(glyph.getX(), glyph.getY(), w, glyph.getHeight(), 1.5f);
-            g.fillRoundedRectangle(glyph.getRight() - w, glyph.getY(), w, glyph.getHeight(), 1.5f);
+            ruin::fillRoundedRectangle(g, glyph.getX(), glyph.getY(), w, glyph.getHeight(), 1.5f);
+            ruin::fillRoundedRectangle(g, glyph.getRight() - w, glyph.getY(), w, glyph.getHeight(), 1.5f);
         } else {
             // Curve mode: a free-drawn ramp.
             juce::Path curve;
@@ -202,10 +204,58 @@ class LaneModeButton : public LaneHeaderButton {
 
 }  // namespace
 
+juce::String automationDestination(const AutomationLaneInfo& lane) {
+    const auto& target = lane.target;
+    auto& tracks = TrackManager::getInstance();
+    const auto* track = tracks.getTrack(target.devicePath.trackId);
+    juce::StringArray parts;
+    parts.add(target.isEditScoped() ? juce::String("Project")
+              : track               ? track->name
+                                    : juce::String("Master"));
+    using Kind = ControlTarget::Kind;
+    if (target.kind == Kind::SendLevel && track) {
+        for (const auto& send : track->sends)
+            if (send.busIndex == target.sendBusIndex)
+                if (auto* dest = tracks.getTrack(send.destTrackId))
+                    parts.add(dest->name);
+    } else if (target.kind == Kind::PluginParam || target.kind == Kind::DeviceMacro ||
+               target.kind == Kind::RackChainSelector || target.kind == Kind::ModParam) {
+        if (auto* device = tracks.getDeviceInChainByPath(target.devicePath))
+            parts.add(device->name);
+        else if (target.kind == Kind::PluginParam)
+            parts.add("Missing device");
+        if (target.kind == Kind::ModParam)
+            parts.add("Mod " + juce::String(target.modId));
+    }
+    auto param = getDisplayNameForTarget(target);
+    if (target.kind == Kind::PluginParam && param.startsWith("Param ") &&
+        lane.paramName.isNotEmpty())
+        param = lane.paramName;
+    parts.add(param);
+    parts.removeEmptyStrings();
+    return parts.joinIntoString(juce::String::fromUTF8("  \xe2\x80\xba  "));
+}
+
+class LaneTitleButton final : public juce::TextButton {
+    void paintButton(juce::Graphics& g, bool hover, bool down) override {
+        if (hover || down)
+            ruin::fillAll(g, ActiveTheme::getAccentColour().withAlpha(down ? 0.2f : 0.1f));
+    }
+};
+
 std::unique_ptr<AutoLaneHeaderButtons> makeAutoLaneHeaderButtons(AutomationLaneId laneId,
                                                                  juce::Component& host) {
     auto entry = std::make_unique<AutoLaneHeaderButtons>();
     entry->laneId = laneId;
+    entry->titleBtn = std::make_unique<LaneTitleButton>();
+    entry->titleBtn->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    entry->titleBtn->setWantsKeyboardFocus(false);
+    entry->titleBtn->onClick = [laneId] {
+        auto& manager = AutomationManager::getInstance();
+        if (auto* lane = manager.getLane(laneId))
+            manager.setLaneExpanded(laneId, !lane->expanded);
+    };
+    host.addAndMakeVisible(*entry->titleBtn);
 
     entry->snapEditGridBtn = std::make_unique<IconLaneButton>(
         "snapEditsToBeatGrid", BinaryData::lock_time_svg, BinaryData::lock_time_svgSize);
@@ -293,36 +343,47 @@ constexpr int kModeSlotMargin = 5;
 constexpr int kModeSlotWidth = kModeBtnSize + kModeSlotMargin * 2;
 
 void layoutAutoLaneHeaderButtons(AutoLaneHeaderButtons& buttons, const AutomationLaneInfo& lane,
-                                 int laneTopY, int headerWidth, int topInset) {
+                                 int laneTopY, int headerWidth, int topInset,
+                                 AutoLaneHeaderInsets sideInsets) {
     constexpr int kBtnSize = 20;
     constexpr int kBtnGap = 3;
     constexpr int kLeftMargin = 6;
     constexpr int kTopMargin = 4;
 
     const bool inView = lane.expanded;
-    buttons.snapEditGridBtn->setVisible(inView);
-    buttons.snapValueBtn->setVisible(inView);
+    // Simple track headers keep only on/off and delete; the rest return with detailed headers.
+    const bool detailed = inView && !Config::getInstance().getSimpleTrackHeaders();
+    buttons.titleBtn->setBounds(sideInsets.left, laneTopY + topInset,
+        juce::jmax(0, headerWidth - sideInsets.left - sideInsets.right - (detailed ? kModeSlotWidth : 0)),
+        AutomationLaneComponent::HEADER_HEIGHT);
+    auto action = juce::String(inView ? "Collapse " : "Expand ") + automationDestination(lane);
+    buttons.titleBtn->setTitle(action);
+    buttons.titleBtn->setTooltip(action);
+    buttons.snapEditGridBtn->setVisible(detailed);
+    buttons.snapValueBtn->setVisible(detailed);
     buttons.bypassBtn->setVisible(inView);
-    buttons.modeBtn->setVisible(inView);
+    buttons.modeBtn->setVisible(detailed);
     buttons.deleteBtn->setVisible(inView);
 
     if (!inView)
         return;
 
     int btnY = laneTopY + topInset + AutomationLaneComponent::HEADER_HEIGHT + kTopMargin;
-    int x = kLeftMargin;
+    int x = kLeftMargin + sideInsets.left;
     auto place = [&](juce::Button& b) {
         b.setBounds(x, btnY, kBtnSize, kBtnSize);
         x += (kBtnSize + kBtnGap);
     };
-    place(*buttons.snapEditGridBtn);
-    place(*buttons.snapValueBtn);
+    if (detailed) {
+        place(*buttons.snapEditGridBtn);
+        place(*buttons.snapValueBtn);
+    }
     place(*buttons.bypassBtn);
     place(*buttons.deleteBtn);
 
     // Mode toggle: title-row right slot (see kModeSlotWidth above).
     const int titleY = laneTopY + topInset;
-    buttons.modeBtn->setBounds(headerWidth - kModeSlotMargin - kModeBtnSize,
+    buttons.modeBtn->setBounds(headerWidth - sideInsets.right - kModeSlotMargin - kModeBtnSize,
                                titleY + (AutomationLaneComponent::HEADER_HEIGHT - kModeBtnSize) / 2,
                                kModeBtnSize, kModeBtnSize);
 }
@@ -466,8 +527,10 @@ std::vector<AutomationGridTick> thinAutomationGridTicks(std::vector<AutomationGr
 }
 
 void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane, int laneTopY,
-                               int width, int laneHeight, int topInset) {
+                               int width, int laneHeight, int topInset,
+                               AutoLaneHeaderInsets sideInsets) {
     const int y = laneTopY + topInset;
+    const int contentRight = width - sideInsets.right;
 
     // Header area for this automation lane
     auto headerArea = juce::Rectangle<int>(0, y, width, AutomationLaneComponent::HEADER_HEIGHT);
@@ -481,29 +544,22 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
     g.drawHorizontalLine(headerArea.getBottom() - 1, static_cast<float>(headerArea.getX()),
                          static_cast<float>(headerArea.getRight()));
 
-    // Right slot: the lane mode toggle sits here (layout above); wall it off
-    // from the name/watermark with a vertical divider.
-    auto nameArea = headerArea.reduced(4, 2);
-    nameArea.removeFromRight(kModeSlotWidth);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_GUIDE));
-    g.drawVerticalLine(width - kModeSlotWidth, static_cast<float>(headerArea.getY() + 3),
-                       static_cast<float>(headerArea.getBottom() - 3));
-
-    // Parameter name
+    auto nameArea = headerArea.withLeft(sideInsets.left).withRight(contentRight).reduced(5, 2);
+    if (lane.expanded && !Config::getInstance().getSimpleTrackHeaders())
+        nameArea.removeFromRight(kModeSlotWidth);
+    auto arrow = nameArea.removeFromLeft(14).toFloat().withSizeKeepingCentre(8, 8);
+    juce::Path path;
+    if (lane.expanded)
+        path.addTriangle(0, 2, 8, 2, 4, 7);
+    else
+        path.addTriangle(2, 0, 7, 4, 2, 8);
+    g.setColour(ActiveTheme::getAccentColour());
+    g.fillPath(path, juce::AffineTransform::translation(arrow.getX(), arrow.getY()));
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_TEXT));
-    g.setFont(FontManager::getInstance().getUIFont(11.0f));
-    g.drawText(lane.getDisplayName(), nameArea, juce::Justification::centredLeft);
-
-    // Track-name watermark on the right edge so a lane reads which track /
-    // device it belongs to (e.g. "Gain ........ Master") without crowding the
-    // param name. Faint so it sits behind the active content.
-    if (const auto* track = TrackManager::getInstance().getTrack(lane.target.devicePath.trackId)) {
-        if (track->name.isNotEmpty()) {
-            g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_TEXT).withAlpha(0.32f));
-            g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText(track->name, nameArea, juce::Justification::centredRight);
-        }
-    }
+    g.setFont(FontManager::getInstance().getUIFont(12.0f));
+    ruin::drawText(g, lane.getDisplayName(), nameArea, juce::Justification::centredLeft);
+    if (!lane.expanded)
+        return;
 
     // Value tick marks and labels in the lane content area
     {
@@ -513,7 +569,7 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
         int contentBottom =
             y + laneHeight - AutomationLaneComponent::RESIZE_HANDLE_HEIGHT - curvePadding;
         int contentHeight = contentBottom - contentTop;
-        auto rightEdge = static_cast<float>(width);
+        auto rightEdge = static_cast<float>(contentRight);
         constexpr float tickLen = 5.0f;
 
         if (contentHeight > 20) {
@@ -541,8 +597,10 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
                 // handle.
                 g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_SCALE_LABEL));
                 int labelTop = juce::jlimit(contentTop, contentBottom - labelH, tickY - 5);
-                auto labelBounds = juce::Rectangle<int>(2, labelTop, width - 10, labelH);
-                g.drawText(label, labelBounds, juce::Justification::centredRight);
+                auto labelBounds = juce::Rectangle<int>(sideInsets.left + 2, labelTop,
+                                                        contentRight - sideInsets.left - 10,
+                                                        labelH);
+                ruin::drawText(g, label, labelBounds, juce::Justification::centredRight);
             }
         }
     }

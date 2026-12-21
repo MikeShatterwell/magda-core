@@ -25,7 +25,7 @@ juce::MouseCursor toJuceCursor(CursorKind kind) {
         case CursorKind::Crosshair:
             return juce::MouseCursor::CrosshairCursor;
         case CursorKind::IBeam:
-            return juce::MouseCursor::IBeamCursor;
+            return juce::MouseCursor::NormalCursor;
         case CursorKind::Copying:
             return juce::MouseCursor::CopyingCursor;
         case CursorKind::NoteDraw:

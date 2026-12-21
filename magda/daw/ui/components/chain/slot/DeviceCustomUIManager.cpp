@@ -65,6 +65,7 @@
 #include "custom_ui/SpectrumAnalyzerUI.hpp"
 #include "custom_ui/StepSequencerUI.hpp"
 #include "custom_ui/StruckInstrumentUI.hpp"
+#include "drum_grid/DrumGridOpeningPad.hpp"
 #include "drum_grid/DrumGridUI.hpp"
 #include "engine/AudioEngine.hpp"
 #include "engine/PluginService.hpp"
@@ -832,7 +833,10 @@ void DeviceCustomUIManager::updateSamplerUI(const magda::DeviceInfo& device) {
                                  rootNote, voiceMode, glide);
     samplerUI_->updatePitchEnvelope(pitchAttack, pitchDecay, pitchSustain, pitchRelease,
                                     pitchAmount);
-    if (device.parameters.size() >= daw::audio::MagdaSamplerPlugin::kNumParams) {
+    if (const auto* velStart =
+            device.findParameterByIndex(daw::audio::MagdaSamplerPlugin::kVelStart))
+        samplerUI_->updateVelocityStart(velStart->currentValue);
+    if (device.parameters.size() > daw::audio::MagdaSamplerPlugin::kFilterEnvAmount) {
         std::array<float, SamplerUI::kFilterSlotCount> filter{};
         for (int i = 0; i < SamplerUI::kFilterSlotCount; ++i)
             filter[static_cast<size_t>(i)] =
@@ -949,6 +953,7 @@ void pushSamplerParameters(SamplerUI& ui, const daw::audio::MagdaSamplerPlugin& 
     ui.updatePitchEnvelope(slot(Sampler::kPitchEnvAttack), slot(Sampler::kPitchEnvDecay),
                            slot(Sampler::kPitchEnvSustain), slot(Sampler::kPitchEnvRelease),
                            slot(Sampler::kPitchEnvAmount));
+    ui.updateVelocityStart(slot(Sampler::kVelStart));
     std::array<float, SamplerUI::kFilterSlotCount> filter{};
     for (int i = 0; i < SamplerUI::kFilterSlotCount; ++i)
         filter[static_cast<size_t>(i)] = slot(Sampler::kFilterType + i);
@@ -1586,9 +1591,9 @@ bool DeviceCustomUIManager::createDrumGridUI(const magda::DeviceInfo& device,
             return;
         }
 
-        auto* audioEncoder = mediaCtx.audioEncoder();
-        auto* textEncoder = mediaCtx.textEncoder();
-        auto* tokenizer = mediaCtx.tokenizer();
+        auto audioEncoder = mediaCtx.audioEncoder();
+        auto textEncoder = mediaCtx.textEncoder();
+        auto tokenizer = mediaCtx.tokenizer();
         if (audioEncoder == nullptr || textEncoder == nullptr || tokenizer == nullptr)
             return;
 
@@ -1840,6 +1845,11 @@ bool DeviceCustomUIManager::createDrumGridUI(const magda::DeviceInfo& device,
 
     parent.addAndMakeVisible(*drumGridUI_);
     update(device);
+
+    // Choose a starting page only when opening the grid. A later model refresh
+    // must leave the user free to browse empty pages and load new samples.
+    if (const auto pad = drumGridOpeningPad(device))
+        drumGridUI_->setSelectedPad(*pad);
     return true;
 }
 
@@ -2040,7 +2050,7 @@ void DeviceCustomUIManager::refreshLivePluginBindings() {
 bool DeviceCustomUIManager::needsDeviceRebind() const {
     const bool polls = chordEngineUI_ != nullptr || stepSequencerUI_ != nullptr ||
                        polyStepSequencerUI_ != nullptr || polySynthUI_ != nullptr ||
-                       struckUI_ != nullptr;
+                       struckUI_ != nullptr || samplerUI_ != nullptr;
 
     // Compared rather than latched on "never bound": a session remade for a new
     // sample rate rebuilds every device without the model moving, and a
@@ -2054,6 +2064,15 @@ void DeviceCustomUIManager::bindDeviceFaceplates() {
     // below do, so a rebuild cannot leave one reading a freed device (#2585).
     boundDevice_ = liveDevice();
     auto* instance = boundDevice_.get();
+
+    // A new track can open its sampler before the audio plan publishes the device.
+    if (samplerUI_ != nullptr) {
+        if (auto* sampler = dynamic_cast<daw::audio::MagdaSamplerPlugin*>(instance)) {
+            pushSamplerZones(*samplerUI_, *sampler);
+            pushSamplerParameters(*samplerUI_, *sampler,
+                                  sampler->getSampleFile().getFileNameWithoutExtension());
+        }
+    }
 
     if (chordEngineUI_ != nullptr) {
         auto* chord = dynamic_cast<daw::audio::MidiChordEnginePlugin*>(instance);

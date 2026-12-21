@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/MateriaUI.hpp"
 
 #include <cmath>
@@ -48,10 +49,10 @@ void titleStrip(juce::Graphics& g, juce::Rectangle<int> area, const juce::String
                 const juce::String& subtitle) {
     g.setColour(kText);
     g.setFont(FontManager::getInstance().getUIFontBold(10.5f));
-    g.drawText(title, area.removeFromLeft(area.getWidth() / 2), juce::Justification::topLeft);
+    ruin::drawText(g, title, area.removeFromLeft(area.getWidth() / 2), juce::Justification::topLeft);
     g.setColour(kDim);
     g.setFont(FontManager::getInstance().getUIFont(9.5f));
-    g.drawText(subtitle, area, juce::Justification::topRight);
+    ruin::drawText(g, subtitle, area, juce::Justification::topRight);
 }
 }  // namespace
 
@@ -145,11 +146,11 @@ std::vector<LinkableTextSlider*> MateriaUI::getLinkableSliders() {
 }
 
 void MateriaUI::paint(juce::Graphics& g) {
-    g.fillAll(kBg);
+    ruin::fillAll(g, kBg);
 
     auto panel = [&](juce::Rectangle<int> r) {
         g.setColour(kPanel);
-        g.fillRoundedRectangle(r.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, r.toFloat(), 6.0f);
         g.setColour(kBorder);
         g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 6.0f, 1.0f);
     };
@@ -171,7 +172,7 @@ void MateriaUI::paint(juce::Graphics& g) {
         g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
         auto cap = [&](const juce::String& s, int col, juce::Colour c) {
             g.setColour(c);
-            g.drawText(s, juce::Rectangle<int>(z.getX() + col * colW, z.getY(), colW, 13),
+            ruin::drawText(g, s, juce::Rectangle<int>(z.getX() + col * colW, z.getY(), colW, 13),
                        juce::Justification::centred);
         };
         cap("BOW", 0, cBow);
@@ -229,7 +230,7 @@ void MateriaUI::paint(juce::Graphics& g) {
 
         g.setColour(kDim);
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("EXCITATION BLEND", blendArea_.reduced(10, 8), juce::Justification::topLeft);
+        ruin::drawText(g, "EXCITATION BLEND", blendArea_.reduced(10, 8), juce::Justification::topLeft);
     }
 
     // Modal response: partial amplitudes shaped by the resonator controls.

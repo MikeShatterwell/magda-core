@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "BarsBeatsTicksLabel.hpp"
 
 #include <algorithm>
@@ -183,7 +184,7 @@ void BarsBeatsTicksLabel::paint(juce::Graphics& g) {
     if (drawBackground_) {
         // Background
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(bounds, 2.0f);
+        ruin::fillRoundedRectangle(g, bounds, 2.0f);
 
         // Border
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -195,7 +196,7 @@ void BarsBeatsTicksLabel::paint(juce::Graphics& g) {
 
     if (textOverride_.isNotEmpty()) {
         // Draw override text centred in bounds
-        g.drawText(textOverride_, bounds.toNearestInt(), juce::Justification::centred, false);
+        ruin::drawText(g, textOverride_, bounds.toNearestInt(), juce::Justification::centred, false);
     } else {
         // Draw dot separators between segments
         auto dot1X = barsSegment_->getRight();
@@ -220,11 +221,11 @@ void BarsBeatsTicksLabel::paint(juce::Graphics& g) {
         g.setColour(hasOverlayColour_ ? overlayColour_ : getTextColour().withAlpha(0.5f));
         if (packed_) {
             g.setFont(FontManager::getInstance().getUIFont(kPackedOverlayFontSize));
-            g.drawText(overlayLabel_, getLocalBounds().withTrimmedLeft(kEdgeInset),
+            ruin::drawText(g, overlayLabel_, getLocalBounds().withTrimmedLeft(kEdgeInset),
                        juce::Justification::centredLeft, false);
         } else {
             g.setFont(FontManager::getInstance().getUIFont(7.0f));
-            g.drawText(overlayLabel_, 2, 1, static_cast<int>(bounds.getWidth()) - 4, 8,
+            ruin::drawText(g, overlayLabel_, 2, 1, static_cast<int>(bounds.getWidth()) - 4, 8,
                        juce::Justification::topLeft, false);
         }
     }
@@ -368,7 +369,7 @@ void BarsBeatsTicksLabel::SegmentLabel::paint(juce::Graphics& g) {
     if (!isEditing_ && owner_.textOverride_.isEmpty()) {
         g.setColour(owner_.getTextColour());
         g.setFont(FontManager::getInstance().getUIFont(owner_.fontSize_));
-        g.drawText(formatDisplay(), getLocalBounds(), juce::Justification::centred, false);
+        ruin::drawText(g, formatDisplay(), getLocalBounds(), juce::Justification::centred, false);
     }
 }
 

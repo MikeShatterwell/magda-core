@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/ImpulseResponseUI.hpp"
 
 #include <juce_dsp/juce_dsp.h>
@@ -57,7 +58,7 @@ double parseHz(const juce::String& text) {
 
 void paintPanel(juce::Graphics& g, juce::Rectangle<int> panel) {
     g.setColour(colour(ActiveTheme::DEVICE_PANEL));
-    g.fillRoundedRectangle(panel.toFloat(), 6.0f);
+    ruin::fillRoundedRectangle(g, panel.toFloat(), 6.0f);
     g.setColour(colour(ActiveTheme::DEVICE_LINE));
     g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 6.0f, 1.0f);
 }
@@ -66,10 +67,10 @@ void paintTitle(juce::Graphics& g, juce::Rectangle<int> area, const juce::String
                 const juce::String& detail = {}) {
     g.setColour(colour(ActiveTheme::DEVICE_VALUE_TEXT));
     g.setFont(FontManager::getInstance().getUIFontBold(10.5f));
-    g.drawText(title, area, juce::Justification::topLeft, true);
+    ruin::drawText(g, title, area, juce::Justification::topLeft, true);
     g.setColour(colour(ActiveTheme::DEVICE_DIM));
     g.setFont(FontManager::getInstance().getUIFont(9.5f));
-    g.drawText(detail, area, juce::Justification::topRight, true);
+    ruin::drawText(g, detail, area, juce::Justification::topRight, true);
 }
 
 /// A panel's content area under its title, padded less at the slot's edge below.
@@ -240,7 +241,7 @@ void ImpulseResponseUI::paintWaveform(juce::Graphics& g) const {
         return;
     const auto field = waveArea_.toFloat();
     g.setColour(colour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(field, 4.0f);
+    ruin::fillRoundedRectangle(g, field, 4.0f);
     g.setColour(dragOver_ ? colour(ActiveTheme::DEVICE_BLUE)
                           : colour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(field.reduced(0.5f), 4.0f, dragOver_ ? 1.5f : 1.0f);
@@ -248,7 +249,7 @@ void ImpulseResponseUI::paintWaveform(juce::Graphics& g) const {
     if (peaks_.empty()) {
         g.setColour(colour(ActiveTheme::DEVICE_DIM));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText("Drop an IR or click to load", waveArea_, juce::Justification::centred);
+        ruin::drawText(g, "Drop an IR or click to load", waveArea_, juce::Justification::centred);
         return;
     }
 
@@ -282,7 +283,7 @@ void ImpulseResponseUI::paintResponse(juce::Graphics& g) const {
         return;
     const auto field = curveArea_.toFloat();
     g.setColour(colour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(field, 4.0f);
+    ruin::fillRoundedRectangle(g, field, 4.0f);
     g.setColour(colour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(field.reduced(0.5f), 4.0f, 1.0f);
 

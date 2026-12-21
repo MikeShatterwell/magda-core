@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "ModulationSection.hpp"
 
 #include <map>
@@ -590,7 +591,7 @@ void ModulationSection::paint(juce::Graphics& g) {
             continue;
         const auto area = backdrop.toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
-        g.fillRoundedRectangle(area, 4.0f);
+        ruin::fillRoundedRectangle(g, area, 4.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FRAME_BORDER));
         g.drawRoundedRectangle(area.reduced(0.5f), 4.0f, 1.0f);
     }

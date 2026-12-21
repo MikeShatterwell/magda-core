@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "modulation/ModulatorEditorPanel.hpp"
 
 #include <algorithm>
@@ -78,36 +80,36 @@ void ModMatrixContent::paint(juce::Graphics& g) {
         g.setFont(device_controls::labelFont(9.0f));
         auto deleteBounds = remaining.removeFromRight(14);
         g.setColour(dim);
-        g.drawText("x", deleteBounds, juce::Justification::centred);
+        ruin::drawText(g, "x", deleteBounds, juce::Justification::centred);
         remaining.removeFromRight(2);
 
         auto enabledBounds = remaining.removeFromRight(18);
         g.setColour(link.enabled ? accent : dim);
-        g.drawText(link.enabled ? "ON" : "OFF", enabledBounds, juce::Justification::centred, false);
+        ruin::drawText(g, link.enabled ? "ON" : "OFF", enabledBounds, juce::Justification::centred, false);
         remaining.removeFromRight(2);
 
         auto bipolarBounds = remaining.removeFromRight(16);
         g.setColour(link.enabled && link.bipolar ? accent : dim);
-        g.drawText(link.bipolar ? "BI" : "UN", bipolarBounds, juce::Justification::centred, false);
+        ruin::drawText(g, link.bipolar ? "BI" : "UN", bipolarBounds, juce::Justification::centred, false);
         remaining.removeFromRight(2);
 
         auto amountBounds = remaining.removeFromRight(32);
         g.setFont(fonts.getMonoFont(9.5f));
         g.setColour(ActiveTheme::getColour(link.enabled ? ActiveTheme::DEVICE_VALUE_TEXT
                                                         : ActiveTheme::DEVICE_DIM2));
-        g.drawText(juce::String(static_cast<int>(link.amount * 100)) + "%", amountBounds,
+        ruin::drawText(g, juce::String(static_cast<int>(link.amount * 100)) + "%", amountBounds,
                    juce::Justification::centredRight, false);
         remaining.removeFromRight(4);
 
         g.setFont(fonts.getUIFont(10.0f));
         g.setColour(rowTextColour);
-        g.drawText(link.paramName, remaining, juce::Justification::centredLeft, true);
+        ruin::drawText(g, link.paramName, remaining, juce::Justification::centredLeft, true);
     }
 
     if (links_.empty()) {
         g.setColour(dim);
         g.setFont(fonts.getUIFont(10.0f));
-        g.drawText("No links", getLocalBounds(), juce::Justification::centred);
+        ruin::drawText(g, "No links", getLocalBounds(), juce::Justification::centred);
     }
 }
 
@@ -700,6 +702,7 @@ void ModulatorEditorPanel::showRateSliderContextMenu() {
     target.modParamIndex = 0;
 
     juce::PopupMenu menu;
+    magda::addAutomationClipItem(menu, target);
     constexpr int kShowLaneId = 1;
     constexpr int kUnlinkBaseId = 100;
     if (!ownerDevicePath_.isPostFx())
@@ -1137,7 +1140,7 @@ void ModulatorEditorPanel::paintOverChildren(juce::Graphics& g) {
                                  : ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION))
                               .withAlpha(0.18f);
             g.setColour(colour);
-            g.fillRoundedRectangle(sb.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, sb.toFloat(), 2.0f);
         }
     }
 
@@ -1244,7 +1247,7 @@ void ModulatorEditorPanel::paintOverChildren(juce::Graphics& g) {
         if (width <= 0)
             return;
         g.setColour(colour);
-        g.fillRoundedRectangle(static_cast<float>(x0), static_cast<float>(y),
+        ruin::fillRoundedRectangle(g, static_cast<float>(x0), static_cast<float>(y),
                                static_cast<float>(width), static_cast<float>(barHeight), 1.0f);
     };
 
@@ -1304,7 +1307,7 @@ void ModulatorEditorPanel::showTab() {
 }
 
 void ModulatorEditorPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE));
     g.fillRect(getLocalBounds().removeFromRight(1));
 
@@ -1316,7 +1319,7 @@ void ModulatorEditorPanel::paint(juce::Graphics& g) {
         if (i == 1 || !nameLabel_.isVisible()) {
             g.setColour(ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_TITLE
                                                         : ActiveTheme::DEVICE_DIM));
-            g.drawText(tabText(i), tab, juce::Justification::centredLeft, true);
+            ruin::drawText(g, tabText(i), tab, juce::Justification::centredLeft, true);
         }
         if (selected) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION));
@@ -1344,7 +1347,7 @@ void ModulatorEditorPanel::paint(juce::Graphics& g) {
     if (!triggerCaption_.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(device_controls::labelFont(9.0f));
-        g.drawText("TRIG", triggerCaption_, juce::Justification::centredLeft, false);
+        ruin::drawText(g, "TRIG", triggerCaption_, juce::Justification::centredLeft, false);
     }
 }
 

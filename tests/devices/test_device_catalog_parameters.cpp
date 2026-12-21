@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <vector>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -193,4 +195,36 @@ TEST_CASE("A MAGDA device's declared sidechain reaches the model", "[device][cat
     auto poly = internalDevice(kPolySynth);
     applyDeviceDeclaration(poly);
     CHECK_FALSE(poly.sidechainPort.takesAudio());
+}
+
+TEST_CASE("A loud key ducks a quiet signal through the Compressor", "[device][compressor][sidechain]") {
+    namespace sdk = magda::sdk;
+    constexpr int kSamples = 512;
+    magda::daw::audio::compiled::MagdaCompressorCompiledPlugin compressor;
+    compressor.prepare({.sampleRate = 48000.0, .maximumBlockSize = kSamples});
+
+    const auto settledPeak = [&compressor](float keyLevel) {
+        std::vector<float> left(kSamples), right(kSamples), key(kSamples);
+        std::array<float*, 2> audio{left.data(), right.data()};
+        std::array<const float*, 1> keys{key.data()};
+        float peak = 0.0f;
+        for (int block = 0; block < 100; ++block) {
+            for (int i = 0; i < kSamples; ++i) {
+                const float wave = ((block * kSamples + i) / 24) % 2 == 0 ? 1.0f : -1.0f;
+                left[i] = right[i] = 0.05f * wave;
+                key[i] = keyLevel * wave;
+            }
+            sdk::ProcessContext context;
+            context.audio = magda::BufferView(audio.data(), 2, kSamples);
+            context.sidechain = magda::ConstBufferView(keys.data(), 1, kSamples);
+            compressor.process(context);
+            peak = *std::ranges::max_element(left);
+        }
+        return peak;
+    };
+
+    const auto open = settledPeak(0.0f);
+    const auto ducked = settledPeak(0.9f);
+    CHECK(open > 0.02f);
+    CHECK(ducked < open * 0.5f);
 }

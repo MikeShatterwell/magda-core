@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "LinkableTextSlider.hpp"
 
 #include "core/LinkModeManager.hpp"
@@ -478,7 +479,7 @@ void LinkableTextSlider::paintOverChildren(juce::Graphics& g) {
                          ? ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION).withAlpha(0.15f)
                          : ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION).withAlpha(0.15f);
         g.setColour(color);
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), 2.0f);
+        ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 2.0f);
     }
 
     // Persistent MIDI-mapped badge: a small dot at the top-right corner.

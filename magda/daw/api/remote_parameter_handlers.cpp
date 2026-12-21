@@ -18,6 +18,7 @@ struct ParameterWrite {
     ChainNodePath path;
     int index = -1;
     float value = 0.0f;
+    bool guarded = false;
 };
 
 /// One write checked by devices.setParameter's rules; a refusal's message starts with @p where.
@@ -36,11 +37,19 @@ std::optional<ParameterWrite> resolveParameterWrite(MagdaApi& api, const juce::v
         return refuse(ErrorCode::NotFound, "no device at devicePath");
 
     const auto parameterIndex = static_cast<int>(write["parameterIndex"]);
-    const auto parameters = makeDeviceParameterDtos(*device, *path);
+    // A slot can acquire a different meaning when an instrument finishes loading.
+    // A guarded write must never trust a saved document in place of a live plugin.
+    const bool guarded = write.hasProperty("expectedName");
+    const auto parameters = makeDeviceParameterDtos(*device, *path, false, guarded);
+    if (guarded && parameters.empty())
+        return refuse(ErrorCode::Conflict, "no live parameters available");
     const auto named = std::ranges::find(parameters, parameterIndex, &DeviceParameterDto::index);
     if (named == parameters.end())
         return refuse(ErrorCode::NotFound,
                       "parameter " + juce::String(parameterIndex) + " not found");
+
+    if (guarded && named->name != write["expectedName"].toString())
+        return refuse(ErrorCode::Conflict, "parameter name changed, list live parameters again");
 
     // DeviceApi::setDeviceParameter enforces the user's per-parameter opt-in
     // for every facade consumer; this pre-check only exists to classify the
@@ -60,13 +69,13 @@ std::optional<ParameterWrite> resolveParameterWrite(MagdaApi& api, const juce::v
                       "value " + juce::String(value) + " is outside [" +
                           juce::String(named->minValue) + ", " + juce::String(named->maxValue) +
                           "] " + named->unit);
-    return ParameterWrite{*path, parameterIndex, static_cast<float>(value)};
+    return ParameterWrite{*path, parameterIndex, static_cast<float>(value), guarded};
 }
 
-/// The parameter as the model now holds it, through the projection listParameters uses.
+/// Guarded writes echo the live projection. Delivery can still be pending at this point.
 std::optional<juce::var> writtenParameter(MagdaApi& api, const ParameterWrite& write) {
     if (const auto* updated = api.devices().getDevice(write.path))
-        for (const auto& parameter : makeDeviceParameterDtos(*updated, write.path))
+        for (const auto& parameter : makeDeviceParameterDtos(*updated, write.path, false, write.guarded))
             if (parameter.index == write.index)
                 return toJson(parameter);
     return std::nullopt;
@@ -98,10 +107,15 @@ HandlerResult devicesSetParameters(MagdaApi& api, const juce::var& input, const 
         writes.push_back(*write);
     }
 
-    // Checked whole above, so nothing is written unless every write can land (#3347).
-    for (const auto& write : writes)
+    // Validation is all-or-none. A runtime refusal cannot undo earlier queued edits.
+    for (size_t i = 0; i < writes.size(); ++i) {
+        const auto& write = writes[i];
         if (!api.devices().setDeviceParameter(write.path, write.index, write.value))
-            return HandlerResult::fail(ErrorCode::Conflict, "parameter write was rejected");
+            return HandlerResult::fail(ErrorCode::Conflict,
+                                       "writes[" + juce::String(static_cast<int>(i)) +
+                                           "] rejected after " + juce::String(static_cast<int>(i)) +
+                                           " accepted edits, re-read before retrying");
+    }
     std::vector<juce::var> results;
     for (const auto& write : writes) {
         auto parameter = writtenParameter(api, write);

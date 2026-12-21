@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MiniChainRow.hpp"
 
 #include <BinaryData.h>
@@ -11,11 +12,15 @@
 #include "../../../core/ParameterUtils.hpp"
 #include "../../../engine/AudioEngine.hpp"
 #include "../../themes/ActiveTheme.hpp"
+#include "../../themes/Skeuo.hpp"
 #include "../../themes/FontManager.hpp"
+#include "../../utils/InvokeCommand.hpp"
+#include "../../windows/CommandIDs.hpp"
 #include "../chain/layout/NodeHeaderStyles.hpp"
 #include "../common/SvgButton.hpp"
 #include "../common/TextSlider.hpp"
 #include "core/ChainNodePath.hpp"
+#include "core/SelectionManager.hpp"
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
 
@@ -342,19 +347,19 @@ void MiniChainRow::paint(juce::Graphics& g) {
     // Row background
     g.setColour(ActiveTheme::getColour(ActiveTheme::BUTTON_NORMAL));
     g.fillRect(headRect);
+    daw::ui::skeuo::shadeRaised(g, headRect.toFloat(), 0.0f, 0.6f);
 
     // Bypass dot — green when active, dim when bypassed.
     constexpr int dotSize = 8;
     auto dotBounds = bypassRect_.withSizeKeepingCentre(dotSize, dotSize).toFloat();
-    g.setColour(bypassed_ ? ActiveTheme::getColour(ActiveTheme::TEXT_DISABLED)
-                          : ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE));
-    g.fillEllipse(dotBounds);
+    daw::ui::skeuo::paintLed(g, dotBounds, ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE),
+                             !bypassed_);
 
     // Device name
     g.setFont(FontManager::getInstance().getUIFont(10.0f));
     g.setColour(bypassed_ ? ActiveTheme::getColour(ActiveTheme::TEXT_DIM)
                           : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-    g.drawText(deviceName_, nameRect_.reduced(2, 0), juce::Justification::centredLeft, true);
+    ruin::drawText(g, deviceName_, nameRect_.reduced(2, 0), juce::Justification::centredLeft, true);
 
     // Chevron (down when expanded, right when collapsed).
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
@@ -425,8 +430,43 @@ void MiniChainRow::mouseDown(const juce::MouseEvent& event) {
         TrackManager::getInstance().setDeviceInChainBypassedByPath(path, newBypassed);
         return;
     }
-    // Toggle expand on click anywhere else in the row head.
-    if (pos.getY() < kCollapsedHeight)
+    if (pos.getY() >= kCollapsedHeight)
+        return;
+
+    const bool hasWindow = uiButton_ != nullptr && uiButton_->isVisible();
+    if (event.mods.isPopupMenu()) {
+        juce::PopupMenu menu;
+        menu.addItem(1, "Open Plugin Window", hasWindow);
+        menu.addItem(2, "Show in Effects Chain");
+        menu.addItem(3, expanded_ ? "Hide Parameters" : "Show Parameters");
+        menu.addSeparator();
+        menu.addItem(4, "Bypass", true, bypassed_);
+        juce::Component::SafePointer<MiniChainRow> safeThis(this);
+        menu.showMenuAsync({}, [safeThis](int result) {
+            auto* self = safeThis.getComponent();
+            if (self == nullptr || result == 0)
+                return;
+            if (result == 1 && self->uiButton_ != nullptr) {
+                self->uiButton_->onClick();
+            } else if (result == 2) {
+                SelectionManager::getInstance().selectTrack(self->devicePath_.trackId);
+                invokeAppCommand(*self, CommandIDs::showTrackChain);
+            } else if (result == 3) {
+                self->setExpanded(!self->expanded_);
+            } else if (result == 4) {
+                // May rebuild this row, so nothing follows the call.
+                TrackManager::getInstance().setDeviceInChainBypassedByPath(self->devicePath_,
+                                                                           !self->bypassed_);
+            }
+        });
+        return;
+    }
+
+    // The name opens a plugin's own window, as a mixer slot does in FL; the chevron (and the
+    // name of a built-in device, which has no window) unfolds its parameters.
+    if (hasWindow && !chevronRect_.contains(pos) && pos.getX() < chevronRect_.getX())
+        uiButton_->onClick();
+    else
         setExpanded(!expanded_);
 }
 

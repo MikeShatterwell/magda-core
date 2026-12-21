@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/SpectralFxUI.hpp"
 
 #include <cmath>
@@ -179,7 +180,7 @@ void SpectralFxUI::pullColumns() {
 
 void SpectralFxUI::paint(juce::Graphics& g) {
     g.setColour(kPanel);
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 4.0f);
     paintSpectrogram(g);
     paintLevelStrip(g);
 }
@@ -195,7 +196,7 @@ void SpectralFxUI::paintSpectrogram(juce::Graphics& g) {
         g.setColour(juce::Colours::white.withAlpha(0.12f));
         g.drawHorizontalLine(juce::roundToInt(y), plot.getX(), plot.getRight());
         g.setColour(juce::Colours::white.withAlpha(0.55f));
-        g.drawText(label, juce::Rectangle<float>(plot.getX() + 4.0f, y - 12.0f, 40.0f, 11.0f),
+        ruin::drawText(g, label, juce::Rectangle<float>(plot.getX() + 4.0f, y - 12.0f, 40.0f, 11.0f),
                    juce::Justification::bottomLeft);
     }
 
@@ -203,7 +204,7 @@ void SpectralFxUI::paintSpectrogram(juce::Graphics& g) {
     if (std::abs(shift) >= 0.5) {
         g.setColour(kAccent);
         g.setFont(FontManager::getInstance().getUIFontBold(10.0f));
-        g.drawText((shift > 0 ? "+" : "") + juce::String(juce::roundToInt(shift)) + " Hz",
+        ruin::drawText(g, (shift > 0 ? "+" : "") + juce::String(juce::roundToInt(shift)) + " Hz",
                    plotArea_.reduced(6, 4), juce::Justification::topRight);
     }
 

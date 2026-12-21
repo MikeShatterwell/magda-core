@@ -205,38 +205,24 @@ TEST_CASE("Panel: selection needs a lane hit band, automation gaps miss", "[hit-
 // Clip surface
 // ============================================================================
 
-TEST_CASE("Clip: resize edges and the lower-half band", "[hit-tester]") {
+TEST_CASE("Clip: resize edges, and the whole body moves", "[hit-tester]") {
     const auto s = makeAudioClip();
 
     REQUIRE(clipHit(3, 10, s).zone == ClipZone::EdgeLeft);
     REQUIRE(clipHit(197, 10, s).zone == ClipZone::EdgeRight);
-
-    // Lower half away from the edges is the time-selection band...
+    // The lower half is body like the upper half, and the edges run full height.
     const auto lower = clipHit(100, 45, s);
-    REQUIRE(lower.zone == ClipZone::LowerHalf);
-    REQUIRE(lower.lowerHalf);
-    // ...but the edges keep priority over it.
+    REQUIRE(lower.zone == ClipZone::Body);
     const auto lowerEdge = clipHit(3, 45, s);
-    REQUIRE_FALSE(lowerEdge.lowerHalf);
     REQUIRE(lowerEdge.zone == ClipZone::EdgeLeft);
 
-    // Edge cursors: resize when selected, stretch with Shift, nothing when
-    // unselected (click to select first).
-    REQUIRE(clipCursor(lowerEdge, true, NO_MODS) == CursorKind::LeftRightResize);
-    REQUIRE(clipCursor(lowerEdge, true, SHIFT) == CursorKind::UpDownLeftRightResize);
-    REQUIRE(clipCursor(lowerEdge, false, NO_MODS) == CursorKind::Normal);
-    // The lower band is an I-beam regardless of selection.
-    REQUIRE(clipCursor(lower, true, NO_MODS) == CursorKind::IBeam);
-    REQUIRE(clipCursor(lower, false, NO_MODS) == CursorKind::IBeam);
-}
-
-TEST_CASE("Clip: body is grab-when-selected, inert otherwise", "[hit-tester]") {
-    const auto s = makeAudioClip();
-    const auto body = clipHit(100, 10, s);
-    REQUIRE(body.zone == ClipZone::Body);
-
-    REQUIRE(clipCursor(body, true, NO_MODS) == CursorKind::DraggingHand);
-    REQUIRE(clipCursor(body, false, NO_MODS) == CursorKind::Normal);
+    // Selected or not, edges trim (Shift stretches) and the body grabs.
+    for (const bool selected : {true, false}) {
+        REQUIRE(clipCursor(lowerEdge, selected, NO_MODS) == CursorKind::LeftRightResize);
+        REQUIRE(clipCursor(lowerEdge, selected, SHIFT) == CursorKind::UpDownLeftRightResize);
+        REQUIRE(clipCursor(lower, selected, NO_MODS) == CursorKind::DraggingHand);
+        REQUIRE(clipCursor(clipHit(100, 10, s), selected, NO_MODS) == CursorKind::DraggingHand);
+    }
 }
 
 TEST_CASE("Clip: fade handles exist on selected audio clips only", "[hit-tester]") {
@@ -269,13 +255,14 @@ TEST_CASE("Clip: fade handles exist on selected audio clips only", "[hit-tester]
 TEST_CASE("Clip: only the handle on the volume line takes a volume drag", "[hit-tester]") {
     auto s = makeAudioClip();
 
-    REQUIRE(clipVolumeHandleBounds(s) == juce::Rectangle<float>(96.0f, 26.0f, 8.0f, 8.0f));
+    REQUIRE(clipVolumeHandleBounds(s) == juce::Rectangle<float>(88.0f, 26.0f, 24.0f, 8.0f));
     const auto onHandle = clipHit(100, 30, s);
     REQUIRE(onHandle.zone == ClipZone::Volume);
     REQUIRE(clipCursor(onHandle, true, NO_MODS) == CursorKind::UpDownResize);
-    // The hit square reaches 3px past the drawn one.
+    // The hit area reaches 3px past the drawn one.
     REQUIRE(clipHit(106, 36, s).onVolume);
-    REQUIRE_FALSE(clipHit(108, 30, s).onVolume);
+    REQUIRE(clipHit(113, 30, s).onVolume);
+    REQUIRE_FALSE(clipHit(116, 30, s).onVolume);
 
     // The rest of the line is not a target (#3340).
     REQUIRE_FALSE(clipHit(150, 30, s).onVolume);
@@ -293,9 +280,10 @@ TEST_CASE("Clip: only the handle on the volume line takes a volume drag", "[hit-
     REQUIRE(clipVolumeHandleBounds(s).getBottom() == 42.0f);
     REQUIRE(clipHit(100, 40, s).zone == ClipZone::Volume);
 
-    // Unselected clips and clips under a shown gain envelope have no handle.
+    // First press adjusts volume unless a gain envelope owns the waveform.
     s.selected = false;
-    REQUIRE_FALSE(clipHit(100, 40, s).onVolume);
+    REQUIRE(clipHit(100, 40, s).onVolume);
+    REQUIRE(clipCursor(clipHit(100, 40, s), false, NO_MODS) == CursorKind::UpDownResize);
     s.selected = true;
     s.volumeLineShown = false;
     REQUIRE(clipVolumeHandleBounds(s).isEmpty());

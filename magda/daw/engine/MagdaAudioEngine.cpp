@@ -723,6 +723,11 @@ void MagdaAudioEngine::onLoopRegionChanged(double startSeconds, double endSecond
     // The UI sends a loop in seconds; the transport is published in beats.
     const auto* map = host_->tempoMap();
     host_->setLoop(enabled, map->timeToBeat(startSeconds), map->timeToBeat(endSeconds));
+    // The transport only wraps on crossing the loop end: a loop moved or drawn so its end
+    // is behind a playing playhead would otherwise let playback run on past it.
+    if (enabled && endSeconds > startSeconds && isPlaying() &&
+        getCurrentPosition() >= endSeconds)
+        locate(startSeconds);
     api_->notifyTransportStateChanged();
 }
 void MagdaAudioEngine::onLoopEnabledChanged(bool enabled) {

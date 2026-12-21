@@ -4,14 +4,17 @@
 // TrackContentPanel — Multi-clip drag, time selection clip handling, and clip ghost methods.
 // Split from TrackContentPanel.cpp for file-size compliance.
 
+#include "../../themes/RuinPaint.hpp"
 #include <algorithm>
 #include <limits>
 #include <ranges>
 
+#include "../../interaction/ArrangementPaste.hpp"
 #include "../../interaction/ClipDragTargets.hpp"
 #include "../../interaction/ClipNudge.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "../clips/ClipComponent.hpp"
+#include "../common/Toast.hpp"
 #include "../clips/ClipNotePainter.hpp"
 #include "../waveform/ClipWaveformPainter.hpp"
 #include "TrackContentPanel.hpp"
@@ -251,6 +254,15 @@ int TrackContentPanel::clipDragSlotDelta(int pointerY) const {
     // Off either end of the arrangement the pointer counts as being at whichever
     // end it left through, so a drag dragged past the top keeps travelling
     // upwards rather than stalling on the last lane it was over.
+    // Keep horizontal edits on the original lane until the pointer has
+    // deliberately crossed its edge. Apply the same margin at release.
+    const int source = clipDragHostLanes_[static_cast<size_t>(clipDragAnchorSlot_)];
+    const int top = getTrackYPosition(source);
+    const int height = getTrackTotalHeight(source);
+    const int margin = std::clamp(getTrackHeight(source) / 4, 8, 18);
+    if (pointerY >= top - margin && pointerY < top + height + margin)
+        return 0;
+
     const int lane = clipDragRowAtY(pointerY);
     if (lane < 0)
         return 0;
@@ -292,7 +304,8 @@ TrackId TrackContentPanel::clipDragTargetTrackId(TrackId originalTrackId, int sl
 // Multi-Clip Drag
 // ============================================================================
 
-void TrackContentPanel::startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos) {
+void TrackContentPanel::startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos,
+                                           bool forceCopy) {
     auto& selectionManager = SelectionManager::getInstance();
     const auto& selectedClips = selectionManager.getSelectedClips();
 
@@ -310,7 +323,7 @@ void TrackContentPanel::startMultiClipDrag(ClipId anchorClipId, const juce::Poin
     // link groups and mirror content.
     isMultiClipGhosting_ = GestureRouter::getInstance().isDuplicateAsGhostOnDrag(
         GestureContext::Arrangement, juce::ModifierKeys::getCurrentModifiers());
-    if (isMultiClipGhosting_)
+    if (isMultiClipGhosting_ || forceCopy)
         isMultiClipDuplicating_ = true;
     anchorClipId_ = anchorClipId;
     multiClipDragStartPos_ = startPos;
@@ -465,6 +478,10 @@ void TrackContentPanel::finishMultiClipDrag() {
     bool hasTrackChange = slotDelta != 0;
     bool isCompound = multiClipDragInfos_.size() > 1 || hasTrackChange;
     std::unordered_set<ClipId> duplicatedClipIds;
+    std::vector<ClipId> movedClipIds;
+    for (const auto& info : multiClipDragInfos_)
+        movedClipIds.push_back(info.clipId);
+    const size_t hiddenBefore = isMultiClipDuplicating_ ? 0 : countClipsHiddenBeneath(movedClipIds);
 
     if (isMultiClipDuplicating_) {
         // Copy-on-drag: create duplicates at final positions through undo system
@@ -531,6 +548,11 @@ void TrackContentPanel::finishMultiClipDrag() {
             UndoManager::getInstance().endCompoundOperation();
         }
     }
+
+    if (isMultiClipDuplicating_)
+        reportNewlyHiddenClips({duplicatedClipIds.begin(), duplicatedClipIds.end()}, 0);
+    else
+        reportNewlyHiddenClips(movedClipIds, hiddenBefore);
 
     // Clean up
     isMovingMultipleClips_ = false;
@@ -1142,7 +1164,7 @@ void TrackContentPanel::paintClipGhosts(juce::Graphics& g) {
     for (const auto& ghost : clipGhosts_) {
         // Draw ghost clip with semi-transparent fill
         g.setColour(ghost.colour.withAlpha(0.3f));
-        g.fillRoundedRectangle(ghost.bounds.toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, ghost.bounds.toFloat(), 4.0f);
         paintGhostContent(g, ghost.clipId, ghost.bounds, ghost.contentOffsetSeconds, getTempo(),
                           currentZoom);
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ZoomScrollBar.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -25,7 +26,7 @@ void ZoomScrollBar::paint(juce::Graphics& g) {
     // matching the master/content backgrounds, so avoid adding a dark gutter fill.
     if (orientation == Orientation::Vertical) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(trackBounds.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, trackBounds.toFloat(), 3.0f);
     }
 
     // Draw track border
@@ -38,7 +39,7 @@ void ZoomScrollBar::paint(juce::Graphics& g) {
         thumbColour = thumbColour.brighter(0.2f);
     }
     g.setColour(thumbColour.withAlpha(0.6f));
-    g.fillRoundedRectangle(thumbBounds.toFloat(), 3.0f);
+    ruin::fillRoundedRectangle(g, thumbBounds.toFloat(), 3.0f);
 
     // Draw thumb border
     g.setColour(thumbColour);
@@ -52,11 +53,11 @@ void ZoomScrollBar::paint(juce::Graphics& g) {
         if (orientation == Orientation::Horizontal) {
             // Draw label fixed on the right side
             auto labelBounds = trackBounds.removeFromRight(50);
-            g.drawText(label, labelBounds, juce::Justification::centred);
+            ruin::drawText(g, label, labelBounds, juce::Justification::centred);
         } else {
             // For vertical, draw fixed at bottom
             auto labelBounds = trackBounds.removeFromBottom(20);
-            g.drawText(label, labelBounds, juce::Justification::centred);
+            ruin::drawText(g, label, labelBounds, juce::Justification::centred);
         }
     }
 }

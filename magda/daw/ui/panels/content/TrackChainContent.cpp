@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinControls.hpp"
 #include "TrackChainContent.hpp"
 
 #include <BinaryData.h>
@@ -157,7 +159,7 @@ class GainMeterComponent : public juce::Component,
 
         // Background
         g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
-        g.fillRoundedRectangle(meterArea.toFloat(), 2.0f);
+        ruin::fillRoundedRectangle(g, meterArea.toFloat(), 2.0f);
 
         // Meter fill (from bottom up)
         float fillHeight = meterLevel_ * meterArea.getHeight();
@@ -279,7 +281,7 @@ class GainMeterComponent : public juce::Component,
 //==============================================================================
 // DeviceButtonLookAndFeel - Small buttons with minimal rounding for device slots
 //==============================================================================
-class DeviceButtonLookAndFeel : public juce::LookAndFeel_V4 {
+class DeviceButtonLookAndFeel : public ::magda::ruin::Controls {
   public:
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour& bgColour,
                               bool shouldDrawButtonAsHighlighted,
@@ -295,7 +297,7 @@ class DeviceButtonLookAndFeel : public juce::LookAndFeel_V4 {
             baseColour = baseColour.brighter(0.1f);
 
         g.setColour(baseColour);
-        g.fillRoundedRectangle(bounds, cornerRadius);
+        ruin::fillRoundedRectangle(g, bounds, cornerRadius);
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
         g.drawRoundedRectangle(bounds, cornerRadius, 1.0f);
@@ -308,7 +310,7 @@ class DeviceButtonLookAndFeel : public juce::LookAndFeel_V4 {
         g.setFont(font);
         g.setColour(button.findColour(button.getToggleState() ? juce::TextButton::textColourOnId
                                                               : juce::TextButton::textColourOffId));
-        g.drawText(button.getButtonText(), button.getLocalBounds(), juce::Justification::centred);
+        ruin::drawText(g, button.getButtonText(), button.getLocalBounds(), juce::Justification::centred);
     }
 };
 
@@ -599,13 +601,13 @@ class TrackChainContent::ChainContainer : public juce::Component,
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(font);
-        g.drawText(text, line.removeFromLeft(textWidth), juce::Justification::centredLeft, false);
+        ruin::drawText(g, text, line.removeFromLeft(textWidth), juce::Justification::centredLeft, false);
         line.removeFromLeft(keyGap);
         const auto key = line.removeFromLeft(keySize).toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE2));
         g.drawRoundedRectangle(key.reduced(0.5f), 3.0f, 1.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-        g.drawText("+", key.toNearestInt(), juce::Justification::centred, false);
+        ruin::drawText(g, "+", key.toNearestInt(), juce::Justification::centred, false);
     }
 
     void clearDropFeedback() {
@@ -1027,6 +1029,7 @@ TrackChainContent::TrackChainContent()
             node->setChainDisabled(!active);
         }
     };
+    chainBypassButton_->setTooltip("Bypass every device on this track");
     addChildComponent(*chainBypassButton_);
 
     // Link mode indicator label (centered, big text)
@@ -1659,7 +1662,7 @@ void TrackChainContent::hideGlobalMacroEditor() {
 }
 
 void TrackChainContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 
     if (selectedTrackId_ != magda::INVALID_TRACK_ID) {
         auto bounds = getLocalBounds();
@@ -2238,14 +2241,14 @@ class AiReasoningOverlay : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(juce::Colours::black.withAlpha(0.55f));
+        ruin::fillAll(g, juce::Colours::black.withAlpha(0.55f));
 
         auto area = getLocalBounds().reduced(24);
         if (area.getWidth() > 560)
             area = area.withSizeKeepingCentre(560, area.getHeight());
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
-        g.fillRoundedRectangle(area.toFloat(), 8.0f);
+        ruin::fillRoundedRectangle(g, area.toFloat(), 8.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
         g.drawRoundedRectangle(area.toFloat(), 8.0f, 1.5f);
 
@@ -2253,16 +2256,16 @@ class AiReasoningOverlay : public juce::Component {
         auto titleArea = inner.removeFromTop(22);
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
         g.setFont(FontManager::getInstance().getUIFontBold(15.0f));
-        g.drawText("AI gain staging", titleArea, juce::Justification::topLeft);
+        ruin::drawText(g, "AI gain staging", titleArea, juce::Justification::topLeft);
 
         auto hintArea = inner.removeFromBottom(18);
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText("click to dismiss", hintArea, juce::Justification::topRight);
+        ruin::drawText(g, "click to dismiss", hintArea, juce::Justification::topRight);
 
         g.setColour(ActiveTheme::getTextColour());
         g.setFont(FontManager::getInstance().getUIFont(13.0f));
-        g.drawFittedText(text_, inner, juce::Justification::topLeft, 40);
+        ruin::drawFittedText(g, text_, inner, juce::Justification::topLeft, 40);
     }
 
     void mouseDown(const juce::MouseEvent&) override {

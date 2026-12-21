@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
+#include "../themes/StudioIcons.hpp"
+#include "../themes/Ruin.hpp"
+#include "../themes/ControlState.hpp"
 #include "TransportPanel.hpp"
 
 #include <utility>
@@ -24,6 +28,39 @@ namespace magda {
 namespace transport = daw::ui::transport;
 
 namespace {
+
+// Include the switch in the original button's hit target. The transport layout
+// still measures the icon or caption independently of the switch below it.
+template <class Base> class TransportToggle final : public Base {
+  public:
+    using Base::Base;
+    bool switchedOn() const {
+        if constexpr (std::is_same_v<Base, SvgButton>)
+            return this->isActive();
+        return this->getToggleState();
+    }
+    juce::String getTooltip() override {
+        return juce::String(switchedOn() ? "On  |  " : "Off  |  ") + Base::getTooltip();
+    }
+    void paintButton(juce::Graphics& g, bool hover, bool down) override {
+        const int originalHeight = LayoutConfig::getInstance().transportHeight - 2 * this->getY();
+        const int extra = this->getHeight() - originalHeight;
+        if (extra <= 0) {
+            Base::paintButton(g, hover, down);
+            return;
+        }
+        {
+            juce::Graphics::ScopedSaveState save(g);
+            g.reduceClipRegion(0, 0, this->getWidth(), originalHeight);
+            g.setOrigin(0, -extra / 2);
+            Base::paintButton(g, hover, down);
+        }
+        const bool on = switchedOn();
+        const auto strip = this->getLocalBounds().removeFromBottom(7).toFloat();
+        drawStateSwitch(g, strip.withSizeKeepingCentre(juce::jmin(14.f, strip.getWidth()), 7.f), on,
+                        this->isEnabled());
+    }
+};
 
 // The punch range, edited from a right-click on either punch toggle.
 class PunchRangePopup final : public juce::Component {
@@ -84,7 +121,7 @@ TransportPanel::TransportPanel() {
     setupTimeDisplayBoxes();
     setupTempoAndQuantize();
 
-    captureButton = std::make_unique<SvgButton>("Capture", BinaryData::capture_svg,
+    captureButton = std::make_unique<TransportToggle<SvgButton>>("Capture", BinaryData::capture_svg,
                                                 BinaryData::capture_svgSize);
     styleTransportButton(*captureButton, ActiveTheme::TRANSPORT_MEMORY);
     captureButton->setTooltip(
@@ -100,7 +137,7 @@ TransportPanel::TransportPanel() {
     addAndMakeVisible(*captureButton);
     applyToggleColours();
 
-    // CPU usage — caption and load side by side
+    // CPU usage â€” caption and load side by side
     cpuTitleLabel = std::make_unique<juce::Label>("cpuTitle", tr("transport.cpu.cpu"));
     cpuTitleLabel->setColour(juce::Label::textColourId,
                              ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
@@ -117,7 +154,7 @@ TransportPanel::TransportPanel() {
     cpuTitleLabel->addMouseListener(this, false);
     cpuValueLabel->addMouseListener(this, false);
 
-    // Automation write indicator label — purple text, visible only when write mode on
+    // Automation write indicator label â€” purple text, visible only when write mode on
     automationWriteLabel = std::make_unique<juce::Label>("automationWrite", "AUTOMATION WRITE");
     automationWriteLabel->setColour(juce::Label::textColourId,
                                     ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION));
@@ -126,7 +163,7 @@ TransportPanel::TransportPanel() {
     automationWriteLabel->setJustificationType(juce::Justification::centredRight);
     addChildComponent(*automationWriteLabel);
 
-    // Overflow menu button — hosts items that don't fit at narrow widths.
+    // Overflow menu button â€” hosts items that don't fit at narrow widths.
     overflowButton =
         std::make_unique<SvgButton>("More", BinaryData::menu_svg, BinaryData::menu_svgSize);
     overflowButton->setNormalColor(ActiveTheme::getSecondaryTextColour());
@@ -134,6 +171,7 @@ TransportPanel::TransportPanel() {
     overflowButton->setActiveBackgroundColor(
         ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).darker(0.6f));
     overflowButton->onClick = [this]() { showOverflowMenu(); };
+    overflowButton->setTooltip("More transport controls");
     addChildComponent(*overflowButton);
 
     applyThemedLabelFonts();
@@ -216,19 +254,19 @@ void TransportPanel::paintOverChildren(juce::Graphics& g) {
             break;
         case AutomationMode::Off:
             letter = "W";
-            break;  // shouldn't happen — Off is disarmed
+            break;  // shouldn't happen â€” Off is disarmed
     }
 
     constexpr int kModeLetterStripPercent = 27;
-    auto btnBounds = automationWriteButton->getBounds();
-    // Bottom strip of the button, nudged upward — the original SVG glyph sat
+    auto btnBounds = layout_.automationWrite;
+    // Bottom strip of the button, nudged upward â€” the original SVG glyph sat
     // a touch high inside the icon and looked better that way.
     auto labelArea =
         btnBounds.removeFromBottom(btnBounds.getHeight() * kModeLetterStripPercent / 100);
     labelArea.translate(1, -3);
 
     // When active, the button background fills with the purple from
-    // automation_on.svg — drawing the letter in ACCENT_MODULATION made it
+    // automation_on.svg â€” drawing the letter in ACCENT_MODULATION made it
     // invisible against that fill. Use white in the active state to match
     // the icon foreground.
     juce::Colour textColour = isAutomationWriteEnabled
@@ -237,15 +275,18 @@ void TransportPanel::paintOverChildren(juce::Graphics& g) {
 
     g.setColour(textColour);
     g.setFont(FontManager::getInstance().getUIFontBold(6.0f));
-    g.drawText(letter, labelArea, juce::Justification::centred);
+    ruin::drawText(g, letter, labelArea, juce::Justification::centred);
 }
 
 void TransportPanel::paintFrame(juce::Graphics& g, juce::Rectangle<int> area) const {
     if (area.isEmpty())
         return;
+    if (ruin::face(g, area, ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL),
+                   ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER), 4))
+        return;
     const auto bounds = area.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 }
@@ -274,7 +315,7 @@ void TransportPanel::paintMemory(juce::Graphics& g) const {
     auto& fonts = FontManager::getInstance();
     g.setFont(fonts.getUIFont(transport::kMemoryCaptionFontSize));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-    g.drawText(transport::kMemoryCaption, l.memoryCaption, juce::Justification::centredLeft, false);
+    ruin::drawText(g, transport::kMemoryCaption, l.memoryCaption, juce::Justification::centredLeft, false);
 
     // One bar per pitch, over -48..0 dB; the pass KEEP would take is drawn bright.
     constexpr int kBarPitch = 3;
@@ -331,7 +372,7 @@ void TransportPanel::paintMemory(juce::Graphics& g) const {
     auto timeArea = l.memoryTime;
     g.setFont(timeFont);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-    g.drawText(held,
+    ruin::drawText(g, held,
                timeArea.removeFromLeft(juce::GlyphArrangement::getStringWidthInt(timeFont, held)),
                juce::Justification::centredLeft, false);
     g.setColour(dim);
@@ -344,7 +385,7 @@ void TransportPanel::paintMemory(juce::Graphics& g) const {
                   "%"
             : juce::String("--");
     if (filled.isNotEmpty())
-        g.drawText(" / " + filled, timeArea, juce::Justification::centredLeft, false);
+        ruin::drawText(g, " / " + filled, timeArea, juce::Justification::centredLeft, false);
 }
 
 // The SEL / LOOP captions and the arrow from each start to its end.
@@ -354,10 +395,10 @@ void TransportPanel::paintRanges(juce::Graphics& g) const {
         return;
     g.setFont(FontManager::getInstance().getUIFontBold(transport::kRangeCaptionFontSize));
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.7f));
-    g.drawText(transport::kSelectionCaption, l.selectionCaption, juce::Justification::centredLeft,
+    ruin::drawText(g, transport::kSelectionCaption, l.selectionCaption, juce::Justification::centredLeft,
                false);
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE).withAlpha(0.7f));
-    g.drawText(transport::kLoopCaption, l.loopCaption, juce::Justification::centredLeft, false);
+    ruin::drawText(g, transport::kLoopCaption, l.loopCaption, juce::Justification::centredLeft, false);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_TEXT_DIM));
     for (const auto& [start, end] :
@@ -411,7 +452,7 @@ void TransportPanel::paintCpuDeadline(juce::Graphics& g, juce::Rectangle<float> 
 }
 
 void TransportPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRANSPORT_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRANSPORT_BACKGROUND));
     const auto& l = layout_;
     for (const auto& frame : {l.punchFrame, l.tempoFrame, l.cursorFrame, l.selectionFrame,
                               l.loopFrame, l.gridFrame, l.memoryFrame})
@@ -420,12 +461,39 @@ void TransportPanel::paint(juce::Graphics& g) {
     if (!l.clock.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getMonoFont(transport::kClockFontSize));
-        g.drawText(clockText_, l.clock, juce::Justification::centredLeft, false);
+        ruin::drawText(g, clockText_, l.clock, juce::Justification::centredLeft, false);
     }
 
     paintRanges(g);
     paintMemory(g);
     paintCpu(g);
+
+    // Keep labels tied to the actual controls as groups collapse into overflow.
+    const int row = LayoutConfig::getInstance().transportHeight + switchSpace;
+    if (getHeight() > row) {
+        g.setColour(ActiveTheme::getSecondaryTextColour());
+        g.setFont(FontManager::getInstance().getUIFont(11.5f));
+        auto caption = [&](juce::Rectangle<int> control, const char* text) {
+            if (!control.isEmpty())
+                ruin::drawText(g, text, control.getX(), row - 2, control.getWidth(), getHeight() - row,
+                           juce::Justification::centred, false);
+        };
+        caption(l.home.getUnion(l.next), "Navigate");
+        caption(l.play.getUnion(l.record), "Transport");
+        caption(l.automationWrite, "Auto");
+        caption(l.loop, "Loop");
+        caption(l.backToArrangement, "Back");
+        caption(l.punchFrame, "Punch");
+        caption(l.tempo, "BPM");
+        caption(l.timeSigNumerator.getUnion(l.timeSigDenominator), "Meter");
+        caption(l.playhead, "Bars / beats");
+        caption(l.clock, "Time");
+        caption(l.selectionFrame, "Selection");
+        caption(l.loopFrame, "Loop range");
+        caption(l.gridFrame, "Grid / snap");
+        caption(l.memoryFrame, l.memoryMeterVisible ? "Recent capture" : "Capture");
+        caption(l.qwerty, "Keys");
+    }
 
     // Bottom border for visual separation from content below
     g.setColour(ActiveTheme::getBorderColour());
@@ -446,10 +514,10 @@ void TransportPanel::resized() {
     // through the same code that places it, then sections collapse or drop in
     // the declared priority order until the survivors fit. Nothing here
     // decides what fits.
-    layout_ =
-        transport::compute(getWidth(), getHeight(),
-                           transport::measureTextWidths(timecodeBarDigits_, timeSignatureNumerator),
-                           LayoutConfig::getInstance().densityScale);
+    layout_ = transport::compute(
+        getWidth(), juce::jmin(getHeight(), LayoutConfig::getInstance().transportHeight),
+        transport::measureTextWidths(timecodeBarDigits_, timeSignatureNumerator),
+        LayoutConfig::getInstance().densityScale);
     const auto& l = layout_;
 
     // Visibility first: a dropped section keeps the empty rectangle the layout
@@ -472,19 +540,25 @@ void TransportPanel::resized() {
     updateRangeVisibility();
     updateAutomationWriteLabelVisibility();
 
+    const auto withSwitch = [this](juce::Rectangle<int> tile) {
+        if (tile.isEmpty() ||
+            getHeight() < LayoutConfig::getInstance().transportHeight + switchSpace)
+            return tile;
+        return tile.withBottom(LayoutConfig::getInstance().transportHeight + switchSpace - 3);
+    };
     homeButton->setBounds(l.home);
     prevButton->setBounds(l.prev);
     nextButton->setBounds(l.next);
 
-    playButton->setBounds(l.play);
+    playButton->setBounds(withSwitch(l.play));
     stopButton->setBounds(l.stop);
-    recordButton->setBounds(l.record);
-    automationWriteButton->setBounds(l.automationWrite);
-    loopButton->setBounds(l.loop);
+    recordButton->setBounds(withSwitch(l.record));
+    automationWriteButton->setBounds(withSwitch(l.automationWrite));
+    loopButton->setBounds(withSwitch(l.loop));
     backToArrangementButton->setBounds(l.backToArrangement);
 
-    punchInButton->setBounds(l.punchIn);
-    punchOutButton->setBounds(l.punchOut);
+    punchInButton->setBounds(withSwitch(l.punchIn));
+    punchOutButton->setBounds(withSwitch(l.punchOut));
 
     linkChip->setBounds(l.link);
     tempoLabel->setBounds(l.tempo);
@@ -492,8 +566,8 @@ void TransportPanel::resized() {
     timeSigDenominatorLabel->setBounds(l.timeSigDenominator);
     countInButton->setBounds(l.countIn);
     countInButton->toFront(false);
-    metronomeButton->setBounds(l.metronome);
-    metronomeButton->setAlpha(0.6f);
+    metronomeButton->setBounds(withSwitch(l.metronome));
+    metronomeButton->setAlpha(1.f);
     metronomeButton->toFront(false);
 
     playheadPositionLabel->setBounds(l.playhead);
@@ -504,11 +578,11 @@ void TransportPanel::resized() {
     loopEndLabel->setBounds(l.loopEnd);
 
     gridDivisionButton->setBounds(l.gridDivision);
-    autoGridButton->setBounds(l.autoGrid);
-    snapButton->setBounds(l.snap);
+    autoGridButton->setBounds(withSwitch(l.autoGrid));
+    snapButton->setBounds(withSwitch(l.snap));
 
-    captureButton->setBounds(l.capture);
-    qwertyKeyboardButton->setBounds(l.qwerty);
+    captureButton->setBounds(withSwitch(l.capture));
+    qwertyKeyboardButton->setBounds(withSwitch(l.qwerty));
     overflowButton->setBounds(l.overflow);
     automationWriteLabel->setBounds(l.automationWriteLabel);
 
@@ -544,7 +618,7 @@ void TransportPanel::showOverflowMenu() {
         IdCapture,
     };
 
-    // Always offered while overflow button is visible — right cluster always
+    // Always offered while overflow button is visible â€” right cluster always
     // collapses first so QWERTY and CPU are in the menu whenever it exists.
     menu.addItem(IdQwerty, "Virtual MIDI Keyboard", true, qwertyKeyboardButton->isActive());
     menu.addItem(IdCapture, "Recent Capture", true, captureButton->isActive());
@@ -553,23 +627,23 @@ void TransportPanel::showOverflowMenu() {
     menu.addItem(99, cpuText, false, false);
 
     if (!layout_.loopBackVisible) {
-        menu.addSeparator();
+        menu.addSectionHeader("Playback");
         menu.addItem(IdLoop, "Loop", true, isLooping);
         menu.addItem(IdBackToArr, "Back to Arrangement");
     }
     if (!layout_.punchVisible) {
-        menu.addSeparator();
+        menu.addSectionHeader("Punch recording");
         menu.addItem(IdPunchIn, "Punch In", true, isPunchInEnabled);
         menu.addItem(IdPunchOut, "Punch Out", true, isPunchOutEnabled);
         menu.addItem(IdPunchRange, "Punch Range...");
     }
     if (!layout_.gridVisible) {
-        menu.addSeparator();
+        menu.addSectionHeader("Grid");
         menu.addItem(IdAutoGrid, "Auto Grid", true, isAutoGrid);
         menu.addItem(IdSnap, "Snap", true, isSnapEnabled);
     }
     if (!layout_.navVisible) {
-        menu.addSeparator();
+        menu.addSectionHeader("Navigation");
         menu.addItem(IdHome, "Go Home");
         menu.addItem(IdPrev, "Previous");
         menu.addItem(IdNext, "Next");
@@ -585,6 +659,37 @@ void TransportPanel::showOverflowMenu() {
     };
 
     overflowButton->setActive(true);
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case IdQwerty:
+                return {G::piano, true};
+            case IdCapture:
+                return {G::audio};
+            case 99:
+                return {G::meter};
+            case IdLoop:
+                return {G::loop, true};
+            case IdBackToArr:
+                return {G::arrange};
+            case IdPunchIn:
+                return {G::record, true};
+            case IdPunchOut:
+                return {G::stop, true};
+            case IdPunchRange:
+                return {G::range};
+            case IdAutoGrid:
+                return {G::grid, true};
+            case IdSnap:
+                return {G::snap, true};
+            case IdHome:
+                return {G::back};
+            case IdPrev:
+                return {G::prev};
+            default:
+                return G::next;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(overflowButton.get()),
                        [this, fire, fireTb](int result) {
                            overflowButton->setActive(false);
@@ -634,7 +739,7 @@ void TransportPanel::showOverflowMenu() {
 void TransportPanel::setupTransportButtons() {
     // Play button
     playButton =
-        std::make_unique<SvgButton>("Play", BinaryData::play_svg, BinaryData::play_svgSize);
+        std::make_unique<TransportToggle<SvgButton>>("Play", BinaryData::play_svg, BinaryData::play_svgSize);
     styleTransportButton(*playButton, ActiveTheme::ACCENT_PRIMARY);
     playButton->onClick = [this]() {
         DBG("[TransportPanel] playButton->onClick: isPlaying was "
@@ -651,6 +756,7 @@ void TransportPanel::setupTransportButtons() {
         playButton->setActive(isPlaying);
         repaint();
     };
+    playButton->setTooltip("Play / stop");
     addAndMakeVisible(*playButton);
 
     // Stop button
@@ -683,11 +789,12 @@ void TransportPanel::setupTransportButtons() {
             onStop();
         repaint();
     };
+    stopButton->setTooltip("Stop and return to the start position");
     addAndMakeVisible(*stopButton);
 
     // Record button
     recordButton =
-        std::make_unique<SvgButton>("Record", BinaryData::record_svg, BinaryData::record_svgSize);
+        std::make_unique<TransportToggle<SvgButton>>("Record", BinaryData::record_svg, BinaryData::record_svgSize);
     styleTransportButton(*recordButton, ActiveTheme::STATUS_ERROR);
     recordButton->onClick = [this]() {
         isRecording = !isRecording;
@@ -697,12 +804,13 @@ void TransportPanel::setupTransportButtons() {
         }
         repaint();
     };
+    recordButton->setTooltip("Record onto the armed tracks");
     addAndMakeVisible(*recordButton);
 
-    // Automation Write button — purple when enabled (write mode),
+    // Automation Write button â€” purple when enabled (write mode),
     // grey when disabled. Matches the purple automation accent used on
     // lane headers and control tints.
-    automationWriteButton = std::make_unique<SvgButton>(
+    automationWriteButton = std::make_unique<TransportToggle<SvgButton>>(
         "Automation Write", BinaryData::automation_write_svg, BinaryData::automation_write_svgSize);
     styleTransportButton(*automationWriteButton, ActiveTheme::ACCENT_MODULATION);
     automationWriteButton->setActive(false);
@@ -717,6 +825,7 @@ void TransportPanel::setupTransportButtons() {
         repaint();
     };
     automationWriteButton->addMouseListener(this, false);
+    automationWriteButton->setTooltip("Write automation during playback. Right-click to choose a mode.");
     addAndMakeVisible(*automationWriteButton);
 
     // Pause button
@@ -732,6 +841,7 @@ void TransportPanel::setupTransportButtons() {
         }
         repaint();
     };
+    pauseButton->setTooltip("Pause and keep the playhead where it is");
     addAndMakeVisible(*pauseButton);
 
     // Home button
@@ -742,6 +852,7 @@ void TransportPanel::setupTransportButtons() {
         if (onGoHome)
             onGoHome();
     };
+    homeButton->setTooltip("Go to the start of the project");
     addAndMakeVisible(*homeButton);
 
     // Prev button
@@ -752,6 +863,7 @@ void TransportPanel::setupTransportButtons() {
         if (onGoToPrev)
             onGoToPrev();
     };
+    prevButton->setTooltip("Jump to the previous marker or section");
     addAndMakeVisible(*prevButton);
 
     // Next button
@@ -762,11 +874,12 @@ void TransportPanel::setupTransportButtons() {
         if (onGoToNext)
             onGoToNext();
     };
+    nextButton->setTooltip("Jump to the next marker or section");
     addAndMakeVisible(*nextButton);
 
     // Loop button
     loopButton =
-        std::make_unique<SvgButton>("Loop", BinaryData::loop_svg, BinaryData::loop_svgSize);
+        std::make_unique<TransportToggle<SvgButton>>("Loop", BinaryData::loop_svg, BinaryData::loop_svgSize);
     styleTransportButton(*loopButton, ActiveTheme::ACCENT_PRIMARY);
     loopButton->onClick = [this]() {
         isLooping = !isLooping;
@@ -774,6 +887,7 @@ void TransportPanel::setupTransportButtons() {
         if (onLoop)
             onLoop(isLooping);
     };
+    loopButton->setTooltip("Repeat the loop region (L). Drag in the loop row of the ruler to draw a loop.");
     addAndMakeVisible(*loopButton);
 
     backToArrangementButton = std::make_unique<SvgButton>(
@@ -783,10 +897,11 @@ void TransportPanel::setupTransportButtons() {
         if (onBackToArrangement)
             onBackToArrangement();
     };
+    backToArrangementButton->setTooltip("Stop session clips and return to the arrangement");
     addAndMakeVisible(*backToArrangementButton);
 
     // QWERTY MIDI keyboard toggle
-    qwertyKeyboardButton = std::make_unique<SvgButton>(
+    qwertyKeyboardButton = std::make_unique<TransportToggle<SvgButton>>(
         "QwertyKeyboard", BinaryData::midi_qwerty_svg, BinaryData::midi_qwerty_svgSize);
     styleTransportButton(*qwertyKeyboardButton, ActiveTheme::ACCENT_MODULATION);
     qwertyKeyboardButton->onClick = [this]() {
@@ -796,10 +911,11 @@ void TransportPanel::setupTransportButtons() {
             onQwertyKeyboardToggled(active);
     };
     qwertyKeyboardButton->addMouseListener(this, false);
+    qwertyKeyboardButton->setTooltip("Play selected instrument (Z and Q rows). Right-click for keys and octave.");
     addAndMakeVisible(*qwertyKeyboardButton);
 
     // Punch buttons use one geometry; their active purple is injected in code.
-    punchInButton = std::make_unique<SvgButton>("PunchIn", BinaryData::punchin_svg,
+    punchInButton = std::make_unique<TransportToggle<SvgButton>>("PunchIn", BinaryData::punchin_svg,
                                                 BinaryData::punchin_svgSize);
     styleTransportButton(*punchInButton, ActiveTheme::ACCENT_MODULATION, true);
     punchInButton->onClick = [this]() {
@@ -810,10 +926,11 @@ void TransportPanel::setupTransportButtons() {
         if (onPunchInToggle)
             onPunchInToggle(isPunchInEnabled);
     };
+    punchInButton->setTooltip("Punch in: start recording at the punch-in point (right-click for options)");
     addAndMakeVisible(*punchInButton);
 
     // Punch Out is an independent toggle using the same code-coloured state.
-    punchOutButton = std::make_unique<SvgButton>("PunchOut", BinaryData::punchout_svg,
+    punchOutButton = std::make_unique<TransportToggle<SvgButton>>("PunchOut", BinaryData::punchout_svg,
                                                  BinaryData::punchout_svgSize);
     styleTransportButton(*punchOutButton, ActiveTheme::ACCENT_MODULATION, true);
     punchOutButton->onClick = [this]() {
@@ -826,6 +943,7 @@ void TransportPanel::setupTransportButtons() {
     };
     for (auto* button : {punchInButton.get(), punchOutButton.get()})
         button->addMouseListener(this, false);
+    punchOutButton->setTooltip("Punch out: stop recording at the punch-out point");
     addAndMakeVisible(*punchOutButton);
 }
 
@@ -880,7 +998,7 @@ void TransportPanel::setupTimeDisplayBoxes() {
             onTimeSelectionEdit(cachedSelectionStart, endSeconds);
     };
 
-    // Loop start/end — always enabled so interaction auto-enables looping
+    // Loop start/end â€” always enabled so interaction auto-enables looping
     auto enableLoopIfNeeded = [this]() {
         if (!isLooping) {
             isLooping = true;
@@ -929,14 +1047,20 @@ void TransportPanel::setupTimeDisplayBoxes() {
             onEditCursorEdit(beats);
     };
 
-    // Once the range end collapses, the start carries it on hover.
-    const auto endOnHover = [this](BarsBeatsTicksLabel& start, BarsBeatsTicksLabel& end) {
-        start.tooltip = [this, &end]() {
-            return layout_.rangeEndVisible ? juce::String() : "End " + end.getDisplayText();
-        };
+    playheadPositionLabel->tooltip = [] {
+        return "Playhead position. Drag bars, beats or ticks vertically, or double-click to type.";
     };
-    endOnHover(*selectionStartLabel, *selectionEndLabel);
-    endOnHover(*loopStartLabel, *loopEndLabel);
+    editCursorLabel->tooltip = [] { return "Edit position. Drag or double-click to type."; };
+    const auto rangeHints = [this](BarsBeatsTicksLabel& start, BarsBeatsTicksLabel& end,
+                                    juce::String name) {
+        start.tooltip = [this, &end, name]() {
+            auto tip = name + " start. Drag or double-click to type.";
+            return layout_.rangeEndVisible ? tip : tip + " End " + end.getDisplayText();
+        };
+        end.tooltip = [name]() { return name + " end. Drag or double-click to type."; };
+    };
+    rangeHints(*selectionStartLabel, *selectionEndLabel, "Selection");
+    rangeHints(*loopStartLabel, *loopEndLabel, "Loop");
 
     // Initialize displays
     setPlayheadPosition(0.0);
@@ -944,8 +1068,9 @@ void TransportPanel::setupTimeDisplayBoxes() {
 }
 
 void TransportPanel::setupTempoAndQuantize() {
-    // Tempo — DraggableValueLabel (Raw format with suffix)
+    // Tempo â€” DraggableValueLabel (Raw format with suffix)
     tempoLabel = std::make_unique<DraggableValueLabel>(DraggableValueLabel::Format::Raw);
+    tempoLabel->setTooltip("Tempo in BPM. Drag to adjust, Shift-drag for fine changes, or double-click to type.");
     tempoLabel->setRange(MIN_VALID_BPM, MAX_VALID_BPM, DEFAULT_BPM);
     tempoLabel->setValue(currentTempo, juce::dontSendNotification);
     tempoLabel->setSuffix("");
@@ -966,9 +1091,10 @@ void TransportPanel::setupTempoAndQuantize() {
     tempoLabel->setAutomationTarget(ControlTarget::tempo());
     addAndMakeVisible(*tempoLabel);
 
-    // Time signature — numerator / denominator draggable labels
+    // Time signature â€” numerator / denominator draggable labels
     timeSigNumeratorLabel =
         std::make_unique<DraggableValueLabel>(DraggableValueLabel::Format::Integer);
+    timeSigNumeratorLabel->setTooltip("Beats per bar. Drag to change, double-click to reset.");
     timeSigNumeratorLabel->setRange(MIN_TIME_SIGNATURE_VALUE, MAX_TIME_SIGNATURE_VALUE,
                                     DEFAULT_TIME_SIGNATURE_NUMERATOR);
     timeSigNumeratorLabel->setValue(static_cast<double>(timeSignatureNumerator),
@@ -991,6 +1117,7 @@ void TransportPanel::setupTempoAndQuantize() {
 
     timeSigDenominatorLabel =
         std::make_unique<DraggableValueLabel>(DraggableValueLabel::Format::Integer);
+    timeSigDenominatorLabel->setTooltip("Beat unit. Drag to change, double-click to reset.");
     timeSigDenominatorLabel->setRange(MIN_TIME_SIGNATURE_VALUE, MAX_TIME_SIGNATURE_VALUE,
                                       DEFAULT_TIME_SIGNATURE_DENOMINATOR);
     timeSigDenominatorLabel->setValue(static_cast<double>(timeSignatureDenominator),
@@ -1011,7 +1138,7 @@ void TransportPanel::setupTempoAndQuantize() {
     addAndMakeVisible(*timeSigDenominatorLabel);
 
     // Auto grid toggle button (like SNAP button)
-    autoGridButton = std::make_unique<juce::TextButton>(transport::kAutoGridCaption);
+    autoGridButton = std::make_unique<TransportToggle<juce::TextButton>>(transport::kAutoGridCaption);
     autoGridButton->setColour(juce::TextButton::buttonColourId,
                               ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.2f));
     autoGridButton->setColour(juce::TextButton::buttonOnColourId,
@@ -1055,11 +1182,13 @@ void TransportPanel::setupTempoAndQuantize() {
         if (onGridQuantizeChange)
             onGridQuantizeChange(isAutoGrid, gridNumerator, gridDenominator);
     };
+    autoGridButton->setTooltip("Auto grid: follow the zoom level");
     addAndMakeVisible(*autoGridButton);
 
     // Grid numerator (Integer format, range 1-32)
     gridNumeratorLabel =
         std::make_unique<DraggableValueLabel>(DraggableValueLabel::Format::Integer);
+    gridNumeratorLabel->setTooltip("Grid numerator. Drag to change how many units each step spans.");
     gridNumeratorLabel->setRange(1.0, 128.0, 1.0);
     gridNumeratorLabel->setValue(static_cast<double>(gridNumerator), juce::dontSendNotification);
     gridNumeratorLabel->setTextColour(ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION));
@@ -1091,6 +1220,7 @@ void TransportPanel::setupTempoAndQuantize() {
     // Grid denominator (Integer format, constrained to powers of 2)
     gridDenominatorLabel =
         std::make_unique<DraggableValueLabel>(DraggableValueLabel::Format::Integer);
+    gridDenominatorLabel->setTooltip("Grid denominator. Drag to change the note division.");
     gridDenominatorLabel->setRange(2.0, 32.0, 4.0);
     gridDenominatorLabel->setValue(static_cast<double>(gridDenominator),
                                    juce::dontSendNotification);
@@ -1124,7 +1254,7 @@ void TransportPanel::setupTempoAndQuantize() {
     addAndMakeVisible(*gridDenominatorLabel);
 
     gridDivisionButton = std::make_unique<daw::ui::GridDivisionButton>();
-    gridDivisionButton->setTooltip("Grid division");
+    gridDivisionButton->setTooltip("Choose a straight, dotted or triplet grid division");
     gridDivisionButton->setDivision(gridNumerator, gridDenominator);
     gridDivisionButton->setHorizontal(true);
     gridDivisionButton->onClick = [this]() {
@@ -1144,12 +1274,13 @@ void TransportPanel::setupTempoAndQuantize() {
     addAndMakeVisible(*gridDivisionButton);
 
     // Metronome button
-    metronomeButton = std::make_unique<SvgButton>("Metronome", BinaryData::metronome_svg,
+    metronomeButton = std::make_unique<TransportToggle<SvgButton>>("Metronome", BinaryData::metronome_svg,
                                                   BinaryData::metronome_svgSize);
     styleTransportButton(*metronomeButton, ActiveTheme::ACCENT_PRIMARY);
     metronomeButton->setIconPadding(2.0f);
     metronomeButton->setNormalColor(juce::Colour(0xFFBCBCBC));
     metronomeButton->onClick = [this]() { toggleMetronome(); };
+    metronomeButton->setTooltip("Metronome click");
     addAndMakeVisible(*metronomeButton);
 
     linkChip = std::make_unique<daw::ui::AbletonLinkChip>();
@@ -1170,7 +1301,7 @@ void TransportPanel::setupTempoAndQuantize() {
     setCountInMode(countInMode_);
 
     // Snap button (text-based toggle)
-    snapButton = std::make_unique<juce::TextButton>(transport::kSnapCaption);
+    snapButton = std::make_unique<TransportToggle<juce::TextButton>>(transport::kSnapCaption);
     snapButton->setColour(juce::TextButton::buttonColourId,
                           ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.2f));
     snapButton->setColour(juce::TextButton::buttonOnColourId,
@@ -1189,6 +1320,7 @@ void TransportPanel::setupTempoAndQuantize() {
         if (onSnapToggle)
             onSnapToggle(isSnapEnabled);
     };
+    snapButton->setTooltip("Snap edits to the grid");
     addAndMakeVisible(*snapButton);
 }
 
@@ -1691,7 +1823,7 @@ void TransportPanel::mouseDown(const juce::MouseEvent& e) {
         // TODO: CallOutBox steals keyboard focus, which silences the
         // QwertyMidiKeyboard key listener while the popup is visible. The
         // popup's own setWantsKeyboardFocus(false) + addKeyListener(keyboard_)
-        // don't restore routing — a proper fix probably needs a non-modal
+        // don't restore routing â€” a proper fix probably needs a non-modal
         // floating window instead of a CallOutBox. For now the popup is
         // effectively a static layout reference; live key highlighting won't
         // update while it's open.
@@ -1713,6 +1845,18 @@ void TransportPanel::showCountInMenu() {
     menu.addItem(3, tr("transport.count_in.2_bars"), true, countInMode_ == 2);
 
     juce::Component::SafePointer<TransportPanel> safeThis(this);
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::power};
+            case 4:
+            case 5:
+                return {G::beat};
+            default:
+                return G::grid;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(countInButton.get()),
                        [safeThis](int result) {
                            if (safeThis == nullptr || result <= 0)
@@ -1763,6 +1907,17 @@ void TransportPanel::showAutomationModeMenu() {
     addModeItem(3, "Latch", AutomationMode::Latch);
 
     juce::Component::SafePointer<TransportPanel> safeThis(this);
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::pen};
+            case 2:
+                return {G::automation};
+            default:
+                return G::pin;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(automationWriteButton.get()),
                        [safeThis](int result) {
                            // The async callback can fire after the panel is destroyed (e.g. on
@@ -1825,7 +1980,7 @@ void TransportPanel::updateAutomationLabelText() {
             break;
         case AutomationMode::Off:
             suffix = "WRITE";
-            break;  // shouldn't happen — Off implies disarmed
+            break;  // shouldn't happen â€” Off implies disarmed
     }
     automationWriteLabel->setText("AUTOMATION " + suffix, juce::dontSendNotification);
 }

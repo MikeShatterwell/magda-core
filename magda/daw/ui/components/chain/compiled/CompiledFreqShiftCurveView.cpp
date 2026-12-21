@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledFreqShiftCurveView.hpp"
 
 #include <algorithm>
@@ -135,7 +136,7 @@ void CompiledFreqShiftCurveView::paint(juce::Graphics& g) {
     const juce::String shiftLabel = sign + juce::String(shiftHz_, 1) + " Hz";
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.9f));
     g.setFont(FontManager::getInstance().getMonoFont(18.0f));
-    g.drawText(shiftLabel,
+    ruin::drawText(g, shiftLabel,
                juce::Rectangle<float>(plot.getX(), plot.getY() + 4.0f, plot.getWidth(), 22.0f)
                    .toNearestInt(),
                juce::Justification::centred);
@@ -146,7 +147,7 @@ void CompiledFreqShiftCurveView::paint(juce::Graphics& g) {
                                                     : juce::String::fromUTF8("\xe2\x96\xbc DOWN");
     g.setColour(dimText);
     g.setFont(FontManager::getInstance().getMonoFont(10.0f));
-    g.drawText(dirLabel,
+    ruin::drawText(g, dirLabel,
                juce::Rectangle<float>(plot.getX(), plot.getY() + 26.0f, plot.getWidth(), 12.0f)
                    .toNearestInt(),
                juce::Justification::centred);
@@ -168,7 +169,7 @@ void CompiledFreqShiftCurveView::paint(juce::Graphics& g) {
         const float x = hzToX(labelHz, strip);
         const juce::String t = labelHz >= 1000.0f ? juce::String(labelHz / 1000.0f, 1) + "k"
                                                   : juce::String(labelHz, 0);
-        g.drawText(t,
+        ruin::drawText(g, t,
                    juce::Rectangle<float>(x - 20.0f, strip.getBottom() - 12.0f, 40.0f, 12.0f)
                        .toNearestInt(),
                    juce::Justification::centred);

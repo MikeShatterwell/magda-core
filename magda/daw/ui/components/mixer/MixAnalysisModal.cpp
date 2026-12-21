@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MixAnalysisModal.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -241,7 +242,7 @@ void MixAnalysisModal::refresh() {
 }
 
 void MixAnalysisModal::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 }
 
 void MixAnalysisModal::resized() {

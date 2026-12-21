@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <algorithm>
@@ -56,7 +57,7 @@ class MidiNoteStrip : public juce::Component, private juce::Timer {
     void paint(juce::Graphics& g) override {
         auto bounds = getLocalBounds().toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(bounds, 1.0f);
+        ruin::fillRoundedRectangle(g, bounds, 1.0f);
 
         float height = bounds.getHeight();
         if (height < 1.0f)

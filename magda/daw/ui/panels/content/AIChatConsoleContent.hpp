@@ -109,7 +109,26 @@ class AIChatConsoleContent : public PanelContent,
     void multiClipSelectionChanged(const std::unordered_set<magda::ClipId>& clipIds) override;
     void chainNodeSelectionChanged(const magda::ChainNodePath& path) override;
 
+    /**
+     * @brief Run a request raised elsewhere in the app, such as the piano roll's AI menu.
+     *
+     * @p agentPrompt goes to the Ascend Code agent with @p shown as its line in the chat;
+     * @p builtinPrompt goes to the built-in agents when that backend is off.
+     */
+    static void submitExternal(const juce::String& shown, const juce::String& agentPrompt,
+                               const juce::String& builtinPrompt);
+
+    // Message-thread adapter for the Rust console. Never submit while a Classic draft exists.
+    static juce::var workspaceConsole(const juce::var& request);
+
   private:
+    struct ExternalRequest {
+        juce::String shown, agentPrompt, builtinPrompt;
+    };
+    void runExternal(const ExternalRequest& request);
+    static AIChatConsoleContent* liveInstance_;
+    static std::unique_ptr<ExternalRequest> pendingExternal_;  // raised before the console existed
+
     // Background thread for AI requests
     class RequestThread : public juce::Thread {
       public:
@@ -127,7 +146,6 @@ class AIChatConsoleContent : public PanelContent,
     void sendMessage(const juce::String& text);
     void cancelRequest();
     void resetForProjectBoundary();
-    void restoreSendIcon();
     static void setThemedButtonIcon(juce::DrawableButton& button, const void* svgData,
                                     std::size_t svgDataSize);
     void appendToChat(const juce::String& text);
@@ -178,14 +196,15 @@ class AIChatConsoleContent : public PanelContent,
     /** @brief Target chip text: a dim lead-in ("on"), the target name, then a caret. */
     class ContextLabel : public juce::Label {
       public:
-        juce::String prefix;
         int getIdealWidth() const;
         void paint(juce::Graphics& g) override;
     };
     ContextLabel contextLabel_;
     // Track whose colour fills the chip's square; invalid for multi-track targets.
     magda::TrackId contextTrackId_ = magda::INVALID_TRACK_ID;
-    juce::DrawableButton sendButton_{"send", juce::DrawableButton::ImageFitted};
+    juce::TextButton sendButton_{"Send"};
+    bool waitingForAscend_ = false;
+    unsigned int ascendGeneration_ = 0;
     juce::DrawableButton clearButton_{"clear", juce::DrawableButton::ImageFitted};
     juce::DrawableButton copyButton_{"copy", juce::DrawableButton::ImageFitted};
     // Painted chrome placed by resized().
@@ -195,11 +214,17 @@ class AIChatConsoleContent : public PanelContent,
     juce::Rectangle<int> composerBounds_;
     juce::Rectangle<int> contextChipBounds_;
     juce::Rectangle<int> hintsBounds_;
-    /// Send is lit once there is something to send, or while a request can be stopped.
-    bool sendReady_ = false;
     juce::Rectangle<int> contextIconBounds_;
     juce::String contextText_;
     bool contextEnabled_ = true;
+    juce::TextButton contextSwitch_, draftButton_{"Draft request"}, recallButton_{"Recall"};
+    juce::String lastPrompt_;
+    void showDraftMenu();
+    void insertDraft(const juce::String& draft);
+    juce::String requestMidiContext();
+    juce::String timelineContext() const;
+    juce::String productionBrief();
+    void previewBrief();
     // Explicit clip context chosen from the footer picker. This is deliberately
     // independent of the editor selection so users can move around the project
     // without silently changing what the next request will see.
@@ -280,6 +305,22 @@ class AIChatConsoleContent : public PanelContent,
         juce::String description_;
     };
     std::unique_ptr<ThemeRequestThread> themeThread_;
+
+    // Ascend Code backend: the message is a turn of that app's agent thread (/ascend).
+    class AscendRequestThread : public juce::Thread {
+      public:
+        AscendRequestThread(AIChatConsoleContent& owner, juce::String message);
+        void run() override;
+
+      private:
+        AIChatConsoleContent& owner_;
+        juce::String message_;
+    };
+    magda::Config::AscendCodeSettings requestRoute_;
+    std::unique_ptr<AscendRequestThread> ascendThread_;
+    void startAscendRequest(const juce::String& text, const juce::String& shown = {});
+    void finishAscendRequest(bool ok, const juce::String& reply, const juce::String& threadId);
+    void handleAscendCommand(const juce::String& arguments);
     void startThemeGeneration(const juce::String& description);
     // streamAnchor is the text position where the streamed JSON began (or -1 if
     // nothing streamed); the streamed region is collapsed to the summary here.
@@ -300,6 +341,7 @@ class AIChatConsoleContent : public PanelContent,
     juce::Label configStatusLabel_;
     std::unique_ptr<magda::SvgButton> serverToggleButton_;
     void updateConfigStatus();
+    void showProviderMenu();
     static bool isLocalPreset();
 
     // Plugin alias autocomplete

@@ -21,6 +21,8 @@ class LoopMarkerInteraction {
         std::function<int(double position)> positionToPixel;
         std::function<double(double position)> snapPosition;  // nullable — no snap if null
         std::function<void(double start, double end)> onLoopChanged;
+        // Set to let a drag off the existing loop draw a new one; it reports the new range.
+        std::function<void(double start, double end)> onLoopDrawn;
         std::function<void()> onRepaint;
         double maxPosition = 0.0;
         int topBorderY = 0;          // Y position of the flag connecting line (top of strip)
@@ -38,6 +40,10 @@ class LoopMarkerInteraction {
     juce::MouseCursor getCursor(int x, int y) const;
 
     bool isDragging() const;
+    /** True from a press that may draw a new loop until its mouse-up. */
+    bool isDrawing() const {
+        return drawingNew_;
+    }
 
     double getStartPosition() const {
         return startPosition_;
@@ -59,6 +65,9 @@ class LoopMarkerInteraction {
     bool draggingEnd_ = false;
     bool draggingRegion_ = false;
     double dragOffset_ = 0.0;
+    bool drawingNew_ = false;
+    bool drawMoved_ = false;
+    double drawAnchor_ = 0.0;
 
     static constexpr int HIT_THRESHOLD = 8;
     static constexpr int FLAG_HEIGHT = 12;

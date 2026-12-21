@@ -361,6 +361,12 @@ class PianoRollGridComponent : public juce::Component,
 
     // Playhead position (in seconds)
     double playheadBeat_ = -1.0;
+    // Playhead x of the last strip repaint; -1 when not drawn.
+    int requestedPlayheadX_ = -1;
+    // Set when paint() drew the line off the requested strip (zoom, scroll, clip edit).
+    bool playheadNeedsFullRepaint_ = false;
+    int visiblePlayheadX() const;
+    void repaintPlayheadStrip(int x);
 
     // Edit cursor position (in seconds)
     double editCursorPosition_ = -1.0;  // -1 = hidden
@@ -404,12 +410,27 @@ class PianoRollGridComponent : public juce::Component,
 
     // Erase-tool sweep: notes crossed so far, hidden until mouseUp deletes them.
     bool isErasing_ = false;
+    juce::Point<int> eraseFrom_;
+    bool rightErasePending_ = false;  // FL-style right press: erase, or the menu if it hit nothing
+    bool brushEnabled_ = false;
+    bool isPainting_ = false;
+    ClipId brushClip_ = INVALID_CLIP_ID;
+    double brushOrigin_ = 0.0, brushLength_ = 0.0;
+    int brushSlot_ = 0, brushY_ = 0;
+    std::map<std::pair<int, int>, MidiNote> brushNotes_;
+    void finishBrush(bool commit);
+    void paintNoteAt(juce::Point<int> position);
+    void rememberTouchedNote(ClipId clipId, size_t index);
+    void showGridContextMenu();
     std::map<ClipId, std::vector<size_t>> erasedNotes_;
     void eraseNotesAt(juce::Point<int> position);
     void commitErase();
 
     // Shift-drag note creation state
     bool isDrawingNote_ = false;
+    bool isPanning_ = false;  // middle-button drag of the view
+    juce::Point<int> panStartView_;
+    juce::Point<int> panStartScreen_;
     ClipId drawingNoteClipId_ = INVALID_CLIP_ID;
     double drawingNoteStartBeat_ = 0.0;  // clip-relative
     double drawingNoteEndBeat_ = 0.0;    // clip-relative
@@ -574,6 +595,7 @@ class PianoRollGridComponent : public juce::Component,
         double beat = 0.0;  // clip-relative
         int noteNumber = 60;
     };
+    std::optional<NoteInsertPosition> pencilPreview_;
     std::optional<NoteInsertPosition> getNoteInsertPosition(juce::Point<int> localPos) const;
     double displayBeatForClipBeat(ClipId clipId, double clipBeat) const;
     double clipBeatForDisplayBeat(ClipId clipId, double displayBeat) const;

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledDimensionView.hpp"
 
 #include <cmath>
@@ -87,7 +88,7 @@ void CompiledDimensionView::timerCallback() {
 void CompiledDimensionView::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
 
     auto plot = bounds.reduced(kPadX, kPadY);
     if (plot.getWidth() < 16.0f || plot.getHeight() < 16.0f)
@@ -112,7 +113,7 @@ void CompiledDimensionView::paint(juce::Graphics& g) {
     // Engine label, top-right corner — same convention as the Reverb view.
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.55f));
     g.setFont(FontManager::getInstance().getMonoFont(10.0f));
-    g.drawFittedText(engineLabel(engine_),
+    ruin::drawFittedText(g, engineLabel(engine_),
                      juce::Rectangle<int>(static_cast<int>(plot.getRight()) - 80,
                                           static_cast<int>(plot.getY()) + 2, 76, 14),
                      juce::Justification::right, 1);

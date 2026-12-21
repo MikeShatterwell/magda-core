@@ -48,7 +48,7 @@ class SettingsLookAndFeel : public DialogLookAndFeel {
         auto bounds = button.getLocalBounds().toFloat();
         const float alpha = button.isEnabled() ? 1.0f : 0.4f;
 
-        const float height = juce::jmin(18.0f, bounds.getHeight() - 2.0f);
+        const float height = juce::jmin(21.0f, bounds.getHeight() - 2.0f);
         const float width = juce::jmin(height * 1.8f, bounds.getWidth());
         const bool hasText = button.getButtonText().isNotEmpty();
         auto track = (hasText ? bounds.removeFromRight(width) : bounds.withWidth(width))
@@ -59,14 +59,17 @@ class SettingsLookAndFeel : public DialogLookAndFeel {
                               : ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER);
         if (over)
             trackColour = trackColour.brighter(0.08f);
+        const auto cap = (on ? trackColour.contrasting() : ActiveTheme::getTextColour()).withAlpha(.95f * alpha);
+        if (!ruin::toggle(g, track.toNearestInt(), on, trackColour.withMultipliedAlpha(alpha), cap)) {
         g.setColour(trackColour.withMultipliedAlpha(alpha));
         g.fillRoundedRectangle(track, height * 0.5f);
 
         const float knob = height - 4.0f;
         const float knobX = on ? track.getRight() - knob - 2.0f : track.getX() + 2.0f;
-        g.setColour(juce::Colours::white.withAlpha((on ? 0.95f : 0.7f) * alpha));
+        g.setColour((on ? trackColour.contrasting() : ActiveTheme::getTextColour()).withAlpha(.95f * alpha));
         g.fillEllipse(knobX, track.getY() + 2.0f, knob, knob);
 
+        }
         if (hasText) {
             auto textColour =
                 button.findColour(juce::ToggleButton::textColourId).withMultipliedAlpha(alpha);

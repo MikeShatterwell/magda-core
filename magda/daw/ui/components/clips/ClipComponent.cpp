@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinInput.hpp"
 #include "ClipComponent.hpp"
 
 #include <BinaryData.h>
@@ -11,13 +13,17 @@
 #include <numeric>
 #include <ranges>
 #include <unordered_set>
+#include <utility>
 
 #include "../../dialogs/settings/SettingsLink.hpp"
 #include "../../panels/state/PanelController.hpp"
 #include "../../state/TimelineController.hpp"
 #include "../../state/TimelineEvents.hpp"
 #include "../../themes/ActiveTheme.hpp"
+#include "../../themes/Skeuo.hpp"
 #include "../../themes/CursorManager.hpp"
+#include "../../interaction/ArrangementPaste.hpp"
+#include "../../interaction/TouchErase.hpp"
 #include "../../themes/FontManager.hpp"
 #include "../../utils/SelectionPolicy.hpp"
 #include "../common/EditTool.hpp"
@@ -524,8 +530,7 @@ void ClipComponent::paint(juce::Graphics& g) {
         paintFadeHandles(g, *clip, getLocalBounds());
     }
 
-    // Draw volume line (audio clips with non-zero volume, or when hovering/dragging) and, on a
-    // selected clip, the handle that drags it; a shown gain envelope takes their place (#3064).
+    // Hover exposes the grip before selection. A visible gain envelope owns this area.
     if (mixHandles && !clip->gainEnvelopeShown) {
         if (std::abs(clip->volumeDB) > 0.01f || hoverVolumeHandle_ ||
             dragMode_ == DragMode::VolumeDrag) {
@@ -533,14 +538,14 @@ void ClipComponent::paint(juce::Graphics& g) {
                 bounds.reduced(2, 0).withTrimmedTop(headerHeight() + 2).withTrimmedBottom(2);
             paintVolumeLine(g, *clip, wfArea);
         }
-        if (isSelected_)
+        if (isSelected_ || mouseIsOver_ || dragMode_ == DragMode::VolumeDrag)
             paintVolumeHandle(g);
     }
 
     // Marquee highlight overlay (during marquee drag)
     if (isMarqueeHighlighted_) {
         g.setColour(juce::Colours::white.withAlpha(0.2f));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
     }
 
     // Disabled (#1736): the clip is already drawn in grey; a hatch over the body says "off".
@@ -565,14 +570,14 @@ void ClipComponent::paint(juce::Graphics& g) {
     auto* trackInfo = TrackManager::getInstance().getTrack(clip->trackId);
     if (trackInfo && trackInfo->frozen) {
         g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
     }
 
     // Session mode overlay — dim arrangement clips when track is in Session mode
     if (trackInfo && trackInfo->playbackMode == TrackPlaybackMode::Session &&
         clip->view == ClipView::Arrangement) {
         g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
     }
 }
 
@@ -606,12 +611,19 @@ void ClipComponent::timerCallback() {
     if (mouseIsOver_) {
         const auto mods = juce::ModifierKeys::currentModifiers;
         updateCursor(mods);
+        // Polled because modifierKeysChanged misses keys pressed while another window has focus.
+        if (const auto keys = mods.withoutMouseButtons(); keys != lastHoverMods_) {
+            lastHoverMods_ = keys;
+            // Shift also relabels the volume line's dB readout, which lies outside the handle.
+            if (hoverVolumeHandle_)
+                repaint();
+            else
+                repaintVolumeHandle();
+        }
         startTimer(50);
     } else {
         stopTimer();
     }
-
-    repaint();
 }
 
 void ClipComponent::paintAudioClipDirect(juce::Graphics& g, const ClipInfo& clip,
@@ -778,8 +790,8 @@ void ClipComponent::paintClipBody(juce::Graphics& g, juce::Rectangle<int> bounds
                                   juce::Colour bgColour,
                                   const std::vector<BeatRange>& showThrough) {
     if (showThrough.empty()) {
-        g.setColour(bgColour);
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::surface(g, bounds, ruin::Surface::clip, bgColour, juce::Colours::transparentBlack,
+                      juce::roundToInt(CORNER_RADIUS));
         return;
     }
 
@@ -852,8 +864,8 @@ void ClipComponent::paintChordClip(juce::Graphics& g, const ClipInfo& clip,
     // than a solid pastel card. Selection makes the clip body read as the track
     // colour while keeping the black selected header separate.
     auto bgColour = deriveTrackSwatch(clip.colour, selected ? 0.24f : 0.16f);
-    g.setColour(bgColour);
-    g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+    ruin::surface(g, bounds, ruin::Surface::clip, bgColour, juce::Colours::transparentBlack,
+                  juce::roundToInt(CORNER_RADIUS));
 
     auto blockArea = bounds.withTrimmedTop(headerHeight() + 2).withTrimmedBottom(2).reduced(2, 0);
     if (!clip.chordAnnotations.empty() && blockArea.getHeight() > 5 && blockArea.getWidth() > 2) {
@@ -890,14 +902,14 @@ void ClipComponent::paintChordClip(juce::Graphics& g, const ClipInfo& clip,
             g.setGradientFill(juce::ColourGradient(blockColour.withAlpha(0.42f), inner.getX(),
                                                    inner.getY(), blockColour.withAlpha(0.14f),
                                                    inner.getX(), inner.getBottom(), false));
-            g.fillRoundedRectangle(inner, 2.0f);
+            ruin::fillRoundedRectangle(g, inner, 2.0f);
             g.setColour(blockColour.withAlpha(0.85f));
             g.fillRect(inner.getX(), inner.getY(), 2.0f, inner.getHeight());  // accent spine
             g.setColour(juce::Colours::white.withAlpha(0.12f));
             g.drawRoundedRectangle(inner, 2.0f, 1.0f);  // subtle glass edge
             if (w > MIN_WIDTH_FOR_NAME) {
                 g.setColour(juce::Colours::white);
-                g.drawText(name, block.toNearestInt().reduced(4, 0),
+                ruin::drawText(g, name, block.toNearestInt().reduced(4, 0),
                            juce::Justification::centredLeft, true);
             }
         };
@@ -968,7 +980,7 @@ void paintStatusGlyph(juce::Graphics& g, juce::Rectangle<float> box, StatusGlyph
     switch (glyph) {
         case StatusGlyph::BeatMode:
             g.setFont(FontManager::getInstance().getUIFont(12.0f));
-            g.drawText(juce::CharPointer_UTF8("\xe2\x99\xa9"), box, juce::Justification::centred,
+            ruin::drawText(g, juce::CharPointer_UTF8("\xe2\x99\xa9"), box, juce::Justification::centred,
                        false);
             return;
         case StatusGlyph::Warp:
@@ -1012,6 +1024,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
         else
             g.setColour(deriveTrackSwatch(colour));
         g.fillRect(fill);
+        daw::ui::skeuo::shadeRaised(g, fill.toFloat(), 0.0f, 0.8f);
     }
     const auto headerForeground =
         compact ? ActiveTheme::getTextColour()
@@ -1057,11 +1070,27 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
         const auto chipArea = headerArea.removeFromLeft(HEADER_HEIGHT).reduced(2, 3);
         if (chipArea.intersects(g.getClipBounds())) {
             g.setColour(headerForeground.withAlpha(0.22f));
-            g.fillRoundedRectangle(chipArea.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, chipArea.toFloat(), 2.0f);
             g.setColour(headerForeground);
             g.setFont(FontManager::getInstance().getUIFont(9.5f).boldened());
-            g.drawText(ara->substring(0, 1).toUpperCase(), chipArea, juce::Justification::centred,
+            ruin::drawText(g, ara->substring(0, 1).toUpperCase(), chipArea, juce::Justification::centred,
                        false);
+        }
+    }
+
+    // Clips this one hides completely are still on the lane: say how many, so
+    // a paste or drop over them never reads as a delete.
+    if (const auto hidden = ClipManager::getInstance().getClipsHiddenBeneath(clipId_).size();
+        hidden > 0 && headerArea.getWidth() > 2 * HEADER_HEIGHT + 4) {
+        const auto chipArea = headerArea.removeFromLeft(HEADER_HEIGHT + 8).reduced(2, 3);
+        if (chipArea.intersects(g.getClipBounds())) {
+            g.setColour(juce::Colours::black.withAlpha(0.35f));
+            ruin::fillRoundedRectangle(g, chipArea.toFloat(), 2.0f);
+            g.setColour(headerForeground);
+            g.drawRoundedRectangle(chipArea.toFloat().reduced(0.5f), 2.0f, 1.0f);
+            g.setFont(FontManager::getInstance().getUIFont(9.5f).boldened());
+            ruin::drawText(g, "+" + juce::String(static_cast<int>(hidden)), chipArea,
+                       juce::Justification::centred, false);
         }
     }
 
@@ -1080,7 +1109,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             // On the colour end of the fade, white marks sit in a dark socket (#3307).
             const int width = markW * static_cast<int>(marks.size());
             g.setColour(headMarkSocket());
-            g.fillRoundedRectangle(
+            ruin::fillRoundedRectangle(g,
                 headerArea.withLeft(headerArea.getRight() - width).toFloat().reduced(0.0f, 2.0f),
                 3.0f);
         }
@@ -1090,12 +1119,20 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             paintStatusGlyph(g, headerArea.removeFromRight(markW).toFloat(), mark);
     }
 
+    if (!compact && clip.isMidi() && !isChordClip(clip) && headerArea.getWidth() >= 190) {
+        const auto count = juce::String(int(clip.midiNotes.size())) + " notes";
+        g.setFont(FontManager::getInstance().getUIFont(11.5f));
+        g.setColour(headerForeground.withMultipliedAlpha(.88f));
+        ruin::drawText(g, count, headerArea.removeFromRight(76).reduced(5, 0),
+                   juce::Justification::centredRight);
+    }
+
     // Clip name (italic for ghost clips, with the instance index appended —
     // group members share their name, the #index tells them apart)
     if (bounds.getWidth() > MIN_WIDTH_FOR_NAME) {
         auto nameArea = headerArea.withWidth(juce::jmin(headerArea.getWidth(), 300)).reduced(4, 0);
         if (nameArea.intersects(g.getClipBounds())) {
-            auto nameFont = FontManager::getInstance().getUIFont(10.5f);
+            auto nameFont = FontManager::getInstance().getUIFont(compact ? 10.5f : 12.f);
             g.setFont(ghosted ? nameFont.italicised() : nameFont);
             auto displayName = clip.name;
             if (ghosted) {
@@ -1106,7 +1143,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             if (compact) {
                 // A shadow keeps the name readable over the waveform.
                 g.setColour(deriveClipTint(colour).withAlpha(0.9f));
-                g.drawText(displayName, nameArea.translated(1, 1), juce::Justification::centredLeft,
+                ruin::drawText(g, displayName, nameArea.translated(1, 1), juce::Justification::centredLeft,
                            true);
             }
             if (!compact && fullBar) {
@@ -1114,7 +1151,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
                 const auto textWidth =
                     juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), displayName);
                 g.setColour(headMarkSocket());
-                g.fillRoundedRectangle(
+                ruin::fillRoundedRectangle(g,
                     nameArea.withWidth(juce::jmin(nameArea.getWidth(), textWidth))
                         .expanded(3, 0)
                         .toFloat()
@@ -1124,7 +1161,9 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             } else {
                 g.setColour(headerForeground);
             }
-            g.drawText(displayName, nameArea, juce::Justification::centredLeft, true);
+            const auto nameInk = !compact && fullBar ? juce::Colours::white.withAlpha(.92f) : headerForeground;
+            if (ghosted || compact || !ruin::text(g, displayName, nameArea, juce::Justification::centredLeft, nameInk))
+                g.drawText(displayName, nameArea, juce::Justification::centredLeft, true);
         }
     }
 }
@@ -1133,14 +1172,15 @@ void ClipComponent::paintResizeHandles(juce::Graphics& g, juce::Rectangle<int> b
     auto handleColour = juce::Colours::white.withAlpha(0.5f);
 
     // Left handle
-    auto leftHandle = bounds.removeFromLeft(RESIZE_HANDLE_WIDTH);
+    const auto trim = ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH);
+    auto leftHandle = bounds.removeFromLeft(trim.left);
     if (hoverLeftEdge_) {
         g.setColour(handleColour);
         g.fillRect(leftHandle);
     }
 
     // Right handle
-    auto rightHandle = bounds.removeFromRight(RESIZE_HANDLE_WIDTH);
+    auto rightHandle = bounds.removeFromRight(trim.right);
     if (hoverRightEdge_) {
         g.setColour(handleColour);
         g.fillRect(rightHandle);
@@ -1348,10 +1388,12 @@ void ClipComponent::paintVolumeLine(juce::Graphics& g, const ClipInfo& clip,
     g.drawHorizontalLine(static_cast<int>(lineY), static_cast<float>(visibleWaveformArea.getX()),
                          static_cast<float>(visibleWaveformArea.getRight()));
 
-    // Show dB text during drag. Compact clips draw their name over the waveform, so they show none.
-    if (dragMode_ == DragMode::VolumeDrag && headerHeight() > 0) {
+    // Preview the value before the drag, including compact clips with room.
+    if (dragMode_ == DragMode::VolumeDrag || hoverVolumeHandle_) {
         juce::String dbText;
-        if (volumeDragAdjustsGain_)
+        if (dragMode_ == DragMode::VolumeDrag
+                ? volumeDragAdjustsGain_
+                : juce::ModifierKeys::getCurrentModifiers().isShiftDown())
             dbText = "Gain +" + juce::String(clip.gainDB, 1) + " dB";
         else if (clip.volumeDB <= -100.0f)
             dbText = "-inf dB";
@@ -1369,9 +1411,11 @@ void ClipComponent::paintVolumeLine(juce::Graphics& g, const ClipInfo& clip,
             const juce::Rectangle<int> box(waveformArea.getRight() - 4 - textWidth, top, textWidth,
                                            textHeight);
             if (waveformArea.contains(box) && !box.intersects(handle)) {
+                g.setColour(juce::Colours::black.withAlpha(.74f));
+                ruin::fillRoundedRectangle(g, box.expanded(2, 0).toFloat(), 3.f);
                 g.setColour(juce::Colours::white);
                 g.setFont(font);
-                g.drawText(dbText, box, juce::Justification::centredRight);
+                ruin::drawText(g, dbText, box, juce::Justification::centredRight);
                 break;
             }
         }
@@ -1407,28 +1451,24 @@ void ClipComponent::paintVolumeHandle(juce::Graphics& g) {
         return;
     const bool dragging = dragMode_ == DragMode::VolumeDrag;
     const bool active = hoverVolumeHandle_ || dragging;
-    g.setColour(juce::Colours::white.withAlpha(active ? 0.9f : 0.6f));
-
-    // A diamond while Shift would make the drag change gain instead of volume.
+    // A plus while Shift would make the drag change gain instead of volume.
     const bool gain = dragging
                           ? volumeDragAdjustsGain_
                           : mouseIsOver_ && juce::ModifierKeys::getCurrentModifiers().isShiftDown();
-    if (!gain) {
-        g.fillRect(handle);
-        return;
-    }
-    const auto d = handle.expanded(1.0f);
-    juce::Path diamond;
-    diamond.startNewSubPath(d.getCentreX(), d.getY());
-    diamond.lineTo(d.getRight(), d.getCentreY());
-    diamond.lineTo(d.getCentreX(), d.getBottom());
-    diamond.lineTo(d.getX(), d.getCentreY());
-    diamond.closeSubPath();
-    g.fillPath(diamond);
+    g.setColour(juce::Colours::black.withAlpha(.74f));
+    ruin::fillRoundedRectangle(g, handle.expanded(1.f), 5.f);
+    g.setColour(juce::Colours::white.withAlpha(active ? 1.f : .8f));
+    ruin::fillRoundedRectangle(g, handle, 4.f);
+    g.setColour(juce::Colours::black.withAlpha(.8f));
+    const auto centre = handle.getCentre();
+    const float half = std::min(5.f, handle.getWidth() * .25f);
+    g.drawLine(centre.x - half, centre.y, centre.x + half, centre.y, 1.5f);
+    if (gain)
+        g.drawLine(centre.x, centre.y - 2.5f, centre.x, centre.y + 2.5f, 1.5f);
 }
 
 void ClipComponent::repaintVolumeHandle() {
-    if (isSelected_)
+    if (isSelected_ || mouseIsOver_)
         repaint(interaction::clipVolumeHandleBounds(makeHitSnapshot())
                     .expanded(2.0f)
                     .getSmallestIntegerContainer());
@@ -1479,11 +1519,8 @@ bool ClipComponent::hitTest(int x, int y) {
         !juce::ModifierKeys::getCurrentModifiers().isPopupMenu())
         return false;
 
-    // Selection edges remain draggable across the lane. Inside the selection,
-    // only the lower time-selection zone passes through to the panel; the upper
-    // zone must still be able to start an ordinary clip drag after a trim. The
-    // copy-drag modifier passes through anywhere inside the selection, so it
-    // copies the selected slice rather than this whole clip (#3308).
+    // Selection edges stay draggable across the lane. Inside the selection only
+    // the copy-drag modifier passes through, copying the slice (#3308).
     if (parentPanel_ != nullptr) {
         const auto mods = juce::ModifierKeys::getCurrentModifiers();
         if (!mods.isPopupMenu() && !isOnLeftEdge(x) && !isOnRightEdge(x)) {
@@ -1494,8 +1531,9 @@ bool ClipComponent::hitTest(int x, int y) {
             const int panelY = getY() + y;
             if (parentPanel_->pointOnTimeSelectionEdge(panelX, panelY))
                 return !plain;
-            if (parentPanel_->pointInTimeSelection(panelX, panelY) &&
-                (copyDrag || (plain && !parentPanel_->pointInUpperTrackZone(panelY))))
+            if (plain && interaction::clipHit(x, y, makeHitSnapshot()).onVolume)
+                return true;
+            if (copyDrag && parentPanel_->pointInTimeSelection(panelX, panelY))
                 return false;
         }
     }
@@ -1528,8 +1566,31 @@ void ClipComponent::captureMultiResizeSnapshots() {
 }
 
 void ClipComponent::mouseDown(const juce::MouseEvent& e) {
+    if (e.mods.isMiddleButtonDown()) {
+        dragMode_ = DragMode::None;
+        forwardingToPanel_ = true;
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        if (parentPanel_)
+            parentPanel_->forwardToPanelMouseDown(e.getEventRelativeTo(parentPanel_));
+        return;
+    }
     const auto* clip = getClipInfo();
     if (!clip) {
+        return;
+    }
+
+    if (parentPanel_ && interaction::isTouchErase(e.mods)) {
+        dragMode_ = DragMode::None;
+        forwardingToPanel_ = true;
+        setMouseCursor(CursorManager::getInstance().getEraseCursor());
+        parentPanel_->forwardToPanelMouseDown(e.getEventRelativeTo(parentPanel_));
+        return;
+    }
+    if (e.mods.isPopupMenu()) {
+        dragMode_ = DragMode::None;
+        auto& selection = SelectionManager::getInstance();
+        if (!selection.isClipSelected(clipId_))
+            selection.selectClip(clipId_);
         return;
     }
 
@@ -1582,30 +1643,11 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
-    // The volume handle takes the press the cursor shows (#1719): only on a clip already
-    // selected, and ahead of the lower-half time selection.
+    // Give the visible grip priority over time selection from the first press.
     const bool onVolumeHandle =
         interaction::clipHit(e.x, e.y, makeHitSnapshot()).zone == interaction::ClipZone::Volume;
     const bool gainOnHandle = onVolumeHandle && e.mods.isShiftDown() && !e.mods.isAltDown() &&
                               !e.mods.isCommandDown() && !e.mods.isCtrlDown();
-
-    // Lower half of the clip body is a time-selection zone, just like empty lane
-    // space: forward a plain click there to the panel so it draws an I-beam time
-    // selection instead of grabbing/moving the clip. (Grabbing an *existing*
-    // selection is handled earlier by hitTest making this component transparent,
-    // so the panel owns that drag directly.) Edges keep resize priority, and the
-    // clip-op modifiers (select/copy/blade/erase/context) are handled elsewhere.
-    const bool plainLowerZoneClick = parentPanel_ != nullptr && !onVolumeHandle &&
-                                     e.y >= getHeight() / 2 && !isOnLeftEdge(e.x) &&
-                                     !isOnRightEdge(e.x) && !e.mods.isAltDown() &&
-                                     !e.mods.isCommandDown() && !e.mods.isCtrlDown() &&
-                                     !e.mods.isShiftDown() && !e.mods.isPopupMenu();
-    if (plainLowerZoneClick) {
-        dragMode_ = DragMode::None;
-        forwardingToPanel_ = true;
-        parentPanel_->forwardLowerZoneMouseDown(e.getEventRelativeTo(parentPanel_));
-        return;
-    }
 
     // Shift+Ctrl-click acts as an eraser for the clip under the cursor. If the
     // clicked clip is part of a multi-selection, erase the selected group.
@@ -1635,8 +1677,19 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+    // Ctrl on the body copies when dragged and toggles the selection when
+    // clicked, the Windows convention; macOS keeps Cmd for toggling alone.
+    pendingToggleClick_ = false;
+    copyDragForced_ = false;
+#if !JUCE_MAC
+    const bool onBody = !onVolumeHandle && !isOnLeftEdge(e.x) && !isOnRightEdge(e.x) &&
+                        !(isAlreadySelected && (isOnFadeInHandle(e.x, e.y) ||
+                                                isOnFadeOutHandle(e.x, e.y)));
+    pendingToggleClick_ = isModifiedSelectionClick && onBody;
+#endif
+
     // Cmd-click toggles clip selection without starting a drag.
-    if (isModifiedSelectionClick) {
+    if (isModifiedSelectionClick && !pendingToggleClick_) {
         selectionManager.toggleClipSelection(clipId_);
         isSelected_ = selectionManager.isClipSelected(clipId_);
 
@@ -1678,6 +1731,8 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         // resolve later, so the selection stays untouched for now.
         pendingCopyDragAction_ = true;
     }
+    if (pendingToggleClick_)
+        pendingCopyDragAction_ = true;
 
     // Handle Cmd+Alt+click for blade/split (click-only gesture, no drag)
     if (isBladeClick) {
@@ -1848,7 +1903,7 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
-    if (onVolumeHandle) {
+    if (onVolumeHandle && !pendingCopyDragAction_) {
         dragMode_ = DragMode::VolumeDrag;
         volumeDragAdjustsGain_ = gainOnHandle;
         dragStartVolumeDB_ = clip->volumeDB;
@@ -1971,10 +2026,10 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
 }
 
 void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
-    // Lower-zone time-selection gesture: keep driving the panel's selection.
+    // Middle-button pan and touch erase: keep driving the panel's gesture.
     if (forwardingToPanel_) {
         if (parentPanel_)
-            parentPanel_->forwardLowerZoneMouseDrag(e.getEventRelativeTo(parentPanel_));
+            parentPanel_->forwardToPanelMouseDrag(e.getEventRelativeTo(parentPanel_));
         return;
     }
 
@@ -2007,6 +2062,14 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
             return;  // still a click
         pendingCopyDragAction_ = false;
         auto& sm = SelectionManager::getInstance();
+        if (std::exchange(pendingToggleClick_, false)) {
+            // Ctrl+drag copies the selection with this clip added to it.
+            copyDragForced_ = true;
+            if (!sm.isClipSelected(clipId_)) {
+                sm.addClipToSelection(clipId_);
+                isSelected_ = true;
+            }
+        }
         const bool partOfMultiSelection =
             sm.getSelectedClipCount() > 1 && sm.isClipSelected(clipId_);
         if (dragMode_ == DragMode::Move && !partOfMultiSelection) {
@@ -2031,8 +2094,8 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
         // Delegate to parent for coordinated multi-clip movement
         if (!isDragging_) {
             // First drag event - start multi-clip drag
-            parentPanel_->startMultiClipDrag(clipId_,
-                                             e.getEventRelativeTo(parentPanel_).getPosition());
+            parentPanel_->startMultiClipDrag(
+                clipId_, e.getEventRelativeTo(parentPanel_).getPosition(), copyDragForced_);
             isDragging_ = true;
         } else {
             // Continue multi-clip drag
@@ -2467,10 +2530,11 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
         }
 
         case DragMode::VolumeDrag: {
-            // Convert vertical delta to dB (~1 dB per 2px, up = louder)
+            // Fine control around unity, with a steeper tail for reaching silence.
             auto parentPos = e.getEventRelativeTo(parentPanel_).getPosition();
             int deltaY = parentPos.y - dragStartPos_.y;
-            float dbDelta = static_cast<float>(-deltaY) * 0.5f;  // Up = louder
+            const float pixels = static_cast<float>(-deltaY);
+            const float dbDelta = pixels * 0.2f + std::min(0.f, pixels + 80.f) * 0.6f;
             auto& cm = ClipManager::getInstance();
             if (volumeDragAdjustsGain_) {
                 cm.setClipGainDB(clipId_, dragStartClipSnapshot_.gainDB + dbDelta);
@@ -2568,16 +2632,17 @@ void ClipComponent::mouseDrag(const juce::MouseEvent& e) {
 }
 
 void ClipComponent::mouseUp(const juce::MouseEvent& e) {
-    // Finish a forwarded lower-zone time-selection gesture on the panel.
+    // Finish a gesture forwarded to the panel.
     if (forwardingToPanel_) {
         forwardingToPanel_ = false;
+        setMouseCursor(juce::MouseCursor::NormalCursor);
         if (parentPanel_)
-            parentPanel_->forwardLowerZoneMouseUp(e.getEventRelativeTo(parentPanel_));
+            parentPanel_->forwardToPanelMouseUp(e.getEventRelativeTo(parentPanel_));
         return;
     }
 
     // Handle right-click for context menu
-    if (e.mods.isPopupMenu() && !(e.mods.isShiftDown() && e.mods.isCtrlDown())) {
+    if (e.mods.isPopupMenu()) {
         showContextMenu();
         return;
     }
@@ -2587,6 +2652,14 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
     if (pendingCopyDragAction_) {
         pendingCopyDragAction_ = false;
         pendingCopyDragIsGhost_ = false;
+        if (std::exchange(pendingToggleClick_, false) && !isDragging_) {
+            auto& sm = SelectionManager::getInstance();
+            sm.toggleClipSelection(clipId_);
+            isSelected_ = sm.isClipSelected(clipId_);
+            dragMode_ = DragMode::None;
+            repaint();
+            return;
+        }
         if (!isDragging_) {
             if (parentPanel_) {
                 auto parentPos = e.getEventRelativeTo(parentPanel_).getPosition();
@@ -2655,6 +2728,9 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
                     parentPanel_->endClipDragTargets();
                 }
 
+                const ClipId movedClipId = clipId_;
+                const size_t hiddenBefore =
+                    isDuplicating_ ? 0 : countClipsHiddenBeneath({movedClipId});
                 if (isDuplicating_) {
                     // Clear the ghost before creating the duplicate
                     if (parentPanel_) {
@@ -2674,6 +2750,7 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
                     ClipId newClipId = cmdPtr->getDuplicatedClipId();
                     if (newClipId != INVALID_CLIP_ID) {
                         SelectionManager::getInstance().selectClip(newClipId);
+                        reportNewlyHiddenClips({newClipId}, 0);
                     }
                     if (safeThis == nullptr)
                         return;
@@ -2690,12 +2767,15 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
                     // Normal move: update original clip position
                     if (onClipMoved) {
                         onClipMoved(clipId_, finalStartTime);
-                        if (safeThis == nullptr)
+                        if (safeThis == nullptr) {
+                            reportNewlyHiddenClips({movedClipId}, hiddenBefore);
                             return;
+                        }
                     }
                     if (targetTrackId != dragStartTrackId_ && onClipMovedToTrack) {
                         onClipMovedToTrack(clipId_, targetTrackId);
                     }
+                    reportNewlyHiddenClips({movedClipId}, hiddenBefore);
                 }
                 break;
             }
@@ -3100,17 +3180,10 @@ void ClipComponent::mouseMove(const juce::MouseEvent& e) {
     bool wasHoverFadeOut = hoverFadeOut_;
     bool wasHoverVolume = hoverVolumeHandle_;
 
-    bool wasHoverLowerZone = hoverLowerZone_;
-
-    // Zone model lives in the shared hit tester (#1719). Notes on the zones:
-    // the lower half (away from the resize edges) is the time-selection zone
-    // — when a time selection covers this point hitTest() makes the clip
-    // transparent, so the panel handles the grab/resize cursor there. Fade
-    // and volume handles exist on selected audio clips only.
+    // Zone model lives in the shared hit tester (#1719).
     const auto hit = interaction::clipHit(e.x, e.y, makeHitSnapshot());
     hoverLeftEdge_ = hit.onLeftEdge;
     hoverRightEdge_ = hit.onRightEdge;
-    hoverLowerZone_ = hit.lowerHalf;
     hoverFadeIn_ = hit.onFadeIn;
     hoverFadeOut_ = hit.onFadeOut;
     hoverVolumeHandle_ = hit.onVolume;
@@ -3120,16 +3193,17 @@ void ClipComponent::mouseMove(const juce::MouseEvent& e) {
 
     if (hoverLeftEdge_ != wasHoverLeft || hoverRightEdge_ != wasHoverRight ||
         hoverFadeIn_ != wasHoverFadeIn || hoverFadeOut_ != wasHoverFadeOut ||
-        hoverVolumeHandle_ != wasHoverVolume || hoverLowerZone_ != wasHoverLowerZone) {
+        hoverVolumeHandle_ != wasHoverVolume) {
         repaint();
     }
 }
 
 void ClipComponent::mouseEnter(const juce::MouseEvent& e) {
     mouseIsOver_ = true;
+    lastHoverMods_ = e.mods.withoutMouseButtons();
     startTimer(50);
     updateCursor(e.mods);
-    repaintVolumeHandle();  // entering with Shift held shows the diamond
+    repaintVolumeHandle();  // entering with Shift held shows the plus
 }
 
 void ClipComponent::mouseExit(const juce::MouseEvent& /*e*/) {
@@ -3139,7 +3213,6 @@ void ClipComponent::mouseExit(const juce::MouseEvent& /*e*/) {
     hoverFadeIn_ = false;
     hoverFadeOut_ = false;
     hoverVolumeHandle_ = false;
-    hoverLowerZone_ = false;
     updateCursor();
     repaint();
 }
@@ -3164,7 +3237,6 @@ void ClipComponent::refreshHoverFromMouse() {
     const auto hit = interaction::clipHit(pos.x, pos.y, makeHitSnapshot());
     hoverLeftEdge_ = hit.onLeftEdge;
     hoverRightEdge_ = hit.onRightEdge;
-    hoverLowerZone_ = hit.lowerHalf;
     hoverFadeIn_ = hit.onFadeIn;
     hoverFadeOut_ = hit.onFadeOut;
     hoverVolumeHandle_ = hit.onVolume;
@@ -3172,7 +3244,9 @@ void ClipComponent::refreshHoverFromMouse() {
     repaint();
 }
 
-void ClipComponent::mouseDoubleClick(const juce::MouseEvent& /*e*/) {
+void ClipComponent::mouseDoubleClick(const juce::MouseEvent& e) {
+    if (e.mods.isMiddleButtonDown())
+        return;
     if (onClipDoubleClicked) {
         onClipDoubleClicked(clipId_);
     }
@@ -3307,12 +3381,12 @@ bool ClipComponent::isPartOfMultiSelection() const {
 // Helpers
 // ============================================================================
 
-bool ClipComponent::isOnLeftEdge(int x) {
-    return x < RESIZE_HANDLE_WIDTH;
+bool ClipComponent::isOnLeftEdge(int x) const {
+    return ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH).at(x) == ruin::Part::start;
 }
 
 bool ClipComponent::isOnRightEdge(int x) const {
-    return x > getWidth() - RESIZE_HANDLE_WIDTH;
+    return ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH).at(x) == ruin::Part::end;
 }
 
 // The fade/volume handle geometry lives in the shared hit tester (#1721);
@@ -3349,6 +3423,10 @@ interaction::ClipSnapshot ClipComponent::makeHitSnapshot() const {
 }
 
 void ClipComponent::updateCursor(const juce::ModifierKeys& mods) {
+    if (forwardingToPanel_ && mods.isRightButtonDown()) {
+        setMouseCursor(CursorManager::getInstance().getEraseCursor());
+        return;
+    }
     // Cursor policy lives in the shared hit tester's table (#1719); the
     // hover flags were derived from the same hit test in mouseMove, so the
     // cursor always matches what a click here would do.
@@ -3358,7 +3436,6 @@ void ClipComponent::updateCursor(const juce::ModifierKeys& mods) {
     hit.onFadeIn = hoverFadeIn_;
     hit.onFadeOut = hoverFadeOut_;
     hit.onVolume = hoverVolumeHandle_;
-    hit.lowerHalf = hoverLowerZone_;
 
     const bool isClipSelected = SelectionManager::getInstance().isClipSelected(clipId_);
     setMouseCursor(interaction::toJuceCursor(
@@ -3876,6 +3953,7 @@ void ClipComponent::showContextMenu() {
                 auto selectedClips = selectionManager.getSelectedClips();
                 if (!selectedClips.empty()) {
                     clipManager.copyToClipboard(selectedClips);
+                    placeEditCursorAfterClips(selectedClips);
                 }
                 break;
             }
@@ -3921,15 +3999,7 @@ void ClipComponent::showContextMenu() {
                                            PasteInvocation::fromContextTrack(contextTrackId));
                     if (!target.ok)
                         break;
-                    auto cmd = std::make_unique<PasteClipCommand>(
-                        BeatPosition{pasteTime * bpm / 60.0}, target.trackId);
-                    auto* cmdPtr = cmd.get();
-                    UndoManager::getInstance().executeCommand(std::move(cmd));
-                    const auto& pastedIds = cmdPtr->getPastedClipIds();
-                    if (!pastedIds.empty()) {
-                        std::unordered_set<ClipId> newSelection(pastedIds.begin(), pastedIds.end());
-                        selectionManager.selectClips(newSelection);
-                    }
+                    pasteClipsIntoArrangement(pasteTime * bpm / 60.0, target.trackId);
                 }
                 break;
             }

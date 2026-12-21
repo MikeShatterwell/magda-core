@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use view::{GRID, KEY, LANE, PageMarkup, TRACK};
+
+#[derive(Clone, Copy)]
+pub(super) struct Bar {
+    vertical: bool,
+    start: i32,
+    span: i32,
+    cross: i32,
+    thumb: i32,
+    size: i32,
+    maximum: f64,
+}
+impl Bar {
+    fn new(
+        vertical: bool,
+        (start, span, cross): (i32, i32, i32),
+        extent: f64,
+        visible: f64,
+        pos: f64,
+    ) -> Option<Self> {
+        if extent <= visible || span < 40 || visible <= 0. {
+            return None;
+        }
+        let size = (visible / extent * span as f64)
+            .round()
+            .clamp(28., span as f64 - 1.) as i32;
+        let maximum = extent - visible;
+        let thumb = start + ((span - size) as f64 * (pos / maximum).clamp(0., 1.)).round() as i32;
+        Some(Self {
+            vertical,
+            start,
+            span,
+            cross,
+            thumb,
+            size,
+            maximum,
+        })
+    }
+    fn bounds(self, thumb: bool) -> (i32, i32, i32, i32) {
+        let (at, len) = if thumb {
+            (self.thumb, self.size)
+        } else {
+            (self.start, self.span)
+        };
+        if self.vertical {
+            (self.cross, at, 10, len)
+        } else {
+            (at, self.cross, len, 10)
+        }
+    }
+    fn name(self) -> &'static str {
+        if self.vertical {
+            "scrollRows"
+        } else {
+            "scrollTime"
+        }
+    }
+}
+#[derive(Default)]
+pub(super) struct Timeline {
+    pub fade: u8,
+    pub palette: bool,
+    pub arrange: usize,
+    pub notes: Option<usize>,
+}
+impl Workspace {
+    pub(super) fn tool(&self) -> usize {
+        match self.page {
+            Notes => self.timeline_ui.notes.unwrap_or(usize::from(yes(
+                &self.model["preferences"]["FlStyleNoteEditing"]
+            ))),
+            Arrange => self.timeline_ui.arrange,
+            _ => 0,
+        }
+    }
+    pub(super) fn tool_menu(&self, b: &mut PageMarkup) {
+        b.controls.clear();
+        let x = (self.nav.mouse.0 - 90).clamp(8, (self.w - 206).max(8));
+        let y = (self.nav.mouse.1 - 15).clamp(90, (self.h - 184).max(90));
+        b.add(
+            "toolOutside",
+            "",
+            (0, 0, self.w, self.h),
+            "",
+            "background:#04091159",
+        );
+        b.add(
+            "toolBox",
+            "sheet",
+            (x, y, 196, if self.page == Arrange { 174 } else { 140 }),
+            "",
+            "",
+        );
+        b.text("cap", (x + 12, y + 4, 174, 23), "EDIT TOOLS");
+        for (i, label) in ["Select and move", "Pencil", "Erase", "Split"]
+            .iter()
+            .take(if self.page == Arrange { 4 } else { 3 })
+            .enumerate()
+        {
+            b.button(
+                &format!("editTool{i}"),
+                (x + 10, y + 29 + 34 * i as i32, 176, 29),
+                label,
+                self.tool() == i,
+            );
+        }
+    }
+    pub(super) fn scroll_bars(&self) -> [Option<Bar>; 2] {
+        if !matches!(self.page, Arrange | Notes | Automation) || self.docks.manager {
+            return [None, None];
+        }
+        let left = self.left();
+        let end = self.end();
+        let bottom = self.bottom() - self.expression_height();
+        let visible = (end - left - 10) as f64 / self.zoom;
+        let length = if self.page == Notes {
+            n(&self.clip()["lengthBeats"])
+        } else {
+            let initial =
+                n(&self.model["preferences"]["DefaultTimelineLengthBars"]).max(16.) * self.bar();
+            rows(&self.model["clips"])
+                .iter()
+                .filter(|v| v["view"] != "session")
+                .chain(rows(&self.model["automationClips"]))
+                .map(|v| n(&v["startBeat"]) + n(&v["lengthBeats"]) + self.bar())
+                .fold(initial, f64::max)
+        };
+        let horizontal = Bar::new(
+            false,
+            (left, end - left - 11, bottom - 10),
+            length.max(self.start + visible),
+            visible,
+            self.start,
+        );
+        let (count, row, offset) = match self.page {
+            Notes => (128, KEY, 127 - self.top),
+            Automation => (
+                rows(&self.model["lanes"]).len(),
+                if self.folded { 36 } else { LANE },
+                self.scroll,
+            ),
+            _ => (rows(&self.model["tracks"]).len(), TRACK, self.scroll),
+        };
+        let x = if yes(&self.model["preferences"]["ScrollbarOnLeft"]) {
+            0
+        } else {
+            end - 10
+        };
+        let vertical = Bar::new(
+            true,
+            (GRID, bottom - GRID - 11, x),
+            count as f64,
+            ((bottom - GRID - 10) / row).max(1) as f64,
+            offset as f64,
+        );
+        [horizontal, vertical]
+    }
+    pub(super) fn show_bars(&mut self) {
+        if self.timeline_ui.fade == 0
+            && yes(&self.model["preferences"]["MainViewScrollbarsAutoHide"])
+        {
+            self.rebuild = true;
+        }
+        self.timeline_ui.fade = 26;
+    }
+    pub(super) fn draw_bars(&self, b: &mut PageMarkup) {
+        if yes(&self.model["preferences"]["MainViewScrollbarsAutoHide"])
+            && self.timeline_ui.fade == 0
+        {
+            return;
+        }
+        for bar in self.scroll_bars().into_iter().flatten() {
+            b.add(
+                bar.name(),
+                "",
+                bar.bounds(false),
+                "",
+                "background:#0a121be0",
+            );
+            b.add(
+                "",
+                "nohit",
+                bar.bounds(true),
+                "",
+                "background:#546a80;border:2px solid #0a121b;border-radius:5px",
+            );
+        }
+    }
+    pub(super) fn scrollbar(&self, what: &str) -> Option<Bar> {
+        if !matches!(what, "scrollTime" | "scrollRows") {
+            return None;
+        }
+        self.scroll_bars()
+            .into_iter()
+            .flatten()
+            .find(|b| b.name() == what)
+    }
+    pub(super) fn move_bar(&mut self, p: &Press, x: f64, y: f64) {
+        let Some(bar) = p.scrollbar else {
+            return;
+        };
+        let (first, now) = if bar.vertical { (p.y, y) } else { (p.x, x) };
+        let delta = first - bar.thumb as f64;
+        let grab = if delta >= 0. && delta <= bar.size as f64 {
+            delta
+        } else {
+            bar.size as f64 * 0.5
+        };
+        let value = ((now - bar.start as f64 - grab) / (bar.span - bar.size) as f64).clamp(0., 1.)
+            * bar.maximum;
+        if !bar.vertical {
+            self.start = value;
+        } else if self.page == Notes {
+            self.top = 127 - value.round() as i32;
+        } else {
+            self.scroll = value.round() as i32;
+        }
+        self.rebuild = true;
+        self.show_bars();
+    }
+    pub(super) fn mixer_fx(&self) -> i32 {
+        if yes(&self.model["preferences"]["MixerShowFxChain"]) {
+            ((self.h - 428) / 27).clamp(0, 4)
+        } else {
+            0
+        }
+    }
+    pub(super) fn mixer_height(&self) -> i32 {
+        (self.h - 363 - 27 * self.mixer_fx()).max(44)
+    }
+}

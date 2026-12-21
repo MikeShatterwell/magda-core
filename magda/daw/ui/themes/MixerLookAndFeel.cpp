@@ -4,6 +4,7 @@
 #include "MixerLookAndFeel.hpp"
 
 #include "ActiveTheme.hpp"
+#include "Ruin.hpp"
 #include "FontManager.hpp"
 #include "MixerMetrics.hpp"
 
@@ -185,14 +186,15 @@ void MixerLookAndFeel::drawComboBox(juce::Graphics& g, int width, int height, bo
                                     int /*buttonH*/, juce::ComboBox& box) {
     auto bounds = juce::Rectangle<int>(0, 0, width, height).toFloat();
 
-    // Background
-    g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(bounds, 3.0f);
-
-    // Border
-    g.setColour(box.hasKeyboardFocus(false) ? ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY)
-                                            : ActiveTheme::getColour(ActiveTheme::BORDER));
-    g.drawRoundedRectangle(bounds.reduced(0.5f), 3.0f, 1.0f);
+    const auto fill = ActiveTheme::getColour(ActiveTheme::SURFACE);
+    const auto border = box.hasKeyboardFocus(false) ? ActiveTheme::getAccentColour()
+                                                    : ActiveTheme::getBorderColour();
+    if (!ruin::face(g, bounds.toNearestInt(), fill, border, 3)) {
+        g.setColour(fill);
+        g.fillRoundedRectangle(bounds, 3.0f);
+        g.setColour(border);
+        g.drawRoundedRectangle(bounds.reduced(0.5f), 3.0f, 1.0f);
+    }
 
     // Small arrow on the right (compact triangle)
     const float arrowSize = 5.0f;

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
+#include "../../../themes/RuinControls.hpp"
 #include "params/ParamSlotComponent.hpp"
 
 #include <cmath>
@@ -16,6 +18,7 @@
 #include "params/ParamModulationPainter.hpp"
 #include "params/ParamWidgetSetup.hpp"
 #include "ui/themes/ActiveTheme.hpp"
+#include "ui/themes/Skeuo.hpp"
 #include "ui/themes/FontManager.hpp"
 
 namespace magda::daw::ui {
@@ -24,7 +27,7 @@ namespace {
 
 // Booleans: a pill switch in the Knobs and Sliders styles; in Text the toggle
 // is an invisible hit area over the cell, which paints the "on" / "-" value.
-class ParamSwitchLookAndFeel : public juce::LookAndFeel_V4 {
+class ParamSwitchLookAndFeel : public ::magda::ruin::Controls {
   public:
     static ParamSwitchLookAndFeel& getInstance() {
         static ParamSwitchLookAndFeel instance;
@@ -39,7 +42,7 @@ class ParamSwitchLookAndFeel : public juce::LookAndFeel_V4 {
         auto bounds = button.getLocalBounds().toFloat().reduced(0.5f);
         const float radius = bounds.getHeight() / 2.0f;
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_SLIDER_TRACK));
-        g.fillRoundedRectangle(bounds, radius);
+        ruin::fillRoundedRectangle(g, bounds, radius);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
         g.drawRoundedRectangle(bounds, radius, 1.0f);
         const float thumb = bounds.getHeight() - 4.0f;
@@ -901,7 +904,7 @@ void ParamSlotComponent::paint(juce::Graphics& g) {
         // cell it sits in. A bipolar curve bends the fall as the drum voices do, by 8^-bend.
         const auto chip = getLocalBounds().toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-        g.fillRoundedRectangle(chip, 4.0f);
+        ruin::fillRoundedRectangle(g, chip, 4.0f);
         const auto glyph = chip.withWidth(chip.getHeight()).reduced(4.5f);
         const float normalised = magda::ParameterUtils::realToNormalized(
             static_cast<float>(valueSlider_.getValue()), paramInfo_);
@@ -926,7 +929,8 @@ void ParamSlotComponent::paint(juce::Graphics& g) {
 
     if (!tileArea_.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(tileArea_.toFloat(), 5.0f);
+        ruin::fillRoundedRectangle(g, tileArea_.toFloat(), 5.0f);
+        skeuo::shadeInset(g, tileArea_.toFloat(), 5.0f, 0.6f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
         g.drawRoundedRectangle(tileArea_.toFloat().reduced(0.5f), 5.0f, 1.0f);
 
@@ -973,10 +977,10 @@ void ParamSlotComponent::paintOverChildren(juce::Graphics& g) {
                          ? ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION).withAlpha(0.15f)
                          : ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION).withAlpha(0.15f);
         g.setColour(color);
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), 2.0f);
+        ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 2.0f);
     } else if (isDragOver_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION).withAlpha(0.15f));
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), 2.0f);
+        ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 2.0f);
     } else if (selected_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_SCALE_TEXT));
         g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f), 2.0f, 2.0f);
@@ -1200,22 +1204,15 @@ void ParamSlotComponent::paintKnob(juce::Graphics& g, float normalised) const {
 
     const auto disc =
         juce::Rectangle<float>(discRadius * 2.0f, discRadius * 2.0f).withCentre(centre);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_KNOB_DISC));
-    g.fillEllipse(disc);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE2));
-    g.drawEllipse(disc.reduced(0.5f), 1.0f);
-
-    const auto tip = centre.getPointOnCircumference(discRadius * 0.78f, valueAngle);
-    const auto base = centre.getPointOnCircumference(discRadius * 0.3f, valueAngle);
-    g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_POINTER));
-    g.drawLine({base, tip}, 2.0f);
+    skeuo::paintKnob(g, disc, valueAngle, ActiveTheme::getColour(ActiveTheme::DEVICE_KNOB_DISC),
+                     ActiveTheme::getColour(ActiveTheme::DEVICE_POINTER));
 }
 
 void ParamSlotComponent::paintBar(juce::Graphics& g, float normalised) const {
     const auto area = barArea_.toFloat();
     const auto track = area.withSizeKeepingCentre(area.getWidth(), 8.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_SLIDER_TRACK));
-    g.fillRoundedRectangle(track, 4.0f);
+    ruin::fillRoundedRectangle(g, track, 4.0f);
 
     const float fillWidth = track.getWidth() * normalised;
     if (fillWidth > 0.0f) {
@@ -1223,13 +1220,13 @@ void ParamSlotComponent::paintBar(juce::Graphics& g, float normalised) const {
             ActiveTheme::getColour(ActiveTheme::DEVICE_SLIDER_FILL_LO), track.getX(), 0.0f,
             ActiveTheme::getColour(ActiveTheme::DEVICE_SLIDER_FILL_HI), track.getRight(), 0.0f,
             false));
-        g.fillRoundedRectangle(track.withWidth(fillWidth), 4.0f);
+        ruin::fillRoundedRectangle(g, track.withWidth(fillWidth), 4.0f);
     }
 
     const float handleX =
         juce::jlimit(track.getX() + 3.0f, track.getRight() - 3.0f, track.getX() + fillWidth);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_POINTER));
-    g.fillRoundedRectangle(
+    ruin::fillRoundedRectangle(g,
         juce::Rectangle<float>(6.0f, area.getHeight()).withCentre({handleX, area.getCentreY()}),
         2.0f);
 }
@@ -1241,7 +1238,7 @@ void ParamSlotComponent::paintBooleanValue(juce::Graphics& g) const {
     g.setFont(text ? textValueFont() : fonts.getMonoFont(11.0f));
     const auto value =
         boolToggle_->getToggleState() ? juce::String("on") : juce::String::fromUTF8("\xe2\x80\x93");
-    g.drawText(value, valueArea_,
+    ruin::drawText(g, value, valueArea_,
                style_ == ParamControlStyle::Knobs     ? juce::Justification::centred
                : style_ == ParamControlStyle::Sliders ? juce::Justification::centredRight
                                                       : juce::Justification::centredLeft,

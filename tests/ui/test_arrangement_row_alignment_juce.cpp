@@ -4,6 +4,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "JuceTestStateGuard.hpp"
+#include "magda/daw/core/SelectionManager.hpp"
+#include "magda/daw/ui/components/clips/ClipComponent.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/ui/components/tracks/TrackContentPanel.hpp"
 #include "magda/daw/ui/components/tracks/TrackControlsPolicy.hpp"
@@ -40,6 +42,7 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
     ArrangementRowAlignmentTest() : juce::UnitTest("Arrangement Row Alignment Tests", "magda") {}
 
     void runTest() override {
+        testMiddleDragOnClip();
         testAuxIsTheOnlyTypeWithoutARow();
         testContentColumnGivesNoLaneToAux();
         testAuxDoesNotDisplaceTheTracksBelowIt();
@@ -49,6 +52,44 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
     }
 
   private:
+    void testMiddleDragOnClip() {
+        beginTest("A middle drag on either half of a clip only scrolls the viewport");
+        test::resetJuceProjectState();
+        auto id = TrackManager::getInstance().createTrack("Keys", TrackType::Media);
+        // The panel sizes itself to its tracks. Provide real vertical scroll space.
+        for (int i = 0; i < 12; ++i)
+            TrackManager::getInstance().createTrack("Below", TrackType::Media);
+        auto& clips = ClipManager::getInstance();
+        auto first = clips.createMidiClipBeats(id, 1, 2);
+        auto second = clips.createMidiClipBeats(id, 6, 2);
+        TrackContentPanel panel;
+        panel.setSize(2000, 800);
+        juce::Viewport viewport;
+        viewport.setSize(400, 240);
+        viewport.setViewedComponent(&panel, false);
+        ClipComponent clip(second, &panel);
+        panel.addAndMakeVisible(clip);
+        clip.setBounds(200, 100, 200, 80);
+        auto& selection = SelectionManager::getInstance();
+        selection.selectClip(first);
+        for (float y : {12.0f, 68.0f}) {
+            viewport.setViewPosition(100, 60);
+            auto now = juce::Time::getCurrentTime();
+            auto event = [&](float x, float py, int mods) {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                                        {x, py}, juce::ModifierKeys(mods), 0, 0, 0, 0, 0,
+                                        &clip, &clip, now, {90.0f, y}, now, 1, x != 90.0f);
+            };
+            clip.mouseDown(event(90, y, juce::ModifierKeys::middleButtonModifier));
+            clip.mouseDrag(event(40, y - 20, juce::ModifierKeys::middleButtonModifier));
+            clip.mouseUp(event(90, y, 0));
+            expectEquals(viewport.getViewPositionX(), 150, "horizontal");
+            expectEquals(viewport.getViewPositionY(), 80, "vertical");
+            expect(selection.isClipSelected(first) && !selection.isClipSelected(second));
+            expect(clips.getClipsOnTrack(id).size() == 2 && clips.getClip(second) != nullptr);
+        }
+    }
+
     void testAuxIsTheOnlyTypeWithoutARow() {
         beginTest("Aux is the only track type without an arrangement row");
 

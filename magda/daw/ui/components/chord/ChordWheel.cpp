@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ChordWheel.hpp"
 
 #include <cmath>
@@ -137,12 +138,12 @@ void ChordWheel::paintRing(juce::Graphics& g, Ring ring) const {
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(fonts.getUIFontMedium(nameSize));
-        g.drawText(labelFor(root, quality), label.removeFromTop(lineHeight),
+        ruin::drawText(g, labelFor(root, quality), label.removeFromTop(lineHeight),
                    juce::Justification::centred, false);
         if (degree.isNotEmpty()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
             g.setFont(fonts.getUIFont(degreeSize));
-            g.drawText(degree, label, juce::Justification::centred, false);
+            ruin::drawText(g, degree, label, juce::Justification::centred, false);
         }
     }
 }
@@ -164,15 +165,15 @@ void ChordWheel::paintHub(juce::Graphics& g) const {
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
     g.setFont(fonts.getUIFontBold(smallSize).withExtraKerningFactor(0.15f));
-    g.drawText("FROM", text.removeFromTop(smallSize * 1.4f), juce::Justification::centred, false);
+    ruin::drawText(g, "FROM", text.removeFromTop(smallSize * 1.4f), juce::Justification::centred, false);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
     g.setFont(fonts.getUIFontMedium(nameSize));
-    g.drawFittedText(sourceName_, text.removeFromTop(nameSize * 1.25f).toNearestInt(),
+    ruin::drawFittedText(g, sourceName_, text.removeFromTop(nameSize * 1.25f).toNearestInt(),
                      juce::Justification::centred, 1, 0.8f);
     if (sourceDegree_.isNotEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
         g.setFont(fonts.getUIFont(smallSize * 1.3f));
-        g.drawText(sourceDegree_, text, juce::Justification::centredTop, false);
+        ruin::drawText(g, sourceDegree_, text, juce::Justification::centredTop, false);
     }
 }
 

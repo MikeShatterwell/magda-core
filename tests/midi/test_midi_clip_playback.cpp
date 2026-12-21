@@ -1635,6 +1635,13 @@ TEST_CASE("Adjacent notes release before retriggering at fractional sample posit
             clip.midiNotes.push_back(note(25, i * 0.0625, 0.0625));
         clips.push_back(clip);
     }
+    SECTION("overlapping piano roll notes release the held key before every attack") {
+        auto clip = makeMidiClip(99, 0.0, 0.5);
+        // Draw out of order, with a remembered duration longer than the grid.
+        for (int i = 7; i >= 0; --i)
+            clip.midiNotes.push_back(note(25, i * 0.0625, 0.09375));
+        clips.push_back(clip);
+    }
     SECTION("a held note retriggers at a loop boundary") {
         auto clip = makeMidiClip(99, 0.0, 0.5);
         clip.midiNotes.push_back(note(25, 0.0, 1.0));
@@ -1839,4 +1846,44 @@ TEST_CASE("Locating into a bent note strikes it", "[engine][clip][midi][timebend
 
     rig.roll(blockOf(2.0) + 1, blockOf(8.0), recorder);
     CHECK(recorder.hanging().empty());
+}
+
+TEST_CASE("Trimmed bass releases at the block edge when starting at beat 80",
+          "[midi][playback][trim-boundary]") {
+    constexpr double rate = 48000.0;
+    constexpr int frames = 256;
+    constexpr double samplesPerBeat = 32000.0;  // 90 bpm
+    auto clip = makeMidiClip(1151, 80.0, 7.999999999999992);
+    clip.midiTrimOffset = 1.06581410364015e-14;
+    for (int i = 0; i < 4; ++i)
+        clip.midiNotes.push_back(note(i == 2 ? 58 : 57, 2.000000000000011 + i * 0.25, 0.25));
+
+    ClipSnapshotFeed feed;
+    ClipMidiSource source(kTrack, feed);
+    source.prepare(RenderContext{rate, frames, 2});
+    feed.publish(std::make_shared<const ClipSnapshot>(
+        compileClipSnapshot({ClipLane{kTrack, {clip}}}, {}, makeTempoMap(90.0))));
+
+    std::vector<int> attacks, releases;
+    for (int start = 0; start < 4 * samplesPerBeat; start += frames) {
+        BlockInfo block;
+        block.numSamples = frames;
+        block.sampleRate = rate;
+        block.playing = true;
+        block.continuous = start != 0;
+        block.monotonicSamples = {magda::engine::SamplePosition{start},
+                                  magda::engine::SamplePosition{start + frames}};
+        block.beats = {80.0 + start / samplesPerBeat, 80.0 + (start + frames) / samplesPerBeat};
+        block.seconds = {block.beats.start / 1.5, block.beats.end / 1.5};
+        juce::MidiBuffer midi;
+        magda::test::renderBlock(source, feed, block, midi);
+        for (const auto event : midi) {
+            if (event.getMessage().isNoteOn())
+                attacks.push_back(start + event.samplePosition);
+            if (event.getMessage().isNoteOff())
+                releases.push_back(start + event.samplePosition);
+        }
+    }
+    CHECK(attacks == std::vector<int>{64000, 72000, 80000, 88000});
+    CHECK(releases == std::vector<int>{72000, 80000, 88000, 96000});
 }

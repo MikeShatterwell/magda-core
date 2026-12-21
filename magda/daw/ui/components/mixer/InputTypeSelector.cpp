@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "InputTypeSelector.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -55,10 +56,10 @@ void InputTypeSelector::paint(juce::Graphics& g) {
     auto dimTextColour = ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY);
 
     g.setColour(isAudio ? textColour : dimTextColour);
-    g.drawText("A", audioArea, juce::Justification::centred, false);
+    ruin::drawText(g, "A", audioArea, juce::Justification::centred, false);
 
     g.setColour(!isAudio ? textColour : dimTextColour);
-    g.drawText("M", midiArea, juce::Justification::centred, false);
+    ruin::drawText(g, "M", midiArea, juce::Justification::centred, false);
 
     // Border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));

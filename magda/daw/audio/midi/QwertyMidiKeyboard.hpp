@@ -7,6 +7,9 @@
 
 #include <array>
 #include <unordered_set>
+#include <unordered_map>
+
+#include "core/TypeIds.hpp"
 
 namespace magda {
 
@@ -17,12 +20,9 @@ namespace magda {
  * manager or any other handler. Modifier combos (Cmd/Ctrl/Alt) and
  * spacebar always pass through.
  *
- * Key layout:
- *   Black keys: W E   T Y U     O P
- *   White keys: A S D F G H J   K L
- *   Octave:     Z (down) / X (up)
+ * Z and Q start two chromatic rows an octave apart.
  */
-class QwertyMidiKeyboard : public juce::KeyListener {
+class QwertyMidiKeyboard : public juce::KeyListener, private juce::Timer {
   public:
     QwertyMidiKeyboard() = default;
     ~QwertyMidiKeyboard() override;
@@ -51,11 +51,23 @@ class QwertyMidiKeyboard : public juce::KeyListener {
         return heldNotes_;
     }
 
+    /** @brief Whether the enabled keyboard plays @p key, so a shortcut on it should stand down. */
+    static bool claimsKey(const juce::KeyPress& key);
+
+    /// A key pressed or released while a plugin editor has the keyboard. Windows only.
+    void pluginKey(int keyCode, bool down);
+
     // juce::KeyListener
     bool keyPressed(const juce::KeyPress& key, juce::Component* originatingComponent) override;
     bool keyStateChanged(bool isKeyDown, juce::Component* originatingComponent) override;
 
   private:
+    void timerCallback() override {
+        if (!juce::Process::isForegroundProcess())
+            allNotesOff();
+        else
+            keyStateChanged(false, nullptr);
+    }
     int keyToNote(int keyCode) const;
     void sendNoteOn(int note);
     void sendNoteOff(int note);
@@ -65,6 +77,7 @@ class QwertyMidiKeyboard : public juce::KeyListener {
     int baseOctave_ = 3;
     int velocity_ = 100;
     std::unordered_set<int> heldNotes_;
+    std::unordered_map<int, TrackId> previewTargets_;
 };
 
 }  // namespace magda

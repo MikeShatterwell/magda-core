@@ -39702,6 +39702,246 @@
       "x-transport-scoped": false
     },
     {
+      "name": "devices.addSampler",
+      "summary": "Add a chromatic Sampler playing a host-local audio file, as a file drop onto the chain does",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "samplePath",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        {
+          "name": "trackId",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          }
+        },
+        {
+          "name": "parentPath",
+          "required": false,
+          "schema": {
+            "type": "object",
+            "properties": {
+              "trackId": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "const": -2
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                  }
+                ]
+              },
+              "section": {
+                "type": "string",
+                "enum": [
+                  "fx",
+                  "post_fx",
+                  "mixer_analysis"
+                ]
+              },
+              "trackLevel": {
+                "type": "boolean"
+              },
+              "topLevelDeviceId": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0,
+                "maximum": 2147483647
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "rack",
+                        "chain",
+                        "device",
+                        "pad_rack",
+                        "pad_chain"
+                      ]
+                    },
+                    "id": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2147483647
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "trackId",
+              "section",
+              "trackLevel",
+              "topLevelDeviceId",
+              "steps"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "name": "rootNote",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 127
+          }
+        },
+        {
+          "name": "index",
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 2147483647
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            },
+            "devicePath": {
+              "type": "object",
+              "properties": {
+                "trackId": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "const": -2
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 2147483647
+                    }
+                  ]
+                },
+                "section": {
+                  "type": "string",
+                  "enum": [
+                    "fx",
+                    "post_fx",
+                    "mixer_analysis"
+                  ]
+                },
+                "trackLevel": {
+                  "type": "boolean"
+                },
+                "topLevelDeviceId": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 2147483647
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "rack",
+                          "chain",
+                          "device",
+                          "pad_rack",
+                          "pad_chain"
+                        ]
+                      },
+                      "id": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 2147483647
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "trackId",
+                "section",
+                "trackLevel",
+                "topLevelDeviceId",
+                "steps"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "id",
+            "devicePath"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "errors": [
+        {
+          "$ref": "#/components/errors/validation_failed"
+        },
+        {
+          "$ref": "#/components/errors/internal_error"
+        },
+        {
+          "$ref": "#/components/errors/not_found"
+        },
+        {
+          "$ref": "#/components/errors/conflict"
+        },
+        {
+          "$ref": "#/components/errors/timeout"
+        },
+        {
+          "$ref": "#/components/errors/cancelled"
+        },
+        {
+          "$ref": "#/components/errors/too_many_requests"
+        },
+        {
+          "$ref": "#/components/errors/permission_denied"
+        }
+      ],
+      "x-access": "write",
+      "x-required-scope": "edit",
+      "x-transport-scoped": false
+    },
+    {
       "name": "devices.remove",
       "summary": "Remove a device",
       "paramStructure": "by-name",
@@ -40468,7 +40708,7 @@
     },
     {
       "name": "devices.listParameters",
-      "summary": "List a device's parameters, in real units, with customization flags; filter by name and page with offset and limit",
+      "summary": "List a device's parameters, in real units, with customization flags; filter by name and page with offset and limit. live bypasses document values for hosted plugins. assignedOnly skips numbered # placeholders.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -40595,6 +40835,20 @@
           }
         },
         {
+          "name": "live",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
+          "name": "assignedOnly",
+          "required": false,
+          "schema": {
+            "type": "boolean"
+          }
+        },
+        {
           "name": "query",
           "required": false,
           "schema": {
@@ -40676,6 +40930,9 @@
                   "type": "string"
                 }
               },
+              "displayValue": {
+                "type": "string"
+              },
               "visible": {
                 "type": "boolean"
               },
@@ -40738,7 +40995,7 @@
     },
     {
       "name": "devices.setParameter",
-      "summary": "Set one device parameter, in real units",
+      "summary": "Set one parameter in real units. expectedName checks the live name before writing",
       "paramStructure": "by-name",
       "params": [
         {
@@ -40879,6 +41136,15 @@
           "schema": {
             "type": "number"
           }
+        },
+        {
+          "name": "expectedName",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
+          }
         }
       ],
       "result": {
@@ -40933,6 +41199,9 @@
               "items": {
                 "type": "string"
               }
+            },
+            "displayValue": {
+              "type": "string"
             },
             "visible": {
               "type": "boolean"
@@ -40995,7 +41264,7 @@
     },
     {
       "name": "devices.setParameters",
-      "summary": "Set several device parameters in real units, checked as a whole so all or none are written",
+      "summary": "Validate all edits, including any expectedName guards, before writing in real units. A runtime failure reports how many edits were accepted.",
       "paramStructure": "by-name",
       "params": [
         {
@@ -41131,6 +41400,11 @@
                   "minimum": 0,
                   "maximum": 2147483647
                 },
+                "expectedName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16384
+                },
                 "value": {
                   "type": "number"
                 }
@@ -41200,6 +41474,9 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "displayValue": {
+                "type": "string"
               },
               "visible": {
                 "type": "boolean"
@@ -41543,6 +41820,9 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "displayValue": {
+                "type": "string"
               },
               "visible": {
                 "type": "boolean"

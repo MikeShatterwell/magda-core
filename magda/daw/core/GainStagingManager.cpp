@@ -132,6 +132,7 @@ void GainStagingManager::startCollection(TrackId trackId) {
     if (mode_ != GainStagingMode::Idle)
         reset();
 
+    ++passSerial_;
     activeTrackId_ = trackId;
     buildStagedDeviceList(trackId);
 
@@ -309,6 +310,12 @@ std::vector<GainStagingManager::DeviceSnapshot> GainStagingManager::finishCaptur
     mode_ = GainStagingMode::Idle;
     notifyMode();
     return out;
+}
+
+bool GainStagingManager::stillMatches(const DeviceSnapshot& captured) const {
+    const auto* device = TrackManager::getInstance().getDeviceInChainByPath(captured.path);
+    return device && device->pluginId == captured.pluginId && device->name == captured.name &&
+           outputGainDb(*device) == captured.currentGainDb;
 }
 
 void GainStagingManager::applyAiMoves(

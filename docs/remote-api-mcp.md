@@ -97,9 +97,20 @@ change it with `mods.update`, and use `mods.link` / `mods.unlink` or
 `macros.link` / `macros.unlink` to manage parameter targets. `mods.remove`
 deletes a mod; macros are fixed slots, so `macros.setValue` controls one.
 Links to external plugin parameters require the same AI Agent opt-in as
-`devices.setParameter`. `devices.setParameters` takes a list of writes across
-devices, checks them all by the same rules first, and writes all or none (#3347).
+`devices.setParameter`. `devices.setParameters` validates every write before
+dispatch. A runtime refusal can occur after earlier writes were accepted.
+Check the reported count and re-read the device before retrying.
 Reads need only `read`; all writes need `edit`.
+
+For instruments that rename parameters after a preset loads, use
+`devices.listParameters` with `live: true` to query the engine without the
+document's saved value overrides. An unavailable hosted instance returns a
+conflict. `assignedOnly: true` hides titles like `#000` before pagination.
+Wrapper parameters can still appear. Resolve the exact device and slot again
+after each load. Include `expectedName` on a single write or each entry in a
+batch to reject a changed title. Supply the value in the returned display
+units. A matching title alone does not identify a preset. Plug-in hosts can
+cache readback, so verify changes after processing audio.
 
 ### Building a Drum Grid kit
 
@@ -121,6 +132,14 @@ single-note slots, and `pads.clear` removes one. Note overlaps and multi-out
 buses on nested Drum Grids are rejected before any edit is applied. The
 `devices` subscription includes pad slots so these changes appear in its
 revisions.
+
+`devices.addSampler` adds a chromatic Sampler playing an audio file, as dropping
+the file onto a chain does. Like `pads.setSample`, it takes an absolute
+`samplePath` on the MAGDA host as write input only. `rootNote` (default 60) is
+the note that plays the file at its own pitch. Give `trackId` for the main FX
+chain or `parentPath` for a chain inside a rack. A note keeps the Sample Start it
+began with, so stepping that parameter's automation between notes picks a
+different region per note.
 
 Changes apply to the client's next request — there is nothing to restart and no
 need to reconnect. The same page shows what each client has been doing, so a

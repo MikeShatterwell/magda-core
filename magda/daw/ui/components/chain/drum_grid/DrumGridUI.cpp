@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "drum_grid/DrumGridUI.hpp"
 
 #include <BinaryData.h>
@@ -134,7 +135,7 @@ void DrumGridUI::PadButton::paint(juce::Graphics& g) {
     if (!hasSample_) {
         g.setColour(
             colour(selected_ ? ActiveTheme::DEVICE_ROW_SELECTED : ActiveTheme::DEVICE_PAD_EMPTY));
-        g.fillRoundedRectangle(bounds, 5.0f);
+        ruin::fillRoundedRectangle(g, bounds, 5.0f);
         juce::Path outline;
         outline.addRoundedRectangle(bounds, 5.0f);
         const float dashes[] = {4.0f, 3.0f};
@@ -144,7 +145,7 @@ void DrumGridUI::PadButton::paint(juce::Graphics& g) {
         g.fillPath(dashed);
         g.setColour(colour(ActiveTheme::DEVICE_SWITCH_OFF));
         g.setFont(fonts.getMonoFont(9.5f));
-        g.drawText(noteName_, getLocalBounds(), juce::Justification::centred, false);
+        ruin::drawText(g, noteName_, getLocalBounds(), juce::Justification::centred, false);
         return;
     }
 
@@ -157,7 +158,7 @@ void DrumGridUI::PadButton::paint(juce::Graphics& g) {
                         : hovered_  ? ActiveTheme::DEVICE_LINE
                                     : ActiveTheme::DEVICE_FIELD_BORDER;
     g.setColour(colour(fill));
-    g.fillRoundedRectangle(bounds, 5.0f);
+    ruin::fillRoundedRectangle(g, bounds, 5.0f);
     g.setColour(colour(border));
     g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
 
@@ -171,11 +172,11 @@ void DrumGridUI::PadButton::paint(juce::Graphics& g) {
     const auto text = getLocalBounds().reduced(10, tight ? 4 : 7);
     g.setColour(colour(ActiveTheme::DEVICE_ICON_INACTIVE));
     g.setFont(fonts.getMonoFont(9.5f));
-    g.drawText(noteName_, text.withHeight(noteRow), juce::Justification::topLeft, false);
+    ruin::drawText(g, noteName_, text.withHeight(noteRow), juce::Justification::topLeft, false);
     if (soloed_ || muted_) {
         g.setColour(colour(soloed_ ? ActiveTheme::DEVICE_AMBER : ActiveTheme::DEVICE_RED));
         g.setFont(fonts.getMonoFont(8.5f).boldened());
-        g.drawText(soloed_ ? "S" : "M", text.withHeight(noteRow), juce::Justification::topRight,
+        ruin::drawText(g, soloed_ ? "S" : "M", text.withHeight(noteRow), juce::Justification::topRight,
                    false);
     }
 
@@ -183,7 +184,7 @@ void DrumGridUI::PadButton::paint(juce::Graphics& g) {
         return;
     g.setColour(colour(ActiveTheme::DEVICE_VALUE_TEXT));
     g.setFont(fonts.getUIFontMedium(11.5f));
-    g.drawText(sampleName_, nameBounds(), juce::Justification::bottomLeft, true);
+    ruin::drawText(g, sampleName_, nameBounds(), juce::Justification::bottomLeft, true);
 }
 
 juce::Rectangle<int> DrumGridUI::PadButton::nameBounds() const {
@@ -593,11 +594,11 @@ void DrumGridUI::paintEmptyChain(juce::Graphics& g) {
     const auto colour = [](ColourRole role) { return ActiveTheme::getColour(role); };
     g.setColour(colour(ActiveTheme::DEVICE_DIM));
     g.setFont(fonts.getUIFont(12.0f));
-    g.drawText("Drop a sample or device here", chainArea_.withTrimmedBottom(24),
+    ruin::drawText(g, "Drop a sample or device here", chainArea_.withTrimmedBottom(24),
                juce::Justification::centred, false);
     g.setColour(colour(ActiveTheme::DEVICE_DIM2));
     g.setFont(fonts.getMonoFont(11.0f));
-    g.drawText("or press + to build a chain", chainArea_.withTrimmedTop(24),
+    ruin::drawText(g, "or press + to build a chain", chainArea_.withTrimmedTop(24),
                juce::Justification::centred, false);
 }
 
@@ -610,7 +611,7 @@ void DrumGridUI::paintOverChildren(juce::Graphics& g) {
         const auto padBounds = padButtons_[static_cast<size_t>(btnIdx)].getBounds().toFloat();
         const auto blue = ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE);
         g.setColour(blue.withAlpha(alphaFill * 0.5f));
-        g.fillRoundedRectangle(padBounds, 5.0f);
+        ruin::fillRoundedRectangle(g, padBounds, 5.0f);
         g.setColour(blue.withAlpha(alphaStroke));
         g.drawRoundedRectangle(padBounds.reduced(0.75f), 5.0f, 1.5f);
     };
@@ -619,7 +620,7 @@ void DrumGridUI::paintOverChildren(juce::Graphics& g) {
         const auto blue = ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE);
         const auto zone = dropZone_.toFloat().reduced(2.0f);
         g.setColour(blue.withAlpha(0.08f));
-        g.fillRoundedRectangle(zone, 5.0f);
+        ruin::fillRoundedRectangle(g, zone, 5.0f);
         g.setColour(blue.withAlpha(0.8f));
         g.drawRoundedRectangle(zone, 5.0f, 1.5f);
     }

@@ -52,6 +52,7 @@ class ConsoleTranscript : public juce::Component, private juce::Timer {
 
     /// Shown centred while the log holds nothing but the greeting.
     void setEmptyHint(const juce::String& hint);
+    void addDraftAction(const juce::String& label, std::function<void()> insert);
 
     void resized() override;
     void lookAndFeelChanged() override;
@@ -85,6 +86,7 @@ class ConsoleTranscript : public juce::Component, private juce::Timer {
     float spinnerTurn_ = 0.0f;
     std::unique_ptr<Content> content_;
     juce::Viewport viewport_;
+    std::vector<std::unique_ptr<juce::TextButton>> draftActions_;
 };
 
 }  // namespace magda::daw::ui

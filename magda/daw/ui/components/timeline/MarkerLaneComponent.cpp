@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MarkerLaneComponent.hpp"
 
 #include <algorithm>
@@ -44,7 +45,7 @@ void MarkerLaneComponent::setController(TimelineController* controller) {
 }
 
 void MarkerLaneComponent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
 
     auto bounds = getLocalBounds();
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.65f));
@@ -82,7 +83,7 @@ void MarkerLaneComponent::paint(juce::Graphics& g) {
             if (selected || hovered)
                 labelColour = ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY);
             g.setColour(labelColour);
-            g.drawFittedText(marker.name, labelX, kLaneTopInset + 1, juce::jmin(96, labelW), 16,
+            ruin::drawFittedText(g, marker.name, labelX, kLaneTopInset + 1, juce::jmin(96, labelW), 16,
                              juce::Justification::centredLeft, 1);
         }
     }
@@ -117,7 +118,7 @@ void MarkerLaneComponent::paint(juce::Graphics& g) {
         if (labelW > 24) {
             g.setFont(FontManager::getInstance().getUIFont(11.0f).italicised());
             g.setColour(active->colour.withAlpha(0.5f));
-            g.drawFittedText(active->name, labelX, kLaneTopInset + 1, labelW, 16,
+            ruin::drawFittedText(g, active->name, labelX, kLaneTopInset + 1, labelW, 16,
                              juce::Justification::centredLeft, 1);
         }
     }
@@ -212,6 +213,7 @@ void MarkerLaneComponent::showMarkerMenu(int markerId, juce::Point<int> screenPo
         return;
 
     juce::PopupMenu menu;
+    menu.addItem(5,"Loop to next section");
     menu.addItem(3, "Rename...");
     menu.addItem(4, "Edit Position...");
     menu.addSeparator();
@@ -250,7 +252,13 @@ void MarkerLaneComponent::showMarkerMenu(int markerId, juce::Point<int> screenPo
             if (!tc)
                 return;
 
-            if (result == 2) {
+            if(result==5){
+                const auto& timeline=tc->getState();
+                double end=std::numeric_limits<double>::max();
+                for(auto& m:timeline.markers)if(m.positionBeats>snapshot.positionBeats)end=std::min(end,m.positionBeats);
+                if(end==std::numeric_limits<double>::max())end=snapshot.positionBeats+timeline.tempo.beatsPerBar()*4;
+                tc->dispatch(SetLoopRegionBeatsEvent{snapshot.positionBeats,end});
+            }else if (result == 2) {
                 tc->dispatch(RemoveMarkerEvent{markerId});
             } else if (result == 3) {
                 safeThis->showRenameMarkerDialog(markerId, snapshot);
@@ -286,16 +294,19 @@ void MarkerLaneComponent::showLaneMenu(juce::Point<int> screenPosition) {
 
     juce::PopupMenu menu;
     menu.addItem(1, "Add Marker");
+    const juce::StringArray sections{"Intro","Verse","Pre-chorus","Chorus","Break","Build","Drop","Bridge","Outro"};
+    menu.addSectionHeader("Section at playhead");
+    for(int i=0;i<sections.size();++i)menu.addItem(i+2,sections[i]);
 
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea({screenPosition.x, screenPosition.y, 1, 1}),
-        [safeThis = juce::Component::SafePointer<MarkerLaneComponent>(this)](int result) {
-            if (safeThis == nullptr || result != 1)
+        [safeThis = juce::Component::SafePointer<MarkerLaneComponent>(this),sections,playheadBeats](int result) {
+            if (safeThis == nullptr || result < 1)
                 return;
 
             if (auto* tc = safeThis->timelineListener_.get()) {
-                const auto& state = tc->getState();
-                tc->dispatch(AddMarkerBeatsEvent{state.playhead.getCurrentPositionBeats()});
+                if(result==1)tc->dispatch(AddMarkerBeatsEvent{playheadBeats});
+                else tc->dispatch(AddMarkerBeatsEvent{playheadBeats,sections[result-2],juce::Colour::fromHSV(std::fmod(0.54f+0.12f*(result-2),1.f),0.57f,0.95f,1.f)});
             }
         });
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "ExportMidiDialog.hpp"
 
 #include "../themes/ActiveTheme.hpp"
@@ -72,7 +73,7 @@ ExportMidiDialog::~ExportMidiDialog() {
 }
 
 void ExportMidiDialog::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 }
 
 void ExportMidiDialog::lookAndFeelChanged() {

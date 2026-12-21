@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ProjectManager.hpp"
+#include "../ui/windows/RuinPrompts.hpp"
 
 #include <juce_events/juce_events.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -429,12 +430,21 @@ void ProjectManager::startAutoSaveTimer(int intervalMs) {
     if (autoSaveTimer_ == nullptr)
         autoSaveTimer_ = std::make_unique<juce::TimedCallback>([this] { autoSaveTick(); });
 
+    autoSaveIntervalMs_ = intervalMs;
     autoSaveTimer_->startTimer(intervalMs);
 }
 
 ProjectManager::~ProjectManager() {
     autoSaveTimer_.reset();
+    autosaveCapture_.reset();
+    finishPendingSave();
     joinBackgroundThread();
+    joinAutosaveThread();
+}
+
+void ProjectManager::joinAutosaveThread() {
+    if (autosaveThread_.joinable())
+        autosaveThread_.join();
 }
 
 void ProjectManager::joinBackgroundThread() {
@@ -447,6 +457,7 @@ void ProjectManager::joinBackgroundThread() {
 // ============================================================================
 
 bool ProjectManager::newProject(UnsavedChangesPolicy policy) {
+    finishPendingSave();
     if (isDirty_ && (policy == UnsavedChangesPolicy::Refuse ||
                      (policy == UnsavedChangesPolicy::AskUser && !showUnsavedChangesDialog()))) {
         return false;
@@ -514,10 +525,19 @@ bool ProjectManager::saveProject() {
 }
 
 bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfer) {
+    finishPendingSave();
     // Ensure the .mgd file lives inside a wrapper folder named after the project.
     // If the user picked /path/to/MyProject.mgd, wrap it as /path/to/MyProject/MyProject.mgd.
     // If it's already inside a matching folder, use it as-is.
     auto actualFile = saveTargetFor(file);
+    const bool resave = currentFile_ != juce::File{} && actualFile == currentFile_;
+    auto expected = diskStamp_;
+    if (resave && !actualFile.existsAsFile())
+        expected = {};
+    if (resave && expected != ProjectFileStamp::read(actualFile)) {
+        lastError_ = ProjectFileStamp::conflict;
+        return false;
+    }
     if (requiresV1ProjectCopy()) {
         if (!project_version::isSeparateProject(currentFile_, actualFile)) {
             // A name is a folder (saveTargetFor), so the original's name anywhere is the original.
@@ -573,8 +593,12 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     newProject.version = MAGDA_VERSION;
 
     // Save to file
-    if (!ProjectSerializer::saveToFile(actualFile, newProject)) {
+    if (!ProjectSerializer::saveToFile(actualFile, newProject, resave ? &expected : nullptr)) {
         DBG("Failed to save project: " + ProjectSerializer::getLastError());
+        if (ProjectSerializer::getLastError() == ProjectFileStamp::conflict) {
+            lastError_ = ProjectFileStamp::conflict;
+            return false;
+        }
         lastError_ =
             "The project could not be saved. Please check disk space and file permissions.";
         return false;
@@ -584,6 +608,7 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     const bool wasOpen = isProjectOpen_;
     currentProject_ = std::move(newProject);
     currentFile_ = std::move(actualFile);
+    diskStamp_ = ProjectFileStamp::read(currentFile_);
     isProjectOpen_ = true;
     if (!wasOpen)
         interactiveRecoveryAllowedForCurrentOpen_ = true;
@@ -601,6 +626,159 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     return true;
 }
 
+struct ProjectManager::BackgroundSave {
+    ProjectFileStamp expected, writtenStamp;
+    juce::var snapshot;
+    std::shared_ptr<BackgroundSave> queued;
+    static void start(ProjectManager& pm, const std::shared_ptr<BackgroundSave>& save);
+    std::vector<std::function<void(bool, const juce::String&)>> followups;
+    juce::File file;
+    ProjectInfo info;
+    std::uint64_t revision = 0;
+    std::uint64_t generation = 0;
+    std::uint64_t undoState = 0;
+    std::function<void(bool, const juce::String&)> onDone;
+    bool written = false;
+    juce::String error;
+    double captureMs = 0, writeMs = 0;
+};
+
+void ProjectManager::saveProjectInBackground(
+    std::function<void(bool saved, const juce::String& error)> onDone) {
+    if (pendingSave_) {
+        const auto& latest = pendingSave_->queued ? pendingSave_->queued : pendingSave_;
+        if (latest->revision == mutationRevision_) {
+            pendingSave_->followups.push_back(std::move(onDone));
+            return;
+        }
+    }
+    const auto file = currentFile_;
+    const auto mediaDir =
+        file.getParentDirectory().getChildFile(file.getFileNameWithoutExtension() + "_Media");
+    // Only a plain re-save is moved off the thread: media migration and v1 copies stay synchronous.
+    if (!isProjectOpen_ || requiresV1ProjectCopy() || file.getFullPathName().isEmpty() ||
+        !file.getParentDirectory().isDirectory() || saveTargetFor(file) != file ||
+        mediaDirectory_ != mediaDir) {
+        const bool saved = saveProject();
+        if (onDone)
+            onDone(saved, saved ? juce::String() : lastError_);
+        return;
+    }
+
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    ensureMediaSubdirectories(mediaDir);
+    if (onBeforeSave)
+        onBeforeSave();
+
+    auto save = std::make_shared<BackgroundSave>();
+    save->file = file;
+    save->info = currentProject_;
+    save->info.filePath = file.getFullPathName();
+    save->info.name = file.getFileNameWithoutExtension();
+    save->info.autosaveMediaDirectory.clear();
+    save->info.savedWithEngine = "magda";  // #2437, as in saveProjectAs
+    save->info.version = MAGDA_VERSION;
+    save->revision = mutationRevision_;
+    save->generation = projectGeneration_;
+    save->undoState = UndoManager::getInstance().currentState();
+    save->onDone = std::move(onDone);
+    // Deep copy, as for autosave: the tree can hold vars the live project owns.
+    save->snapshot = ProjectSerializer::serializeProject(save->info, file).clone();
+    save->captureMs = juce::Time::getMillisecondCounterHiRes() - started;
+    if (pendingSave_) {
+        // Keep only the latest requested checkpoint. Never recapture newer,
+        // unsaved changes when the preceding disk write finishes.
+        pendingSave_->followups.push_back(std::move(save->onDone));
+        pendingSave_->queued = std::move(save);
+        return;
+    }
+    BackgroundSave::start(*this, save);
+}
+
+void ProjectManager::BackgroundSave::start(ProjectManager& pm,
+                                            const std::shared_ptr<BackgroundSave>& save) {
+    save->expected = pm.diskStamp_;
+    pm.pendingSave_ = save;
+    pm.saveThread_ = std::thread([save, json = std::move(save->snapshot)]() mutable {
+        const auto writeStarted = juce::Time::getMillisecondCounterHiRes();
+        save->written = ProjectSerializer::writeProjectJson(save->file, json, 1, save->error,
+                                                            &save->expected);
+        if (save->written)
+            save->writtenStamp = ProjectFileStamp::read(save->file);
+        json = juce::var();
+        save->writeMs = juce::Time::getMillisecondCounterHiRes() - writeStarted;
+        juce::MessageManager::callAsync([save] {
+            auto& pm = getInstance();
+            if (pm.pendingSave_ == save)
+                pm.applyBackgroundSave(save);
+        });
+    });
+}
+
+void ProjectManager::finishPendingSave() {
+    while (auto save = pendingSave_)
+        applyBackgroundSave(save);
+}
+
+void ProjectManager::applyBackgroundSave(const std::shared_ptr<BackgroundSave>& save) {
+    if (saveThread_.joinable())
+        saveThread_.join();
+    pendingSave_.reset();
+
+    if (!save->written) {
+        lastError_ = "The project could not be saved. Please check disk space and file permissions.";
+        if (save->error == ProjectFileStamp::conflict)
+            lastError_ = save->error;
+        juce::Logger::writeToLog("[save] failed: " + save->error);
+        for (auto& callback : save->followups)
+            if (callback)
+                callback(false, lastError_);
+        if (save->onDone)
+            save->onDone(false, lastError_);
+        return;
+    }
+    juce::Logger::writeToLog("[save] " + juce::String(save->captureMs, 0) +
+                             " ms on the message thread, " + juce::String(save->writeMs, 0) +
+                             " ms writing in the background");
+
+    if (projectGeneration_ == save->generation && currentFile_ == save->file) {
+        diskStamp_ = save->writtenStamp;
+        currentProject_.filePath = save->info.filePath;
+        currentProject_.name = save->info.name;
+        currentProject_.autosaveMediaDirectory.clear();
+        currentProject_.savedWithEngine = save->info.savedWithEngine;
+        currentProject_.version = save->info.version;
+        if (mutationRevision_ == save->revision) {
+            clearDirty();
+            deleteAutosaveFile();
+        } else {
+            // Edited during the write: the file holds the captured state, not the current one.
+            UndoManager::getInstance().markStateSaved(save->undoState);
+            refreshDirtyState();
+        }
+        notifyProjectSaved();
+    }
+    if (!save->followups.empty()) {
+        auto complete = [callbacks = std::move(save->followups)](bool ok, const juce::String& error) {
+            for (const auto& callback : callbacks)
+                if (callback)
+                    callback(ok, error);
+        };
+        if (projectGeneration_ != save->generation || currentFile_ != save->file)
+            complete(false, "Project changed before the pending save.");
+        else if (!save->queued)
+            complete(true, {});
+        else if (pendingSave_)
+            complete(false, "Another save has already started.");
+        else {
+            save->queued->onDone = std::move(complete);
+            BackgroundSave::start(*this, save->queued);
+        }
+    }
+    if (save->onDone)
+        save->onDone(true, {});
+}
+
 juce::File ProjectManager::saveTargetFor(const juce::File& file) {
     const auto projectName = file.getFileNameWithoutExtension();
     const auto parent = file.getParentDirectory();
@@ -612,6 +790,7 @@ juce::File ProjectManager::saveTargetFor(const juce::File& file) {
 bool ProjectManager::loadProject(const juce::File& file,
                                  const std::function<void(const ProjectInfo&)>& onBeforeCommit) {
     // Check for unsaved changes in current project
+    finishPendingSave();
     if (isDirty_ && !showUnsavedChangesDialog()) {
         return false;
     }
@@ -670,6 +849,7 @@ void ProjectManager::commitStagedProject(
     currentProject_ = staged.info;
     currentProject_.filePath = file.getFullPathName();
     currentFile_ = file;
+    diskStamp_ = ProjectFileStamp::read(currentFile_);
     isProjectOpen_ = true;
     interactiveRecoveryAllowedForCurrentOpen_ = allowInteractiveRecovery;
 
@@ -718,6 +898,7 @@ void ProjectManager::importDawProjectAsync(
     const juce::File& file, const std::function<void(const ProjectInfo&)>& onBeforeCommit,
     const std::function<void(bool, const juce::String&)>& onComplete) {
     // Pre-flight checks on the message thread.
+    finishPendingSave();
     if (isDirty_ && !showUnsavedChangesDialog()) {
         if (onComplete)
             onComplete(false, {});  // empty error = user cancelled
@@ -805,6 +986,7 @@ void ProjectManager::loadProjectAsync(
     const juce::File& file, const std::function<void(const ProjectInfo&)>& onBeforeCommit,
     const std::function<void(bool, const juce::String&)>& onComplete) {
     // Pre-flight checks on the message thread
+    finishPendingSave();
     if (isDirty_ && !showUnsavedChangesDialog()) {
         if (onComplete)
             onComplete(false, {});  // empty error = user cancelled, not a failure
@@ -896,6 +1078,7 @@ void ProjectManager::loadProjectAsyncControlled(
         finish({ControlledLoadStatus::Cancelled, false, {}});
         return;
     }
+    finishPendingSave();
     if (isDirty_ && options.unsavedChanges != UnsavedChangesPolicy::Discard) {
         finish({ControlledLoadStatus::Conflict, false, {}});
         return;
@@ -981,6 +1164,7 @@ void ProjectManager::loadProjectAsyncControlled(
 }
 
 bool ProjectManager::closeProject(UnsavedChangesPolicy policy) {
+    finishPendingSave();
     if (isDirty_ && (policy == UnsavedChangesPolicy::Refuse ||
                      (policy == UnsavedChangesPolicy::AskUser && !showUnsavedChangesDialog()))) {
         return false;
@@ -1108,6 +1292,8 @@ void ProjectManager::markDirty() {
 }
 
 void ProjectManager::clearDirty() {
+    ++autosaveEpoch_;
+    autosaveDeferral_ = {};
     externalDirty_ = false;
     UndoManager::getInstance().markCurrentStateSaved();
     refreshDirtyState();
@@ -1545,11 +1731,213 @@ void ProjectManager::setAutoSaveEnabled(bool enabled, int intervalSeconds) {
         startAutoSaveTimer(intervalSeconds * 1000);
     } else {
         autoSaveTimer_.reset();
+        autosaveCapture_.reset();
     }
 }
 
+// The timer's autosave waits for an edit to settle so it does not land mid-gesture, but
+// never past kAutosaveMaxDeferMs. While the transport runs it reads no plugin (a read
+// suspends the plugin), so playback never holds it back.
+static constexpr int kAutosaveRetryMs = 2000;
+
+bool ProjectManager::shouldDeferAutosave(juce::int64 nowMs, juce::int64 lastEditMs,
+                                         juce::int64 deferredSinceMs) {
+    if (deferredSinceMs > 0 && nowMs - deferredSinceMs >= kAutosaveMaxDeferMs)
+        return false;
+    return nowMs - lastEditMs < kAutosaveSettleMs;
+}
+
+ProjectManager::AutosaveStep ProjectManager::stepAutosave(AutosaveDeferral& deferral,
+                                                          bool unsnapshottedEdit, juce::int64 nowMs,
+                                                          juce::int64 lastEditMs,
+                                                          bool transportRunning) {
+    // The deferral window ends here, so the next dirty period starts its own.
+    if (!unsnapshottedEdit) {
+        deferral = {};
+        return AutosaveStep::Skip;
+    }
+    if (deferral.sinceMs <= 0)
+        deferral.sinceMs = nowMs;
+    if (shouldDeferAutosave(nowMs, lastEditMs, deferral.sinceMs))
+        return AutosaveStep::Defer;
+    deferral = {};
+    return transportRunning ? AutosaveStep::SaveModel : AutosaveStep::Save;
+}
+
 void ProjectManager::autoSaveTick() {
-    performAutosave();
+    if (autosaveWriting_ || autosaveCapture_ || pendingSave_ || !autoSaveEnabled_ ||
+        autoSaveTimer_ == nullptr)
+        return;
+    // A project stays dirty until it is saved, so an edit counts only if not yet snapshotted.
+    const bool unsnapshottedEdit = isDirty_ && (autosavedGeneration_ != projectGeneration_ ||
+                                                autosavedRevision_ != mutationRevision_);
+    const bool transportRunning = isTransportRunning && isTransportRunning();
+    const auto step =
+        stepAutosave(autosaveDeferral_, unsnapshottedEdit, juce::Time::currentTimeMillis(),
+                     currentProject_.lastModified.toMilliseconds(), transportRunning);
+    if (step == AutosaveStep::Skip)
+        return;
+    if (step == AutosaveStep::Defer) {
+        autoSaveTimer_->startTimer(kAutosaveRetryMs);
+        return;
+    }
+    autoSaveTimer_->startTimer(autoSaveIntervalMs_);
+    if (step == AutosaveStep::SaveModel && onBeforeAutosave)
+        startBackgroundAutosave(false);
+    else if (onBeforeAutosave && pluginStateCaptures)
+        startSteppedAutosave();
+    else
+        startBackgroundAutosave(true);
+}
+
+void ProjectManager::startSteppedAutosave() {
+    auto capture = std::make_unique<AutosaveCapture>();
+    capture->steps = pluginStateCaptures();
+    capture->epoch = autosaveEpoch_;
+    capture->generation = projectGeneration_;
+    autosaveCapture_ = std::move(capture);
+    runAutosaveCaptureStep();
+}
+
+/**
+ * @brief Read one plugin, then come back on the next message-loop turn for the next.
+ *
+ * The UI runs between reads, so the cost the user feels is the slowest plugin rather
+ * than every plugin together (4.6-5 s on a 47-track project with ~25 Kontakt/Serum
+ * instances). A save, a closed project or a disabled autosave abandons the capture; a
+ * transport started midway stops the reads and the snapshot keeps the states the model
+ * already holds for the rest.
+ */
+void ProjectManager::runAutosaveCaptureStep() {
+    auto* capture = autosaveCapture_.get();
+    if (capture == nullptr)
+        return;
+    if (!autoSaveEnabled_ || pendingSave_ || !isDirty_ || autosaveEpoch_ != capture->epoch ||
+        projectGeneration_ != capture->generation) {
+        autosaveCapture_.reset();
+        return;
+    }
+
+    const bool transportRunning = isTransportRunning && isTransportRunning();
+    if (!transportRunning && capture->next < capture->steps.size()) {
+        const auto started = juce::Time::getMillisecondCounterHiRes();
+        // Moved out first: the step may run the message loop's queued control work.
+        auto step = std::move(capture->steps[capture->next++]);
+        step();
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - started;
+        capture = autosaveCapture_.get();
+        if (capture == nullptr)
+            return;
+        capture->totalMs += ms;
+        capture->longestMs = juce::jmax(capture->longestMs, ms);
+        if (capture->next < capture->steps.size()) {
+            juce::MessageManager::callAsync([] { getInstance().runAutosaveCaptureStep(); });
+            return;
+        }
+    }
+
+    const auto read = capture->next;
+    const auto total = capture->steps.size();
+    const auto totalMs = capture->totalMs;
+    const auto longestMs = capture->longestMs;
+    autosaveCapture_.reset();
+    juce::Logger::writeToLog("[autosave] read " + juce::String(static_cast<int>(read)) + " of " +
+                             juce::String(static_cast<int>(total)) + " plugins in " +
+                             juce::String(totalMs, 0) + " ms, the slowest " +
+                             juce::String(longestMs, 0) + " ms");
+    startBackgroundAutosave(false, totalMs);
+}
+
+ProjectInfo ProjectManager::prepareAutosave(RecoveryEntry& entry, bool readPlugins) {
+    if (readPlugins || !onBeforeAutosave) {
+        if (onBeforeSave)
+            onBeforeSave();
+    } else {
+        onBeforeAutosave();
+    }
+
+    ProjectInfo info = currentProject_;
+    info.version = MAGDA_VERSION;
+    info.autosaveMediaDirectory =
+        currentFile_ == juce::File() ? mediaDirectory_.getFullPathName() : juce::String();
+    entry.name = info.name;
+    entry.version = MAGDA_VERSION;
+    entry.originalFile = currentFile_.getFullPathName();
+    entry.mediaDirectory = info.autosaveMediaDirectory;
+    entry.created = info.createdAt;
+    entry.edited = info.lastModified;
+    entry.saved = juce::Time::getCurrentTime();
+    entry.tracks = static_cast<int>(TrackManager::getInstance().getTracks().size());
+    entry.clips = static_cast<int>(ClipManager::getInstance().getClips().size());
+    return info;
+}
+
+/**
+ * @brief Autosave with only the capture on the message thread.
+ *
+ * Measured on a 34-track project with six Kontakt/Serum states (81 MB of JSON): the
+ * synchronous autosave blocked the UI for 11.5 s, 8 s of it encoding, compressing and
+ * writing. That part now runs on autosaveThread_; the snapshot is committed back here.
+ */
+void ProjectManager::startBackgroundAutosave(bool readPlugins, double pluginCaptureMs) {
+    auto& session = recoverySession();
+    if (!session.directory().isDirectory())
+        return;
+
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    RecoveryEntry entry;
+    const auto info = prepareAutosave(entry, readPlugins);
+    // Beside the final snapshot, so media paths resolve relative to the same directory.
+    const auto staged =
+        session.directory().getChildFile(juce::Uuid().toString() + ".autosave.part");
+    // A deep copy: the tree can hold vars the live project owns. Strings are shared,
+    // and their reference counts are atomic.
+    auto json = ProjectSerializer::serializeProject(info, staged).clone();
+    const auto captureMs = juce::Time::getMillisecondCounterHiRes() - started;
+    // Read into the model between message-loop turns, or not at all while playing.
+    const auto pluginNote =
+        readPlugins ? juce::String()
+                    : (pluginCaptureMs > 0.0
+                           ? " after " + juce::String(pluginCaptureMs, 0) + " ms of plugin reads"
+                           : juce::String(", plugin states as last read"));
+
+    const auto revision = mutationRevision_;
+    const auto generation = projectGeneration_;
+    const auto epoch = ++autosaveEpoch_;
+    joinAutosaveThread();
+    autosaveWriting_ = true;
+    autosaveThread_ = std::thread([json = std::move(json), staged, entry, revision, generation,
+                                   epoch, captureMs, pluginNote]() mutable {
+        const auto writeStarted = juce::Time::getMillisecondCounterHiRes();
+        juce::String error;
+        // Level 1: plugin states are base64 of compressed data, which level 9 shrinks no
+        // further (55.7 vs 55.9 MB measured) at 1.6x the time.
+        const bool written = ProjectSerializer::writeProjectJson(staged, json, 1, error);
+        json = juce::var();
+        const auto writeMs = juce::Time::getMillisecondCounterHiRes() - writeStarted;
+
+        juce::MessageManager::callAsync([=] {
+            auto& pm = getInstance();
+            pm.autosaveWriting_ = false;
+            pm.joinAutosaveThread();
+            const bool current = written && pm.autoSaveEnabled_ && pm.recoverySession_ &&
+                                 pm.isDirty_ && pm.projectGeneration_ == generation &&
+                                 pm.autosaveEpoch_ == epoch;
+            if (!current || !pm.recoverySession_->write(entry, [&](const juce::File& file) {
+                    return staged.moveFileTo(file);
+                })) {
+                staged.deleteFile();
+                if (!written)
+                    juce::Logger::writeToLog("[autosave] failed: " + error);
+                return;
+            }
+            pm.autosavedRevision_ = revision;
+            pm.autosavedGeneration_ = generation;
+            juce::Logger::writeToLog("[autosave] " + juce::String(captureMs, 0) +
+                                     " ms on the message thread" + pluginNote + ", " +
+                                     juce::String(writeMs, 0) + " ms writing in the background");
+        });
+    });
 }
 
 RecoverySession& ProjectManager::recoverySession() {
@@ -1577,27 +1965,21 @@ juce::File ProjectManager::getAutosaveFile() {
 }
 
 bool ProjectManager::performAutosave() {
+    finishPendingSave();
     if (!autoSaveEnabled_ || !isDirty_)
         return false;
-    if (onBeforeSave)
-        onBeforeSave();
-
-    ProjectInfo info = currentProject_;
-    info.version = MAGDA_VERSION;
-    info.autosaveMediaDirectory =
-        currentFile_ == juce::File() ? mediaDirectory_.getFullPathName() : juce::String();
+    // Supersedes any background snapshot still being written.
+    ++autosaveEpoch_;
     RecoveryEntry entry;
-    entry.name = info.name;
-    entry.version = MAGDA_VERSION;
-    entry.originalFile = currentFile_.getFullPathName();
-    entry.mediaDirectory = info.autosaveMediaDirectory;
-    entry.created = info.createdAt;
-    entry.edited = info.lastModified;
-    entry.saved = juce::Time::getCurrentTime();
-    entry.tracks = static_cast<int>(TrackManager::getInstance().getTracks().size());
-    entry.clips = static_cast<int>(ClipManager::getInstance().getClips().size());
-    return recoverySession().write(
-        entry, [&](const juce::File& file) { return ProjectSerializer::saveToFile(file, info); });
+    const auto info = prepareAutosave(entry, true);
+    const auto revision = mutationRevision_;
+    if (!recoverySession().write(entry, [&](const juce::File& file) {
+            return ProjectSerializer::saveToFile(file, info);
+        }))
+        return false;
+    autosavedRevision_ = revision;
+    autosavedGeneration_ = projectGeneration_;
+    return true;
 }
 
 void ProjectManager::deleteAutosaveFile() {
@@ -1672,17 +2054,20 @@ bool ProjectManager::discardRecovery(const RecoveryEntry& entry) {
 }
 
 void ProjectManager::cleanupRecovery() {
+    // Empty sessions first, so the listing below reads only sessions with snapshots.
+    recoverySession().pruneEmptySessions();
     const auto cutoff =
         juce::Time::getCurrentTime() - juce::RelativeTime::days(kRecoveryRetentionDays);
     for (const auto& entry : getRecoveryEntries())
         if (entry.saved < cutoff)
             discardRecovery(entry);
-    recoverySession().pruneEmptySessions(cutoff);
 }
 
 void ProjectManager::prepareForCleanShutdown(const juce::File& copiedDataDirectory) {
+    finishPendingSave();
     autoSaveEnabled_ = false;
     autoSaveTimer_.reset();
+    joinAutosaveThread();
     bool retainedSnapshot = false;
     if (recoverySession_) {
         recoverySession_->finish(
@@ -1716,8 +2101,8 @@ ProjectManager::RecoveryChoice ProjectManager::promptRecovery(const RecoveryEntr
         (atStartup ? "\n\nThe previous session did not close cleanly. You can recover this project "
                      "now, or find it later under File > Recover Unsaved Project."
                    : "\n\nWould you like to recover this project?");
-    const int result = juce::AlertWindow::showYesNoCancelBox(
-        juce::AlertWindow::QuestionIcon, "Recover Unsaved Project", message, "Recover", "Discard",
+    const int result = ruin_prompts::question(
+        "Recover Unsaved Project", message, "Recover", "Discard",
         atStartup ? "Later" : "Cancel");
     return result == 1   ? RecoveryChoice::Recover
            : result == 2 ? RecoveryChoice::Discard
@@ -1733,6 +2118,7 @@ bool ProjectManager::recoverProject(const RecoveryEntry& entry,
         lastError_ = "The autosave could not be recovered. It has been kept so you can try again.";
         return false;
     }
+    finishPendingSave();
     if (isDirty_ && (policy == UnsavedChangesPolicy::Refuse ||
                      (policy == UnsavedChangesPolicy::AskUser && !showUnsavedChangesDialog())))
         return false;
@@ -1792,11 +2178,14 @@ bool ProjectManager::commitRecovery(const RecoveryEntry& entry, StagedProjectDat
 }
 
 bool ProjectManager::showUnsavedChangesDialog() {
+    finishPendingSave();
+    if (!isDirty_)
+        return true;
     // Modal dialog: returns 1 for "Save", 2 for "Don't Save", 0 for "Cancel"
     const auto title = juce::String(juce::CharPointer_UTF8("Save changes to \xe2\x80\x9c")) +
                        getProjectName() + juce::String(juce::CharPointer_UTF8("\xe2\x80\x9d?"));
-    int result = juce::AlertWindow::showYesNoCancelBox(
-        juce::AlertWindow::QuestionIcon, title, "Your changes will be lost if you don't save them.",
+    int result = ruin_prompts::question(
+        title, "Your changes will be lost if you don't save them.",
         "Save", "Don't Save", "Cancel");
 
     if (result == 0) {
@@ -1811,7 +2200,7 @@ bool ProjectManager::showUnsavedChangesDialog() {
         // Save — attempt to save, abort if save fails
         if (!currentFile_.getFullPathName().isEmpty() && !requiresV1ProjectCopy()) {
             if (!saveProject()) {
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                        "Save Failed",
                                                        "Could not save project: " + lastError_);
                 return false;
@@ -1833,7 +2222,7 @@ bool ProjectManager::showUnsavedChangesDialog() {
             if (!file.getFileExtension().equalsIgnoreCase(".mgd"))
                 file = file.withFileExtension("mgd");
             if (!saveProjectAs(file)) {
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                        "Save Failed",
                                                        "Could not save project: " + lastError_);
                 return false;

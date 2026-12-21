@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ui/components/common/LinkableTextSlider.hpp"
@@ -86,7 +87,7 @@ inline void layoutTile(juce::Label& caption, LinkableTextSlider& value, juce::Re
 /// The cell behind a tile's caption and value: the grid cell's fill and border.
 inline void paint(juce::Graphics& g, juce::Rectangle<int> tile, float corner = 5.0f) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(tile.toFloat(), corner);
+    ruin::fillRoundedRectangle(g, tile.toFloat(), corner);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(tile.toFloat().reduced(0.5f), corner, 1.0f);
 }

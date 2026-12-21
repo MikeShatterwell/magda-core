@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinInput.hpp"
 #include "ArrangementHitTester.hpp"
 
 #include <algorithm>
@@ -187,10 +188,7 @@ bool onVolumeHandle(int x, int y, const ClipSnapshot& s) {
     const auto handle = clipVolumeHandleBounds(s);
     if (handle.isEmpty())
         return false;
-    return handle
-        .withSizeKeepingCentre(ClipMetrics::VOLUME_HANDLE_HIT_SIZE,
-                               ClipMetrics::VOLUME_HANDLE_HIT_SIZE)
-        .contains(static_cast<float>(x), static_cast<float>(y));
+    return handle.expanded(3.f, 3.f).contains(static_cast<float>(x), static_cast<float>(y));
 }
 
 }  // namespace
@@ -215,26 +213,25 @@ juce::Rectangle<float> clipVolumeHandleBounds(const ClipSnapshot& s) {
     const float gain = juce::jlimit(0.0f, 1.0f, s.volumeGainLinear);
     const float lineY = area.getY() + (1.0f - gain) * area.getHeight();
     const float top = juce::jlimit(area.getY(), area.getBottom() - size, lineY - size * 0.5f);
-    return {area.getCentreX() - size * 0.5f, top, size, size};
+    const float width = juce::jlimit(size, ClipMetrics::VOLUME_HANDLE_WIDTH, area.getWidth() * .45f);
+    return {area.getCentreX() - width * 0.5f, top, width, size};
 }
 
 ClipHit clipHit(int x, int y, const ClipSnapshot& s) {
     ClipHit hit;
-    hit.onLeftEdge = x < ClipMetrics::RESIZE_HANDLE_WIDTH;
-    hit.onRightEdge = x > s.width - ClipMetrics::RESIZE_HANDLE_WIDTH;
+    const auto part = ruin::grips(s.width, ClipMetrics::RESIZE_HANDLE_WIDTH).at(x);
+    hit.onLeftEdge = part == ruin::Part::start;
+    hit.onRightEdge = part == ruin::Part::end;
 
     const bool onEdge = hit.onLeftEdge || hit.onRightEdge;
 
-    // Lower half (away from the resize edges) is the time-selection band.
-    hit.lowerHalf = y >= s.height / 2 && !onEdge;
-
-    // Fade + volume handles exist only on selected audio clips; the volume
-    // handle additionally yields to edges and fade handles.
+    // The volume grip is available on first press. Preserve fade and trim priority.
     if (s.selected) {
         hit.onFadeIn = onFadeHandle(x, y, s, true);
         hit.onFadeOut = onFadeHandle(x, y, s, false);
-        hit.onVolume = !hit.onFadeIn && !hit.onFadeOut && !onEdge && onVolumeHandle(x, y, s);
     }
+    hit.onVolume = !onEdge && onVolumeHandle(x, y, s) && !onFadeHandle(x, y, s, true) &&
+                   !onFadeHandle(x, y, s, false);
 
     // Winning zone, in the historical cursor-priority order.
     if (hit.onFadeIn)
@@ -243,8 +240,6 @@ ClipHit clipHit(int x, int y, const ClipSnapshot& s) {
         hit.zone = ClipZone::FadeOut;
     else if (hit.onVolume)
         hit.zone = ClipZone::Volume;
-    else if (hit.lowerHalf)
-        hit.zone = ClipZone::LowerHalf;
     else if (hit.onLeftEdge)
         hit.zone = ClipZone::EdgeLeft;
     else if (hit.onRightEdge)
@@ -267,18 +262,13 @@ CursorKind clipCursor(const ClipHit& hit, bool selected, const ModifierSnapshot&
 
     if (selected && (hit.onFadeIn || hit.onFadeOut))
         return CursorKind::PointingHand;
-    if (selected && hit.onVolume)
+    if (hit.onVolume)
         return CursorKind::UpDownResize;
 
-    // Lower half is a time-selection band regardless of selection state.
-    if (hit.lowerHalf)
-        return CursorKind::IBeam;
-
-    if (selected && (hit.onLeftEdge || hit.onRightEdge))
+    // The whole clip moves or trims from the first press, selected or not.
+    if (hit.onLeftEdge || hit.onRightEdge)
         return mods.shift ? CursorKind::UpDownLeftRightResize : CursorKind::LeftRightResize;
-    if (selected)
-        return CursorKind::DraggingHand;  // grab-to-move zone (policy: #1718)
-    return CursorKind::Normal;            // unselected: click to select first
+    return CursorKind::DraggingHand;
 }
 
 }  // namespace magda::interaction

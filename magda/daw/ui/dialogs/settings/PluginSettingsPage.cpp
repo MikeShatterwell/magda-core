@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "PluginSettingsPage.hpp"
 
 #include <algorithm>
@@ -315,24 +316,24 @@ void PluginSettingsPage::paint(juce::Graphics& g) {
             g.drawRoundedRectangle(chip, 3.0f, 1.0f);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
-            g.drawText(tr("plugin_settings.label.system"), chip, juce::Justification::centred);
+            ruin::drawText(g, tr("plugin_settings.label.system"), chip, juce::Justification::centred);
         } else {
             row.removeFromRight(70);
         }
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(mono);
-        g.drawText(juce::String(path), row, juce::Justification::centredLeft, true);
+        ruin::drawText(g, juce::String(path), row, juce::Justification::centredLeft, true);
     }
 
     // Excluded plugins: name and where it lives, why, and when.
     if (!excludedPlugins_.empty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getUIFontMedium(11.0f).withExtraKerningFactor(0.08f));
-        g.drawText(tr("plugin_settings.column.plugin").toUpperCase(), excludedColumns_[0],
+        ruin::drawText(g, tr("plugin_settings.column.plugin").toUpperCase(), excludedColumns_[0],
                    juce::Justification::centredLeft);
-        g.drawText(tr("plugin_settings.column.reason").toUpperCase(), excludedColumns_[1],
+        ruin::drawText(g, tr("plugin_settings.column.reason").toUpperCase(), excludedColumns_[1],
                    juce::Justification::centredLeft);
-        g.drawText(tr("plugin_settings.column.date").toUpperCase(), excludedColumns_[2],
+        ruin::drawText(g, tr("plugin_settings.column.date").toUpperCase(), excludedColumns_[2],
                    juce::Justification::centredLeft);
     }
     for (std::size_t i = 0; i < exclusionRows_.size() && i < excludedPlugins_.size(); ++i) {
@@ -342,11 +343,11 @@ void PluginSettingsPage::paint(juce::Graphics& g) {
             row.withX(excludedColumns_[0].getX()).withWidth(excludedColumns_[0].getWidth());
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(FontManager::getInstance().getUIFont(13.0f));
-        g.drawText(pluginDisplayName(entry.path), nameArea.withHeight(22).translated(0, 3),
+        ruin::drawText(g, pluginDisplayName(entry.path), nameArea.withHeight(22).translated(0, 3),
                    juce::Justification::centredLeft, true);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText(entry.path, nameArea.withTrimmedTop(24).withHeight(16),
+        ruin::drawText(g, entry.path, nameArea.withTrimmedTop(24).withHeight(16),
                    juce::Justification::centredLeft, true);
 
         const auto reason =
@@ -355,15 +356,15 @@ void PluginSettingsPage::paint(juce::Graphics& g) {
                 .withSizeKeepingCentre(excludedColumns_[1].getWidth() - 12, 20)
                 .toFloat();
         g.setColour(ActiveTheme::getAccentColour().withAlpha(0.12f));
-        g.fillRoundedRectangle(reason, 3.0f);
+        ruin::fillRoundedRectangle(g, reason, 3.0f);
         g.setColour(ActiveTheme::getAccentColour().withAlpha(0.8f));
         g.drawRoundedRectangle(reason.reduced(0.5f), 3.0f, 1.0f);
         g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-        g.drawText(entry.reason, reason.reduced(6.0f, 0.0f), juce::Justification::centredLeft,
+        ruin::drawText(g, entry.reason, reason.reduced(6.0f, 0.0f), juce::Justification::centredLeft,
                    true);
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText(entry.timestamp.upToFirstOccurrenceOf("T", false, false),
+        ruin::drawText(g, entry.timestamp.upToFirstOccurrenceOf("T", false, false),
                    excludedColumns_[2].withY(row.getY()).withHeight(row.getHeight()),
                    juce::Justification::centredLeft, true);
     }

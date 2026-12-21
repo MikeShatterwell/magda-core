@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "AboutDialog.hpp"
 
 #include "BinaryData.h"
@@ -69,7 +70,7 @@ class AboutDialog::ContentComponent : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
         auto bounds = getLocalBounds();
 
@@ -83,7 +84,7 @@ class AboutDialog::ContentComponent : public juce::Component {
         g.setFont(fm.getUIFont(14.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         // Brand tagline — MAGDA acronym expansion, do not translate.
-        g.drawText("Multi-Agent Digital Audio", bounds.removeFromTop(24),
+        ruin::drawText(g, "Multi-Agent Digital Audio", bounds.removeFromTop(24),
                    juce::Justification::centred);
 
         // Version, and the engine beside it only where it is not the default
@@ -95,7 +96,7 @@ class AboutDialog::ContentComponent : public juce::Component {
 
         g.setFont(fm.getUIFont(12.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText(versionText, bounds.removeFromTop(20), juce::Justification::centred);
+        ruin::drawText(g, versionText, bounds.removeFromTop(20), juce::Justification::centred);
 
         // Credits line
         bounds.removeFromTop(10);
@@ -131,7 +132,7 @@ class AboutDialog::ContentComponent : public juce::Component {
 
         auto centred = row.withSizeKeepingCentre(dspW + gap + faustLogoW, 20);
 
-        g.drawText(dspBy, centred.removeFromLeft(dspW), juce::Justification::centred);
+        ruin::drawText(g, dspBy, centred.removeFromLeft(dspW), juce::Justification::centred);
         centred.removeFromLeft(gap);
         if (faustLogo_)
             faustLogo_->drawWithin(g, centred.removeFromLeft(faustLogoW).toFloat(),
@@ -145,7 +146,7 @@ class AboutDialog::ContentComponent : public juce::Component {
                                                  juce::RectanglePlacement::centred, 1.0f);
         g.setFont(fm.getUIFont(9.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText(kConceptualMachinesCopyright, footer.removeFromTop(16),
+        ruin::drawText(g, kConceptualMachinesCopyright, footer.removeFromTop(16),
                    juce::Justification::centred);
     }
 

@@ -84,6 +84,7 @@ void SamplerVoice::apply(const SamplerVoiceSettings& settings) {
     setFilterEnvelope(filter.attack, filter.decay, filter.sustain, filter.release);
     setParameterRegion(settings.parameterRegion);
     setVelocityAmount(settings.velocityAmount);
+    setVelocityStart(settings.velocityStart);
 }
 
 void SamplerVoice::setADSR(float attack, float decay, float sustain, float release) {
@@ -185,8 +186,15 @@ void SamplerVoice::startNote(int midiNoteNumber, float velocity, juce::Synthesis
     // on it, so the sample begins at the note's own instant (#2741).
     const auto fraction = synth_ != nullptr ? synth_->eventFraction() : 0.0f;
     const double length = zone_->audio->lengthSeconds();
-    sourceSamplePosition = juce::jlimit(0.0, length, region().start) * zone_->audio->sourceRate -
-                           fraction * pitchRatio;
+    const auto& markers = region();
+    const double start = juce::jlimit(0.0, length, markers.start);
+    const double end = markers.end > 0.0 ? juce::jlimit(start, length, markers.end) : length;
+    // Sample Start is read once, here: a later change (automation stepping to the next note's
+    // slice) must not move this note, or the frames it is playing fall behind the new first
+    // frame and go silent. Velocity moves it toward the end by its share of the zone's range.
+    noteStartFrame = (start + static_cast<double>(velStart) * velocityPosition_ * (end - start)) *
+                     zone_->audio->sourceRate;
+    sourceSamplePosition = noteStartFrame - fraction * pitchRatio;
 
     adsr.setSampleRate(getSampleRate());
     adsr.setParameters(adsrParams);
@@ -237,7 +245,6 @@ void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int s
     const auto frames = [&](double seconds) {
         return juce::jlimit(0.0, length, seconds) * audio.sourceRate;
     };
-    const double sampleStartOffset = frames(markers.start);
     const double sampleEndSample = markers.end > 0.0 ? frames(markers.end) : 0.0;
     const double loopStartSample = frames(markers.loopStart);
     const double loopEndSample = frames(markers.loopEnd);
@@ -264,7 +271,7 @@ void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int s
     float gains[kFilterChunk];
     // Behind the first frame is silence rather than trimmed material, and a note that falls
     // part way into its sample starts there.
-    const int firstFrame = juce::jmax(0, static_cast<int>(sampleStartOffset));
+    const int firstFrame = juce::jmax(0, static_cast<int>(noteStartFrame));
 
     bool ended = false;
     for (int done = 0; done < numSamples && !ended;) {
@@ -427,17 +434,20 @@ void SamplerSynth::pickZones(int note, float velocity) {
             continue;
         if (zone.settings.zones.roundRobin && turn-- != 0)
             continue;
-        picked_.push_back({&zone, velocity * gain});
+        const auto& range = zone.settings.zones;
+        const int steps = juce::jmax(1, range.velocityHigh - range.velocityLow + 1);
+        const int step = juce::jlimit(0, steps - 1, midiVelocity - range.velocityLow);
+        picked_.push_back({&zone, velocity * gain, static_cast<float>(step) / steps});
     }
 }
 
-void SamplerSynth::startZone(SamplerVoice* voice, const SamplerZone* zone, int midiChannel,
-                             int note, float velocity) {
+void SamplerSynth::startZone(SamplerVoice* voice, const PickedZone& picked, int midiChannel,
+                             int note) {
     auto sound = getSound(0);
     if (voice == nullptr || sound == nullptr)
         return;
-    voice->assignZone(zone, zoneMap_ != nullptr ? zoneMap_->generation : 0);
-    startVoice(voice, sound.get(), midiChannel, note, velocity);
+    voice->assignZone(picked.zone, zoneMap_ != nullptr ? zoneMap_->generation : 0, picked.position);
+    startVoice(voice, sound.get(), midiChannel, note, picked.velocity);
 }
 
 void SamplerSynth::noteOn(int midiChannel, int midiNoteNumber, float velocity) {
@@ -455,14 +465,14 @@ void SamplerSynth::noteOn(int midiChannel, int midiNoteNumber, float velocity) {
                 stopVoice(voice, 1.0f, true);
         }
         // Every zone that answers sounds, each on its own voice.
-        for (const auto& [zone, zoneVelocity] : picked_)
+        for (const auto& picked : picked_)
             startZone(dynamic_cast<SamplerVoice*>(findFreeVoice(
                           sound.get(), midiChannel, midiNoteNumber, isNoteStealingEnabled())),
-                      zone, midiChannel, midiNoteNumber, zoneVelocity);
+                      picked, midiChannel, midiNoteNumber);
         return;
     }
 
-    lastVelocity = velocity;
+    heldVelocity_[static_cast<size_t>(juce::jlimit(0, 127, midiNoteNumber))] = velocity;
     heldNotes.erase(std::remove(heldNotes.begin(), heldNotes.end(), midiNoteNumber),
                     heldNotes.end());
     const bool alreadySounding = !heldNotes.empty();
@@ -480,8 +490,7 @@ void SamplerSynth::noteOn(int midiChannel, int midiNoteNumber, float velocity) {
     }
     pickZones(midiNoteNumber, velocity);
     if (!picked_.empty())
-        startZone(v, picked_.front().zone, midiChannel, midiNoteNumber,
-                  picked_.front().velocity);  // retrigger
+        startZone(v, picked_.front(), midiChannel, midiNoteNumber);  // retrigger
 }
 
 void SamplerSynth::noteOff(int midiChannel, int midiNoteNumber, float velocity, bool allowTailOff) {
@@ -508,9 +517,9 @@ void SamplerSynth::noteOff(int midiChannel, int midiNoteNumber, float velocity, 
     if (voiceMode == Legato && v->isVoiceActive()) {
         v->glideToNote(top);
     } else {
-        pickZones(top, lastVelocity);
+        pickZones(top, heldVelocity_[static_cast<size_t>(juce::jlimit(0, 127, top))]);
         if (!picked_.empty())
-            startZone(v, picked_.front().zone, midiChannel, top, picked_.front().velocity);
+            startZone(v, picked_.front(), midiChannel, top);
     }
 }
 

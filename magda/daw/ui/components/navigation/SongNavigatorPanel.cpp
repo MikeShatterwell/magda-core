@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "SongNavigatorPanel.hpp"
 
 #include "../../../core/ClipInfo.hpp"
@@ -110,7 +111,7 @@ juce::Rectangle<float> SongNavigatorPanel::getViewportBox() const {
 // ===== Painting =====
 
 void SongNavigatorPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
 
     auto bounds = getLocalBounds();
 
@@ -150,7 +151,7 @@ void SongNavigatorPanel::paint(juce::Graphics& g) {
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight),
                                static_cast<float>(getHeight()));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.7f));
-            g.drawText(juce::String(barNumber), x + 2, 0, 40, kRulerHeight,
+            ruin::drawText(g, juce::String(barNumber), x + 2, 0, 40, kRulerHeight,
                        juce::Justification::centredLeft);
         };
 
@@ -231,6 +232,8 @@ void SongNavigatorPanel::paint(juce::Graphics& g) {
     if (controller_) {
         const double playBeats = controller_->getState().playhead.playbackPositionBeats;
         const int px = beatToX(playBeats);
+        if (px != requestedPlayheadX_)
+            playheadNeedsFullRepaint_ = true;
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION).withAlpha(0.9f));
         g.drawVerticalLine(px, static_cast<float>(rulerHeight()), static_cast<float>(getHeight()));
     }
@@ -363,12 +366,23 @@ void SongNavigatorPanel::zoomToVisibleRange(double startBeats, double lengthBeat
 
 // ===== Listeners =====
 
-void SongNavigatorPanel::timelineStateChanged(const TimelineState& /*state*/,
-                                              ChangeFlags /*changes*/) {
-    // The whole strip is derived from timeline state (zoom, scroll, playhead,
-    // length, tempo, markers), so just repaint when the state changes rather
-    // than filtering on individual flags.
-    repaint();
+void SongNavigatorPanel::timelineStateChanged(const TimelineState& state, ChangeFlags changes) {
+    const int px = beatToX(state.playhead.playbackPositionBeats);
+    // Everything else in the strip (viewport box, markers, length, tempo) needs a full repaint.
+    if (changes != ChangeFlags::Playhead || playheadNeedsFullRepaint_) {
+        playheadNeedsFullRepaint_ = false;
+        repaint();
+    } else if (px != requestedPlayheadX_) {
+        repaintPlayheadStrip(requestedPlayheadX_);
+        repaintPlayheadStrip(px);
+    }
+    requestedPlayheadX_ = px;
+}
+
+void SongNavigatorPanel::repaintPlayheadStrip(int x) {
+    // 3 px: drawVerticalLine can touch a neighbouring column on scaled displays.
+    if (x >= 0)
+        repaint(x - 1, rulerHeight(), 3, getHeight() - rulerHeight());
 }
 
 void SongNavigatorPanel::tracksChanged() {

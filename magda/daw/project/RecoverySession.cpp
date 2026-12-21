@@ -154,7 +154,14 @@ RecoverySession::RecoverySession(const juce::File& root, juce::String build)
 }
 
 // Destruction alone is not a clean quit; the OS also releases this lock on a crash.
-RecoverySession::~RecoverySession() = default;
+// A session that ends with nothing to recover removes its directory: magda_cli opens
+// projects by the thousand (3,192 empty sessions measured) and every launch read them all.
+RecoverySession::~RecoverySession() {
+    if (lock_ != nullptr && !snapshot().existsAsFile()) {
+        lock_.reset();
+        directory_.deleteRecursively();
+    }
+}
 
 juce::File RecoverySession::snapshot() const {
     return read(directory_).snapshot;
@@ -286,11 +293,14 @@ void RecoverySession::finish(const juce::File& copiedRoot) {
     ready_ = false;
 }
 
-void RecoverySession::pruneEmptySessions(juce::Time cutoff) {
+void RecoverySession::pruneEmptySessions() {
+    // An unlocked session belongs to a process that has exited; with no snapshot it has
+    // nothing to offer, whatever its age.
     for (const auto& directory : root_.findChildFiles(juce::File::findDirectories, false)) {
+        if (directory == directory_)
+            continue;
         RecoverySessionLock guard(directory);
-        if (guard && directory.getLastModificationTime() < cutoff &&
-            !read(directory).snapshot.existsAsFile())
+        if (guard && !read(directory).snapshot.existsAsFile())
             directory.deleteRecursively();
     }
 }

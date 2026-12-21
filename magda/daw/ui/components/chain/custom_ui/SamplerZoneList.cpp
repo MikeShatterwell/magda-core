@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/SamplerZoneList.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -101,7 +102,7 @@ void SamplerZoneList::paint(juce::Graphics& g) {
         const bool active = view == view_;
         g.setColour(ActiveTheme::getColour(active ? ActiveTheme::DEVICE_VALUE_TEXT
                                                   : ActiveTheme::DEVICE_DIM2));
-        g.drawText(name, tab, juce::Justification::centred, false);
+        ruin::drawText(g, name, tab, juce::Justification::centred, false);
         if (active) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE));
             g.fillRect(tab.withTop(tab.getBottom() - 2));

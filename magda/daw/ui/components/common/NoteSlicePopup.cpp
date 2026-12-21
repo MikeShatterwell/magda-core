@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "NoteSlicePopup.hpp"
 
 namespace magda::daw::ui {
@@ -96,7 +97,7 @@ bool NoteSlicePopup::keyPressed(const juce::KeyPress& key) {
 void NoteSlicePopup::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 
@@ -105,7 +106,7 @@ void NoteSlicePopup::paint(juce::Graphics& g) {
     g.fillRect(titleArea);
     g.setColour(ActiveTheme::getSecondaryTextColour());
     g.setFont(FontManager::getInstance().getUIFont(10.0f));
-    g.drawText("NOTE SLICE", titleArea.reduced(6, 0), juce::Justification::centredLeft);
+    ruin::drawText(g, "NOTE SLICE", titleArea.reduced(6, 0), juce::Justification::centredLeft);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.5f));
     g.drawHorizontalLine(TITLE_BAR_HEIGHT, 0.0f, static_cast<float>(getWidth()));
@@ -116,7 +117,7 @@ void NoteSlicePopup::paint(juce::Graphics& g) {
 
     auto note = preview.reduced(4, 8).toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.16f));
-    g.fillRoundedRectangle(note, 3.0f);
+    ruin::fillRoundedRectangle(g, note, 3.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.85f));
     g.drawRoundedRectangle(note, 3.0f, 1.0f);
 

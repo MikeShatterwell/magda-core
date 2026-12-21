@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "Toast.hpp"
+#include "../../windows/RuinPrompts.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
 #include "ui/themes/FontManager.hpp"
@@ -42,6 +44,10 @@ Toast::~Toast() {
 // ============================================================================
 
 void Toast::show(const juce::String& text, int durationMs) {
+    if (ruin_prompts::enabled) {
+        ruin_prompts::toast(text, durationMs);
+        return;
+    }
     currentText_ = text;
     label_.setText(text, juce::dontSendNotification);
 
@@ -96,7 +102,7 @@ void Toast::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
     auto bgColour = ActiveTheme::getColour(ActiveTheme::TOAST_BACKGROUND).withAlpha(0.92f);
     g.setColour(bgColour);
-    g.fillRoundedRectangle(bounds, 6.0f);
+    ruin::fillRoundedRectangle(g, bounds, 6.0f);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY_SOFT).withAlpha(0.6f));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, 1.0f);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "RoutingSelector.hpp"
 
 #include <algorithm>
@@ -126,7 +127,7 @@ void RoutingSelector::paint(juce::Graphics& g) {
 
     // Draw the control as one rounded field.
     g.setColour(bgColour);
-    g.fillRoundedRectangle(bounds, 2.0f);
+    ruin::fillRoundedRectangle(g, bounds, 2.0f);
 
     // Draw dropdown area with only a slight tonal shift so the control reads as
     // one smooth field instead of two hard boxes.
@@ -151,7 +152,7 @@ void RoutingSelector::paint(juce::Graphics& g) {
         ActiveTheme::getColour(readOnly_ ? ActiveTheme::TEXT_SECONDARY : ActiveTheme::TEXT_PRIMARY)
             .withAlpha(readOnly_ ? 0.6f : 1.0f));
     g.setFont(FontManager::getInstance().getUIFont(9.0f));
-    g.drawText(getDisplayText(), textBounds, juce::Justification::centredLeft, true);
+    ruin::drawText(g, getDisplayText(), textBounds, juce::Justification::centredLeft, true);
 
     // Draw dropdown arrow
     auto arrowBounds = dropdownArea.reduced(2.0f);
@@ -185,7 +186,7 @@ void RoutingSelector::paintField(juce::Graphics& g) {
     g.setColour(isHovering_ && !readOnly_
                     ? ActiveTheme::getColour(ActiveTheme::DEVICE_ICON_HOVER_BG)
                     : well);
-    g.fillRoundedRectangle(bounds, radius);
+    ruin::fillRoundedRectangle(g, bounds, radius);
     g.setColour(well.darker(0.6f));
     g.drawRoundedRectangle(bounds.reduced(0.5f), radius, 1.0f);
 
@@ -198,7 +199,7 @@ void RoutingSelector::paintField(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT)
                     .withMultipliedAlpha(readOnly_ ? 0.5f : 1.0f));
     g.setFont(FontManager::getInstance().getUIFont(11.0f));
-    g.drawText(getDisplayText(), area, juce::Justification::centredLeft, true);
+    ruin::drawText(g, getDisplayText(), area, juce::Justification::centredLeft, true);
 
     juce::Path caret;
     const auto c = caretArea.getCentre();

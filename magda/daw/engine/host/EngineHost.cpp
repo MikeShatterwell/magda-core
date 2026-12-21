@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "EngineHost.hpp"
+#include "SerumPresetName.hpp"
+#include "audio/plugins/engine/EditorAutomation.hpp"
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -514,8 +516,66 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                             .d = entry.d});
     }
 
+    std::set<engine::DeviceKey> serumEditors_;
+    int serumTicks_ = 0;
+
+    static void syncSerumName(engine::DeviceKey key, DeviceInfo& device,
+                              const juce::MemoryBlock& state, bool fromEditor = false) {
+        const auto name = serumPresetName(state);
+        if (name.isEmpty() || name == device.presetName)
+            return;
+        auto& tracks = TrackManager::getInstance();
+        const auto path = tracks.findDevicePath(key.deviceId, key.segment);
+        const auto previous = device.presetName;
+        device.presetName = name;
+        if (fromEditor)
+            ProjectManager::getInstance().markDirty();
+        if (!path.isValid())
+            return;
+        if (const auto* track = tracks.getTrack(path.trackId)) {
+            const auto next = followSerumName(track->name, previous, name);
+            if (next != track->name)
+                tracks.setTrackName(path.trackId, next);
+        }
+        tracks.notifyDevicePropertyChanged(path);
+    }
+
+    static void syncSavedSerumName(engine::DeviceKey key, DeviceInfo& device) {
+        juce::MemoryBlock state;
+        if (device.name == "Serum 2" && state.fromBase64Encoding(device.pluginState))
+            syncSerumName(key, device, state);
+    }
+
+    // Serum's own browser does not go through the host's preset menu. Read only
+    // while browsing, plus one final time after closing. Never on the audio thread.
+    void pollSerumEditors() {
+        if (serumEditors_.empty() || ++serumTicks_ < 24)
+            return;
+        serumTicks_ = 0;
+        const auto pending = serumEditors_;
+        for (const auto key : pending) {
+            auto* external = externalDeviceFor(key);
+            auto* model = modelDevice(key);
+            if (!external || !model || model->name != "Serum 2") {
+                serumEditors_.erase(key);
+                continue;
+            }
+            if (!external->isEditorOpen())
+                serumEditors_.erase(key);
+            juce::MemoryBlock state;
+            try {
+                external->plugin().getStateInformation(state);
+            } catch (...) {
+                continue;
+            }
+            if (auto* current = modelDevice(key); current && externalDeviceFor(key) == external)
+                syncSerumName(key, *current, state, true);
+        }
+    }
+
     /// The meters, and the audio thread's side of the trace.
     void timerCallback() override {
+        pollSerumEditors();
         // A render-ahead change held back while playing or recording (handleAsyncUpdate).
         if ((renderAheadMoved_.load(std::memory_order_relaxed) ||
              captureMoved_.load(std::memory_order_relaxed)) &&
@@ -3059,6 +3119,9 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (!path.isValid() || observation.source != ObservationSource::EditorGesture)
             return;
 
+        if (auto* editor = automationEditor(key))
+            editor->touched(observation.slot);
+
         // setDeviceParameterValueFromPlugin does nothing for a slot the
         // document holds no value for, and that is the rule, not an accident.
         auto* device = modelDevice(key);
@@ -3844,6 +3907,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         // section holds it, and a provider that had to look the id up again
         // would find the wrong device (#2600).
         attachParameterTextProviders(*device, path);
+        syncSavedSerumName(key, *device);
 
         if (path.isValid()) {
             TrackManager::getInstance().notifyDevicePropertyChanged(path);
@@ -3911,8 +3975,11 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                     if (!adapter::commitCapturedState(assignment, *outcome.snapshot, modelDeviceAt))
                         outcome.failure =
                             "the plugin assignment changed before its state was captured";
-                    else
+                    else {
+                        if (auto* model = modelDeviceAt(assignment.key))
+                            syncSavedSerumName(assignment.key, *model);
                         TrackManager::getInstance().notifyDevicePropertyChanged(path);
+                    }
                 }
                 result = std::move(outcome);
             }))
@@ -3928,6 +3995,13 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
      * Synchronous: every caller is a click whose slot draws the answer, and
      * the drain is what makes it arrive before this returns.
      */
+    EditorAutomation* automationEditor(engine::DeviceKey key) const {
+        if (auto* device = externalDeviceFor(key))
+            if (auto* editor = device->plugin().getActiveEditor())
+                return dynamic_cast<EditorAutomation*>(editor->getTopLevelComponent());
+        return nullptr;
+    }
+
     bool deviceEditor(const ChainNodePath& devicePath, adapter::EditorAction action) {
         const auto key = keyOfDeviceAt(devicePath);
         if (!key.has_value() || !factory_.isExternalKey(*key))
@@ -3951,6 +4025,16 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         // The completion writes a local, so it must have run before this
         // returns. drain() is what says it has.
         control_->drain();
+        if (showing)
+            if (const auto* model = modelDevice(*key); model && model->name == "Serum 2")
+                serumEditors_.insert(*key);
+        if (showing && !devicePath.isPostFx())
+            if (auto* editor = automationEditor(*key))
+                editor->createClip = [id = *key](int slot, float value) {
+                    const auto path = TrackManager::getInstance().findDevicePath(id.deviceId, id.segment);
+                    if (path.isValid() && !path.isPostFx() && EditorAutomation::onCreate)
+                        EditorAutomation::onCreate(path, slot, value);
+                };
         return showing;
     }
 
@@ -4214,7 +4298,9 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                     return;
                 }
 
-                adapter::commitCapturedState(request, held.snapshot(), modelDeviceAt);
+                if (adapter::commitCapturedState(request, held.snapshot(), modelDeviceAt))
+                    if (auto* model = modelDeviceAt(request.key))
+                        syncSavedSerumName(request.key, *model);
             });
     }
 
@@ -4235,7 +4321,9 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                 return;
             }
 
-            adapter::commitCapturedState(request, taken.snapshot(), modelDeviceAt);
+            if (adapter::commitCapturedState(request, taken.snapshot(), modelDeviceAt))
+                if (auto* model = modelDeviceAt(request.key))
+                    syncSavedSerumName(request.key, *model);
         });
     }
 

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <vector>
@@ -58,7 +59,7 @@ class SettingsStatusBadge : public juce::Component {
         g.setColour(live_ ? ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE)
                           : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         g.setFont(font);
-        g.drawText(text_, area, juce::Justification::centredRight, false);
+        ruin::drawText(g, text_, area, juce::Justification::centredRight, false);
     }
 
   private:

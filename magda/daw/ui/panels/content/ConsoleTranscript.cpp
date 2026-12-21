@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ConsoleTranscript.hpp"
 
 #include <algorithm>
@@ -69,7 +70,7 @@ class ConsoleTranscript::Content : public juce::Component {
                 }
                 const auto bubble = b.bounds.toFloat();
                 g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-                g.fillRoundedRectangle(bubble, 6.0f);
+                ruin::fillRoundedRectangle(g, bubble, 6.0f);
                 g.setColour(ActiveTheme::getAccentColour().withAlpha(0.35f));
                 g.drawRoundedRectangle(bubble.reduced(0.5f), 6.0f, 1.0f);
                 b.layout.draw(g, bubble.reduced(kBubblePadX, kBubblePadY));
@@ -77,7 +78,7 @@ class ConsoleTranscript::Content : public juce::Component {
                 if (b.showLabel) {
                     g.setFont(labelFont());
                     g.setColour(ActiveTheme::getSecondaryTextColour());
-                    g.drawText("MAGDA", b.bounds.getX(), b.bounds.getY() - kLabelHeight,
+                    ruin::drawText(g, "MAGDA", b.bounds.getX(), b.bounds.getY() - kLabelHeight,
                                b.bounds.getWidth(), kLabelHeight - 4,
                                juce::Justification::bottomLeft, false);
                 }
@@ -109,10 +110,21 @@ class ConsoleTranscript::Content : public juce::Component {
         const auto seconds = (juce::Time::getMillisecondCounter() - owner_.activityStartMs_) / 1000;
         if (seconds >= 2)
             text += activityDetailSeparator() + juce::String(seconds) + " s";
-        g.drawText(text, area, juce::Justification::centredLeft, true);
+        ruin::drawText(g, text, area, juce::Justification::centredLeft, true);
     }
 
     void paintEmptyState(juce::Graphics& g) {
+        if (!owner_.draftActions_.empty() && owner_.draftActions_.front()->isVisible()) {
+            auto box = owner_.draftActions_.front()->getBounds().translated(0, -62);
+            g.setFont(FontManager::getInstance().getUIFontBold(16.f));
+            g.setColour(ActiveTheme::getTextColour());
+            ruin::drawText(g, "AI Studio", box, juce::Justification::centred);
+            g.setColour(ActiveTheme::getSecondaryTextColour());
+            g.setFont(bodyFont());
+            ruin::drawFittedText(g, "Choose a draft to edit before sending.", box.translated(0, 26).withHeight(32),
+                             juce::Justification::centredTop, 2);
+            return;
+        }
         const auto area = getLocalBounds().reduced(kPad * 2);
         const auto c = area.getCentre().toFloat().translated(0.0f, -22.0f);
         juce::Path diamond;
@@ -121,7 +133,7 @@ class ConsoleTranscript::Content : public juce::Component {
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.strokePath(diamond, juce::PathStrokeType(1.3f));
         g.setFont(bodyFont());
-        g.drawFittedText(owner_.emptyHint_, area.withTop(juce::roundToInt(c.y) + 18).withHeight(40),
+        ruin::drawFittedText(g, owner_.emptyHint_, area.withTop(juce::roundToInt(c.y) + 18).withHeight(40),
                          juce::Justification::centredTop, 3);
     }
 
@@ -132,17 +144,17 @@ class ConsoleTranscript::Content : public juce::Component {
         const juce::String you = "YOU";
         if (target.isEmpty()) {
             g.setColour(ActiveTheme::getSecondaryTextColour());
-            g.drawText(you, area, juce::Justification::bottomRight, false);
+            ruin::drawText(g, you, area, juce::Justification::bottomRight, false);
             return;
         }
         const auto arrow = juce::String::fromUTF8(" \xe2\x86\x92 ");
         const int targetWidth =
             juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, target)) + 1;
         g.setColour(ActiveTheme::getAccentColour());
-        g.drawText(target, area.removeFromRight(targetWidth), juce::Justification::bottomRight,
+        ruin::drawText(g, target, area.removeFromRight(targetWidth), juce::Justification::bottomRight,
                    false);
         g.setColour(ActiveTheme::getSecondaryTextColour());
-        g.drawText(you + arrow, area, juce::Justification::bottomRight, false);
+        ruin::drawText(g, you + arrow, area, juce::Justification::bottomRight, false);
     }
 
     ConsoleTranscript& owner_;
@@ -273,7 +285,26 @@ void ConsoleTranscript::rebuild() {
     layoutBlocks();
 }
 
+void ConsoleTranscript::addDraftAction(const juce::String& label, std::function<void()> insert) {
+    auto button = std::make_unique<juce::TextButton>(label);
+    button->setWantsKeyboardFocus(false);
+    button->setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    button->setTooltip("Insert an editable request. Nothing is sent until you press Send.");
+    button->onClick = std::move(insert);
+    addChildComponent(*button);
+    draftActions_.push_back(std::move(button));
+    layoutBlocks();
+}
+
 void ConsoleTranscript::layoutBlocks() {
+    const int actionHeight = static_cast<int>(draftActions_.size()) * 34;
+    int actionY = (getHeight() - actionHeight + 62) / 2;
+    for (auto& button : draftActions_) {
+        button->setVisible(blocks_.empty() && activity_.isEmpty() && getHeight() >= actionHeight + 84);
+        const int w = juce::jlimit(0, 224, getWidth() - 28);
+        button->setBounds((getWidth() - w) / 2, actionY, w, 29);
+        actionY += 34;
+    }
     const int width = juce::jmax(80, viewport_.getMaximumVisibleWidth());
     const bool wasAtBottom =
         viewport_.getViewPositionY() + viewport_.getViewHeight() >= content_->getHeight() - 4;

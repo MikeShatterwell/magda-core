@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "remote_service.hpp"
+#include "live_edits.hpp"
+#include "remote_clients.hpp"
+#include "remote_handlers.hpp"
 
 #include <juce_events/juce_events.h>
 
@@ -9,6 +12,7 @@
 #include <chrono>
 
 #include "magda_api.hpp"
+#include "project_api.hpp"
 #include "remote_diagnostics.hpp"
 #include "remote_engine_jobs.hpp"
 #include "remote_session_recordings.hpp"
@@ -89,6 +93,21 @@ std::vector<Topic> topicsFor(const juce::String& operationName, const juce::var&
             if (!std::ranges::contains(topics, topic))
                 topics.push_back(topic);
     return topics;
+}
+
+/// A selection change does not alter what the project renders.
+template <typename Topics>
+bool selectionOnly(const Topics& topics) {
+    return !std::ranges::empty(topics) &&
+           std::ranges::all_of(topics, [](Topic topic) { return topic == Topic::Selection; });
+}
+
+template <typename Topics>
+bool affectsSignalPath(const Topics& topics) {
+    return std::ranges::any_of(topics, [](Topic topic) {
+        return topic == Topic::Devices || topic == Topic::Tracks || topic == Topic::Project ||
+               topic == Topic::Automation;
+    });
 }
 
 bool deadlinePassed(const RequestContext& context) {
@@ -202,7 +221,8 @@ void RemoteApiService::retireState() {
 }
 
 void RemoteApiService::dispatch(const juce::String& operationName, const juce::var& input,
-                                const RequestContext& context, Callback onComplete) {
+                                const RequestContext& context, Callback onComplete,
+                                std::shared_ptr<const std::atomic_bool> abandoned) {
     jassert(onComplete != nullptr);
     const auto revision = currentRevision();
 
@@ -275,6 +295,13 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
         return;
     }
 
+    if (operation->handler == handlers::batchApply) {
+        if (auto check = handlers::validateBatch(input, context); check.failed()) {
+            onComplete(Response::failure(*check.error, revision));
+            return;
+        }
+    }
+
     // A completed retry may still replay after its original deadline. Let
     // commands with an id reach the serialized cache lookup; a miss is
     // rejected there before the handler runs.
@@ -297,7 +324,9 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     // below still has a way to complete the request.
     auto fallback = onComplete;
 
-    auto job = [state, operation, input, context, onComplete = std::move(onComplete)]() mutable {
+    const bool fromWorker = !juce::MessageManager::existsAndIsCurrentThread();
+    auto job = [state, operation, input, context, abandoned, fromWorker, onComplete = std::move(onComplete)](
+                   std::optional<Error> refusal = {}) mutable {
         Response response;
         {
             // The shared state, never a bare `this`, is what makes this safe.
@@ -311,8 +340,20 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
                 response =
                     Response::failure(ErrorCode::Cancelled, "request cancelled before execution",
                                       state->revisionAtRetirement);
+            } else if (abandoned && abandoned->load()) {
+                response = Response::failure(ErrorCode::Cancelled, "Agent abandoned queued edit",
+                                             state->service->currentRevision());
+            } else if (refusal) {
+                response = Response::failure(*refusal, state->service->currentRevision());
             } else {
-                response = state->service->execute(*operation, input, context);
+                auto& service = *state->service;
+                if (fromWorker && operation->name == "project.save" && LiveEdits::active &&
+                    LiveEdits::active->cooperative && LiveEdits::active->applying &&
+                    (context.transport == TRANSPORT_MCP || context.transport == "in-app") &&
+                    juce::MessageManager::existsAndIsCurrentThread() &&
+                    service.deferLiveSave(state, context, onComplete))
+                    return;
+                response = service.execute(*operation, input, context);
             }
         }
         // Deliberately outside the lock. A callback is free to shut the service
@@ -336,11 +377,87 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     // callAsync returns false once the message loop is quitting, and the job is
     // destroyed unrun. Completing here keeps the exactly-once callback promise
     // that adapters rely on to release per-request state.
-    if (!juce::MessageManager::callAsync(std::move(job))) {
+    const bool live = (context.transport == TRANSPORT_MCP || context.transport == "in-app") &&
+                      operation->access != OperationAccess::Read &&
+                      operation->requiredScope == Scope::Edit &&
+                      operationName != "engine.masterCapture.stop";
+    auto deliver = [live, operationName, input, context, job = std::move(job)]() mutable {
+        if (live && LiveEdits::active) {
+            LiveEdits::active->enqueue({operationName, context.clientName, input,
+                                       context.deadline, std::move(job)});
+        } else {
+            job();
+        }
+    };
+    if (!juce::MessageManager::callAsync(std::move(deliver))) {
         fallback(Response::failure(ErrorCode::Cancelled,
                                    "message loop is shutting down; request not dispatched",
                                    revision));
     }
+}
+
+// Called under the execution lock. Capture on the message thread and release
+// the lock during compression and disk I/O. Retries share the captured write.
+bool RemoteApiService::deferLiveSave(const std::shared_ptr<ExecutionState>& state,
+                                     const RequestContext& context, Callback cb) {
+    const auto key = idempotencyKey(context);
+    Callback reply = [summary = context.reply == ReplyShape::Summary, cb = std::move(cb)](Response r) {
+        if (r.ok && summary)
+            r.result = summaryReply(r.result, r.revision);
+        cb(std::move(r));
+    };
+    if (auto pending = state->pendingSaves.find(key);
+        key.isNotEmpty() && pending != state->pendingSaves.end()) {
+        pending->second.push_back(std::move(reply));
+        return true;
+    }
+    // Replays and refusals use the same path as synchronous project.save.
+    if ((key.isNotEmpty() && cachedResponse(key)) || deadlinePassed(context) ||
+        (context.expectedRevision && *context.expectedRevision != currentRevision()) ||
+        !api_.project().hasSaveTarget())
+        return false;
+    if (key.isNotEmpty())
+        state->pendingSaves[key].push_back(std::move(reply));
+    api_.project().saveProjectInBackground(
+        [state, key, reply = std::move(reply)](bool saved, const juce::String& error) mutable {
+            // Even a synchronous adapter can finish while the lock is held.
+            juce::MessageManager::callAsync(
+                [state, key, reply = std::move(reply), saved, error]() mutable {
+                    completeLiveSave(state, key, std::move(reply), saved, error);
+                });
+        });
+    return true;
+}
+
+void RemoteApiService::completeLiveSave(const std::shared_ptr<ExecutionState>& state,
+                                        const juce::String& key, Callback reply,
+                                        bool saved, const juce::String& error) {
+    Response result;
+    std::vector<Callback> callbacks;
+    {
+        const std::scoped_lock guard(state->mutex);
+        if (key.isEmpty())
+            callbacks.push_back(std::move(reply));
+        else {
+            callbacks = std::move(state->pendingSaves.at(key));
+            state->pendingSaves.erase(key);
+        }
+        if (auto* owner = state->service) {
+            const auto current = owner->currentRevision();
+            if (saved) {
+                result = Response::success(handlers::projectGet(owner->api_, {}, {}).value, current);
+                if (key.isNotEmpty())
+                    owner->cacheResponse(key, result);
+            } else {
+                result = Response::failure(ErrorCode::InternalError, error, current);
+            }
+        } else {
+            result = Response::failure(ErrorCode::Cancelled, "Project closed while saving",
+                                       state->revisionAtRetirement);
+        }
+    }
+    for (auto& cb : callbacks)
+        cb(result);
 }
 
 Response RemoteApiService::dispatchSync(const juce::String& operationName, const juce::var& input,
@@ -424,6 +541,8 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
     handlerContext.engineJobsOwner = engineJobs_;
     handlerContext.revision = revision;
     handlerContext.revisionOwner = revision_;
+    handlerContext.contentRevision = contentRevision_->load(std::memory_order_acquire);
+    handlerContext.contentRevisionOwner = contentRevision_;
     HandlerResult result;
     {
         // Model listeners fire synchronously from inside the handler's own
@@ -432,7 +551,16 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
         // so one request produces one revision instead of one per notification.
         const ScopedExecutingThread marker(executingThread_);
         if (isWrite && !isProjectLifecycle) {
-            const ScopedUndoStep step(api_.undo(), operation.summary);
+            auto label = operation.summary;
+            if (LiveEdits::active && LiveEdits::active->applying &&
+                (context.transport == TRANSPORT_MCP || context.transport == "in-app")) {
+                if (operation.name == "batch.apply") {
+                    const auto first = input["steps"][0]["method"].toString();
+                    label = first == "clips.createMidi" ? "Write MIDI clip" : "Grouped edits";
+                }
+                label = "Agent: " + label;
+            }
+            const ScopedUndoStep step(api_.undo(), label);
             result = operation.handler(api_, input, handlerContext);
         } else {
             result = operation.handler(api_, input, handlerContext);
@@ -454,7 +582,27 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
     const bool committed = isWrite && result.mutated && !isProjectLifecycle;
     if (committed) {
         revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
-        for (const auto topic : topicsFor(operation.name, input))
+        if (auto* live = LiveEdits::active; live && live->cooperative) {
+            if (live->applying &&
+                (context.transport == TRANSPORT_MCP || context.transport == "in-app")) {
+                ++live->commits;
+                // Newly allocated IDs do not exist until the write succeeds.
+                if (operation.name == "tracks.create" && result.value["id"].isInt()) {
+                    live->highlight = static_cast<int>(result.value["id"]);
+                    live->targetTracks.insert(*live->highlight);
+                }
+                if (operation.name.startsWith("clips.create") && result.value["id"].isInt())
+                    live->targetClips.insert(static_cast<int>(result.value["id"]));
+            } else if (context.transport == "desktop" && live->visible() && live->localWrite &&
+                     !selectionOnly(topicsFor(operation.name, input)))
+                live->localWrite(input);
+        }
+        const auto topics = topicsFor(operation.name, input);
+        if (affectsSignalPath(topics))
+            signalPathRevision_.store(revision, std::memory_order_release);
+        if (!selectionOnly(topics))
+            contentRevision_->fetch_add(1, std::memory_order_acq_rel);
+        for (const auto topic : topics)
             changes_.markChanged(topic, revision);
     }
     if (isProjectLifecycle)
@@ -548,6 +696,8 @@ void RemoteApiService::projectReplaced() {
     // continuous topics are excluded because nothing marks them — a meter
     // reading is sampled, not invalidated.
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
+    contentRevision_->fetch_add(1, std::memory_order_acq_rel);
+    signalPathRevision_.store(revision, std::memory_order_release);
     changes_.discardPending();
     for (std::size_t index = 0; index < TOPIC_COUNT; ++index) {
         const auto topic = static_cast<Topic>(index);
@@ -594,6 +744,10 @@ void RemoteApiService::noteModelChanged(std::initializer_list<Topic> topics) {
     }
 
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (affectsSignalPath(topics))
+        signalPathRevision_.store(revision, std::memory_order_release);
+    if (!selectionOnly(topics))
+        contentRevision_->fetch_add(1, std::memory_order_acq_rel);
     for (const auto topic : topics)
         changes_.markChanged(topic, revision);
 }

@@ -1,0 +1,182 @@
+# MAGDA desktop on Windows
+
+The Windows x64 development build renders startup information in a private Rust surface before audio initialization, then opens the Rust workspace by default. [frontend](../frontend) links Ruin directly at revision `5423bc18f19992c1ce69d5bcfdc6d842a300a064`. [RuinHost](../magda/daw/ui/windows/RuinHost.hpp) provides the native window surface and forwards input, model snapshots, transport position, meter levels and decoded audio peaks. The Rust library owns the document, view state, drawing, hit testing, gestures, keyboard bindings and command search. [RuinSurface](../magda/daw/ui/windows/RuinSurface.hpp) owns a serial worker per workspace window. That worker serializes snapshots, applies input to the Rust document, and copies the borrowed BGRA pixels before calling Rust again. The message thread handles the engine and presents complete images. Each window samples at up to 24 Hz, defers sampling under load and coalesces adjacent motion or size events. Ordered edits and replies stay in the queue. Unchanged MIDI arrays are retained per window across snapshots. No listener, token or second MAGDA process is required.
+
+[Input](../frontend/src/input.rs) sends operations through MAGDA's in-process service with the displayed project revision. A stale gesture is cancelled unless the intervening commits came from a live agent and the target and relevant layout still match. File and application commands reuse the installed command handlers. The [stylesheet](../frontend/src/workspace.css) is compiled into the Rust library. [View code](../frontend/src/view.rs) generates a document on structural changes and updates the counter, playhead and meters in place during playback.
+
+## Working alongside an agent
+
+Use the in-app agent or MCP connection to edit the open project. A live activity strip shows the operation, client and affected track when available. Use Pause to refuse queued and new edits, Resume to accept new work or Stop to block the stream until Allow edits is selected. Completed edits remain in Undo history. A rejected request must be refreshed before retrying.
+
+Mint YOU marks the selected track. Violet AGENT identifies the tracks and clips addressed by the current or most recent live operation. Both badges can appear on the same track. Compact headers use Y and A. A track or clip mark describes the scope of a request, not the remote pointer position. A rejected request shows Protected and clears the visible target. Locate scrolls to the target, including a Session scene outside the current viewport. It preserves your selection. The Arrange inspector shows the client, operation and destination when there is room.
+
+A held pointer in Ruin no longer pauses the whole queue. Active clip and track edits protect their tracks. Unrelated requests can still proceed after a collision. The workspace preserves the local selection, compatible clip and note drags, mixer changes, naming fields, project settings drafts and keyboard focus across agent revisions. Unknown revisions and incompatible changes still cancel stale gestures. The service rechecks the expected revision when applying an edit.
+
+Agent and interactive saves capture the model on the message thread and compress and replace an existing project in the background. Repeated interactive saves coalesce while a write is underway. Live save replies wait for completion and retain the existing response shape and request ID semantics. Project switches, media migration, plug-in initialization and the model changes themselves can still take time on the message thread. A synchronous HTTP client can still wait for its own response.
+
+A separate process writing the project file bypasses the live engine. A nonmodal disk notice offers Reload only for a clean session. Save As preserves both versions. The save path checks the last observed file size and modification time again before replacing an existing project. This is an optimistic check, with no automatic merge or exclusive file lock. Direct writes that preserve both metadata values may go undetected.
+
+## Using the workspace
+
+- Click MAGDA or press Ctrl+K to search commands. Use arrows and Enter to choose. Escape cancels a gesture or closes an editor field.
+- F1 opens Session, F2 Arrange, F3 Mixer, F6 Steps, F7 Piano roll, F8 the device catalogue and F10 the device chain. Space toggles playback. Click the tempo to enter BPM.
+- In Arrange, scroll tracks, Shift+scroll through time and Ctrl+scroll to zoom around the pointer. Drag the ruler to define the loop, then enable Loop. Shift+drag the ruler to select a time range for export. Shift+click the ruler to clear it. Double-click a lane for a MIDI clip. Drop an audio file to import it. Move clips across lanes, Alt+drag to copy, or drag an edge to trim. Right-click for clip and track actions. Drag gain and fade values vertically in the audio inspector.
+- Drag across empty lanes or Ctrl+click clips to select a group. Ctrl+A selects the arrangement. Move, trim, Alt+drag to copy, duplicate, split or delete the group in one undo step. Ctrl+J joins adjacent clips on one track. The inspector and right-click menu show group actions.
+- Double-click a MIDI clip for the piano roll. Double-click an empty row for a note. Drag to move, trim at the edges or Shift+drag vertically for velocity. Steps toggles notes at the selected division. Choose Velocity, CC, Bend or Pressure below the piano roll. Click CC again to choose a controller number. Double-click for a new controller event, drag to edit or Alt+click to remove it.
+- In the piano roll, drag a rectangle or Ctrl+click to select notes. Use the arrow keys to nudge or transpose, Shift+Up or Down for octaves, Q to quantize, Ctrl+D to duplicate and Alt+drag to copy. Ctrl+C, X and V use a workspace note clipboard. Click an empty lane to place the paste marker. With no marker, paste starts at the playhead. Edits that exceed the clip length or pitch range are rejected as a group.
+- Double-click an absolute automation lane to add a point or a clip-based lane to create a region. Drag a region or its edges to move or resize it. Double-click inside the region to add a local point. The preview draws step and linear segments and approximates curved segments with straight lines.
+- Mixer I/O lists available audio and MIDI destinations and sends. Drag a send level vertically, toggle the send, or switch it between pre-fader and post-fader. A route change closes the picker when MAGDA publishes its new revision.
+- The Project page and command search open Ruin panels for project format, metadata, audio and MIDI export, and autosave browsing. Use Tab between metadata fields and Shift+Enter for a comment line break. Apply commits the draft and Cancel discards it. Audio export includes WAV, FLAC, Opus, MP3, presets, dither, stems and selected tracks. The destination chooser, overwrite checks, rendering, recovery confirmation and older autosave chooser use the existing host services.
+- Drag the separators in Arrange to resize the headers, inspector or lower dock. Use the footer to hide and restore them. The lower dock switches between devices, tracks and the clip inspector. Pop out opens a separate Ruin view of the same project. It shares selection, undo and the engine. Close view returns to the main window.
+- Right-click the ruler to place a marker, click a marker to seek, drag to move, double-click to rename or right-click to delete. Shift+A folds automation lanes. Click a folded lane to expand.
+- On Devices, select a device for real-unit controls, presets, sidechains or Drum Grid pads. Drag a parameter, hold Shift for fine control, double-click to reset, or click the value to type. Auto targets that parameter on a new automation lane. Vendor editor windows stay native.
+- F12 opens Samples. Use the location list, Up, Refresh and type-to-filter. Right previews and Left stops. Enter opens the selected folder or inserts a file at the playhead. Preview audio uses the configured stereo pair and the existing device manager. Folders are read on a worker and obsolete requests are ignored.
+- Open Project for Workspaces, Edit history, Shortcuts, Studio guide, Preferences and Audio settings. Ruin layout slots use separate Workspaces/Ruin-1.json through Ruin-3.json files in the application data directory. History checks the displayed state before jumping or naming a checkpoint. Ctrl+Tab starts control navigation. Tab or Shift+Tab moves the focus ring, Enter activates and Escape exits. A focused control updates the native surface title.
+- Preferences uses a draft with validation and stale-value checks. Hardware and shortcut actions take effect individually. Audio changes are rejected during playback and recording. Ruin displays recovery choices, overwrite confirmation for stems, progress and cancellation for render, hardware capture, media collection and missing-file searches. Native file choosers, project services and render workers retain their existing duties. The workspace ABI is 2. The host and Rust library must be staged together.
+
+- Double-click an audio clip for the waveform editor. The display uses source seconds. Type levels, fades or tempo, select the stretch algorithm and fade shapes, or toggle loop, reverse and crossfade. Double-click to add gain or warp points. Drag edits a point and Alt+click removes it. Shift+click a gain point toggles step interpolation. Warp boundaries stay fixed.
+- Racks on Devices lists nested chains. Select a branch for level, pan, output, bypass, mute, solo, zones, round robin and nested device insertion. Sampler opens the same file browser targeted at the track or selected chain. F11 opens grouped Ruin controls for an internal instrument and the vendor editor for an external one. Expand controls works on the selected device. Parameter names determine groups, while edits use the original device path, parameter index and expected name. Drag previews the change and releasing commits it. Double-click resets, Shift-drag adjusts finely and Auto creates a lane.
+- In Automation choose + Lane for volume, pan or tempo, either as absolute points or regions. Right-click points for value and interpolation, regions for duplicate, rename, loop settings and deletion. Lane options include folding, clearing and deletion.
+- Right-click Session scenes for duplication, ordering, naming and deletion. Right-click occupied slots to edit launch quantization and follow actions. Empty slots can be armed for recording on supported engines. Capture to Arrange and Finish use the existing Session jobs scoped to this desktop. Never start recording as part of a layout check.
+
+- Capture in the toolbar or on Project opens a frozen view of recent audio and MIDI. Drag to select, preview at reduced gain or keep the selection on a new track. Refresh takes a new snapshot. Expired audio and stale project revisions are rejected.
+- AI Chat on the toolbar or Project uses the existing agent backend. Enter adds a line, Send submits, and Escape closes without sending. A pending Classic draft blocks submission. The transcript shows the latest 32,768 characters. Stop waiting does not cancel a remote Ascend turn. Built-in edit approvals use a paged Ruin review. Escape declines and request-wide approval requires a second click.
+
+- On Devices, Mods opens modulators and macros. Create LFO, envelope, random and follower sources, set their values, and link or unlink the listed parameters. Choose + Curve and Edit curve to draw a custom LFO. Double-click to add, drag to move and Alt-click to delete. Use grid snap, step or corner shapes, bend, inversion or seven presets. Release requests an engine preview. Apply commits one undo step. Only controls allowed by the existing service can be linked. Changing the project revision elsewhere closes the editor.
+- T and the lower-left tool button select pointer, pencil, eraser or arrangement split. Preferences includes pencil note editing, mixer effect slots and timeline scrollbar placement and auto-hide. Pencil mode draws to the end of a drag. Ctrl+drag still selects a region. Click a mixer effect slot to edit that device.
+- Startup recovery, missing-media relinking, engine conversion, update notifications and dirty project decisions use the same Ruin notice queue as export. Discard requires a second choice. A missing response cancels the operation. The OST Maker reload prompt checks the project, modification time and unsaved state again before accepting.
+
+- Click Master beside the project title on wide windows, or use Master monitor in the mixer. The toolbar shows roughly three seconds of stereo peaks with short peak holds. Mixer meters use a fixed level gradient. Thin meters below arrangement controls follow the same live track levels.
+- In the Master monitor, Visuals draws spectral trails with the newest reading in front. Stereo trace adds a phase-aligned 256-frame view of the left and right samples. Dim reduces brightness, Hold freezes the display and Reset clears it. The software shader uses existing telemetry, runs on the window worker and settles to idle without new audio.
+- Mixer opens a separate Ruin Master monitor. Spectrum and stereo use the engine's existing session-only analysis devices. History offers 4, 8 and 16 second windows. CPU shows callback load, process share, per-track and per-device load where available. Hold pauses updates, Reset clears the history and levels, and closing releases the reader. Adjust the display range and grid, latch peak readings, freeze the stereo field independently, scale the field automatically or select a trail length.
+- Preferences > Remote clients shows named grants and current connections without exposing tokens. Changing scopes, disconnecting and forgetting require confirmation. Requests from clients stay denied until a future request after approval. AI Chat's provider button selects MAGDA agents or an Ascend provider and model without sending a message.
+
+- Music in Arrange and Piano roll opens chord, groove and track preset editors. Detect fills a draft. Confirming Apply rebuilds the chord track in root position. Sending an existing chord clip preserves the destination instrument and rejects overlaps. Drag groove slots vertically and double-click to reset. Confirm overwrites before saving templates or applying presets to existing tracks.
+- In Samples choose Media index, type a full-text query or tag and press Enter. Filter by shape, page through results or find similar samples if embeddings are available. Search uses the existing index. Pin adds a folder to browser favorites.
+
+- Preferences > API keys shows configured providers. Add or replace reads the clipboard only after confirming Paste and save. Keys stay in the host and MAGDA's existing configuration. Removing a key also requires confirmation. No connection test runs automatically.
+
+- Find Monolith Recorder in command search. Record master requires confirmation. Hide leaves capture running and the toolbar shows its state. Stop and build runs the existing slice processor. Click a waveform region to preview it. Change the mapping, octave and slice before adding an undoable sampler track. The native recorder supplies capture, map parsing and preview. The Rust surface owns the visible controls.
+
+- Advanced in Preferences adds models, library paths, MIDI clock and Link, WebSocket and MCP listeners, OSC and playback defaults. These are saved startup settings. Restart to pick up changes. Enabling background features needs confirmation. Use | between plug-in folders or MIDI clock output names. Link and external MIDI clock input are mutually exclusive.
+
+### Song, media and device editors
+
+When OST Maker selects a section, Arrange fits its beat range once. Repeated engine snapshots preserve later manual scrolling. Other editors stay open. Click the scope badge to return to the section and review which edits affect the song.
+
+Preferences > Downloads manages local assistant, speech, command, sample tagging, beat tracking and separation models. It uses the saved paths. Transfers continue when the panel closes. Downloads, removal and load changes require a second click.
+
+Audio and MIDI > Controllers manages registered controller profiles, device inputs and outputs, global bindings and Lua script assignments. Profile and script changes require confirmation. MIDI input conflicts are rejected, and a controller with project bindings cannot be removed from this panel.
+
+In Samples, open Media index and choose Metadata to edit family, shape, tempo, key, scale and tags. Save applies only the changed fields. Replacing tags requires a second click. A row changed by another writer is rejected inside the database transaction.
+
+Internal step sequencers have a Pattern view. Drag up or down for mono pitch or poly velocity. Double-click a step to toggle the gate. Select a note to set its pitch or velocity. Randomize requires confirmation. Copy MIDI uses the clip clipboard. Convolution devices use Load IR to select a file through Samples.
+
+In the sampler instrument view, Map opens a key and velocity editor. Drag a zone to move its root and ranges, drag its edges to trim, or click a field for precise values. Drop a file onto a key to add a zone. Click the source name to preview a replacement in Samples. Changing a range keeps the source and markers.
+
+### Appearance
+
+In Preferences > Advanced, choose Appearance (Look at compact widths). The arrows cycle through built-in, factory and installed user themes. Studio dark uses the shared OST Maker palette. Other themes use MAGDA's resolved surface, text and control colours. The mint local and violet agent badges retain their labels and colours. Adjust text size, device spacing, full track tint and the colour policy for new clips. Apply saves the draft. Cancel discards the draft.
+
+Palette / files opens the track colour editor. Select a swatch or press +, then enter six hexadecimal digits and a name. Up to 16 colours are supported. Remove all entries to use the defaults. New projects use the saved palette. To include the open project, toggle the scope before returning to settings and applying. A changed project or saved palette invalidates that update.
+
+Import theme validates a local JSON file and adds it to the Themes folder. Save template writes an editable light or dark JSON file. Both file actions run independently of Apply and refuse to overwrite an existing file. Cancelling preferences leaves those files on disk and keeps the current theme selected.
+
+### Gain staging, plug-ins and media
+
+- In Mixer, select a channel and open Gain staging. Set the target peak and choose Match target or Agent proposal. Measure peaks while playing a representative passage. Hide leaves capture running. The meter shows the loudest level seen, with an amber target and red clipping indication. Silent devices keep their gain.
+- Review trims freezes the capture. Send to agent explicitly sends measured levels, device names and internal settings to the configured agent. Review the current and proposed gains before applying. Apply trims makes one undo step. Discard ignores late replies. Playback, selection and independent clip edits can continue. Changes to the project, tracks, devices or automation invalidate the capture.
+- In Devices, choose Configure for a loaded device. Assign parameters to Visible, Mini FX or Agent. Column buttons act on the filtered set. Internal devices expose Mini FX assignments. Expanded controls can cycle between the assignments and all controls. Their dial arcs follow the parameter value and live drag preview. Text and slider styles are also available.
+- For hosted devices, edit units, limits, center, scale and labels. Separate choice labels with a vertical bar. Detect uses the loaded parameter descriptions. AI detect requires confirmation before sending ambiguous parameter details to the configured provider. Detection updates the draft. Revert restores the opened values. Confirming Save settings updates instances across projects. A changed file or concurrent writer rejects the save.
+- From Devices or Preferences > Advanced > Library, open Plug-ins. Save custom folder changes first. Scan new checks the saved paths and skips exclusions. Rescan all retries previously failed plug-ins and clears the exclusions after discovery. Both actions require confirmation. Allow retry removes a single exclusion. Last report reads up to 512 KiB. Discovery runs on a worker before MAGDA starts its existing out-of-process scanner. Stop during discovery discards pending results after traversal.
+- In Samples, navigate to a folder below a drive root and choose Index folder. Choose new and changed, only new, or re-index all. Optional tags, folder names, tempo measurement and local similarity analysis apply to the index. Confirm before scanning. Hide to keep editing. Stop leaves completed entries in place.
+
+### Development fallback and release checks
+
+F4 restores Classic in the main window. Native file pickers, audio driver panels and vendor editors still use the host or operating system. The original Samurai panel remains in Classic. OST Maker launches its Ruin workbench from the desktop. Ruin presents device parameters through shared controls and dedicated editors for supported instruments. A loaded instrument can have additional vendor-specific controls in its own editor.
+
+Windows UI Automation exposes visible, labelled Ruin controls, including modal actions. Keyboard activation follows the same gesture path as pointer input. Drag-only track controls have read-only descriptions. Timeline graphics and custom editors still need screen-reader review. The Windows release checks below exercise a real output device, installed scanner, vendor editor and external process boundary. The optional live provider test creates a real conversation and needs its own authorization.
+
+If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
+
+## Classic rendering adapter
+
+MAGDA uses [Ruin 0.185.1](https://github.com/Azazel-Labs/Ruin/tree/5423bc18f19992c1ce69d5bcfdc6d842a300a064) for its shared Windows desktop UI. The host loads the pinned C ABI dynamically. All MAGDA control styles derive from [ruin::Controls](../magda/daw/ui/themes/RuinControls.hpp). Edit the [shared stylesheet](../magda/daw/ui/themes/magda-ruin.css) for the workspace, surface, typography and menu rules. Palette values come from the active MAGDA theme.
+
+### Classic boundaries
+
+- The workspace uses flex rows and columns for the Studio Bar, transport, capture strip, footer, docks, splitters, master desk and track controls. The native component bounds follow the CSS rectangles. Detached windows and hidden panels stay under the existing workspace controller.
+- The arrangement and editor rulers use the same retained geometry for painting and hit testing. Loop, range, playhead and zoom actions still use the existing gesture and undo code. Clips, MIDI notes and automation clips share trim targets and preserve a move target for short events. The piano roll and keyboard use the same folded-row mapping. The channel rack excludes separators between beats.
+- [RuinPaint](../magda/daw/ui/themes/RuinPaint.hpp) applies CSS text and shape masks using the current brush. This keeps gradients and track colours intact in editors, mixer strips, devices, analyzers, browsers, settings, dialogs and the Samurai panel. It preserves native rendering for unsupported scripts, symbol fonts and multiline editing.
+- JUCE remains the native window, focus, accessibility, keyboard and pointer event host. MAGDA still draws custom geometry such as waveforms, paths, meters and playheads with native graphics. The audio engine, MIDI processing, VST scanner, plug-in hosting and vendor editor windows are outside the renderer.
+- All Ruin calls run on the message thread. A retained document handles raster cache misses and recycles after 1,024 renders. The pixel cache holds up to 32 MiB across 1,024 entries. A separate cache holds up to 32 layout documents without component pointers. A new theme colour, display scale or geometry selects a different cache entry. Large editor surfaces use small scalable tiles.
+
+## Build and stage
+
+Build the Windows x64 Release targets `magda_daw_app` and `magda_juce_tests`. The C++ build alone produces a Classic-capable executable. The staging script also builds `magda_frontend.dll` using the locked Cargo manifest, Rust 1.93.0 and MSVC. For the Classic adapter, build the pinned source with Rust 1.93.0 and the MSVC toolchain in a separate Ruin checkout.
+
+```powershell
+git checkout --detach 5423bc18f19992c1ce69d5bcfdc6d842a300a064
+cargo +1.93.0 build --locked --release -p ruin-capi --target-dir target
+```
+
+From the MAGDA repository, run `.\scripts\stage-ruin.ps1 -Runtime C:\path\to\Ruin\target\release\ruin_capi.dll`. In the MCPMusic workspace the script defaults to the same versioned DLL built by OST Maker's `build_ruin.py`. Pass `-Build` to override the default `build-release` directory.
+
+The script copies `magda_frontend.dll`, `ruin_capi_0_185_1.dll` and [magda-ruin.css](../magda/daw/ui/themes/magda-ruin.css) beside the Release application and test executable. Restage after editing the stylesheet. MAGDA loads it once per process. Missing files, incompatible ABI versions (expected 19) or missing functions leave JUCE rendering active. Set `MAGDA_RUIN=0` before starting MAGDA to disable Ruin explicitly.
+
+## Test
+
+From `frontend`, run `cargo +1.93.0 test --release --locked --lib` and `cargo +1.93.0 clippy --release --locked --all-targets -- -D warnings`. Set `MAGDA_RUST_SNAPSHOTS` to an existing absolute folder for example renders of every page. The Windows `Rust desktop` test loads the actual staged DLL and dispatches edits into a disposable model in the test process. It requires the DLL when `MAGDA_RUIN=1`.
+
+Run each mode in a fresh process. Setting `MAGDA_RUIN=1` makes the gallery test require a working renderer. Set `MAGDA_STUDIO_SNAPSHOTS` to an existing absolute directory for gallery and toolbar PNGs.
+
+```powershell
+$test = '.\build-release\tests\magda_juce_tests_artefacts\Release\magda_juce_tests.exe'
+foreach ($mode in '1', '0') {
+    $env:MAGDA_RUIN = $mode
+    foreach ($suite in 'Rust desktop', 'Ruin workspace', 'Remote Service Live', 'Time ruler clicks', 'Timeline Extreme Zoom Paint Tests',
+                       'Arrangement Row Alignment Tests', 'Arrangement Vertical Scroll Tests',
+                       'Plugin Gallery Tests', 'Studio Bar Tests', 'Runtime Theme Tests',
+                       'Transport Layout Fonts', 'Repaint invariance') {
+        & $test $suite
+        if ($LASTEXITCODE) { throw "$suite failed with MAGDA_RUIN=$mode" }
+    }
+}
+Remove-Item Env:MAGDA_RUIN
+```
+
+For a repeatable 1920 x 1080 synthetic rendering exercise, run `cargo +1.93.0 test --release --locked --lib measure_streamed_frames -- --ignored --nocapture` from `frontend`. This measures Rust event processing and drawing, excluding native projection, monitor presentation, hardware and audio latency.
+
+### Windows release checks
+
+Run the following with the DAW closed. These opt-in suites exercise the staged front end in the test executable. The audio test opens the default shared WASAPI output twice with silence and no input. Set MAGDA_VERIFY_LOW_LATENCY to 1 to exercise the low-latency shared driver between those opens. Set the VST3 path to a trusted installed effect that has an editor and supports state restoration. The device test uses the installed MAGDA scanner without rescanning the library. The bridge test uses a temporary local launcher with a known reply, without contacting a model or passing project data. Remote WebSocket Live exercises the remote API through a loopback client.
+
+```powershell
+$test = '.\build-release\tests\magda_juce_tests_artefacts\Release\magda_juce_tests.exe'
+$env:MAGDA_VERIFY_AUDIO = '1'
+$env:MAGDA_VERIFY_VST3 = 'C:\Program Files\Common Files\VST3\OTT.vst3'
+$env:MAGDA_VERIFY_BRIDGE = '1'
+$env:MAGDA_VERIFY_WINDOW = '60'
+try {
+    foreach ($suite in 'Remote WebSocket Live', 'Engine Offline Render Tests', 'Ruin release agent', 'Ruin release devices', 'Ruin release window') {
+        & $test $suite
+        if ($LASTEXITCODE) { throw "$suite failed" }
+    }
+} finally {
+    Remove-Item Env:MAGDA_VERIFY_AUDIO, Env:MAGDA_VERIFY_VST3, Env:MAGDA_VERIFY_BRIDGE, Env:MAGDA_VERIFY_WINDOW
+}
+```
+
+The review window displays a disposable piano and cello arrangement for up to the requested seconds (maximum 180). It checks Ctrl+Tab, Return and Escape through the native key handler. Inspect the command results and mixer in Windows UI Automation. Confirm that the two faders report their values, the correct edit owners and the agent's location. Press Close after dismissing the palette. Controls in this window cannot edit an installed session.
+
+## Release review
+
+Keep development builds separate from the installed studio until the interactive release checks above pass. F4 is a fallback during development. A passing build alone does not establish release readiness.
+
+Before packaging, compare Arrange, Session, Mixer, piano roll, Automation, Devices, Steps and Project with OST Maker's Graph, Song, production and review surfaces. Check the shared studio palette, type scale, control sizing, selected and disabled states, readable meters and timeline contrast. Exercise pointer capture, keyboard focus, shortcuts, menus, scroll position and feedback during playback at compact and wide sizes and fractional Windows scaling. Verify export, recovery and plug-in editor round trips on disposable projects before updating the installation.
+
+## Update an existing installation
+
+After testing, use `.\scripts\stage-ruin.ps1 -Package` with the same runtime and build options. This creates a local update under `build-release\ruin-update` and verifies its SHA-256 hashes against the staged files. The package records the current installed executable hash to prevent replacing a later build.
+
+Save and close MAGDA and let any renders finish. From a PowerShell session with write access to Program Files, run `.\build-release\ruin-update\install-ruin.ps1`. Add `-CheckOnly` to verify the files without installing. The installer refuses to run while MAGDA or its CLI is running. It backs up the previous files in the installation directory and swaps the executable last. It leaves projects, settings and profiles alone. Launch the installed MAGDA as usual.

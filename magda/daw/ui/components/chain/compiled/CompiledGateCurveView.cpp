@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledGateCurveView.hpp"
 
 #include <algorithm>
@@ -191,7 +192,7 @@ void CompiledGateCurveView::mouseWheelMove(const juce::MouseEvent& e,
 }
 
 void CompiledGateCurveView::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TEXT_DARK));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TEXT_DARK));
 
     plotArea_ = getLocalBounds().toFloat().reduced(kPlotPad);
     if (plotArea_.getWidth() < 16.0f || plotArea_.getHeight() < 16.0f)
@@ -258,7 +259,7 @@ void CompiledGateCurveView::paint(juce::Graphics& g) {
     auto font = FontManager::getInstance().getUIFont(9.0f);
     g.setFont(font);
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_SCALE_TEXT));
-    g.drawFittedText("THR " + juce::String(thresholdDb_, 1) + " dB  R " + juce::String(ratio_, 1),
+    ruin::drawFittedText(g, "THR " + juce::String(thresholdDb_, 1) + " dB  R " + juce::String(ratio_, 1),
                      plotArea_.toNearestInt().reduced(5, 4), juce::Justification::topLeft, 1);
 }
 

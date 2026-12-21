@@ -551,6 +551,15 @@ SourceRead sourceReadOf(const ClipInfo& clip, const AudioEvent& event, double bp
 }  // namespace
 
 ClipDto makeClipDto(const ClipInfo& clip, const TempoMap* tempo) {
+    auto dto = makeClipSummaryDto(clip, tempo);
+    dto.notes.reserve(clip.midiNotes.size());
+    for (const auto& note : clip.midiNotes)
+        dto.notes.push_back({note.noteNumber, note.velocity, note.startBeat, note.lengthBeats});
+    dto.midiEvents = makeMidiEventDtos(clip);
+    return dto;
+}
+
+ClipDto makeClipSummaryDto(const ClipInfo& clip, const TempoMap* tempo) {
     ClipDto dto;
     dto.id = clip.id;
     dto.trackId = clip.trackId;
@@ -568,10 +577,6 @@ ClipDto makeClipDto(const ClipInfo& clip, const TempoMap* tempo) {
     dto.followAction = followActionName(clip.followAction);
     dto.followActionDelayBeats = clip.followActionDelayBeats;
     dto.followActionLoopCount = clip.followActionLoopCount;
-    dto.notes.reserve(clip.midiNotes.size());
-    for (const auto& note : clip.midiNotes)
-        dto.notes.push_back({note.noteNumber, note.velocity, note.startBeat, note.lengthBeats});
-    dto.midiEvents = makeMidiEventDtos(clip);
     if (const auto* event = clip.primaryEvent()) {
         ClipAudioDto audio;
         audio.playback = event->autoTempo ? "beat" : "free";
@@ -721,12 +726,13 @@ DevicePresetDto makeDevicePresetDto(const DevicePresetEntry& entry) {
 }
 
 std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device,
-                                                        const ChainNodePath& devicePath) {
+                                                        const ChainNodePath& devicePath,
+                                                        bool withDisplayText, bool live) {
     const auto contains = [](const std::vector<int>& slots, int slot) {
         return std::ranges::contains(slots, slot);
     };
     // The selections and the wire `index` are both slots (#2638).
-    const auto parameters = deviceParameterList(device, devicePath);
+    const auto parameters = deviceParameterList(device, devicePath, live);
     std::vector<DeviceParameterDto> dtos;
     dtos.reserve(parameters.size());
     for (size_t i = 0; i < parameters.size(); ++i) {
@@ -749,6 +755,8 @@ std::vector<DeviceParameterDto> makeDeviceParameterDtos(const DeviceInfo& device
         dto.normalizedValue = normalized.value;
         dto.scale = info.scale;
         dto.choices = info.choices;
+        if (withDisplayText && info.displayText != nullptr)
+            dto.displayValue = info.displayText->format(normalized.value);
         dto.visible = contains(device.visibleParameters, dto.index);
         dto.miniMixer = contains(device.miniMixerParameters, dto.index);
         // Configure Parameters offers the AI opt-in only for external plugins;

@@ -1,6 +1,7 @@
 target_sources(magda_daw_app PRIVATE
     PanelContentFactory.cpp
     PluginBrowserContent.cpp
+    PluginGalleryView.cpp
     MediaExplorerContent.cpp
     SearchTextEditor.cpp
     MediaDbBrowserContent.cpp
@@ -16,8 +17,11 @@ target_sources(magda_daw_app PRIVATE
     TrackChainContent.cpp
     TrackChainHeaderParts.cpp
     MidiEditorContent.cpp
+    PianoRollAssist.cpp
     PianoRollContent.cpp
     DrumGridClipContent.cpp
+    ChannelRackContent.cpp
+    PatternOps.cpp
     ChordClipContent.cpp
     AutomationClipEditorContent.cpp
     WaveformEditorContent.cpp
@@ -27,6 +31,7 @@ target_sources(magda_daw_app PRIVATE
     PanelContent.hpp
     PanelContentFactory.hpp
     PluginBrowserContent.hpp
+    PluginGalleryView.hpp
     PluginBrowserOrder.hpp
     MediaExplorerContent.hpp
     PresetBrowserContent.hpp
@@ -36,6 +41,7 @@ target_sources(magda_daw_app PRIVATE
     ScriptingConsoleContent.hpp
     TrackChainContent.hpp
     TrackChainHeaderParts.hpp
+    PianoRollAssist.hpp
     PianoRollContent.hpp
     WaveformEditorContent.hpp
 )

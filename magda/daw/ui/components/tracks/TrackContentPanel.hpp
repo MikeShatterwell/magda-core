@@ -8,10 +8,12 @@
 #include <memory>
 #include <set>
 #include <unordered_map>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 
 #include "../../interaction/ArrangementHitTester.hpp"
+#include "../../interaction/ArrangementPan.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../state/TimelineController.hpp"
 #include "core/AutomationManager.hpp"
@@ -59,8 +61,8 @@ class TrackContentPanel : public juce::Component,
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
 
-    /** The visible clips' bounds in this panel's coordinates. */
-    juce::RectangleList<int> getVisibleClipBounds() const;
+    /** The visible clips' bounds that intersect `within`, in this panel's coordinates. */
+    juce::RectangleList<int> getVisibleClipBounds(juce::Rectangle<int> within) const;
     void resized() final;
 
     // Keyboard handling
@@ -236,7 +238,8 @@ class TrackContentPanel : public juce::Component,
     std::function<double()>
         getGridSpacingBeats;  // Returns current grid spacing in beats (for line stamp tool)
     // Multi-clip drag methods (public for ClipComponent access)
-    void startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos);
+    void startMultiClipDrag(ClipId anchorClipId, const juce::Point<int>& startPos,
+                            bool forceCopy = false);
     void updateMultiClipDrag(const juce::Point<int>& currentPos);
     void finishMultiClipDrag();
 
@@ -269,17 +272,15 @@ class TrackContentPanel : public juce::Component,
     /// The same destination as a track; @p originalTrackId when it cannot move.
     TrackId clipDragTargetTrackId(TrackId originalTrackId, int slotDelta) const;
 
-    // Lower-zone time selection: a ClipComponent hands its lower-half gestures
-    // back to the panel so the existing time-selection machinery runs over the
-    // clip (the panel's own mouse handlers are private). Events must already be
-    // translated into this panel's coordinate space.
-    void forwardLowerZoneMouseDown(const juce::MouseEvent& panelEvent) {
+    // A ClipComponent hands middle-button pans and touch erases to the panel's
+    // private handlers. Events must already be in this panel's coordinates.
+    void forwardToPanelMouseDown(const juce::MouseEvent& panelEvent) {
         mouseDown(panelEvent);
     }
-    void forwardLowerZoneMouseDrag(const juce::MouseEvent& panelEvent) {
+    void forwardToPanelMouseDrag(const juce::MouseEvent& panelEvent) {
         mouseDrag(panelEvent);
     }
-    void forwardLowerZoneMouseUp(const juce::MouseEvent& panelEvent) {
+    void forwardToPanelMouseUp(const juce::MouseEvent& panelEvent) {
         mouseUp(panelEvent);
     }
 
@@ -291,9 +292,6 @@ class TrackContentPanel : public juce::Component,
     bool pointOnTimeSelectionEdge(int x, int y) const {
         bool isLeft = false;
         return isOnSelectionEdge(x, y, isLeft);
-    }
-    bool pointInUpperTrackZone(int y) const {
-        return isInUpperTrackZone(y);
     }
 
     bool duplicateSelectedArrangementClips(bool includeAutomation, bool asGhost = false);
@@ -348,6 +346,24 @@ class TrackContentPanel : public juce::Component,
 
     std::vector<std::unique_ptr<TrackLane>> trackLanes;
     std::vector<TrackId> visibleTrackIds_;  // Track IDs in display order
+
+    /** @brief The track fields the lanes, clips and automation headers draw. */
+    struct PaintedTrackState {
+        TrackType type = TrackType::Media;
+        juce::String name;
+        juce::Colour colour;
+        bool frozen = false;
+        TrackPlaybackMode playbackMode = TrackPlaybackMode::Arrangement;
+        bool separator = false;
+        bool hasInstrument = false;
+        /// (bus, destination) per send: send automation headers name the destination.
+        std::vector<std::pair<int, TrackId>> sendRoutes;
+
+        bool operator==(const PaintedTrackState&) const = default;
+    };
+    static PaintedTrackState paintedStateOf(const TrackInfo& track);
+    /// Last painted state per track, so volume and pan changes skip the repaint.
+    std::unordered_map<TrackId, PaintedTrackState> paintedTrackStates_;
     int selectedTrackIndex = -1;
     double currentZoom = 1.0;     // horizontal zoom in pixels per beat
     double verticalZoom = 1.0;    // track height multiplier
@@ -386,6 +402,7 @@ class TrackContentPanel : public juce::Component,
 
     // Mouse interaction constants and state
     static constexpr int DRAG_THRESHOLD = 3;  // Pixels of movement to distinguish click from drag
+    interaction::ArrangementPan pan_;
     int mouseDownX = 0;
     int mouseDownY = 0;
 
@@ -457,7 +474,8 @@ class TrackContentPanel : public juce::Component,
     // Clip management
     std::vector<std::unique_ptr<ClipComponent>> clipComponents_;
     void rebuildClipComponents();
-    void updateClipComponentPositions();
+    /** @brief Place the clip components; `refreshOverlaps` also recomputes overlap ranges. */
+    void updateClipComponentPositions(bool refreshOverlaps = true);
     /** @brief Match child z-order to the lane stacking order (#2003) without a rebuild. */
     void restackClipComponents();
     void createClipFromTimeSelection();  // Called on double-click with selection
@@ -472,8 +490,20 @@ class TrackContentPanel : public juce::Component,
     void eraseClipAt(int x, int y);
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
     bool isErasingSweep_ = false;
+    bool rightErase_ = false;
+    juce::Point<int> eraseFrom_;
+    std::unordered_set<ClipId> touchedClips_;
+    void touchClips(juce::Point<int> point);
 
     // Shift-drag clip drawing
+    ClipId paintSource_ = INVALID_CLIP_ID;
+    TrackId paintTarget_ = INVALID_TRACK_ID;
+    double paintAnchor_ = 0.0;
+    double paintMin_ = 0.0;
+    double paintMax_ = 0.0;
+    std::vector<double> paintStarts_;
+    void updateClipPaint(int x);
+
     bool isDrawingClip_ = false;
     TrackId drawingClipTrackId_ = INVALID_TRACK_ID;
     int drawingClipTrackIndex_ = -1;

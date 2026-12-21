@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "TrackChainHeaderParts.hpp"
 
 #include <cmath>
@@ -47,12 +48,12 @@ void TrackTitleLabel::paint(juce::Graphics& g) {
             static_cast<int>(std::ceil(juce::GlyphArrangement::getStringWidth(numberFont, text)));
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_VALUE_TEXT));
         g.setFont(numberFont);
-        g.drawText(text, area.removeFromLeft(width), juce::Justification::centredLeft, false);
+        ruin::drawText(g, text, area.removeFromLeft(width), juce::Justification::centredLeft, false);
         area.removeFromLeft(5);
     }
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-    g.drawText(name_, area, juce::Justification::centredLeft, true);
+    ruin::drawText(g, name_, area, juce::Justification::centredLeft, true);
 }
 
 HeaderValueField::HeaderValueField(Kind kind, magda::DraggableValueLabel& label)
@@ -97,14 +98,14 @@ void HeaderValueField::lookAndFeelChanged() {
 void HeaderValueField::paint(juce::Graphics& g) {
     const auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(bounds, kFieldRadius);
+    ruin::fillRoundedRectangle(g, bounds, kFieldRadius);
 
     const auto dim = ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2);
     if (kind_ == Kind::Gain) {
         auto unit = getLocalBounds().removeFromRight(kUnitWidth + 4).withTrimmedRight(4);
         g.setColour(dim);
         g.setFont(fieldFont());
-        g.drawText("dB", unit, juce::Justification::centredLeft, false);
+        ruin::drawText(g, "dB", unit, juce::Justification::centredLeft, false);
         return;
     }
 

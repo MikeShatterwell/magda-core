@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinControls.hpp"
 #include "MediaDbBrowserContent.hpp"
 
 #include <BinaryData.h>
@@ -169,22 +171,22 @@ juce::Image makePresetDragImage(const juce::StringArray& names) {
         juce::Rectangle<float>(0.0F, 0.0F, static_cast<float>(width), static_cast<float>(height))
             .reduced(0.5F);
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE).withAlpha(0.96F));
-    g.fillRoundedRectangle(bounds, 6.0F);
+    ruin::fillRoundedRectangle(g, bounds, 6.0F);
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
     g.drawRoundedRectangle(bounds, 6.0F, 1.5F);
 
     // Two offset squares read as a stacked "preset".
     const float gy = static_cast<float>(height) * 0.5F;
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-    g.fillRoundedRectangle(8.0F, gy - 6.0F, 8.0F, 8.0F, 2.0F);
+    ruin::fillRoundedRectangle(g, 8.0F, gy - 6.0F, 8.0F, 8.0F, 2.0F);
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE).withAlpha(0.96F));
-    g.fillRoundedRectangle(11.0F, gy - 2.5F, 8.0F, 8.0F, 2.0F);
+    ruin::fillRoundedRectangle(g, 11.0F, gy - 2.5F, 8.0F, 8.0F, 2.0F);
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
     g.drawRoundedRectangle(11.0F, gy - 2.5F, 8.0F, 8.0F, 2.0F, 1.0F);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
     g.setFont(font);
-    g.drawText(text, juce::Rectangle<int>(padLeft, 0, width - padLeft - padRight, height),
+    ruin::drawText(g, text, juce::Rectangle<int>(padLeft, 0, width - padLeft - padRight, height),
                juce::Justification::centredLeft, true);
     return img;
 }
@@ -525,11 +527,11 @@ class MediaDbBrowserContent::ResultsTableModel : public juce::TableListBoxModel 
     void paintRowBackground(juce::Graphics& g, int rowNumber, int width, int height,
                             bool rowIsSelected) override {
         if (rowIsSelected) {
-            g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER));
+            ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER));
             g.setColour(ActiveTheme::getAccentColour());
             g.fillRect(0, 0, 2, height);
         } else if (rowNumber == owner_.hoveredRow_) {
-            g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER).withAlpha(0.5F));
+            ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER).withAlpha(0.5F));
         }
         g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR).withAlpha(0.5F));
         g.drawHorizontalLine(height - 1, 0.0F, static_cast<float>(width));
@@ -553,7 +555,7 @@ class MediaDbBrowserContent::ResultsTableModel : public juce::TableListBoxModel 
             g.setFont(monoFont);
             g.setColour(missing ? ActiveTheme::getColour(ActiveTheme::TEXT_DIM)
                                 : ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-            g.drawText(missing ? juce::String::fromUTF8("\xe2\x80\x93") : text, cell.reduced(8, 0),
+            ruin::drawText(g, missing ? juce::String::fromUTF8("\xe2\x80\x93") : text, cell.reduced(8, 0),
                        juce::Justification::centredRight, false);
         };
 
@@ -610,7 +612,7 @@ class MediaDbBrowserContent::ResultsTableModel : public juce::TableListBoxModel 
                 g.setFont(uiFont);
                 g.setColour(rowMissing ? ActiveTheme::getColour(ActiveTheme::TEXT_DIM)
                                        : ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                g.drawText(displayNameFor(r), cell.withTrimmedLeft(indent).withTrimmedRight(6),
+                ruin::drawText(g, displayNameFor(r), cell.withTrimmedLeft(indent).withTrimmedRight(6),
                            juce::Justification::centredLeft, true);
                 break;
             }
@@ -622,7 +624,7 @@ class MediaDbBrowserContent::ResultsTableModel : public juce::TableListBoxModel 
                 const auto hue = familyColour(r.family);
                 auto pill = cell.reduced(4, 5);
                 g.setColour(hue.withAlpha(0.14F));
-                g.fillRoundedRectangle(pill.toFloat(), static_cast<float>(pill.getHeight()) * 0.5F);
+                ruin::fillRoundedRectangle(g, pill.toFloat(), static_cast<float>(pill.getHeight()) * 0.5F);
                 auto content = pill.reduced(8, 0);
                 const auto dot =
                     content.removeFromLeft(6).toFloat().withSizeKeepingCentre(6.0F, 6.0F);
@@ -630,7 +632,7 @@ class MediaDbBrowserContent::ResultsTableModel : public juce::TableListBoxModel 
                 g.fillEllipse(dot);
                 content.removeFromLeft(6);
                 g.setFont(uiFont);
-                g.drawText(juce::String(r.family), content, juce::Justification::centredLeft, true);
+                ruin::drawText(g, juce::String(r.family), content, juce::Justification::centredLeft, true);
                 drawMenuCaret(pill);
                 break;
             }
@@ -648,7 +650,7 @@ class MediaDbBrowserContent::ResultsTableModel : public juce::TableListBoxModel 
                                                   juce::PathStrokeType::rounded));
                 area.removeFromLeft(7);
                 g.setFont(uiFont);
-                g.drawText(juce::String(r.shape), area, juce::Justification::centredLeft, true);
+                ruin::drawText(g, juce::String(r.shape), area, juce::Justification::centredLeft, true);
                 drawMenuCaret(cell.reduced(4, 5));
                 break;
             }
@@ -667,7 +669,7 @@ class MediaDbBrowserContent::ResultsTableModel : public juce::TableListBoxModel 
                     tags.add(juce::String(t));
                 g.setFont(uiFont);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                g.drawText(tags.joinIntoString(", "), cell.reduced(6, 2),
+                ruin::drawText(g, tags.joinIntoString(", "), cell.reduced(6, 2),
                            juce::Justification::centredLeft, true);
                 break;
             }
@@ -961,10 +963,10 @@ bool MediaDbBrowserContent::ResultsTable::keyPressed(const juce::KeyPress& key) 
 // HeaderLookAndFeel — quiet uppercase column labels
 // ===========================================================================
 
-class MediaDbBrowserContent::HeaderLookAndFeel : public juce::LookAndFeel_V4 {
+class MediaDbBrowserContent::HeaderLookAndFeel : public ::magda::ruin::Controls {
   public:
     void drawTableHeaderBackground(juce::Graphics& g, juce::TableHeaderComponent& header) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
         g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
         g.drawHorizontalLine(header.getHeight() - 1, 0.0F, static_cast<float>(header.getWidth()));
     }
@@ -994,7 +996,7 @@ class MediaDbBrowserContent::HeaderLookAndFeel : public juce::LookAndFeel_V4 {
 
         g.setColour(colour);
         g.setFont(FontManager::getInstance().getMonoFont(10.5F).withExtraKerningFactor(0.08F));
-        g.drawText(columnName.toUpperCase(), area,
+        ruin::drawText(g, columnName.toUpperCase(), area,
                    numeric ? juce::Justification::centredRight : juce::Justification::centredLeft,
                    true);
         juce::ignoreUnused(header);
@@ -1234,7 +1236,7 @@ void MediaDbBrowserContent::lookAndFeelChanged() {
 }
 
 void MediaDbBrowserContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
     g.setColour(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     g.fillRect(headerBand_);
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
@@ -1975,16 +1977,23 @@ void MediaDbBrowserContent::startAnalyzingFileIds(std::vector<std::int64_t> file
         try {
             magda::media::MediaDatabase bgDb(magda::media::MediaDbContext::getInstance().dbPath());
             auto& ctx = magda::media::MediaDbContext::getInstance();
-            auto* encoder = ctx.audioEncoder();
+            const auto encoder = ctx.audioEncoder();
             // The indexer writes CLAP zero-shot tags during the embedding
             // pass when the text encoder + tokenizer are available (issue
             // #1319). Pass providers rather than already-loaded pointers so
             // the ~480 MB text-model load is deferred until the indexer
-            // actually has pending audio rows to embed.
+            // actually has pending audio rows to embed. Each provider keeps
+            // its model alive for the indexer's lifetime.
             magda::media::MediaDbIndexer indexer(
-                bgDb, encoder,
-                []() { return magda::media::MediaDbContext::getInstance().textEncoder(); },
-                []() { return magda::media::MediaDbContext::getInstance().tokenizer(); });
+                bgDb, encoder.get(),
+                [held = std::shared_ptr<magda::media::ClapTextEncoder>{}]() mutable {
+                    held = magda::media::MediaDbContext::getInstance().textEncoder();
+                    return held.get();
+                },
+                [held = std::shared_ptr<magda::media::RobertaTokenizer>{}]() mutable {
+                    held = magda::media::MediaDbContext::getInstance().tokenizer();
+                    return held.get();
+                });
             indexer.setShouldCancel([cancelToken]() { return cancelToken && cancelToken->load(); });
             indexer.setFailureCallback(
                 [](const std::filesystem::path& failedPath, const std::string& reason) {
@@ -2226,9 +2235,9 @@ void MediaDbBrowserContent::runSearch() {
             // First call from a worker also pays the lazy-load cost
             // (multi-second). Subsequent calls are cheap; ORT Session::Run
             // is documented thread-safe so a shared encoder pointer is OK.
-            auto* textEnc = ctx.textEncoder();
-            auto* tok = ctx.tokenizer();
-            magda::media::MediaDbQuery query(*self->searchDb_, textEnc, tok);
+            const auto textEnc = ctx.textEncoder();
+            const auto tok = ctx.tokenizer();
+            magda::media::MediaDbQuery query(*self->searchDb_, textEnc.get(), tok.get());
             results = query.search(std::optional<std::string>{text}, filters, kPageSize, offset, {},
                                    sort);
         } catch (...) {
@@ -2550,26 +2559,34 @@ void MediaDbBrowserContent::runIndexing(const juce::File& dir,
             if (!ctx.isAudioEncoderLoaded() && std::filesystem::exists(ctx.audioModelPath())) {
                 postStatus("Loading Sample Tagger audio model...");
             }
-            auto* encoder = ctx.audioEncoder();
+            const auto encoder = ctx.audioEncoder();
 
             // Wrap the text encoder + tokenizer getters so the first access
             // (driven by zero-shot tagging inside the embed loop) surfaces a
-            // status message before its own multi-second load.
-            auto textEncoderGetter = [postStatus]() -> magda::media::ClapTextEncoder* {
+            // status message before its own multi-second load. Each getter
+            // keeps its model alive for the indexer's lifetime.
+            auto textEncoderGetter =
+                [postStatus, held = std::shared_ptr<magda::media::ClapTextEncoder>{}]() mutable
+                -> magda::media::ClapTextEncoder* {
                 auto& c = magda::media::MediaDbContext::getInstance();
                 if (!c.isTextEncoderLoaded() && std::filesystem::exists(c.textModelPath())) {
                     postStatus("Loading Sample Tagger text model...");
                 }
-                return c.textEncoder();
+                held = c.textEncoder();
+                return held.get();
             };
-            auto tokenizerGetter = [postStatus]() -> magda::media::RobertaTokenizer* {
+            auto tokenizerGetter =
+                [postStatus, held = std::shared_ptr<magda::media::RobertaTokenizer>{}]() mutable
+                -> magda::media::RobertaTokenizer* {
                 auto& c = magda::media::MediaDbContext::getInstance();
                 if (!c.isTokenizerLoaded() && std::filesystem::exists(c.tokenizerJsonPath())) {
                     postStatus("Loading Sample Tagger tokenizer...");
                 }
-                return c.tokenizer();
+                held = c.tokenizer();
+                return held.get();
             };
-            magda::media::MediaDbIndexer indexer(bgDb, encoder, textEncoderGetter, tokenizerGetter);
+            magda::media::MediaDbIndexer indexer(bgDb, encoder.get(), std::move(textEncoderGetter),
+                                                 std::move(tokenizerGetter));
             indexer.setScanTagOptions(tagOptions);
             indexer.setShouldCancel([cancelToken]() { return cancelToken && cancelToken->load(); });
             indexer.setFailureCallback([&failureMutex, &failureCount,

@@ -1,15 +1,17 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinInput.hpp"
 #include "TimelineComponent.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 #include "../../themes/ActiveTheme.hpp"
-#include "../../themes/CursorManager.hpp"
+#include "../../themes/Skeuo.hpp"
 #include "../../themes/FontManager.hpp"
-#include "Config.hpp"
 #include "LoopStripRenderer.hpp"
 #include "core/GestureRouter.hpp"
 #include "core/TempoUtils.hpp"
@@ -163,21 +165,29 @@ void TimelineComponent::timelineStateChanged(const TimelineState& state, ChangeF
         needsRepaint = true;
     }
 
-    // Playhead and tempo/time-sig don't affect cached pixel positions (ppb zoom) directly.
-    if (hasFlag(changes, ChangeFlags::Playhead)) {
+    // MainView draws the playhead, so a Playhead change alone leaves the ruler as it is.
+    if (hasFlag(changes, ChangeFlags::Playhead))
         playheadPositionBeats = state.playhead.getCurrentPositionBeats();
+    if (hasFlag(changes, ChangeFlags::Tempo) || hasFlag(changes, ChangeFlags::Sections) ||
+        hasFlag(changes, ChangeFlags::Punch) || hasFlag(changes, ChangeFlags::Display))
+        needsRepaint = true;
+    if (tempoBPM != state.tempo.bpm ||
+        timeSignatureNumerator != state.tempo.timeSignatureNumerator ||
+        timeSignatureDenominator != state.tempo.timeSignatureDenominator) {
+        tempoBPM = state.tempo.bpm;
+        timeSignatureNumerator = state.tempo.timeSignatureNumerator;
+        timeSignatureDenominator = state.tempo.timeSignatureDenominator;
         needsRepaint = true;
     }
-    tempoBPM = state.tempo.bpm;
-    timeSignatureNumerator = state.tempo.timeSignatureNumerator;
-    timeSignatureDenominator = state.tempo.timeSignatureDenominator;
 
     if (needsRepaint)
         repaint();
 }
 
 void TimelineComponent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
+    const auto slice = getLocalBounds().getIntersection(g.getClipBounds());
+    ruin::surface(g, getLocalBounds().withX(slice.getX()).withWidth(slice.getWidth()),
+                  ruin::Surface::rail, ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
 
     // Get layout configuration
     auto& layout = LayoutConfig::getInstance();
@@ -203,13 +213,6 @@ void TimelineComponent::paint(juce::Graphics& g) {
     if (isXVisible(g, getWidth(), getWidth() - 1)) {
         auto rightEdge = static_cast<float>(getWidth() - 1);
         g.drawLine(rightEdge, 0.0f, rightEdge, static_cast<float>(getHeight()), 1.0f);
-    }
-
-    // Show visual feedback when actively zooming
-    if (isZooming) {
-        // Slightly brighten the background when zooming
-        g.setColour(ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND).brighter(0.1f));
-        g.fillRect(g.getClipBounds());
     }
 
     drawMarkerGuides(g);
@@ -332,6 +335,12 @@ juce::String TimelineComponent::formatTimePosition(double timeInSeconds) const {
 }
 
 void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown()) {
+        const int x = getController() ? getController()->getState().zoom.scrollX : 0;
+        pan_.begin(event.mods, event.getScreenPosition(), {x, 0});
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
     // Give keyboard focus to viewport so shortcuts work after clicking timeline
     // Timeline is inside a viewport, so we need to go up to find a focusable parent
     auto* parent = getParentComponent();
@@ -393,36 +402,15 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
         return;
     }
 
-    // Store initial mouse position for drag detection
-    mouseDownX = event.x;
-    mouseDownY = event.y;
-    zoomStartValue = pixelsPerBeat;
-    isZooming = false;
-    zoomDragAxis = GestureAxis::Vertical;
-    isPendingPlayheadClick = false;
-    isDraggingTimeSelection = false;
-
-    // Get layout configuration for zone calculations
-    auto& layout = LayoutConfig::getInstance();
-    int chordHeight = layout.chordRowHeight;
-    int arrangementHeight = layout.arrangementBarHeight;
-    int timeRulerHeight = layout.timeRulerHeight;
-    (void)timeRulerHeight;
-    int arrangementBottom = chordHeight + arrangementHeight;
     const auto rows = rulerRows();
-    int timeRulerEnd = getHeight();
-
-    // Zones follow the row layout: the playhead row (bottom) is the time
-    // selection / scrub zone, the loop row drags the loop, everything above is
-    // the zoom/playhead-click area.
-    bool inSectionsArea = event.y >= chordHeight && event.y <= arrangementBottom;
-    bool inTimeRulerArea = event.y > arrangementBottom && event.y < rows.playheadTop;
-    // The strip beneath the loop marker area: dragging here selects a time range
-    // across ALL tracks (all clips) via onRulerTimeSelectionChanged.
-    bool inAllTracksSelectionStrip = event.y >= rows.playheadTop && event.y <= timeRulerEnd;
+    const auto& layout = LayoutConfig::getInstance();
+    const auto band = rows.target(event.y);
+    const bool inSectionsArea = event.y >= layout.chordRowHeight && band == RulerRows::sections;
+    const bool inAllTracksSelectionStrip = band == RulerRows::range;
 
     // Check for loop marker dragging — only within the loop row.
-    if (event.y >= rows.loopTop && event.y < rows.loopBottom) {
+    if (band == RulerRows::loop) {
+        loopBypassSnap_ = event.mods.isAltDown();
         if (loopInteraction_.mouseDown(event.x, event.y))
             return;
     }
@@ -456,10 +444,10 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
         return;
     }
 
-    // Zone 1b: Upper ruler area - prepare for click (playhead) or drag (zoom)
-    // Don't set playhead yet - wait for mouseUp to distinguish click from drag
-    if (inTimeRulerArea) {
-        isPendingPlayheadClick = true;
+    // Latch the gesture on press so crossing the range lane never changes modes.
+    if (event.y >= rows.barsTop) {
+        isScrubbing_ = true;
+        scrubTo(event);
         return;
     }
 
@@ -483,10 +471,7 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
                 return;
             }
         }
-        // If no section found, fall through to allow zoom
     }
-
-    // Zone 3: Empty area - prepare for zoom dragging
 }
 
 void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
@@ -497,10 +482,9 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
     int arrangementBottom = chordHeight + arrangementHeight;
 
     const auto rows = rulerRows();
-    int loopStripTop = rows.loopTop;
-    int tickAreaTop = rows.loopBottom;
+    const auto band = rows.target(event.y);
 
-    if (event.y >= chordHeight && event.y <= arrangementBottom) {
+    if (event.y >= chordHeight && event.y < arrangementBottom) {
         // In arrangement area - check for section edges if not locked
         if (!arrangementLocked) {
             int sectionIndex = findSectionAtPosition(event.x, event.y);
@@ -515,7 +499,7 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
         setMouseCursor(juce::MouseCursor::NormalCursor);
     } else {
         // In time ruler area — check loop markers only within the loop strip
-        if (event.y >= loopStripTop && event.y < tickAreaTop) {
+        if (band == RulerRows::loop) {
             auto loopCursor = loopInteraction_.getCursor(event.x, event.y);
             if (loopCursor != juce::MouseCursor::NormalCursor) {
                 setMouseCursor(loopCursor);
@@ -523,22 +507,36 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event) {
             }
         }
 
-        // The bottom playhead row is the time-selection zone; everything above it
-        // zooms. Use the SAME boundary as mouseDown (rows.playheadTop) so the
-        // I-beam never appears over an area where a drag actually zooms.
-        if (event.y >= rows.playheadTop) {
-            bool overEndEdge = false;
-            if (hitTimeSelectionEdge(event.x, overEndEdge))
-                setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-            else
-                setMouseCursor(juce::MouseCursor::IBeamCursor);
-        } else {
-            setMouseCursor(CursorManager::getInstance().getZoomCursor());
-        }
+        const bool range = band == RulerRows::range;
+        bool endEdge = false;
+        setMouseCursor(range && hitTimeSelectionEdge(event.x, endEdge)
+                           ? juce::MouseCursor::LeftRightResizeCursor
+                           : range ? juce::MouseCursor::CrosshairCursor
+                                   : juce::MouseCursor::NormalCursor);
     }
 }
 
+void TimelineComponent::scrubTo(const juce::MouseEvent& event) {
+    const bool bypassSnap = event.mods.isAltDown();
+    double beats = juce::jlimit(0.0, getTimelineLengthBeats(), pixelToBeats(event.x));
+    if (snapEnabled && !bypassSnap)
+        beats = snapBeatsToGrid(beats);
+    setPlayheadPositionBeats(beats);
+    if (onPlayheadPositionBeatsChanged)
+        onPlayheadPositionBeatsChanged(beats, bypassSnap);
+}
+
 void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
+    if (pan_.active()) {
+        const auto pos = pan_.position(event.getScreenPosition());
+        if (auto* controller = getController())
+            controller->dispatch(SetScrollPositionEvent{juce::jmax(0, pos.x)});
+        return;
+    }
+    if (isScrubbing_) {
+        scrubTo(event);
+        return;
+    }
     // Handle time selection dragging first
     if (isDraggingTimeSelection) {
         double currentBeats = pixelToBeats(event.x);
@@ -565,6 +563,7 @@ void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
     }
 
     // Handle loop marker dragging
+    loopBypassSnap_ = event.mods.isAltDown();
     if (loopInteraction_.mouseDrag(event.x, event.y))
         return;
 
@@ -609,86 +608,19 @@ void TimelineComponent::mouseDrag(const juce::MouseEvent& event) {
         return;
     }
 
-    const int deltaX = std::abs(event.x - mouseDownX);
-    const int deltaY = std::abs(event.y - mouseDownY);
 
-    if (juce::jmax(deltaX, deltaY) > DRAG_THRESHOLD) {
-        auto dragAxis = isZooming
-                            ? zoomDragAxis
-                            : (deltaX > deltaY ? GestureAxis::Horizontal : GestureAxis::Vertical);
-        auto dragDelta =
-            dragAxis == GestureAxis::Horizontal ? event.x - mouseDownX : mouseDownY - event.y;
-        auto gesture = GestureRouter::getInstance().resolveDrag(
-            GestureContext::Arrangement, GestureArea::Ruler, dragAxis, event.mods,
-            static_cast<float>(dragDelta), {mouseDownX, mouseDownY});
-
-        if (!isZooming && gesture.type != GestureActionType::ZoomHorizontal) {
-            const auto alternateAxis = dragAxis == GestureAxis::Horizontal
-                                           ? GestureAxis::Vertical
-                                           : GestureAxis::Horizontal;
-            const int alternateDelta = alternateAxis == GestureAxis::Horizontal
-                                           ? event.x - mouseDownX
-                                           : mouseDownY - event.y;
-            const auto alternateGesture = GestureRouter::getInstance().resolveDrag(
-                GestureContext::Arrangement, GestureArea::Ruler, alternateAxis, event.mods,
-                static_cast<float>(alternateDelta), {mouseDownX, mouseDownY});
-            if (alternateGesture.type == GestureActionType::ZoomHorizontal) {
-                dragAxis = alternateAxis;
-                dragDelta = alternateDelta;
-                gesture = alternateGesture;
-            }
-        }
-
-        if (gesture.type != GestureActionType::ZoomHorizontal)
-            return;
-
-        // Vertical drag detected - this is a zoom operation
-        if (!isZooming) {
-            isZooming = true;
-            zoomDragAxis = dragAxis;
-            isPendingPlayheadClick = false;  // Cancel any pending playhead click
-            // Capture the beat position under the mouse at zoom start (using initial zoom level)
-            zoomAnchorBeats = pixelToBeats(mouseDownX);
-            zoomAnchorBeats = juce::jlimit(0.0, getTimelineLengthBeats(), zoomAnchorBeats);
-            // Capture the screen X position where the mouse is (relative to this component)
-            zoomAnchorScreenX = mouseDownX;
-            repaint();
-        }
-
-        double newZoom = zoomStartValue * std::pow(2.0, gesture.magnitude);
-
-        // Calculate minimum zoom based on timeline length and viewport width
-        // Allow zooming out to 1/4 of the fit-to-viewport level
-        auto& config = magda::Config::getInstance();
-        const double minZoomLevel = config.getMinZoomLevel();
-        const double maxZoomLevel = config.getMaxZoomLevel();
-        double minZoom = minZoomLevel;
-        if (timelineLength > 0 && viewportWidth > 0) {
-            double availableWidth = viewportWidth - 50.0;
-            minZoom = (availableWidth / timelineLength) * 0.25;
-            minZoom = juce::jmax(minZoom, minZoomLevel);
-        }
-
-        // Apply limits
-        if (std::isnan(newZoom) || newZoom < minZoom) {
-            newZoom = minZoom;
-        } else if (newZoom > maxZoomLevel) {
-            newZoom = maxZoomLevel;
-        }
-
-        // Call the callback with zoom value, anchor beat, and screen position
-        if (onZoomChanged) {
-            onZoomChanged(newZoom, zoomAnchorBeats, zoomAnchorScreenX);
-        }
-    }
 }
 
 void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown())
+        return;
     auto& layout = LayoutConfig::getInstance();
     int rulerTop = layout.chordRowHeight + layout.arrangementBarHeight;
 
-    // Check if double-click is in the ruler area (below chord and arrangement)
+    const auto rows = rulerRows();
     if (event.y >= rulerTop) {
+        if (rows.target(event.y) != RulerRows::loop)
+            return;
         // Double-click in ruler area - zoom to fit loop if enabled
         if (loopInteraction_.isEnabled() && loopInteraction_.getStartPosition() >= 0 &&
             loopInteraction_.getEndPosition() > loopInteraction_.getStartPosition()) {
@@ -718,6 +650,12 @@ void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event) {
 }
 
 void TimelineComponent::mouseUp(const juce::MouseEvent& event) {
+    if (pan_.finish()) {
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        return;
+    }
+    if (std::exchange(isScrubbing_, false))
+        return;
     // Finalize time selection if we were dragging
     if (isDraggingTimeSelection) {
         // If selection is too small (just a click), move playhead instead
@@ -747,37 +685,10 @@ void TimelineComponent::mouseUp(const juce::MouseEvent& event) {
     isDraggingSection = false;
     isDraggingEdge = false;
     isDraggingStart = false;
-    loopInteraction_.mouseUp(event.x, event.y);
-
-    // End zoom operation
-    if (isZooming && onZoomEnd) {
-        onZoomEnd();
-    }
-
-    // Handle pending playhead click - if we didn't zoom, set the playhead
-    // Skip if this is a double-click (getNumberOfClicks() > 1) to allow zoom-to-fit
-    if (isPendingPlayheadClick && !isZooming && event.getNumberOfClicks() == 1) {
-        // Check if we haven't moved much (it's a click, not a drag)
-        int deltaX = std::abs(event.x - mouseDownX);
-        int deltaY = std::abs(event.y - mouseDownY);
-
-        if (deltaX <= DRAG_THRESHOLD && deltaY <= DRAG_THRESHOLD) {
-            // It was a click - set playhead position
-            double clickBeats = pixelToBeats(mouseDownX);
-            clickBeats = juce::jlimit(0.0, getTimelineLengthBeats(), clickBeats);
-            if (snapEnabled && !event.mods.isAltDown()) {
-                clickBeats = snapBeatsToGrid(clickBeats);
-            }
-            setPlayheadPositionBeats(clickBeats);
-
-            if (onPlayheadPositionBeatsChanged)
-                onPlayheadPositionBeatsChanged(clickBeats, event.mods.isAltDown());
-        }
-    }
-
-    isPendingPlayheadClick = false;
-    isZooming = false;
-    zoomDragAxis = GestureAxis::Vertical;
+    // A click in the loop row that drew nothing moves the playhead, as it did before drawing.
+    const bool loopRowPress = loopInteraction_.isDrawing();
+    if (!loopInteraction_.mouseUp(event.x, event.y) && loopRowPress)
+        scrubTo(event);
 
     repaint();
 }
@@ -919,8 +830,8 @@ void TimelineComponent::drawBarNumberLabel(juce::Graphics& g, const juce::String
             const int mx = beatsToPixel(marker.positionBeats) + LayoutConfig::TIMELINE_LEFT_PADDING;
             if (std::abs(mx - x) <= boxW / 2.0f + 1.0f) {
                 auto bg = ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND);
-                g.setColour(isZooming ? bg.brighter(0.1f) : bg);
-                g.fillRoundedRectangle(static_cast<float>(x) - boxW / 2.0f,
+                g.setColour(bg);
+                ruin::fillRoundedRectangle(g, static_cast<float>(x) - boxW / 2.0f,
                                        static_cast<float>(labelY) - vPad, boxW, boxH, 3.0f);
                 break;
             }
@@ -929,7 +840,9 @@ void TimelineComponent::drawBarNumberLabel(juce::Graphics& g, const juce::String
 
     g.setColour(
         ActiveTheme::getColour(strong ? ActiveTheme::TEXT_PRIMARY : ActiveTheme::TEXT_SECONDARY));
-    g.drawText(text, x - 35, labelY, 70, labelHeight, juce::Justification::centredTop);
+    if (!ruin::label(g, {x-35, labelY, 70, labelHeight}, text,
+                     ActiveTheme::getSecondaryTextColour(), g.getCurrentFont().getHeight() * .86f, false, true))
+        ruin::drawText(g, text, x - 35, labelY, 70, labelHeight, juce::Justification::centredTop);
 }
 
 bool TimelineComponent::secondsRowShown() const {
@@ -940,18 +853,49 @@ float TimelineComponent::barLabelFontSize() const {
     return secondsRowShown() ? 12.0f : 14.0f;
 }
 
+TimelineComponent::RulerRows::Band TimelineComponent::RulerRows::target(int y) const {
+    const std::array<int,6> heights{barsTop, -1, secondsBottom-secondsTop, loopBottom-loopTop,
+                                    rangeBottom-rangeTop, playheadBottom-playheadTop};
+    const auto targetIndex = ruin::hit({0,0,8,playheadBottom},ruin::Axis::column,heights,{4,y});
+    if (targetIndex >= 0)
+        return static_cast<Band>(targetIndex);
+    return y < barsTop ? sections : y < barsBottom ? bars : y < secondsBottom ? seconds
+         : y < loopBottom ? loop : y < rangeBottom ? range : playhead;
+}
+
 TimelineComponent::RulerRows TimelineComponent::rulerRows() const {
     auto& layout = LayoutConfig::getInstance();
     RulerRows r;
     r.hasSeconds = secondsRowShown();
     const int secH = r.hasSeconds ? layout.secondsRowHeight : 0;
 
+    // A horizontal zoom can span millions of pixels. The ruler's hit regions only
+    // depend on its vertical cross-section, shared by the painter and gestures.
+    const std::array<int, 6> heights{layout.chordRowHeight + layout.arrangementBarHeight,
+        -1, secH, LayoutConfig::arrangementLoopRowHeight, LayoutConfig::rangeRowHeight,
+        layout.playheadRowHeight};
+    std::array<ruin::Rect, 6> regions;
+    if (ruin::flow({0, 0, 8, getHeight()}, ruin::Axis::column, heights, regions)) {
+        r.barsTop = regions[1].getY();
+        r.barsBottom = regions[1].getBottom();
+        r.secondsTop = regions[2].getY();
+        r.secondsBottom = regions[2].getBottom();
+        r.loopTop = regions[3].getY();
+        r.loopBottom = regions[3].getBottom();
+        r.rangeTop = regions[4].getY();
+        r.rangeBottom = regions[4].getBottom();
+        r.playheadTop = regions[5].getY();
+        r.playheadBottom = regions[5].getBottom();
+        return r;
+    }
     // Rows stack from the bottom: playhead and loop have fixed heights; the
     // seconds row sits above the loop; the bars row takes whatever is left (so
     // it grows to fill the seconds space when seconds is hidden).
     r.playheadBottom = getHeight();
     r.playheadTop = r.playheadBottom - layout.playheadRowHeight;
-    r.loopBottom = r.playheadTop;
+    r.rangeBottom = r.playheadTop;
+    r.rangeTop = r.rangeBottom - LayoutConfig::rangeRowHeight;
+    r.loopBottom = r.rangeTop;
     r.loopTop = r.loopBottom - LayoutConfig::arrangementLoopRowHeight;
     r.secondsBottom = r.loopTop;
     r.secondsTop = r.secondsBottom - secH;
@@ -971,10 +915,13 @@ void TimelineComponent::drawSecondsBandLabel(juce::Graphics& g, int x, const juc
     // wide "0:00" would clip when centred; left-align it nudged to the edge.
     // Every other bar can be scrolled into view, so it stays centred.
     const int h = rows.secondsBottom - rows.secondsTop;
+    if (ruin::label(g, {isFirstBar ? 2 : x-35, rows.secondsTop, 70, h}, text,
+                    ActiveTheme::getSecondaryTextColour(), 8.f, false, !isFirstBar))
+        return;
     if (isFirstBar) {
-        g.drawText(text, 2, rows.secondsTop, 70, h, juce::Justification::centredLeft);
+        ruin::drawText(g, text, 2, rows.secondsTop, 70, h, juce::Justification::centredLeft);
     } else {
-        g.drawText(text, x - 35, rows.secondsTop, 70, h, juce::Justification::centred);
+        ruin::drawText(g, text, x - 35, rows.secondsTop, 70, h, juce::Justification::centred);
     }
 }
 
@@ -1090,7 +1037,7 @@ void TimelineComponent::drawTimeMarkers(juce::Graphics& g) {
                     }
 
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                    g.drawText(timeStr, x - 35, labelY, 70, labelHeight,
+                    ruin::drawText(g, timeStr, x - 35, labelY, 70, labelHeight,
                                juce::Justification::centredTop);
                 }
             }
@@ -1241,12 +1188,12 @@ void TimelineComponent::drawTimeMarkers(juce::Graphics& g) {
                 } else if (isBeatStart && !isBarStart && beatPixelSpacing >= 50) {
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
                     g.setFont(FontManager::getInstance().getUIFont(10.0f));
-                    g.drawText(juce::String(bar) + "." + juce::String(beatInBar), x - 25, labelY,
+                    ruin::drawText(g, juce::String(bar) + "." + juce::String(beatInBar), x - 25, labelY,
                                50, labelHeight, juce::Justification::centredTop);
                 } else if (isOn16th && pixelsPerSubdiv >= 30) {
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                     g.setFont(FontManager::getInstance().getUIFont(8.0f));
-                    g.drawText(juce::String(bar) + "." + juce::String(beatInBar) + "." +
+                    ruin::drawText(g, juce::String(bar) + "." + juce::String(beatInBar) + "." +
                                    juce::String(sixteenth + 1),
                                x - 30, labelY + 2, 60, labelHeight,
                                juce::Justification::centredTop);
@@ -1298,24 +1245,12 @@ void TimelineComponent::drawTimeMarkers(juce::Graphics& g) {
                     if (beatPixelSpacing >= 50) {
                         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
                         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-                        g.drawText(juce::String(bar) + "." + juce::String(beatInBar), x - 25,
+                        ruin::drawText(g, juce::String(bar) + "." + juce::String(beatInBar), x - 25,
                                    labelY, 50, labelHeight, juce::Justification::centredTop);
                     }
                 }
             }
         }
-    }
-}
-
-void TimelineComponent::drawPlayhead(juce::Graphics& g) {
-    int playheadX = beatsToPixel(playheadPositionBeats) + LayoutConfig::TIMELINE_LEFT_PADDING;
-    if (playheadX >= 0 && playheadX < getWidth()) {
-        // Draw shadow for better visibility
-        g.setColour(juce::Colours::black.withAlpha(0.6f));
-        g.drawLine(playheadX + 1, 0, playheadX + 1, getHeight(), 5.0f);
-        // Draw main playhead line
-        g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-        g.drawLine(playheadX, 0, playheadX, getHeight(), 4.0f);
     }
 }
 
@@ -1386,7 +1321,7 @@ void TimelineComponent::drawSection(juce::Graphics& g, const ArrangementSection&
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
 
         // Draw section name without lock symbol (lock will be shown elsewhere)
-        g.drawText(section.name, sectionArea.reduced(2), juce::Justification::centred, true);
+        ruin::drawText(g, section.name, sectionArea.reduced(2), juce::Justification::centred, true);
     }
 }
 
@@ -1443,7 +1378,7 @@ void TimelineComponent::setLoopRegionBeats(double startBeats, double endBeats) {
     loopInteraction_.setLoopRange(s, e, valid);
 
     if (onLoopRegionBeatsChanged) {
-        onLoopRegionBeatsChanged(s, e);
+        onLoopRegionBeatsChanged(s, e, false);
     }
 
     repaint();
@@ -1453,7 +1388,7 @@ void TimelineComponent::clearLoopRegion() {
     loopInteraction_.setLoopRange(-1.0, -1.0, false);
 
     if (onLoopRegionBeatsChanged) {
-        onLoopRegionBeatsChanged(-1.0, -1.0);
+        onLoopRegionBeatsChanged(-1.0, -1.0, false);
     }
 
     repaint();
@@ -1494,13 +1429,17 @@ void TimelineComponent::initLoopInteraction() {
         return beatsToPixel(beats) + LayoutConfig::TIMELINE_LEFT_PADDING;
     };
     host.snapPosition = [this](double beats) -> double {
-        if (snapEnabled)
+        if (snapEnabled && !loopBypassSnap_)
             return snapBeatsToGrid(beats);
         return beats;
     };
     host.onLoopChanged = [this](double start, double end) {
         if (onLoopRegionBeatsChanged)
-            onLoopRegionBeatsChanged(start, end);
+            onLoopRegionBeatsChanged(start, end, false);
+    };
+    host.onLoopDrawn = [this](double start, double end) {
+        if (onLoopRegionBeatsChanged)
+            onLoopRegionBeatsChanged(start, end, true);
     };
     host.onRepaint = [this]() { repaint(); };
     host.maxPosition = getTimelineLengthBeats();
@@ -1597,8 +1536,21 @@ bool TimelineComponent::hitTimeSelectionEdge(int x, bool& isEndEdge) const {
 }
 
 void TimelineComponent::drawTimeSelection(juce::Graphics& g) {
+    const auto rows = rulerRows();
+    const auto lane = getLocalBounds().withY(rows.rangeTop).withHeight(LayoutConfig::rangeRowHeight);
+    ruin::surface(g, lane.getIntersection(g.getClipBounds()), ruin::Surface::panel,
+                  ActiveTheme::getColour(ActiveTheme::BACKGROUND_ALT));
+    g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
+    g.drawHorizontalLine(rows.rangeTop, 0.f, static_cast<float>(getWidth()));
+    g.drawHorizontalLine(rows.rangeBottom - 1, 0.f, static_cast<float>(getWidth()));
     if (timeSelectionStartBeats < 0 || timeSelectionEndBeats < 0 ||
         timeSelectionEndBeats <= timeSelectionStartBeats) {
+        g.setFont(FontManager::getInstance().getUIFont(11.5f));
+        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
+        const int left = juce::jmax(0, -getX());
+        auto hint = lane.withX(left + 8).withWidth(140);
+        if (!ruin::label(g, hint, "Drag to select range", ActiveTheme::getSecondaryTextColour(), 10.f))
+            g.drawText("Drag to select range", hint, juce::Justification::centredLeft, false);
         return;
     }
 
@@ -1608,23 +1560,23 @@ void TimelineComponent::drawTimeSelection(juce::Graphics& g) {
     // Accent-blue strip in the range row (directly beneath the loop). Blue keeps
     // the time selection distinct from the near-white playhead and the green loop
     // above it.
-    const auto rows = rulerRows();
-    const int rowH = rows.playheadBottom - rows.playheadTop;
+
+    const int rowH = rows.rangeBottom - rows.rangeTop;
     const int height = juce::jmax(2, rowH / 2);  // half the row, vertically centered
-    const int top = rows.playheadTop + (rowH - height) / 2;
+    const int top = rows.rangeTop + (rowH - height) / 2;
     auto selectionArea = getVisibleRect(g, getWidth(), startX, endX, top, height);
     if (selectionArea.isEmpty())
         return;
 
     // Faint tinted bar between the handles.
-    g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.38f));
-    g.fillRoundedRectangle(selectionArea.toFloat(), static_cast<float>(height) / 2.0f);
+    ruin::surface(g, selectionArea, ruin::Surface::selection,
+                  ActiveTheme::getAccentColour().withAlpha(.38f), juce::Colours::transparentBlack, height/2);
 
     // Brighter diamond (rhombus) handles at the range edges. These are the
     // endpoint markers and double as the drag handles (see hitTimeSelectionEdge).
     const auto handleColour = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY_SOFT);
-    const float cy = static_cast<float>(rows.playheadTop + rows.playheadBottom) * 0.5f;
-    const auto dh = static_cast<float>(rows.playheadBottom - rows.playheadTop);
+    const float cy = static_cast<float>(rows.rangeTop + rows.rangeBottom) * 0.5f;
+    const auto dh = static_cast<float>(rows.rangeBottom - rows.rangeTop);
     constexpr float dw = 8.0f;
     g.setColour(handleColour);
     const auto diamond = [&](int x) {

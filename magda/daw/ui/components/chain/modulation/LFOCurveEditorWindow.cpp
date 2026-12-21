@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "modulation/LFOCurveEditorWindow.hpp"
 
 #include "core/PresetManager.hpp"
@@ -395,7 +396,7 @@ void LFOCurveEditorContent::lookAndFeelChanged() {
 }
 
 void LFOCurveEditorContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
 
     // Header and footer strips, ruled off from the curve.
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_HEAD));

@@ -338,6 +338,17 @@ sdk::ParameterDescriptor slotInfo(int index) {
             info.defaultValue = 0.0f;
             break;
 
+        // At 100% the lowest velocity starts on Sample Start and the highest just before
+        // Sample End.
+        case MagdaSamplerPlugin::kVelStart:
+            info.stableId = "velStart";
+            info.name = "Vel Start";
+            info.minValue = 0.0f;
+            info.maxValue = 1.0f;
+            info.defaultValue = 0.0f;
+            info.displayFormat = DisplayFormat::Percent;
+            break;
+
         default:
             break;
     }
@@ -474,6 +485,7 @@ SamplerVoiceSettings MagdaSamplerPlugin::voiceSettings() const {
     markers.loopEnd = displayValue(kLoopEnd);
 
     settings.velocityAmount = displayValue(kVelAmount);
+    settings.velocityStart = displayValue(kVelStart);
     settings.voiceMode = static_cast<int>(std::lround(displayValue(kVoiceMode)));
     settings.glideSeconds = displayValue(kGlide) / 1000.0;
     return settings;

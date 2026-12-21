@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ProgramChangeLaneComponent.hpp"
 
 #include <algorithm>
@@ -206,7 +207,7 @@ void ProgramChangeLaneComponent::paint(juce::Graphics& g) {
     g.setFont(labelFont());
     if (clip == nullptr || all.empty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText("Click to add a program change", bounds.reduced(8, 0),
+        ruin::drawText(g, "Click to add a program change", bounds.reduced(8, 0),
                    juce::Justification::centredLeft, true);
     }
 
@@ -224,13 +225,13 @@ void ProgramChangeLaneComponent::paint(juce::Graphics& g) {
                                                    bounds.getHeight() - 2 * kHandleInset)
                                   .toFloat();
             g.setColour(colour.withAlpha(isSelected ? 0.55f : 0.4f));
-            g.fillRoundedRectangle(body, 3.0f);
+            ruin::fillRoundedRectangle(g, body, 3.0f);
             g.setColour(isSelected ? ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY) : colour);
             g.drawRoundedRectangle(body.reduced(0.5f), 3.0f, 1.0f);
 
             const auto handle = handleArea(block, change).toFloat();
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-            g.drawText(programChangeLabel(change), handle.reduced(kHandlePadding, 0.0f),
+            ruin::drawText(g, programChangeLabel(change), handle.reduced(kHandlePadding, 0.0f),
                        juce::Justification::centredLeft, true);
         }
     }
@@ -239,7 +240,7 @@ void ProgramChangeLaneComponent::paint(juce::Graphics& g) {
         const auto x = static_cast<float>(*addHoverX_);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.8f));
         g.drawVerticalLine(*addHoverX_, 2.0f, static_cast<float>(bounds.getHeight() - 2));
-        g.drawText("+", juce::Rectangle<float>(x + 3.0f, 2.0f, 12.0f, 12.0f),
+        ruin::drawText(g, "+", juce::Rectangle<float>(x + 3.0f, 2.0f, 12.0f, 12.0f),
                    juce::Justification::centredLeft, false);
     }
 }

@@ -1,12 +1,16 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "RuinPrompts.hpp"
+
 #include <algorithm>
+#include <limits>
 #include <numeric>
 #include <ranges>
 
 #include "../../audio/AraTracks.hpp"
 #include "../../core/AutomationCommands.hpp"
+#include "../../core/AutomationManager.hpp"
 #include "../../core/ClipCommands.hpp"
 #include "../../core/ClipManager.hpp"
 #include "../../core/ClipPropertyCommands.hpp"
@@ -20,10 +24,14 @@
 #include "../../core/UIScale.hpp"
 #include "../../core/UndoManager.hpp"
 #include "../components/chain/ChainNodeDeletion.hpp"
+#include "../interaction/ArrangementPaste.hpp"
 #include "../panels/BottomPanel.hpp"
 #include "../panels/PanelFocusTracker.hpp"
 #include "../panels/TransportPanel.hpp"
 #include "../panels/content/MidiEditorContent.hpp"
+#include "../panels/content/ChannelRackContent.hpp"
+#include "../panels/content/PatternOps.hpp"
+#include "../panels/state/PanelController.hpp"
 #include "../state/MarkerRippleCommand.hpp"
 #include "../state/TimelineController.hpp"
 #include "../state/TimelineEvents.hpp"
@@ -31,6 +39,8 @@
 #include "../views/MixerView.hpp"
 #include "../views/SessionView.hpp"
 #include "MainWindow.hpp"
+#include "../panels/RightPanel.hpp"
+#include "StudioBar.hpp"
 #include "core/LinkModeManager.hpp"
 #include "core/TempoAutomationCommands.hpp"
 #include "core/ViewModeController.hpp"
@@ -182,7 +192,9 @@ void MainWindow::MainComponent::getAllCommands(juce::Array<juce::CommandID>& com
         // View
         toggleArrangeSession, cycleViewForward, cycleViewBackward, uiScaleUp, uiScaleDown,
         togglePianoRollFullscreen, zoomIn, zoomOut, showLiveView, showArrangeView, showMixView,
-        showToolPalette,
+        showToolPalette, showChannelRack, showPianoRoll, showTrackChain, openInstrumentEditor,
+        togglePluginBrowser, toggleAutomationLanes, toggleAutomationLanesExpanded,
+        showPluginBrowser, showSampleBrowser, showAIChat, workspaces, editHistory, focusEditor, findCommand, applyFlStudioWorkflow,
         // Help
         about,
         // Settings
@@ -364,15 +376,17 @@ void MainWindow::MainComponent::getCommandInfo(juce::CommandID commandID,
             break;
 
         case setLoopFromClip:
-            result.setInfo("Set Loop from Clip", "Set transport loop to selected clip bounds",
+            result.setInfo("Loop Selection",
+                           "Set the transport loop to the time selection, or else the selected "
+                           "clip, and turn it on",
                            "Edit", 0);
-            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier |
-                                               juce::ModifierKeys::shiftModifier);
+            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier);
             break;
 
         case toggleClipLoop:
             result.setInfo("Toggle Clip Loop", "Toggle loop on/off for selected clip", "Edit", 0);
-            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier);
+            result.addDefaultKeypress('l', juce::ModifierKeys::commandModifier |
+                                               juce::ModifierKeys::altModifier);
             break;
 
         case toggleClipEnabled:
@@ -613,10 +627,68 @@ void MainWindow::MainComponent::getCommandInfo(juce::CommandID commandID,
         case showArrangeView:
             result.setInfo("Arrange View", "Switch to the arrange view", "View", 0);
             result.addDefaultKeypress(juce::KeyPress::F2Key, 0);
+            result.addDefaultKeypress(juce::KeyPress::F5Key, 0);
             break;
         case showMixView:
             result.setInfo("Mix View", "Switch to the mix view", "View", 0);
             result.addDefaultKeypress(juce::KeyPress::F3Key, 0);
+            result.addDefaultKeypress(juce::KeyPress::F9Key, 0);
+            break;
+        // F5-F9 follow FL Studio: playlist, channel rack, piano roll, browser, mixer.
+        case showChannelRack:
+            result.setInfo("Channel Rack", "Show the step sequencer and patterns", "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F6Key, 0);
+            break;
+        case showPianoRoll:
+            result.setInfo("Piano Roll", "Open the MIDI clip at the cursor in the piano roll",
+                           "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F7Key, 0);
+            break;
+        case showTrackChain:
+            result.setInfo("Effects Chain", "Show the selected track's instrument and effects",
+                           "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F10Key, 0);
+            break;
+        case openInstrumentEditor:
+            result.setInfo("Open Instrument", "Open the selected track's instrument window",
+                           "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F11Key, 0);
+            break;
+        case togglePluginBrowser:
+            result.setInfo("Plugin Browser", "Show or hide the plugin browser", "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F8Key, 0);
+            break;
+        case showSampleBrowser:
+            result.setInfo("Samples", "Browse and audition samples", "View", 0);
+            result.addDefaultKeypress(juce::KeyPress::F12Key, 0);
+            break;
+        case showPluginBrowser:
+            result.setInfo("Show Plugin Browser", "Reveal the plugin browser", "View", 0);
+            break;
+        case workspaces: result.setInfo("Workspaces", "Arrange, detach, save and recall panels", "View", 0); break;
+        case editHistory: result.setInfo("Edit History", "Jump to edits and name checkpoints", "Edit", 0); break;
+        case focusEditor: result.setInfo("Maximize Editor", "Expand or restore the bottom editor", "View", 0); break;
+        case findCommand:
+            result.setInfo("Find Command", "Search commands and shortcuts", "View", 0);
+            result.addDefaultKeypress('k', juce::ModifierKeys::commandModifier);
+            break;
+        case showAIChat:
+            result.setInfo("Show AI Chat", "Reveal the AI chat console", "View", 0);
+            break;
+        case applyFlStudioWorkflow:
+            result.setInfo("Apply FL Studio Workflow",
+                           "FL-style theme, mixer effect slots and piano roll editing", "View", 0);
+            break;
+        case toggleAutomationLanes:
+            result.setInfo("Show/Hide Automation Lanes", "Show or hide every automation lane",
+                           "View", 0);
+            result.addDefaultKeypress('a', 0);
+            break;
+        case toggleAutomationLanesExpanded:
+            result.setInfo("Fold/Unfold Automation Lanes",
+                           "Fold every automation lane to its title row, or unfold them", "View",
+                           0);
+            result.addDefaultKeypress('a', juce::ModifierKeys::shiftModifier);
             break;
         // H / G, as in Cubase (#2265).
         case zoomIn:
@@ -695,9 +767,15 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         std::vector<ClipId> newClips;
         const double tempo = mainView ? mainView->getTimelineController().getState().tempo.bpm
                                       : ProjectManager::getInstance().getCurrentProjectInfo().tempo;
-        auto commands = createArrangementBlockDuplicateCommands(selectedClips, tempo, asGhost);
+        auto commands =
+            createArrangementBlockDuplicateCommands(selectedClips, tempo, asGhost, true);
         if (commands.empty())
             return false;
+        double sourceEndBeat = 0.0;
+        for (const auto id : selectedClips)
+            if (const auto* clip = clipManager.getClip(id))
+                sourceEndBeat =
+                    std::max(sourceEndBeat, clip->placement.startBeat + clip->placement.lengthBeats);
 
         const bool compoundOperation = commands.size() > 1 || includeAutomation;
         if (compoundOperation) {
@@ -742,6 +820,12 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         if (!newClips.empty()) {
             std::unordered_set<ClipId> newSelection(newClips.begin(), newClips.end());
             selectionManager.selectClips(newSelection);
+            placeEditCursorAfterClips(newSelection);
+            double landedBeat = std::numeric_limits<double>::max();
+            for (const auto id : newClips)
+                if (const auto* clip = clipManager.getClip(id))
+                    landedBeat = std::min(landedBeat, clip->placement.startBeat);
+            reportMovedToFreeSpace(sourceEndBeat, landedBeat, "Duplicated");
         }
         return true;
     };
@@ -801,6 +885,9 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             }
             if (!selectedClips.empty()) {
                 clipManager.copyToClipboard(selectedClips);
+                // Ctrl+C then Ctrl+V lays the copy right after the original.
+                if (ViewModeController::getInstance().getViewMode() != ViewMode::Live)
+                    placeEditCursorAfterClips(selectedClips);
             }
             return true;
         }
@@ -889,7 +976,8 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                         selectionManager.selectClips(newSelection);
                     }
                 } else {
-                    // Arrangement view: paste at edit cursor position
+                    // Arrangement view: paste at the edit cursor, which a copy
+                    // leaves at the end of what it copied.
                     double pasteTime = 0.0;
                     if (mainView) {
                         const auto& state = mainView->getTimelineController().getState();
@@ -910,19 +998,21 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                     if (!target.ok) {
                         return true;
                     }
-                    const TrackId targetTrack = target.trackId;
+                    TrackId targetTrack = target.trackId;
 
-                    auto cmd = std::make_unique<PasteClipCommand>(
-                        BeatPosition{pasteTime * bpm / 60.0}, targetTrack, ClipView::Arrangement);
-                    auto* cmdPtr = cmd.get();
-                    UndoManager::getInstance().executeCommand(std::move(cmd));
-
-                    const auto& pastedClips = cmdPtr->getPastedClipIds();
-                    if (!pastedClips.empty()) {
-                        std::unordered_set<ClipId> newSelection(pastedClips.begin(),
-                                                                pastedClips.end());
-                        selectionManager.selectClips(newSelection);
+                    // A block copied across several tracks goes back onto those
+                    // tracks unless one track is selected to take it all.
+                    if (selectionManager.getSelectedTrack() == INVALID_TRACK_ID &&
+                        !clipManager.clipboardRequiresTargetTrack()) {
+                        std::unordered_set<TrackId> sourceTracks;
+                        for (const auto& span :
+                             clipManager.getClipboardArrangementSpans(INVALID_TRACK_ID))
+                            sourceTracks.insert(span.trackId);
+                        if (sourceTracks.size() > 1)
+                            targetTrack = INVALID_TRACK_ID;
                     }
+
+                    pasteClipsIntoArrangement(pasteTime * bpm / 60.0, targetTrack);
                 }
             }
             return true;
@@ -1236,15 +1326,21 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
                         message = "Are you sure you want to delete " +
                                   juce::String(static_cast<int>(trackIds.size())) + " tracks?";
                     }
-                    juce::AlertWindow::showOkCancelBox(
+                    ruin_prompts::confirm(
                         juce::AlertWindow::WarningIcon, "Delete Track(s)", message, "Delete",
-                        "Cancel", nullptr,
-                        juce::ModalCallbackFunction::create([trackIds](int result) {
+                        "Cancel", [trackIds, generation = ProjectManager::getInstance().getProjectGeneration(),
+                                   state = UndoManager::getInstance().currentState()](int result) {
                             if (result == 1) {
+                                if (generation != ProjectManager::getInstance().getProjectGeneration() ||
+                                    state != UndoManager::getInstance().currentState()) {
+                                    ruin_prompts::alert(juce::AlertWindow::WarningIcon, "Delete tracks",
+                                                        "Project changed. Select the tracks again.");
+                                    return;
+                                }
                                 deleteTracks(trackIds);
                                 SelectionManager::getInstance().clearSelection();
                             }
-                        }));
+                        });
                 } else {
                     deleteTracks(selectedTracks);
                     selectionManager.clearSelection();
@@ -1560,23 +1656,41 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             using daw::ui::FocusRegion;
             const auto region =
                 focusTracker_ ? focusTracker_->getActiveRegion() : FocusRegion::None;
-            if (region == FocusRegion::Left || region == FocusRegion::Right)
+            // Ruler, keyboard, velocity lane and toolbar focus bypass the note grid.
+            // The open editor owns Select All even before the first note selection.
+            auto* editor =
+                bottomPanel && bottomPanel->isShowing()
+                    ? dynamic_cast<daw::ui::MidiEditorContent*>(bottomPanel->getActiveContent())
+                    : nullptr;
+            if (!editor && bottomPanel && bottomPanel->isShowing())
+                if (auto* rack = dynamic_cast<daw::ui::ChannelRackContent*>(bottomPanel->getActiveContent()))
+                    editor = dynamic_cast<daw::ui::MidiEditorContent*>(rack->patternEditor());
+            // The mouse pointer inside the open editor wins over the focused panel:
+            // hovering the piano roll and pressing Cmd+A selects its notes.
+            const bool mouseInEditor = [editor] {
+                if (!editor || !editor->isShowing())
+                    return false;
+                auto* under =
+                    juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+                return under && (under == editor || editor->isParentOf(under));
+            }();
+            if (!mouseInEditor && (region == FocusRegion::Left || region == FocusRegion::Right))
                 return true;
-            // If a note selection is active, select all notes in that clip
-            if (region != FocusRegion::Content && selectionManager.hasNoteSelection()) {
-                auto clipId = selectionManager.getNoteSelection().clipId;
-                const auto* clip = clipManager.getClip(clipId);
-                if (clip && clip->isMidi()) {
-                    std::vector<size_t> allIndices;
-                    allIndices.reserve(clip->midiNotes.size());
-                    for (size_t i = 0; i < clip->midiNotes.size(); ++i)
-                        allIndices.push_back(i);
-                    selectionManager.selectNotes(clipId, allIndices);
+            const bool inEditor =
+                mouseInEditor || region == FocusRegion::Bottom ||
+                (region == FocusRegion::None && editor && editor->hasKeyboardFocus(true));
+            if (inEditor || (region == FocusRegion::None && selectionManager.hasNoteSelection())) {
+                if (inEditor && !editor)
                     return true;
+                const auto id = inEditor ? editor->getEditingClipId()
+                                         : selectionManager.getNoteSelection().clipId;
+                if (const auto* clip = clipManager.getClip(id); clip && clip->isMidi()) {
+                    std::vector<size_t> indices(clip->midiNotes.size());
+                    std::iota(indices.begin(), indices.end(), size_t{0});
+                    selectionManager.selectNotes(id, indices);
                 }
-            }
-            if (region == FocusRegion::Bottom)
                 return true;
+            }
             // Fallback: select all arrangement clips
             const auto& allClips = clipManager.getArrangementClips();
             std::unordered_set<ClipId> allClipIds;
@@ -1798,15 +1912,8 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
         }
 
         case setLoopFromClip: {
-            ClipId selectedClipId = selectionManager.getSelectedClip();
-            if (selectedClipId != INVALID_CLIP_ID) {
-                const auto* clip = clipManager.getClip(selectedClipId);
-                if (clip && mainView) {
-                    double tempo = mainView->getTimelineController().getState().tempo.bpm;
-                    mainView->getTimelineController().dispatch(SetLoopRegionEvent{
-                        timelineStartSeconds(*clip, tempo), timelineEndSeconds(*clip, tempo)});
-                }
-            }
+            if (mainView)
+                mainView->loopToSelectionOrClip();
             return true;
         }
 
@@ -2104,13 +2211,176 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             toggleEditorFullscreen();
             return true;
 
+        case showChannelRack:
+            ViewModeController::getInstance().setViewMode(ViewMode::Arrange);
+            showBottomPanelContent(daw::ui::PanelContentType::ChannelRack);
+            return true;
+
+        case showPianoRoll: {
+            const auto target = pattern_ops::pianoRollTarget();
+            if (target == INVALID_CLIP_ID) {
+                daw::ui::Toast::showGlobal(pattern_ops::pianoRollLockedHint, 4200);
+                return true;
+            }
+            ViewModeController::getInstance().setViewMode(ViewMode::Arrange);
+            if (target != selectionManager.getSelectedClip())
+                selectionManager.selectClip(target);
+            showBottomPanelContent(daw::ui::PanelContentType::PianoRoll);
+            if (bottomPanel && bottomPanel->isShowing())
+                bottomPanel->grabKeyboardFocus();
+            return true;
+        }
+
+        case showTrackChain:
+            if (const auto trackId = navigationTrack(); trackId != INVALID_TRACK_ID) {
+                selectionManager.selectTrack(trackId);
+                showBottomPanelContent(daw::ui::PanelContentType::TrackChain);
+            } else {
+                daw::ui::Toast::showGlobal("Select a track to open its devices.", 3000);
+            }
+            return true;
+
+        case openInstrumentEditor: {
+            const auto trackId = navigationTrack();
+            auto& tracks = TrackManager::getInstance();
+            const auto* instrument = tracks.getPrimaryInstrument(trackId);
+            auto* engine = tracks.getAudioEngine();
+            if (!instrument) {
+                auto& clips = ClipManager::getInstance();
+                const auto ids = clips.getClipsOnTrack(trackId, ClipView::Arrangement);
+                const auto* timeline = TimelineController::getCurrent();
+                const auto atCursor = timeline ? clips.getClipAtPosition(
+                    trackId, timeline->getState().playhead.getPosition()) : INVALID_CLIP_ID;
+                ClipId sample = INVALID_CLIP_ID;
+                for (auto id : ids) {
+                    const auto* clip = clips.getClip(id);
+                    if (!clip || !clip->isAudio())
+                        continue;
+                    if (sample == INVALID_CLIP_ID || id == atCursor)
+                        sample = id;
+                    if (id == atCursor)
+                        break;
+                }
+                if (sample != INVALID_CLIP_ID) {
+                    selectionManager.selectClip(sample);
+                    showBottomPanelContent(daw::ui::PanelContentType::WaveformEditor);
+                    return true;
+                }
+                if (const auto* track = tracks.getTrack(trackId);
+                    track && track->type == TrackType::Media) {
+                    getCommandManager().invokeDirectly(showPluginBrowser, false);
+                    return true;
+                }
+            }
+            // A built-in instrument has no window: its controls are in the chain.
+            if (instrument != nullptr && instrument->hasEditorWindow() && engine != nullptr)
+                engine->toggleDeviceEditor(tracks.findDevicePath(instrument->id));
+            else
+                getCommandManager().invokeDirectly(showTrackChain, false);
+            return true;
+        }
+
+        case showPluginBrowser:
+            showPluginGallery(true);
+            return true;
+
+        case showSampleBrowser: {
+            // Give first-time sample browsing enough room for file names and waveform controls.
+            if (rightPanelWidth <= 210 && getWidth() >= 1000)
+                rightPanelWidth = 316;
+            auto& panels = daw::ui::PanelController::getInstance();
+            rightPanelVisible = true;
+            panels.setCollapsed(daw::ui::PanelLocation::Left, false);
+            panels.setActiveTabByType(daw::ui::PanelLocation::Left,
+                                      daw::ui::PanelContentType::MediaExplorer);
+            resized();
+            if (auto* content = rightPanel->getActiveContent(); content && content->isShowing())
+                content->onPanelExpanded();
+            return true;
+        }
+
+        case workspaces: showWorkspaceMenu();return true;
+        case editHistory: showHistory();return true;
+        case focusEditor: toggleEditorFullscreen();return true;
+        case findCommand:
+            studioBar_->openFinder();
+            return true;
+
+        case showAIChat: {
+            // The chat shares the inspector's panel, the one PanelLocation calls Right.
+            auto& panels = daw::ui::PanelController::getInstance();
+            leftPanelVisible = true;
+            panels.setCollapsed(daw::ui::PanelLocation::Right, false);
+            panels.setActiveTabByType(daw::ui::PanelLocation::Right,
+                                      daw::ui::PanelContentType::AIChatConsole);
+            resized();
+            return true;
+        }
+
+        case applyFlStudioWorkflow:
+            applyFlStudioWorkflowSettings();
+            return true;
+
+        case togglePluginBrowser: {
+            // The compact list in the side panel, the one PanelLocation calls Left.
+            auto& panels = daw::ui::PanelController::getInstance();
+            const auto& state = panels.getPanelState(daw::ui::PanelLocation::Left);
+            const bool showing =
+                rightPanelVisible && !state.collapsed &&
+                state.activeTabIndex >= 0 &&
+                state.activeTabIndex < static_cast<int>(state.tabs.size()) &&
+                state.tabs[static_cast<size_t>(state.activeTabIndex)] ==
+                    daw::ui::PanelContentType::PluginBrowser;
+            rightPanelVisible = true;
+            panels.setCollapsed(daw::ui::PanelLocation::Left, showing);
+            if (!showing)
+                panels.setActiveTabByType(daw::ui::PanelLocation::Left,
+                                          daw::ui::PanelContentType::PluginBrowser);
+            resized();
+            return true;
+        }
+
+        case toggleAutomationLanes: {
+            auto& automation = AutomationManager::getInstance();
+            const bool shown = showsTimeline(currentViewMode) &&
+                std::ranges::any_of(automation.getLanes(), [&](const auto& lane) {
+                    return lane.visible && automation.areLanesShownFor(lane.target.isEditScoped() ? MASTER_TRACK_ID : lane.target.devicePath.trackId);
+                });
+            if (!showsTimeline(currentViewMode))
+                openProductionView(3);
+            if (shown)
+                automation.setGlobalLaneVisibility(false);
+            else if (!automation.getLanes().empty())
+                automation.showAllTrackLanes();
+            else
+                daw::ui::Toast::showGlobal("Choose + Auto on a track to add automation.", 4000);
+            syncStudioBar();
+            return true;
+        }
+
+        case toggleAutomationLanesExpanded: {
+            auto& automation = AutomationManager::getInstance();
+            const auto isShownExpanded = [](const AutomationLaneInfo& lane) {
+                return lane.visible && lane.expanded;
+            };
+            // Copied: each change notifies, and a listener may touch the lane list.
+            const bool fold = std::ranges::any_of(automation.getLanes(), isShownExpanded);
+            std::vector<AutomationLaneId> lanes;
+            for (const auto& lane : automation.getLanes())
+                if (lane.visible && lane.expanded == fold)
+                    lanes.push_back(lane.id);
+            for (const auto laneId : lanes)
+                automation.setLaneExpanded(laneId, !fold);
+            return true;
+        }
+
         case showLiveView:
         case showArrangeView:
         case showMixView:
-            ViewModeController::getInstance().setViewMode(
-                info.commandID == showLiveView      ? ViewMode::Live
-                : info.commandID == showArrangeView ? ViewMode::Arrange
-                                                    : ViewMode::Mix);
+            if (info.commandID == showLiveView)
+                ViewModeController::getInstance().setViewMode(ViewMode::Live);
+            else
+                openProductionView(info.commandID == showArrangeView ? 3 : 4);
             return true;
 
         case quantizeSelection: {

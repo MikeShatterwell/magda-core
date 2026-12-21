@@ -32,6 +32,7 @@ class TransportPanel : public juce::Component,
                        public juce::TooltipClient,
                        public MixAnalysisService::Listener {
   public:
+    static constexpr int switchSpace = 8;
     TransportPanel();
     ~TransportPanel() override;
 

@@ -62,6 +62,7 @@ class ExportAudioDialog : public juce::Component {
 
     // Get current settings from dialog
     Settings getSettings() const;
+    static void savePreferences(const Settings& settings);
 
     // Callback when user clicks Export button
     std::function<void(const Settings&)> onExport;
@@ -141,6 +142,7 @@ class ExportAudioDialog : public juce::Component {
     std::vector<TrackId> selectedTracks_;
 
     // Buttons
+    juce::TextButton presets_{"Presets..."};
     juce::TextButton exportButton_;
     juce::TextButton cancelButton_;
 

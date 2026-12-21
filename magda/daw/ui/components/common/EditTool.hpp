@@ -11,12 +11,12 @@ namespace magda {
 
 /// Keys 1-5 pick the first five; Line and Flat are the gain envelope's (#3064), Marker places
 /// the audio editor's warp markers and Label its label regions (#2316).
-enum class EditTool { Pointer, Pencil, Slice, Glue, Erase, Line, Flat, Marker, Label };
+enum class EditTool { Pointer, Pencil, Slice, Glue, Erase, Line, Flat, Marker, Label, Paint };
 
 /**
  * @brief One surface's active edit tool: the MIDI editor and the arrangement each own one.
  *
- * Keys 1-5 pick a tool; holding the key past kHoldMs makes the swap temporary.
+ * Keys 1-5 pick a tool, 6 paints in the arrangement; holding the key past kHoldMs makes the swap temporary.
  */
 class EditToolState : public juce::ChangeBroadcaster {
   public:

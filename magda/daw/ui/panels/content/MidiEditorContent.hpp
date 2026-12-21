@@ -122,6 +122,9 @@ class MidiEditorContent : public PanelContent,
     MidiEditorContent();
     ~MidiEditorContent() override;
 
+    // Rack editors are tied to the picked source, independent of arrangement selection.
+    void pinPattern(magda::ClipId id) { pinnedPattern_ = id; }
+
     magda::ClipId getEditingClipId() const {
         return editingClipId_;
     }
@@ -178,6 +181,9 @@ class MidiEditorContent : public PanelContent,
 
   protected:
     // --- Shared state ---
+    void fitPinnedPattern();
+    bool patternZoomSet_ = false;
+    magda::ClipId pinnedPattern_ = magda::INVALID_CLIP_ID;
     magda::ClipId editingClipId_ = magda::INVALID_CLIP_ID;
     double horizontalZoom_ = 50.0;  // pixels per beat
     bool relativeTimeMode_ = false;
@@ -296,10 +302,9 @@ class MidiEditorContent : public PanelContent,
 
   private:
     // Applies the monitor gate (clip/track match + input monitoring) then fans
-    // out to the highlight hooks. Invoked from the chained MidiBridge callback.
+    // out to the highlight hooks. Invoked from this editor's MidiBridge note listener.
     void handleMidiNoteEvent(magda::TrackId trackId, const magda::MidiNoteEvent& event);
 
-    std::function<void(magda::TrackId, const magda::MidiNoteEvent&)> previousMidiNoteCallback_;
     bool midiNoteMonitorInstalled_ = false;
 
   protected:

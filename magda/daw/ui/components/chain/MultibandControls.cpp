@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MultibandControls.hpp"
 
 #include <cmath>
@@ -169,7 +170,7 @@ void CrossoverDisplay::paint(juce::Graphics& g) {
     const auto* rack = rackAt(rackPath_);
     const auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
     if (rack == nullptr)
         return;
 
@@ -196,11 +197,11 @@ void CrossoverDisplay::paint(juce::Graphics& g) {
         const auto label = bandLabel(band);
         if (isSelected || static_cast<int>(band) == hoveredBand_) {
             g.setColour(colour.withAlpha(isSelected ? 0.25f : 0.12f));
-            g.fillRoundedRectangle(label, 3.0f);
+            ruin::fillRoundedRectangle(g, label, 3.0f);
         }
         g.setColour(colour);
         g.setFont(fonts.getMonoFont(10.0f).withExtraKerningFactor(0.08f));
-        g.drawText(bandName(static_cast<int>(band), static_cast<int>(bands)).toUpperCase(), label,
+        ruin::drawText(g, bandName(static_cast<int>(band), static_cast<int>(bands)).toUpperCase(), label,
                    juce::Justification::centred, false);
     }
 
@@ -210,7 +211,7 @@ void CrossoverDisplay::paint(juce::Graphics& g) {
     for (float hz : {50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f}) {
         const auto label = hz >= 1000.0f ? juce::String(juce::roundToInt(hz / 1000.0f)) + "k"
                                          : juce::String(juce::roundToInt(hz));
-        g.drawText(label,
+        ruin::drawText(g, label,
                    juce::Rectangle<float>(xForFrequency(hz) - 15.0f, plot.getBottom() - 14.0f,
                                           30.0f, 12.0f),
                    juce::Justification::centred, false);
@@ -253,9 +254,9 @@ void CrossoverDisplay::paint(juce::Graphics& g) {
             juce::Rectangle<float>(x - width / 2.0f, plot.getY() + 4.0f, width, 18.0f)
                 .constrainedWithin(plot);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(label, 3.0f);
+        ruin::fillRoundedRectangle(g, label, 3.0f);
         g.setColour(amber);
-        g.drawText(text, label, juce::Justification::centred, false);
+        ruin::drawText(g, text, label, juce::Justification::centred, false);
     }
 }
 
@@ -358,11 +359,11 @@ void CrossoverDivider::paint(juce::Graphics& g) {
     auto& fonts = FontManager::getInstance();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_AMBER));
     g.setFont(fonts.getMonoFont(11.0f).boldened());
-    g.drawText(formatFrequency(value->frequencyHz), frequencyArea_, juce::Justification::centred,
+    ruin::drawText(g, formatFrequency(value->frequencyHz), frequencyArea_, juce::Justification::centred,
                false);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
     g.setFont(fonts.getMonoFont(11.0f));
-    g.drawText(juce::String(magda::slopeDbPerOctave(value->slope)) + " dB/oct", slopeArea_,
+    ruin::drawText(g, juce::String(magda::slopeDbPerOctave(value->slope)) + " dB/oct", slopeArea_,
                juce::Justification::centred, false);
 }
 

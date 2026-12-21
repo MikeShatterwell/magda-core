@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "DraggableValueLabel.hpp"
 
 #include <algorithm>
@@ -294,6 +295,12 @@ void DraggableValueLabel::mouseDown(const juce::MouseEvent& e) {
             startEditing();
         else if (onRightClick)
             onRightClick();
+        else if (hasAutomationTarget_ && !automationTarget_.isEditScoped() &&
+                 !automationTarget_.devicePath.isPostFx()) {
+            juce::PopupMenu menu;
+            addAutomationClipItem(menu, automationTarget_);
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this));
+        }
         return;
     }
 

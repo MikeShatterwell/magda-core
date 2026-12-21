@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinControls.hpp"
 #include "AutomationPointComponent.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -56,8 +57,8 @@ void AutomationPointComponent::paint(juce::Graphics& g) {
     }
 
     // Draw point
-    g.setColour(fillColour);
-    g.fillEllipse(centerX - radius, centerY - radius, pointSize, pointSize);
+    ruin::surface(g, juce::Rectangle<float>(centerX-radius, centerY-radius, pointSize, pointSize).toNearestInt(),
+                  ruin::Surface::selection, fillColour, juce::Colours::transparentBlack, juce::roundToInt(radius));
 
     // Outline
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_DIVIDER));

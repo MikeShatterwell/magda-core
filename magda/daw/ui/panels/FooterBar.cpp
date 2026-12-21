@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
+#include "../themes/StudioIcons.hpp"
 #include "FooterBar.hpp"
 
 #include <BinaryData.h>
@@ -166,7 +168,7 @@ void FooterBar::setAbletonLink(bool on, std::size_t peers) {
 }
 
 void FooterBar::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     // Draw top border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -191,7 +193,7 @@ void FooterBar::paint(juce::Graphics& g) {
             continue;
         // Pill background.
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(b.hitArea.toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, b.hitArea.toFloat(), 4.0f);
 
         // Connection dot — green when the live MIDI port is available, dim
         // grey when the controller is enabled but the port is unplugged.
@@ -209,7 +211,7 @@ void FooterBar::paint(juce::Graphics& g) {
         auto textArea = b.hitArea;
         textArea.removeFromLeft(kBadgeDotPad + kBadgeDotSize + 4);
         textArea.removeFromRight(kBadgePadX / 2);
-        g.drawText(b.label, textArea, juce::Justification::centredLeft, true);
+        ruin::drawText(g, b.label, textArea, juce::Justification::centredLeft, true);
     }
 
     // Local model buttons use icons for identity and a small dot for state.
@@ -609,6 +611,15 @@ void FooterBar::showLocalModelDownloadMenu() {
     menu.addItem(1, tr("footer.menu.cancel_download"));
     menu.addItem(2, tr("footer.menu.open_local_settings"));
 
+    studio_icons::style(menu, [](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        switch (id) {
+            case 1:
+                return {G::close};
+            default:
+                return G::settings;
+        }
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(localModelButtons_[0].get()),
                        [safeThis = juce::Component::SafePointer<FooterBar>(this)](int result) {
                            if (result == 1)

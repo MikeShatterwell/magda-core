@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace magda {
@@ -11,7 +12,7 @@ namespace magda {
  * Custom LookAndFeel for the mixer channel strips
  * Uses custom SVG icons for faders
  */
-class MixerLookAndFeel : public juce::LookAndFeel_V4 {
+class MixerLookAndFeel : public ::magda::ruin::Controls {
   public:
     MixerLookAndFeel();
     ~MixerLookAndFeel() override;

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <map>
 #include <vector>
 
 namespace magda {
@@ -106,6 +107,17 @@ class UndoManager {
      */
     bool undo();
 
+    struct Step {
+        std::uint64_t id;
+        juce::String description, checkpoint;
+        bool current, saved;
+    };
+    std::vector<Step> history() const;
+    bool goToState(std::uint64_t id);
+    void nameCheckpoint(juce::String name);
+    std::uint64_t currentState() const { return currentStateId_; }
+
+
     /**
      * Redo the last undone command.
      * @return true if redo was performed, false if nothing to redo
@@ -145,6 +157,8 @@ class UndoManager {
      * Record the current history state as matching the project on disk.
      */
     void markCurrentStateSaved();
+    /** Record an earlier history state as the one on disk (a save that captured it finished later). */
+    void markStateSaved(std::uint64_t id);
 
     /**
      * Begin a compound operation (groups multiple commands as one undo step).
@@ -201,6 +215,7 @@ class UndoManager {
     void trimUndoStack();
     void updateProjectDirtyState();
 
+    std::map<std::uint64_t, juce::String> checkpoints_;
     std::deque<HistoryEntry> undoStack_;
     std::deque<HistoryEntry> redoStack_;
 

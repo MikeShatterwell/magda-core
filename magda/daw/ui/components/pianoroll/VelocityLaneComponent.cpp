@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "VelocityLaneComponent.hpp"
 
 #include <algorithm>
@@ -297,7 +298,7 @@ void VelocityLaneComponent::paint(juce::Graphics& g) {
         auto drawLabel = [&](int pct) {
             int value = 127 * pct / 100;
             int y = margin + usableHeight - (pct * usableHeight / 100);
-            g.drawText(juce::String(value), labelMargin, clampLabelY(y), labelWidth, labelH,
+            ruin::drawText(g, juce::String(value), labelMargin, clampLabelY(y), labelWidth, labelH,
                        juce::Justification::centredLeft, false);
         };
 
@@ -401,29 +402,27 @@ void VelocityLaneComponent::paint(juce::Graphics& g) {
                 }
             }
 
-            // Calculate stem position from velocity
-            int barHeight = velocity * usableHeight / 127;
-            int barY = margin + usableHeight - barHeight;
-            int bottomY = margin + usableHeight;
-            int centerX = x;
-            float circleRadius = 3.0f;
-
-            // Draw stem line
-            g.setColour(noteColour.withAlpha(0.7f));
-            g.drawVerticalLine(centerX, static_cast<float>(barY) + circleRadius,
-                               static_cast<float>(bottomY));
-
-            // Draw circle on top — selected notes are larger and brighter
-            bool isBeingDragged = isDragging_ && isPrimaryClip && i == draggingNoteIndex_;
-            bool isSelected = isPrimaryClip && std::ranges::contains(selectedNoteIndices_, i);
-            float radius = isSelected ? 4.5f : circleRadius;
-            auto circleColour = isBeingDragged ? noteColour.brighter(0.5f)
-                                : isSelected   ? noteColour.brighter(0.3f)
-                                               : noteColour;
-            g.setColour(circleColour);
-            g.fillEllipse(static_cast<float>(centerX) - radius, static_cast<float>(barY) - radius,
-                          radius * 2.0f, radius * 2.0f);
+            // A stem at the note start with a top tick as long as the note.
+            const int barHeight = velocity * usableHeight / 127;
+            const int barY = margin + usableHeight - barHeight;
+            const int bottomY = margin + usableHeight;
+            const bool isSelected = isPrimaryClip && std::ranges::contains(selectedNoteIndices_, i);
+            const bool isEdited = isPrimaryClip && previewVelocities_.contains(i);
+            const auto ink = isEdited     ? noteColour.brighter(0.6f)
+                             : isSelected ? noteColour.brighter(0.35f)
+                                          : noteColour;
+            const int tickWidth = juce::jmax(minBarWidth, barWidth - 1);
+            g.setColour(ink.withAlpha(isSelected ? 0.22f : 0.12f));
+            g.fillRect(x, barY, tickWidth, bottomY - barY);
+            g.setColour(ink);
+            g.fillRect(x, barY, 2, bottomY - barY);
+            g.fillRect(x, barY, tickWidth, 2);
         }
+    }
+
+    if (isLineDrawing_) {
+        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.7f));
+        g.drawLine(juce::Line<int>(lineStart_, lineEnd_).toFloat(), 1.5f);
     }
 
     // Draw ramp/curve line and handle when active
@@ -543,31 +542,66 @@ void VelocityLaneComponent::mouseDown(const juce::MouseEvent& e) {
     curveAmount_ = 0.0f;
     previewVelocities_.clear();
 
-    // Normal single-note drag (selection-aware)
-    size_t noteIndex = findNoteAtX(e.x);
+    if (e.mods.isPopupMenu()) {
+        isLineDrawing_ = true;
+        lineStart_ = lineEnd_ = e.getPosition();
+        return;
+    }
 
-    if (noteIndex != SIZE_MAX) {
-        const auto* clip = ClipManager::getInstance().getClip(clipId_);
-        if (clip && noteIndex < clip->midiNotes.size()) {
-            draggingNoteIndex_ = noteIndex;
-            dragStartVelocity_ = clip->midiNotes[noteIndex].velocity;
-            currentDragVelocity_ = yToVelocity(e.y);
-            isDragging_ = true;
-
-            // B5: Store starting velocities of all selected notes
-            selectionDragStartVelocities_.clear();
-            bool noteIsSelected = std::ranges::contains(selectedNoteIndices_, noteIndex);
-            if (noteIsSelected && selectedNoteIndices_.size() > 1) {
-                for (size_t idx : selectedNoteIndices_) {
-                    if (idx < clip->midiNotes.size()) {
-                        selectionDragStartVelocities_[idx] = clip->midiNotes[idx].velocity;
-                    }
-                }
+    isPainting_ = true;
+    paintLast_ = e.getPosition();
+    paintVelocities(paintLast_, paintLast_, kPaintReach);
+    // A press anywhere under a note's tick takes that note too.
+    if (previewVelocities_.empty()) {
+        if (const auto* clip = ClipManager::getInstance().getClip(clipId_);
+            clip != nullptr && clip->isMidi()) {
+            const double beat = pixelToBeat(e.x) - (relativeMode_ ? 0.0 : clipStartBeats_);
+            for (size_t i = 0; i < clip->midiNotes.size(); ++i) {
+                const auto& note = clip->midiNotes[i];
+                if (passesFilter(note) && paintsNote(i) && beat >= note.startBeat &&
+                    beat < note.startBeat + note.lengthBeats)
+                    previewVelocities_[i] = juce::jlimit(1, 127, yToVelocity(e.y));
             }
-
-            repaint();
         }
     }
+    repaint();
+}
+
+bool VelocityLaneComponent::paintsNote(size_t index) const {
+    return selectedNoteIndices_.size() < 2 || std::ranges::contains(selectedNoteIndices_, index);
+}
+
+void VelocityLaneComponent::paintVelocities(juce::Point<int> from, juce::Point<int> to,
+                                            int reach) {
+    const auto* clip = ClipManager::getInstance().getClip(clipId_);
+    if (clip == nullptr || !clip->isMidi())
+        return;
+    const int lo = juce::jmin(from.x, to.x) - reach;
+    const int hi = juce::jmax(from.x, to.x) + reach;
+    for (size_t i = 0; i < clip->midiNotes.size(); ++i) {
+        const auto& note = clip->midiNotes[i];
+        if (!passesFilter(note) || !paintsNote(i))
+            continue;
+        const int x = beatToPixel(relativeMode_ ? note.startBeat : clipStartBeats_ + note.startBeat);
+        if (x < lo || x > hi)
+            continue;
+        const float t = to.x == from.x ? 1.0f
+                                       : juce::jlimit(0.0f, 1.0f,
+                                                      static_cast<float>(x - from.x) /
+                                                          static_cast<float>(to.x - from.x));
+        const int y = juce::roundToInt(static_cast<float>(from.y) +
+                                       t * static_cast<float>(to.y - from.y));
+        previewVelocities_[i] = juce::jlimit(1, 127, yToVelocity(y));
+    }
+}
+
+void VelocityLaneComponent::commitPreviewVelocities() {
+    std::vector<std::pair<size_t, int>> velocities(previewVelocities_.begin(),
+                                                   previewVelocities_.end());
+    previewVelocities_.clear();
+    if (!velocities.empty() && onMultiVelocityChanged)
+        onMultiVelocityChanged(clipId_, velocities);
+    repaint();
 }
 
 void VelocityLaneComponent::mouseDrag(const juce::MouseEvent& e) {
@@ -595,12 +629,18 @@ void VelocityLaneComponent::mouseDrag(const juce::MouseEvent& e) {
         return;
     }
 
-    if (isDragging_ && draggingNoteIndex_ != SIZE_MAX) {
-        int newVelocity = yToVelocity(e.y);
-        if (newVelocity != currentDragVelocity_) {
-            currentDragVelocity_ = newVelocity;
-            repaint();
-        }
+    if (isLineDrawing_) {
+        lineEnd_ = e.getPosition();
+        previewVelocities_.clear();
+        paintVelocities(lineStart_, lineEnd_, 0);
+        repaint();
+        return;
+    }
+
+    if (isPainting_) {
+        paintVelocities(paintLast_, e.getPosition(), kPaintReach);
+        paintLast_ = e.getPosition();
+        repaint();
     }
 }
 
@@ -638,28 +678,9 @@ void VelocityLaneComponent::mouseUp(const juce::MouseEvent& e) {
         return;
     }
 
-    if (isDragging_ && draggingNoteIndex_ != SIZE_MAX) {
-        int finalVelocity = yToVelocity(e.y);
-        int velocityDelta = finalVelocity - dragStartVelocity_;
-
-        if (velocityDelta != 0) {
-            // B5: If we're dragging with a multi-selection, apply delta to all selected notes
-            if (!selectionDragStartVelocities_.empty() && onMultiVelocityChanged) {
-                std::vector<std::pair<size_t, int>> velocities;
-                for (const auto& [idx, startVel] : selectionDragStartVelocities_) {
-                    int newVel = juce::jlimit(1, 127, startVel + velocityDelta);
-                    velocities.emplace_back(idx, newVel);
-                }
-                onMultiVelocityChanged(clipId_, velocities);
-            } else if (onVelocityChanged) {
-                onVelocityChanged(clipId_, draggingNoteIndex_, finalVelocity);
-            }
-        }
-
-        selectionDragStartVelocities_.clear();
-        draggingNoteIndex_ = SIZE_MAX;
-        isDragging_ = false;
-        repaint();
+    if (isLineDrawing_ || isPainting_) {
+        isLineDrawing_ = isPainting_ = false;
+        commitPreviewVelocities();
     }
 }
 

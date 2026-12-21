@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -18,6 +19,7 @@
 #include "core/ParameterUtils.hpp"
 #include "ui/themes/ActiveTheme.hpp"
 #include "ui/themes/FontManager.hpp"
+#include "ui/themes/Skeuo.hpp"
 
 namespace magda::daw::ui {
 
@@ -275,6 +277,13 @@ class TextSlider : public juce::Component,
         resized();
     }
 
+    /** Draw a rotary knob on the left with the readout beside it. */
+    void setKnobStyle(bool knob) {
+        knobStyle_ = knob;
+        resized();
+        repaint();
+    }
+
     void setJustification(juce::Justification justification) {
         valueControl_.setJustification(justification);
     }
@@ -386,28 +395,33 @@ class TextSlider : public juce::Component,
     void paint(juce::Graphics& g) override {
         auto bounds = getLocalBounds();
 
+        if (knobStyle_) {
+            constexpr float kSweep = juce::MathConstants<float>::pi * 0.75f;
+            const auto norm = static_cast<float>(getNormalizedValue());
+            skeuo::paintKnob(
+                g, bounds.withWidth(bounds.getHeight()).toFloat().reduced(2.0f),
+                (norm * 2.0f - 1.0f) * kSweep,
+                ActiveTheme::getColour(ActiveTheme::BORDER),
+                ActiveTheme::getColour(ActiveTheme::TEXT_SLIDER_THUMB));
+        }
+
         if (orientation_ == Orientation::Vertical) {
-            // Fader-over-meter mode: paint nothing behind so the LevelMeter
-            // sitting underneath shows through, then draw the thumb as a thin
-            // pale horizontal bar at the value position.
-            auto norm = static_cast<float>(getNormalizedValue());
-            int fillHeight = static_cast<int>(std::round(bounds.getHeight() * norm));
-            int handleY = bounds.getBottom() - fillHeight;
-
-            const int handleH = 3;
-            const int handleOverhang = 2;
-            auto thumbRect =
-                juce::Rectangle<int>(bounds.getX() - handleOverhang, handleY - handleH / 2,
-                                     bounds.getWidth() + handleOverhang * 2, handleH);
-
-            g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DARK).withAlpha(0.55f));
-            g.fillRect(thumbRect.translated(0, 1));
-
-            g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SLIDER_THUMB));
-            g.fillRect(thumbRect);
+            // Hardware fader: a slot with a ridged cap whose marker line sits at the value.
+            const auto area = bounds.toFloat();
+            const auto norm = static_cast<float>(getNormalizedValue());
+            const float capH = juce::jmin(18.0f, area.getHeight() * 0.25f);
+            const float capW = juce::jmin(area.getWidth(), 30.0f);
+            const float valueY = area.getBottom() - area.getHeight() * norm;
+            const float capY = juce::jlimit(area.getY() + capH * 0.5f,
+                                            area.getBottom() - capH * 0.5f, valueY);
+            skeuo::paintFaderGroove(g, area);
+            skeuo::paintFaderCap(
+                g, juce::Rectangle<float>(capW, capH).withCentre({area.getCentreX(), capY}),
+                ActiveTheme::getColour(ActiveTheme::BORDER).brighter(0.35f),
+                ActiveTheme::getColour(ActiveTheme::TEXT_SLIDER_THUMB));
         } else if (meterPeakL_ > 0.001f || meterPeakR_ > 0.001f) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-            g.fillRoundedRectangle(bounds.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, bounds.toFloat(), 2.0f);
             g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
             g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 2.0f, 1.0f);
 
@@ -480,6 +494,12 @@ class TextSlider : public juce::Component,
     }
 
     void resized() override {
+        if (knobStyle_) {
+            const auto readout = getLocalBounds().withTrimmedLeft(getHeight() + 4);
+            valueControl_.setBounds(
+                readout.withSizeKeepingCentre(readout.getWidth(), juce::jmin(18, getHeight())));
+            return;
+        }
         valueControl_.setBounds(textArea_.value_or(getLocalBounds()));
     }
 
@@ -770,6 +790,7 @@ class TextSlider : public juce::Component,
     bool suppressClickAfterDirectEdit_ = false;
     float shiftDragStartValue_ = 0.5f;
     Orientation orientation_ = Orientation::Horizontal;
+    bool knobStyle_ = false;
     std::optional<juce::Rectangle<int>> textArea_;
     bool dragsUpward_ = false;
     bool drawFrame_ = true;

@@ -7,6 +7,7 @@
 #include <iterator>
 #include <memory>
 #include <ranges>
+#include <utility>
 #include <vector>
 
 #include "../core/Config.hpp"
@@ -434,21 +435,63 @@ void MidiBridge::clearTrackMidiInput(TrackId trackId) {
     setTrackMidiInput(trackId, {});  // This will trigger the callback
 }
 
+// The setters below swap callables out under the lock; the old ones die after it is released.
+void MidiBridge::addNoteEventListener(const void* owner, NoteCallback callback) {
+    NoteCallback replaced;
+    const juce::ScopedLock lock(routingLock_);
+    const auto it = std::ranges::find(noteListeners_, owner, &NoteListener::first);
+    if (it != noteListeners_.end())
+        replaced = std::exchange(it->second, std::move(callback));
+    else
+        noteListeners_.emplace_back(owner, std::move(callback));
+}
+
+void MidiBridge::removeNoteEventListener(const void* owner) {
+    NoteCallback removed;
+    const juce::ScopedLock lock(routingLock_);
+    const auto it = std::ranges::find(noteListeners_, owner, &NoteListener::first);
+    if (it == noteListeners_.end())
+        return;
+    removed = std::move(it->second);
+    noteListeners_.erase(it);
+}
+
+void MidiBridge::setCCEventCallback(CCCallback callback) {
+    const juce::ScopedLock lock(routingLock_);
+    std::swap(ccCallback_, callback);
+}
+
+void MidiBridge::setTrackArmed(TrackId trackId, bool armed) {
+    const juce::ScopedLock lock(routingLock_);
+    if (armed)
+        armedTracks_.insert(trackId);
+    else
+        armedTracks_.erase(trackId);
+}
+
+void MidiBridge::setArmedTracks(std::unordered_set<TrackId> armedTracks) {
+    const juce::ScopedLock lock(routingLock_);
+    armedTracks_.swap(armedTracks);
+}
+
 void MidiBridge::resetTestState() {
     // The service outlives every case in a binary, so a teardown in one must not leave
     // the next one's MIDI switched off. The ports themselves are left alone: clearing the
     // routes below is what stops a message reaching anything.
     isShuttingDown_.store(false, std::memory_order_release);
 
+    std::vector<NoteListener> noteListeners;
+    CCCallback ccCallback;
     juce::ScopedLock lock(routingLock_);
     trackMidiInputs_.clear();
     trackMidiChannels_.clear();
     monitoredTracks_.clear();
+    armedTracks_.clear();
     globalEventQueue_.clear();
     recordingQueue_.store(nullptr, std::memory_order_release);
     transportPosition_.store(nullptr, std::memory_order_release);
-    onNoteEvent = nullptr;
-    onCCEvent = nullptr;
+    noteListeners.swap(noteListeners_);
+    std::swap(ccCallback, ccCallback_);
 
     const juce::ScopedLock clockLock(clockLock_);
     clockInput_ = {};
@@ -562,20 +605,19 @@ void MidiBridge::handleIncomingMidiMessage(juce::MidiInput* source,
                                            message.isNoteOn());
             } else if (message.isController() &&
                        monitoredTracks_.find(trackId) != monitoredTracks_.end()) {
-                if (onCCEvent) {
+                if (ccCallback_) {
                     MidiCCEvent ccEvent;
                     ccEvent.controller = message.getControllerNumber();
                     ccEvent.value = message.getControllerValue();
-                    onCCEvent(trackId, ccEvent);
+                    ccCallback_(trackId, ccEvent);
                 }
             }
 
             // Push note events to recording queue for real-time preview
             if (message.isNoteOn() || message.isNoteOff()) {
-                auto* trackInfo = TrackManager::getInstance().getTrack(trackId);
                 auto* queue = recordingQueue_.load(std::memory_order_acquire);
                 auto* position = transportPosition_.load(std::memory_order_acquire);
-                if (queue && position && trackInfo && trackInfo->recordArmed) {
+                if (queue && position && armedTracks_.contains(trackId)) {
                     RecordingNoteEvent evt;
                     evt.trackId = trackId;
                     evt.noteNumber = message.getNoteNumber();
@@ -610,14 +652,16 @@ void MidiBridge::removeRawMidiListener(RawMidiListener* listener) {
 
 void MidiBridge::notifyNoteEventIfMonitored(TrackId trackId, int noteNumber, int velocity,
                                             bool isNoteOn) {
-    if (monitoredTracks_.find(trackId) == monitoredTracks_.end() || !onNoteEvent)
+    if (noteListeners_.empty() || monitoredTracks_.find(trackId) == monitoredTracks_.end())
         return;
 
     MidiNoteEvent noteEvent;
     noteEvent.noteNumber = noteNumber;
     noteEvent.velocity = velocity;
     noteEvent.isNoteOn = isNoteOn;
-    onNoteEvent(trackId, noteEvent);
+    for (const auto& [owner, callback] : noteListeners_)
+        if (callback)
+            callback(trackId, noteEvent);
 }
 
 void MidiBridge::broadcastSynthesizedNote(const juce::String& sourceDeviceId, int noteNumber,
@@ -645,10 +689,7 @@ void MidiBridge::broadcastSynthesizedNote(const juce::String& sourceDeviceId, in
         // Preview queue push is armed-only.
         auto* queue = recordingQueue_.load(std::memory_order_acquire);
         auto* position = transportPosition_.load(std::memory_order_acquire);
-        if (queue == nullptr || position == nullptr)
-            continue;
-        auto* trackInfo = TrackManager::getInstance().getTrack(trackId);
-        if (!trackInfo || !trackInfo->recordArmed)
+        if (queue == nullptr || position == nullptr || !armedTracks_.contains(trackId))
             continue;
 
         RecordingNoteEvent evt;

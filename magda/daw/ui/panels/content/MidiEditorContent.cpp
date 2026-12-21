@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MidiEditorContent.hpp"
+#include "PatternOps.hpp"
 
 #include <BinaryData.h>
 
@@ -148,7 +150,7 @@ VerticalZoomStrip::VerticalZoomStrip(int minValue, int maxValue)
 
 void VerticalZoomStrip::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds();
-    g.fillAll(magda::ActiveTheme::getColour(magda::ActiveTheme::BACKGROUND_ALT));
+    ruin::fillAll(g, magda::ActiveTheme::getColour(magda::ActiveTheme::BACKGROUND_ALT));
 
     g.setColour(magda::ActiveTheme::getColour(magda::ActiveTheme::SEPARATOR));
     g.drawVerticalLine(bounds.getX(), 0.0f, static_cast<float>(bounds.getBottom()));
@@ -252,8 +254,8 @@ MidiEditorContent::MidiEditorContent() {
     // A double-click on the ruler's ticks sets the local edit cursor (independent from arrangement)
     timeRuler_->onEditCursorRequested = [this](double time, bool) { setLocalEditCursor(time); };
 
-    // TimeRuler lower strip click callback — set the global arrangement playhead.
-    timeRuler_->onPlayheadPositionClicked = [this](double time, bool bypassSnap) {
+    // Snap once in ruler coordinates before mapping to the arrangement.
+    timeRuler_->onPlayheadPositionClicked = [this](double time, bool) {
         auto* controller = magda::TimelineController::getCurrent();
         if (!controller)
             return;
@@ -271,9 +273,12 @@ MidiEditorContent::MidiEditorContent() {
                                                *clip, tempo, relativeTimeMode_)
                  : time * tempo / 60.0;
         positionBeats = juce::jmax(0.0, positionBeats);
-        if (!bypassSnap)
-            positionBeats = snapBeatToGrid(positionBeats);
         controller->dispatch(magda::SetPlayheadPositionBeatsEvent{positionBeats});
+
+        // During playback the edit position only sets the return point.
+        auto* engine = magda::TrackManager::getInstance().getAudioEngine();
+        if (engine && engine->isPlaying() && !engine->isRecording())
+            engine->locate(state.playhead.editPosition);
     };
 
     // TimeRuler double-click on loop strip → zoom to loop region
@@ -421,30 +426,22 @@ void MidiEditorContent::installMidiNoteMonitor() {
     if (midiNoteMonitorInstalled_)
         return;
 
-    auto& midiBridge = magda::MidiBridge::getInstance();
-    previousMidiNoteCallback_ = midiBridge.onNoteEvent;
     juce::Component::SafePointer<MidiEditorContent> safeThis(this);
-    auto previousCallback = previousMidiNoteCallback_;
-
-    midiBridge.onNoteEvent = [safeThis, previousCallback](magda::TrackId trackId,
-                                                          const magda::MidiNoteEvent& event) {
-        if (previousCallback)
-            previousCallback(trackId, event);
-
-        juce::MessageManager::callAsync([safeThis, trackId, event]() {
-            if (auto* self = safeThis.getComponent())
-                self->handleMidiNoteEvent(trackId, event);
+    magda::MidiBridge::getInstance().addNoteEventListener(
+        this, [safeThis](magda::TrackId trackId, const magda::MidiNoteEvent& event) {
+            juce::MessageManager::callAsync([safeThis, trackId, event]() {
+                if (auto* self = safeThis.getComponent())
+                    self->handleMidiNoteEvent(trackId, event);
+            });
         });
-    };
     midiNoteMonitorInstalled_ = true;
 }
 
 void MidiEditorContent::uninstallMidiNoteMonitor() {
     if (midiNoteMonitorInstalled_)
-        magda::MidiBridge::getInstance().onNoteEvent = previousMidiNoteCallback_;
+        magda::MidiBridge::getInstance().removeNoteEventListener(this);
 
     midiNoteMonitorInstalled_ = false;
-    previousMidiNoteCallback_ = nullptr;
 }
 
 void MidiEditorContent::handleMidiNoteEvent(magda::TrackId trackId,
@@ -479,6 +476,22 @@ void MidiEditorContent::handleMidiNoteEvent(magda::TrackId trackId,
 // ============================================================================
 // Zoom
 // ============================================================================
+
+void MidiEditorContent::fitPinnedPattern() {
+    if (patternZoomSet_ || pinnedPattern_ == magda::INVALID_CLIP_ID || !viewport_ ||
+        viewport_->getWidth() <= GRID_LEFT_PADDING + 24)
+        return;
+    if (const auto* clip = magda::ClipManager::getInstance().getClip(pinnedPattern_)) {
+        // Fill the editor with short loops. Keep long songs readable at four bars.
+        const double bar = magda::pattern_ops::projectBeatsPerBar();
+        const auto beats = juce::jlimit(bar, bar * 4.0, clip->placement.lengthBeats);
+        if (beats > 0.0) {
+            performAnchorPointZoom((viewport_->getWidth() - GRID_LEFT_PADDING - 20) / beats,
+                                   0.0, GRID_LEFT_PADDING);
+            patternZoomSet_ = true;
+        }
+    }
+}
 
 void MidiEditorContent::performAnchorPointZoom(double newZoom, double anchorTime,
                                                int anchorScreenX) {
@@ -668,6 +681,8 @@ void MidiEditorContent::updateTimeRuler() {
         const auto& state = controller->getState();
         timeRuler_->setPlayheadHandlePosition(
             rulerHandleSeconds(state.playhead.editPositionBeats, clip, tempo, relativeTimeMode_));
+        if (clip && clip->view != magda::ClipView::Session)
+            setGridPlayheadBeat(state.playhead.getCurrentPositionBeats());
     }
 }
 
@@ -859,7 +874,11 @@ void MidiEditorContent::timelineStateChanged(const magda::TimelineState& state,
         const double playheadBeat =
             state.playhead.isPlaying ? state.playhead.playbackPositionBeats : -1.0;
 
-        setGridPlayheadBeat(playheadBeat);
+        // Keep a stopped arrangement seek visible under the ruler handle.
+        // Session clips have their own playback clock and no stopped timeline position.
+        setGridPlayheadBeat(editClip && editClip->view != magda::ClipView::Session
+                                ? state.playhead.getCurrentPositionBeats()
+                                : playheadBeat);
         if (timeRuler_) {
             std::optional<double> rulerSeconds;
             if (editClip && playheadBeat >= 0.0) {

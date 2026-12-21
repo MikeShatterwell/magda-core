@@ -23,6 +23,9 @@ namespace magda {
 class MiniChainList : public juce::Component {
   public:
     static constexpr int kRowGap = 1;
+    static constexpr int kAddSlotHeight = 16;
+
+    MiniChainList();
 
     /// Rebuilds the rows only when the track's top-level elements changed; the owner
     /// relayouts after, since the height may have changed.
@@ -31,7 +34,7 @@ class MiniChainList : public juce::Component {
     /// Re-entrant from a row's own bypass toggle: repaints, never rebuilds.
     void syncBypass(DeviceId deviceId, bool bypassed);
 
-    /// Sum of the rows' heights, each followed by kRowGap.
+    /// Sum of the rows' heights, each followed by kRowGap, then the empty "add effect" slot.
     int preferredHeight() const;
 
     bool isEmpty() const {
@@ -56,6 +59,21 @@ class MiniChainList : public juce::Component {
     static std::vector<SignatureEntry> buildSignature(const TrackInfo& track);
     void rebuild(const TrackInfo& track, AudioEngine* engine);
 
+    /// The empty slot under the rows: selects the track and reveals the plugin browser.
+    class AddSlot : public juce::Component, public juce::SettableTooltipClient {
+      public:
+        void paint(juce::Graphics& g) override;
+        void mouseEnter(const juce::MouseEvent&) override {
+            repaint();
+        }
+        void mouseExit(const juce::MouseEvent&) override {
+            repaint();
+        }
+        void mouseUp(const juce::MouseEvent& event) override;
+        TrackId trackId = INVALID_TRACK_ID;
+    };
+
+    AddSlot addSlot_;
     std::vector<std::unique_ptr<MiniChainRow>> rows_;
     std::vector<SignatureEntry> signature_;
     TrackId trackId_ = INVALID_TRACK_ID;

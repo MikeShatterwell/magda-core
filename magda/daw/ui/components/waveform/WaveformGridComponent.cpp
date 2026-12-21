@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "WaveformGridComponent.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -109,29 +110,30 @@ void WaveformGridComponent::paint(juce::Graphics& g) {
     if (bounds.getWidth() <= 0 || bounds.getHeight() <= 0)
         return;
 
-    // Check if interaction has settled — if so, clear flag and we'll render high-res.
-    // If still active, schedule a deferred repaint for when it settles.
+    // Once interaction has settled, a full paint clears the flag and renders high-res.
+    // Otherwise schedule a deferred full repaint for when it settles. A partial paint (a
+    // playhead strip) never clears it, or the rest of the waveform would stay low-res.
     if (interactionActive_) {
         juce::int64 now = juce::Time::currentTimeMillis();
-        if (now - lastInteractionTime_ >= INTERACTION_SETTLE_MS) {
+        const bool settled = now - lastInteractionTime_ >= INTERACTION_SETTLE_MS;
+        if (settled && g.getClipBounds().contains(visiblePart())) {
             interactionActive_ = false;
         } else {
-            // Schedule a repaint after settle time to render high-res
-            juce::Timer::callAfterDelay(
-                INTERACTION_SETTLE_MS, [safeThis = juce::Component::SafePointer(this)] {
-                    if (safeThis != nullptr && safeThis->interactionActive_) {
-                        juce::int64 now = juce::Time::currentTimeMillis();
-                        if (now - safeThis->lastInteractionTime_ >= INTERACTION_SETTLE_MS) {
-                            safeThis->interactionActive_ = false;
-                            safeThis->repaint();
-                        }
+            const int delayMs = settled ? 0 : INTERACTION_SETTLE_MS;
+            juce::Timer::callAfterDelay(delayMs, [safeThis = juce::Component::SafePointer(this)] {
+                if (safeThis != nullptr && safeThis->interactionActive_) {
+                    juce::int64 now = juce::Time::currentTimeMillis();
+                    if (now - safeThis->lastInteractionTime_ >= INTERACTION_SETTLE_MS) {
+                        safeThis->interactionActive_ = false;
+                        safeThis->repaint();
                     }
-                });
+                }
+            });
         }
     }
 
     // Background
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::MIDI_RAIL));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::MIDI_RAIL));
 
     if (editingClipId_ != magda::INVALID_CLIP_ID) {
         const auto* clip = getClip();
@@ -146,6 +148,13 @@ void WaveformGridComponent::paint(juce::Graphics& g) {
     } else {
         paintNoClipMessage(g);
     }
+}
+
+juce::Rectangle<int> WaveformGridComponent::visiblePart() const {
+    const auto* parent = getParentComponent();
+    if (parent == nullptr)
+        return getLocalBounds();
+    return getLocalArea(parent, parent->getLocalBounds()).getIntersection(getLocalBounds());
 }
 
 void WaveformGridComponent::paintWaveform(juce::Graphics& g, const magda::ClipInfo& clip) {
@@ -491,7 +500,7 @@ void WaveformGridComponent::paintTakeLanes(juce::Graphics& g, const magda::ClipI
         // Lane label + separator.
         g.setColour(active ? juce::Colours::white : juce::Colours::white.withAlpha(0.55f));
         g.setFont(juce::Font(juce::FontOptions(11.0f)));
-        g.drawText("Take " + juce::String(i + 1),
+        ruin::drawText(g, "Take " + juce::String(i + 1),
                    juce::Rectangle<int>(clipStartX + 6, laneY + 2, 80, 14),
                    juce::Justification::centredLeft, true);
         g.setColour(clip.colour.darker(0.9f));
@@ -554,7 +563,7 @@ void WaveformGridComponent::paintWaveformOverlays(juce::Graphics& g, const magda
     juce::String displayName = audioEventRef(clip).sourceFilePath().isNotEmpty()
                                    ? juce::File(audioEventRef(clip).sourceFilePath()).getFileName()
                                    : clip.name;
-    g.drawText(displayName, visibleRect.reduced(8, 4), juce::Justification::topLeft, true);
+    ruin::drawText(g, displayName, visibleRect.reduced(8, 4), juce::Justification::topLeft, true);
 
     // Border — draw only the visible edges
     g.setColour(clip.colour.withAlpha(0.5f));
@@ -681,7 +690,7 @@ void WaveformGridComponent::paintBeatGrid(juce::Graphics& g, const magda::ClipIn
             int barNumber = static_cast<int>(std::round(beatPosRounded / beatsPerBar)) + 1;
             g.setColour(juce::Colour(0xFFAAAAAA));
             g.setFont(fontMgr.getUIFont(9.0f));
-            g.drawText(juce::String(barNumber), px + 2, waveformRect.getBottom() - 14, 30, 12,
+            ruin::drawText(g, juce::String(barNumber), px + 2, waveformRect.getBottom() - 14, 30, 12,
                        juce::Justification::centredLeft, false);
         }
     }
@@ -769,7 +778,7 @@ void WaveformGridComponent::paintClipBoundaries(juce::Graphics& g) {
         g.setColour(offsetColour.withAlpha(offsetAlpha));
         g.fillRect(offsetX - 1, 0, 2, bounds.getHeight());
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("O", offsetX + 3, 2, 12, 12, juce::Justification::centredLeft, false);
+        ruin::drawText(g, "O", offsetX + 3, 2, 12, 12, juce::Justification::centredLeft, false);
     }
 
     // Loop phase marker — only visible when looped, shows phase within loop region
@@ -779,7 +788,7 @@ void WaveformGridComponent::paintClipBoundaries(juce::Graphics& g) {
         g.setColour(phaseColour.withAlpha(0.8f));
         g.fillRect(phaseX - 1, 0, 2, bounds.getHeight());
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("P", phaseX + 3, 2, 12, 12, juce::Justification::centredLeft, false);
+        ruin::drawText(g, "P", phaseX + 3, 2, 12, 12, juce::Justification::centredLeft, false);
     }
 
     // Ghost overlays — dim everything outside the active source region
@@ -928,7 +937,7 @@ void WaveformGridComponent::paintNoClipMessage(juce::Graphics& g) {
     auto bounds = getLocalBounds();
     g.setColour(ActiveTheme::getSecondaryTextColour());
     g.setFont(FontManager::getInstance().getUIFont(14.0f));
-    g.drawText("No audio clip selected", bounds, juce::Justification::centred, false);
+    ruin::drawText(g, "No audio clip selected", bounds, juce::Justification::centred, false);
 }
 
 void WaveformGridComponent::resized() {
@@ -1850,7 +1859,7 @@ void WaveformGridComponent::mouseMove(const juce::MouseEvent& event) {
     if (clip->audio().takes.size() > 1 && clip->takesExpanded) {
         auto layout = computeWaveformLayout(*clip);
         if (takeLaneAtY(event.y, layout, static_cast<int>(clip->audio().takes.size())) >= 0) {
-            setMouseCursor(juce::MouseCursor::IBeamCursor);
+            setMouseCursor(juce::MouseCursor::NormalCursor);
             return;
         }
     }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ChordPanelContent.hpp"
 
 #include <algorithm>
@@ -42,7 +43,7 @@ void ScaleBlockComponent::paint(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(selected_       ? ActiveTheme::DEVICE_ROW_SELECTED
                                        : isMouseOver() ? ActiveTheme::DEVICE_ROW_HOVER
                                                        : ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(bounds, 5.0f);
+    ruin::fillRoundedRectangle(g, bounds, 5.0f);
     g.setColour(ActiveTheme::getColour(selected_ ? ActiveTheme::DEVICE_ROW_SELECTED_BORDER
                                                  : ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
@@ -54,13 +55,13 @@ void ScaleBlockComponent::paint(juce::Graphics& g) {
     // The note count gives way to the name in a narrow column.
     if (getWidth() >= 190) {
         const auto count = juce::String(static_cast<int>(scale_.pitches.size())) + " notes";
-        g.drawText(count, text, juce::Justification::centredRight, false);
+        ruin::drawText(g, count, text, juce::Justification::centredRight, false);
         text.removeFromRight(60);
     }
 
     g.setFont(fonts.getUIFont(12.5f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         magda::music::NotationSettings::getInstance().formatRoot(juce::String(scale_.name)), text,
         juce::Justification::centredLeft, 1, 0.75f);
 }
@@ -119,14 +120,14 @@ void ScaleChordsPopup::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_PANEL));
-    g.fillRoundedRectangle(bounds, 6.0f);
+    ruin::fillRoundedRectangle(g, bounds, 6.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, 1.0f);
 
     auto titleArea = getLocalBounds().reduced(10, 6).removeFromTop(20);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
     g.setFont(FontManager::getInstance().getMonoFont(10.5f).withExtraKerningFactor(0.12f));
-    g.drawText(magda::music::NotationSettings::getInstance().formatRoot(juce::String(scale_.name)),
+    ruin::drawText(g, magda::music::NotationSettings::getInstance().formatRoot(juce::String(scale_.name)),
                titleArea, juce::Justification::centredLeft);
 }
 
@@ -220,10 +221,10 @@ void BrowseScaleRowComponent::paint(juce::Graphics& g) {
     const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
     g.setColour(ActiveTheme::getColour(isMouseOver() ? ActiveTheme::DEVICE_ROW_HOVER
                                                      : ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-    g.drawText(magda::music::NotationSettings::getInstance().formatRoot(juce::String(scale_.name)),
+    ruin::drawText(g, magda::music::NotationSettings::getInstance().formatRoot(juce::String(scale_.name)),
                bounds.reduced(10, 0), juce::Justification::centredLeft);
 }
 
@@ -282,12 +283,12 @@ class AIContainerComponent : public juce::Component {
         for (auto& row : paintData.rows) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT).withAlpha(alpha));
             g.setFont(FontManager::getInstance().getUIFontMedium(12.5f));
-            g.drawText(row.name, row.nameArea, juce::Justification::centredLeft);
+            ruin::drawText(g, row.name, row.nameArea, juce::Justification::centredLeft);
 
             if (row.description.isNotEmpty() && !row.descArea.isEmpty()) {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM).withAlpha(alpha));
                 g.setFont(FontManager::getInstance().getMonoFont(10.0f));
-                g.drawText(row.description, row.descArea, juce::Justification::centredLeft);
+                ruin::drawText(g, row.description, row.descArea, juce::Justification::centredLeft);
             }
         }
 
@@ -298,12 +299,12 @@ class AIContainerComponent : public juce::Component {
             if (promptText.isNotEmpty()) {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
                 g.setFont(FontManager::getInstance().getUIFont(12.0f));
-                g.drawText(promptText, 4, y, getWidth() - 8, 20, juce::Justification::centredLeft);
+                ruin::drawText(g, promptText, 4, y, getWidth() - 8, 20, juce::Justification::centredLeft);
                 y += 24;
             }
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-            g.drawText("Generating...", 4, y, getWidth() - 8, 20, juce::Justification::centredLeft);
+            ruin::drawText(g, "Generating...", 4, y, getWidth() - 8, 20, juce::Justification::centredLeft);
             promptBottom = juce::jmax(promptBottom, y + 28);
         }
 
@@ -386,7 +387,7 @@ juce::Rectangle<float> ToggleStrip::segmentBounds(int index) const {
 void ToggleStrip::paint(juce::Graphics& g) {
     const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(bounds, 6.0f);
+    ruin::fillRoundedRectangle(g, bounds, 6.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(bounds, 6.0f, 1.0f);
 
@@ -395,11 +396,11 @@ void ToggleStrip::paint(juce::Graphics& g) {
         const auto segment = segmentBounds(i);
         if (isOn(i)) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE2));
-            g.fillRoundedRectangle(segment, 4.0f);
+            ruin::fillRoundedRectangle(g, segment, 4.0f);
         }
         g.setColour(
             ActiveTheme::getColour(isOn(i) ? ActiveTheme::DEVICE_TEXT : ActiveTheme::DEVICE_DIM));
-        g.drawText(options_[i], segment, juce::Justification::centred, false);
+        ruin::drawText(g, options_[i], segment, juce::Justification::centred, false);
     }
 }
 
@@ -1947,13 +1948,13 @@ void ChordPanelContent::paintSectionLabel(juce::Graphics& g, juce::Rectangle<int
     g.setFont(font);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
     const auto text = label.toUpperCase();
-    g.drawText(text, area, juce::Justification::centredLeft, false);
+    ruin::drawText(g, text, area, juce::Justification::centredLeft, false);
     if (note.isEmpty())
         return;
     const int width = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, text));
     g.setFont(FontManager::getInstance().getMonoFont(10.0f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
-    g.drawText(note, area.withTrimmedLeft(width + 10), juce::Justification::centredLeft, true);
+    ruin::drawText(g, note, area.withTrimmedLeft(width + 10), juce::Justification::centredLeft, true);
 }
 
 void ChordPanelContent::paintCurrentChord(juce::Graphics& g, juce::Rectangle<int> box) const {
@@ -1961,7 +1962,7 @@ void ChordPanelContent::paintCurrentChord(juce::Graphics& g, juce::Rectangle<int
                                                             "F#", "G",  "G#", "A",  "A#", "B"};
     auto& fonts = FontManager::getInstance();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(box.toFloat(), 6.0f);
+    ruin::fillRoundedRectangle(g, box.toFloat(), 6.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(box.toFloat().reduced(0.5f), 6.0f, 1.0f);
 
@@ -1971,7 +1972,7 @@ void ChordPanelContent::paintCurrentChord(juce::Graphics& g, juce::Rectangle<int
     if (currentChord_.isEmpty()) {
         g.setFont(fonts.getUIFont(15.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
-        g.drawFittedText("Play a chord...", title, juce::Justification::centredLeft, 2, 0.8f);
+        ruin::drawFittedText(g, "Play a chord...", title, juce::Justification::centredLeft, 2, 0.8f);
     } else {
         const auto nameFont = fonts.getUIFontMedium(26.0f);
         const auto name = notation.format(currentChord_);
@@ -1986,12 +1987,12 @@ void ChordPanelContent::paintCurrentChord(juce::Graphics& g, juce::Rectangle<int
         if (needed <= static_cast<float>(title.getWidth())) {
             g.setFont(notesFont);
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-            g.drawText(notes, title, juce::Justification::centredRight, false);
+            ruin::drawText(g, notes, title, juce::Justification::centredRight, false);
         }
 
         g.setFont(nameFont);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
-        g.drawText(name, title, juce::Justification::centredLeft, true);
+        ruin::drawText(g, name, title, juce::Justification::centredLeft, true);
 
         if (const auto degree = degreeInKey(currentChordInfo_); degree.isNotEmpty()) {
             const auto badgeFont = fonts.getMonoFont(12.0f);
@@ -2004,10 +2005,10 @@ void ChordPanelContent::paintCurrentChord(juce::Graphics& g, juce::Rectangle<int
             if (badge.getRight() <= title.getRight()) {
                 const auto blue = ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE);
                 g.setColour(blue.withAlpha(0.16f));
-                g.fillRoundedRectangle(badge.toFloat(), 4.0f);
+                ruin::fillRoundedRectangle(g, badge.toFloat(), 4.0f);
                 g.setColour(blue);
                 g.setFont(badgeFont);
-                g.drawText(degree, badge, juce::Justification::centred, false);
+                ruin::drawText(g, degree, badge, juce::Justification::centred, false);
             }
         }
     }
@@ -2043,7 +2044,7 @@ void ChordPanelContent::paintCurrentChord(juce::Graphics& g, juce::Rectangle<int
         const auto key = juce::Rectangle<float>(keys.getX() + static_cast<float>(i) * whiteWidth,
                                                 keys.getY(), whiteWidth - 1.0f, keys.getHeight());
         g.setColour(lit.contains(note) ? blue : ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
-        g.fillRoundedRectangle(key, 2.0f);
+        ruin::fillRoundedRectangle(g, key, 2.0f);
     }
     for (int i = 0; i < 14; ++i) {
         if (kBlack[i % 7] < 0)
@@ -2054,20 +2055,20 @@ void ChordPanelContent::paintCurrentChord(juce::Graphics& g, juce::Rectangle<int
                                    keys.getY(), whiteWidth * 0.62f, keys.getHeight() * 0.6f);
         g.setColour(lit.contains(note) ? blue.darker(0.3f)
                                        : ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-        g.fillRoundedRectangle(key, 1.5f);
+        ruin::fillRoundedRectangle(g, key, 1.5f);
     }
 }
 
 void ChordPanelContent::paint(juce::Graphics& g) {
     auto& fonts = FontManager::getInstance();
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
     const auto dim = ActiveTheme::getColour(ActiveTheme::DEVICE_DIM);
     const auto dim2 = ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2);
 
     if (!chordPlugin_) {
         g.setColour(dim2);
         g.setFont(fonts.getMonoFont(11.0f));
-        g.drawText("No chord engine", getLocalBounds(), juce::Justification::centred);
+        ruin::drawText(g, "No chord engine", getLocalBounds(), juce::Justification::centred);
         return;
     }
 
@@ -2092,7 +2093,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
                                        statusLine_.toFloat().getCentreY()}));
         g.setColour(dim);
         g.setFont(fonts.getMonoFont(10.5f));
-        g.drawText(
+        ruin::drawText(g,
             juce::String(juce::CharPointer_UTF8("MIDI in \xc2\xb7 play a chord or pick one")),
             statusLine_.withTrimmedLeft(16), juce::Justification::centredLeft, true);
     }
@@ -2100,7 +2101,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
     g.setColour(dim2);
     g.setFont(fonts.getMonoFont(11.0f));
     for (const auto& arrow : historyArrows_)
-        g.drawText(juce::String(juce::CharPointer_UTF8("\xe2\x86\x92")),
+        ruin::drawText(g, juce::String(juce::CharPointer_UTF8("\xe2\x86\x92")),
                    juce::Rectangle<int>(18, HISTORY_HEIGHT).withPosition(arrow),
                    juce::Justification::centred, false);
 
@@ -2108,7 +2109,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
     if (!tabNote_.isEmpty() && !recentChords_.empty()) {
         g.setColour(dim2);
         g.setFont(fonts.getMonoFont(10.5f));
-        g.drawText("after " +
+        ruin::drawText(g, "after " +
                        magda::music::NotationSettings::getInstance().format(recentChords_.back()),
                    tabNote_, juce::Justification::centredLeft, true);
     }
@@ -2129,7 +2130,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
                               .withCentre({static_cast<float>(item.getX()) + 3.0f,
                                            item.toFloat().getCentreY()}));
             g.setColour(dim);
-            g.drawText(label, item.withTrimmedLeft(12), juce::Justification::centredLeft, false);
+            ruin::drawText(g, label, item.withTrimmedLeft(12), juce::Justification::centredLeft, false);
         }
     }
     if (browseMode_) {
@@ -2140,7 +2141,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
         if (suggestionBlocks_.empty()) {
             g.setColour(dim2);
             g.setFont(fonts.getMonoFont(11.0f));
-            g.drawText("Play a chord to get suggestions",
+            ruin::drawText(g, "Play a chord to get suggestions",
                        suggestionsCol_.reduced(PADDING).withTrimmedTop(44).withHeight(20),
                        juce::Justification::centredLeft, true);
         }
@@ -2148,7 +2149,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
                chordPlugin_->getAIProgressions().empty()) {
         g.setColour(dim2);
         g.setFont(fonts.getMonoFont(11.0f));
-        g.drawText("Describe a progression below and press send",
+        ruin::drawText(g, "Describe a progression below and press send",
                    suggestionsCol_.reduced(PADDING).withTrimmedTop(44).withHeight(20),
                    juce::Justification::centredLeft, true);
     }
@@ -2160,7 +2161,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
             if (box.isEmpty())
                 continue;
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-            g.fillRoundedRectangle(box.toFloat(), 6.0f);
+            ruin::fillRoundedRectangle(g, box.toFloat(), 6.0f);
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
             g.drawRoundedRectangle(box.toFloat().reduced(0.5f), 6.0f, 1.0f);
         }
@@ -2168,7 +2169,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
         g.setFont(known ? fonts.getUIFontMedium(18.0f) : fonts.getUIFont(14.0f));
         g.setColour(
             ActiveTheme::getColour(known ? ActiveTheme::DEVICE_TEXT : ActiveTheme::DEVICE_DIM2));
-        g.drawFittedText(
+        ruin::drawFittedText(g,
             known ? magda::music::NotationSettings::getInstance().formatRoot(detectedKey_)
                   : juce::String("Detecting..."),
             keyBox_.reduced(12, 0), juce::Justification::centredLeft, 1, 0.8f);
@@ -2177,7 +2178,7 @@ void ChordPanelContent::paint(juce::Graphics& g) {
     if (scalesHeader_.getWidth() >= 210) {
         g.setColour(dim2);
         g.setFont(fonts.getMonoFont(10.0f));
-        g.drawText("shift-click filters", scalesHeader_, juce::Justification::centredRight, true);
+        ruin::drawText(g, "shift-click filters", scalesHeader_, juce::Justification::centredRight, true);
     }
 
     // Footer.
@@ -2185,12 +2186,12 @@ void ChordPanelContent::paint(juce::Graphics& g) {
     paintSectionLabel(g, extensionsCaption_, "Extensions");
     g.setFont(fonts.getMonoFont(10.5f));
     g.setColour(dim2);
-    g.drawText("safe", noveltySafe_, juce::Justification::centredRight, false);
-    g.drawText("wild", noveltyWild_, juce::Justification::centredLeft, false);
+    ruin::drawText(g, "safe", noveltySafe_, juce::Justification::centredRight, false);
+    ruin::drawText(g, "wild", noveltyWild_, juce::Justification::centredLeft, false);
     if (!noveltyValue_.isEmpty()) {
         g.setFont(fonts.getMonoFont(11.5f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_VALUE_TEXT));
-        g.drawText(juce::String(juce::roundToInt(noveltySlider_.getValue() * 100.0)) + "%",
+        ruin::drawText(g, juce::String(juce::roundToInt(noveltySlider_.getValue() * 100.0)) + "%",
                    noveltyValue_, juce::Justification::centredLeft, false);
     }
 }

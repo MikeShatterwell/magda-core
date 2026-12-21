@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AutomationLaneComponent.hpp"
+
+#include "AutomationLaneHeader.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -49,16 +52,25 @@ void AutomationLaneComponent::paint(juce::Graphics& g) {
     juce::Colour bgColour = isSelected_
                                 ? ActiveTheme::getColour(ActiveTheme::AUTOMATION_LANE_SELECTED)
                                 : ActiveTheme::getColour(ActiveTheme::AUTOMATION_LANE_BACKGROUND);
-    g.fillAll(bgColour);
+    ruin::fillAll(g, bgColour);
 
     // Reserve the top handle strip first (top-handle hosts), so the header
     // background lines up with the one the header column paints.
     bounds.removeFromTop(headerTop());
 
-    // Header area - just a simple background (name is painted by TrackHeadersPanel)
+    // Keep the destination visible when the arrangement scrolls horizontally.
     auto headerBounds = bounds.removeFromTop(HEADER_HEIGHT);
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_LANE_HEADER));
     g.fillRect(headerBounds);
+    if (auto* lane = AutomationManager::getInstance().getLane(laneId_)) {
+        auto route = headerBounds;
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+            route = route.getIntersection(getLocalArea(viewport, viewport->getLocalBounds()));
+        g.setFont(FontManager::getInstance().getUIFont(12.0f));
+        g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_TEXT));
+        ruin::drawText(g, automationDestination(*lane), route.reduced(10, 0),
+                   juce::Justification::centredLeft);
+    }
 
     // Header border
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_DIVIDER));
@@ -84,7 +96,7 @@ void AutomationLaneComponent::paint(juce::Graphics& g) {
         const auto rect = juce::Rectangle<int>(x0, contentY, juce::jmax(2, x1 - x0),
                                                juce::jmax(1, contentHeight));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.15f));
-        g.fillRoundedRectangle(rect.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, rect.toFloat(), 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.5f));
         g.drawRoundedRectangle(rect.toFloat().reduced(0.5f), 3.0f, 1.0f);
     }
@@ -117,7 +129,7 @@ void AutomationLaneComponent::paintOverChildren(juce::Graphics& g) {
         const auto rect =
             juce::Rectangle<int>(x0, contentY, juce::jmax(2, width), juce::jmax(1, contentHeight));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.15f));
-        g.fillRoundedRectangle(rect.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, rect.toFloat(), 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.5f));
         g.drawRoundedRectangle(rect.toFloat().reduced(0.5f), 3.0f, 1.0f);
     }
@@ -181,7 +193,7 @@ void AutomationLaneComponent::mouseDown(const juce::MouseEvent& e) {
         if (snapBeatToGrid)
             timeSelectionStartBeat_ = snapBeatToGrid(timeSelectionStartBeat_);
         SelectionManager::getInstance().selectAutomationLane(laneId_);
-        setMouseCursor(juce::MouseCursor::IBeamCursor);
+        setMouseCursor(juce::MouseCursor::NormalCursor);
         return;
     }
 
@@ -305,7 +317,7 @@ void AutomationLaneComponent::mouseUp(const juce::MouseEvent& e) {
         }
 
         isCreatingTimeSelection_ = false;
-        setMouseCursor(juce::MouseCursor::IBeamCursor);
+        setMouseCursor(juce::MouseCursor::NormalCursor);
         return;
     }
 
@@ -319,7 +331,7 @@ void AutomationLaneComponent::mouseMove(const juce::MouseEvent& e) {
     if (isInResizeArea(e.y)) {
         setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     } else if (isInTimeSelectionStrip(e.x, e.y)) {
-        setMouseCursor(juce::MouseCursor::IBeamCursor);
+        setMouseCursor(juce::MouseCursor::NormalCursor);
     } else if (e.mods.isAltDown() && canDrawClipAt(e.x, e.y)) {
         setMouseCursor(CursorManager::getInstance().getNoteDrawCursor());
     } else {
@@ -573,11 +585,43 @@ void AutomationLaneComponent::showContextMenu() {
     const bool canSimplify =
         (lane != nullptr) && lane->isAbsolute() && lane->absolutePoints.size() > 2;
     menu.addItem(SimplifyLane, "Simplify Curve", canSimplify);
+    double start=-1,end=-1;
+    if(auto* controller=TimelineController::getCurrent()){
+        const auto& sel=controller->getState().selection;
+        if(sel.isVisuallyActive()){start=sel.startBeats;end=sel.endBeats;}
+    }
+    juce::PopupMenu shapes;
+    shapes.addItem(10,"Rise");shapes.addItem(11,"Fall");shapes.addItem(12,"Triangle");
+    shapes.addItem(13,"Sine cycle");shapes.addItem(14,"Four pulses");
+    menu.addSubMenu("Replace time selection with curve",shapes,lane&&lane->isAbsolute()&&end>start);
 
     auto options = juce::PopupMenu::Options().withTargetComponent(this);
 
     auto laneId = laneId_;  // Capture for lambda
-    menu.showMenuAsync(options, [laneId](int result) {
+    menu.showMenuAsync(options, [laneId,start,end](int result) {
+        if(result>=10&&result<=14&&end>start){
+            auto& lanes=AutomationManager::getInstance();
+            auto* current=lanes.getLane(laneId);
+            if(!current||!current->isAbsolute())return;
+            std::vector<AutomationPointId> remove;
+            for(auto& p:current->absolutePoints)
+                if(p.beatPosition>=start&&p.beatPosition<=end)remove.push_back(p.id);
+            CompoundOperationScope edit("Insert automation shape");
+            auto& undo=UndoManager::getInstance();
+            lanes.beginNotificationBatch();
+            for(auto id:remove)undo.executeCommand(std::make_unique<DeleteAutomationPointCommand>(laneId,INVALID_AUTOMATION_CLIP_ID,id));
+            const int steps=result==14?64:result==13?24:result==12?2:1;
+            for(int i=0;i<=steps;++i){
+                const double t=static_cast<double>(i)/steps;
+                double value=t;
+                if(result==11)value=1-t;
+                if(result==12)value=1-std::abs(2*t-1);
+                if(result>=13)value=0.5-0.5*std::cos(juce::MathConstants<double>::twoPi*t*(result==14?4:1));
+                undo.executeCommand(std::make_unique<AddAutomationPointCommand>(laneId,INVALID_AUTOMATION_CLIP_ID,start+t*(end-start),value));
+            }
+            lanes.endNotificationBatch();
+            return;
+        }
         switch (result) {
             case HideLane:
                 juce::MessageManager::callAsync(
@@ -710,7 +754,7 @@ void AutomationLaneComponent::paintScaleLabelsFor(juce::Graphics& g, juce::Recta
         if (labelBounds.getBottom() > area.getBottom())
             labelBounds.setY(area.getBottom() - 10);
 
-        g.drawText(label, labelBounds, juce::Justification::centredRight);
+        ruin::drawText(g, label, labelBounds, juce::Justification::centredRight);
         g.drawHorizontalLine(y, static_cast<float>(area.getRight() - 4),
                              static_cast<float>(area.getRight() - 1));
     };
@@ -828,7 +872,7 @@ void AutomationLaneComponent::paintScaleLabelsFor(juce::Graphics& g, juce::Recta
                 label = numberText + suffix;
             }
 
-            g.drawText(label, labelBounds, juce::Justification::centredRight);
+            ruin::drawText(g, label, labelBounds, juce::Justification::centredRight);
             g.drawHorizontalLine(y, static_cast<float>(area.getRight() - 4),
                                  static_cast<float>(area.getRight() - 1));
         }

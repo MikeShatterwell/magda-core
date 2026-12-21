@@ -14,6 +14,7 @@
 #include "magda/sdk/meter/MeterPainter.hpp"
 #include "ui/themes/ActiveTheme.hpp"
 #include "ui/themes/SdkColourRoles.hpp"
+#include "ui/themes/Skeuo.hpp"
 
 namespace magda {
 
@@ -24,8 +25,14 @@ namespace magda {
  * SDK meter model and the drawing its display list (magda-sdk docs/meter.md), so a browser shell
  * renders the same meter.
  */
-class LevelMeter : public juce::Component, private juce::Timer {
+class LevelMeter : public juce::Component, public juce::TooltipClient, private juce::Timer {
   public:
+    juce::String getTooltip() override {
+        const auto peak = getPeakDb();
+        return peak <= MIN_DB ? juce::String("Peak hold below meter range")
+                             : "Peak hold   " + juce::String(peak, 1) + " dBFS";
+    }
+
     enum class Orientation { Vertical, Horizontal };
 
     LevelMeter() {
@@ -93,6 +100,12 @@ class LevelMeter : public juce::Component, private juce::Timer {
             verticalZeroDbY_};
         sdk::paintMeter(model_, layout, displayList_);
         sdk::juce_host::drawDisplayList(g, displayList_, resolveColour);
+        // LED ladder: gaps over the solid bars, then the shadow of the recessed window.
+        const bool vertical = orientation_ == Orientation::Vertical;
+        if ((vertical ? getWidth() : getHeight()) >= 4) {
+            daw::ui::skeuo::paintSegmentGaps(g, getLocalBounds(), vertical);
+            daw::ui::skeuo::shadeInset(g, getLocalBounds().toFloat(), 0.0f, 0.8f);
+        }
     }
 
     static constexpr float MIN_DB = level_meter_scale::minDb;

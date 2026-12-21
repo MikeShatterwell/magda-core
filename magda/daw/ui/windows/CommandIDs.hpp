@@ -32,8 +32,8 @@ enum {
     joinClips = 0x1009,    // Cmd+J: join two adjacent clips into one
     renderClip = 0x100A,   // Cmd+B: render selected clips
     renderTimeSelection = 0x100B,  // Cmd+Shift+B: consolidate time selection to audio
-    setLoopFromClip = 0x100C,      // Cmd+Shift+L: set loop region to selected clip bounds
-    toggleClipLoop = 0x100D,       // Cmd+L: toggle loop on/off for selected clip
+    setLoopFromClip = 0x100C,      // Cmd+L: loop the time selection, or else the selected clip
+    toggleClipLoop = 0x100D,       // Cmd+Alt+L: toggle loop on/off for selected clip
     duplicateClipWithAutomation = 0x100E,
     duplicateClipWithoutAutomation = 0x100F,
     escapeAction = 0x1010,        // Esc: exit link mode / clear edit cursor
@@ -98,6 +98,21 @@ enum {
     showArrangeView = 0x400A,            // F2
     showMixView = 0x400B,                // F3
     showToolPalette = 0x400C,            // T: the arrangement's edit tools at the mouse
+    showChannelRack = 0x400D,            // F6: step sequencer and patterns in the bottom panel
+    showPianoRoll = 0x400E,              // F7: the MIDI clip at the cursor in the piano roll
+    showTrackChain = 0x400F,             // F10: the selected track's device chain
+    openInstrumentEditor = 0x4010,       // F11: the selected track's instrument window
+    togglePluginBrowser = 0x4011,        // F8
+    toggleAutomationLanes = 0x4012,      // A: show/hide every automation lane
+    toggleAutomationLanesExpanded = 0x4013,  // Shift+A: fold every lane to its title row
+    showPluginBrowser = 0x4014,          // Reveal only; the mixer's empty effect slot uses it
+    showSampleBrowser = 0x4018,         // F12
+    workspaces = 0x4019,
+    editHistory = 0x401A,
+    focusEditor = 0x401B,
+    findCommand = 0x4017,               // Ctrl/Cmd+K
+    showAIChat = 0x4016,                 // Reveal only; the piano roll's AI menu uses it
+    applyFlStudioWorkflow = 0x4015,      // One-shot: FL-style theme, mixer slots, note editing
 
     // Help menu
     showHelp = 0x5000,

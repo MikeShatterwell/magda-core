@@ -117,7 +117,8 @@ inline AllPanelStates getDefaultPanelStates() {
                                PanelContentType::ChordClipView,
                                PanelContentType::WaveformEditor,
                                PanelContentType::AutomationClipEditor,
-                               PanelContentType::TrackChain};
+                               PanelContentType::TrackChain,
+                               PanelContentType::ChannelRack};
     states.bottomPanel.activeTabIndex = 0;
     states.bottomPanel.collapsed = false;
 

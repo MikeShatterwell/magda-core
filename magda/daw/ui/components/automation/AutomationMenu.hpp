@@ -8,8 +8,14 @@
 #include <functional>
 
 #include "core/TypeIds.hpp"
+#include "core/ControlTarget.hpp"
+#include <optional>
 
 namespace magda {
+
+void createTimelineAutomationClip(const ControlTarget& target,
+                                  std::optional<double> liveValue = {});
+void addAutomationClipItem(juce::PopupMenu& menu, const ControlTarget& target);
 
 /**
  * @brief Show the automation-lane menu for a track and act on the choice.

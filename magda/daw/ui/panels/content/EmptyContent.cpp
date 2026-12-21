@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "EmptyContent.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -12,7 +13,7 @@ EmptyContent::EmptyContent() {
 }
 
 void EmptyContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 }
 
 void EmptyContent::resized() {

@@ -3,10 +3,13 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <algorithm>
 #include <cstdlib>
+#include <vector>
 
 #include "JuceTestStateGuard.hpp"
 #include "magda/daw/core/ClipManager.hpp"
+#include "magda/daw/core/SelectionManager.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/ui/components/clips/ClipComponent.hpp"
 #include "magda/daw/ui/components/tracks/TrackContentPanel.hpp"
@@ -99,6 +102,26 @@ juce::File missingSourceFile() {
         .getChildFile("missing_source.wav");
 }
 
+/// Records the areas its component invalidates. JUCE hands every repaint() of a
+/// visible component to its cached image, so this sees them without a window.
+struct RepaintRecorder : juce::CachedComponentImage {
+    explicit RepaintRecorder(juce::Component& owner) : owner(owner) {}
+
+    void paint(juce::Graphics&) override {}
+    bool invalidateAll() override {
+        areas.add(owner.getLocalBounds());
+        return false;
+    }
+    bool invalidate(const juce::Rectangle<int>& area) override {
+        areas.add(area);
+        return false;
+    }
+    void releaseResources() override {}
+
+    juce::Component& owner;
+    juce::RectangleList<int> areas;
+};
+
 struct PaintFixture {
     TrackContentPanel panel;
 
@@ -170,6 +193,137 @@ class RepaintInvarianceTests : public juce::UnitTest {
                                           renderInStrips(fixture.panel, stripWidth)) <=
                        seamTolerance,
                    "the lane border must be drawn on the lane, not on the damage");
+        }
+
+        beginTest("Overlap shading kept through a zoom matches a fresh rebuild");
+        {
+            // Zoom and scroll place the clips without recomputing the overlap ranges.
+            PaintFixture fixture;
+            const auto trackId = TrackManager::getInstance().createTrack("Lane", TrackType::Media);
+            auto& cm = ClipManager::getInstance();
+            const auto under = cm.createMidiClipBeats(trackId, 0.0, 8.0, ClipView::Arrangement);
+            const auto over = cm.createMidiClipBeats(trackId, 8.0, 8.0, ClipView::Arrangement);
+            // Creation shifts a new clip clear of the old one, so place the overlap directly.
+            cm.getClip(over)->placement.startBeat = 4.0;
+            cm.getClip(under)->overlapPlaysBoth = true;
+            fixture.panel.setSize(1200, 200);
+            fixture.panel.tracksChanged();
+
+            fixture.panel.setZoom(testZoomPixelsPerBeat * 1.5);
+            const auto zoomed = renderWhole(fixture.panel);
+            expect(worstChannelDifference(zoomed, renderInStrips(fixture.panel, stripWidth)) <=
+                       seamTolerance,
+                   "the zoomed arrangement must not depend on the damaged region");
+
+            fixture.panel.tracksChanged();
+            expect(worstChannelDifference(zoomed, renderWhole(fixture.panel)) == 0,
+                   "a zoom must keep the overlap ranges a rebuild would compute");
+
+            for (auto* child : fixture.panel.getChildren())
+                if (auto* clip = dynamic_cast<ClipComponent*>(child)) {
+                    clip->setBothPlayRanges({});
+                    clip->setShowThroughRanges({});
+                }
+            expect(worstChannelDifference(zoomed, renderWhole(fixture.panel)) > seamTolerance,
+                   "the overlap must be drawn, or the comparison above proves nothing");
+        }
+
+        beginTest("A colour change on a selected lane paints the same in strips");
+        {
+            PaintFixture fixture;
+            auto& tracks = TrackManager::getInstance();
+            const auto trackId = tracks.createTrack("Lane", TrackType::Media);
+            tracks.createTrack("Other", TrackType::Media);
+            ClipManager::getInstance().createMidiClipBeats(trackId, 1.0, 4.0,
+                                                           ClipView::Arrangement);
+            fixture.panel.setSize(400, 200);
+            fixture.panel.tracksChanged();
+            SelectionManager::getInstance().selectTrack(trackId);
+
+            tracks.setTrackColour(trackId, juce::Colours::orange);
+            expect(worstChannelDifference(renderWhole(fixture.panel),
+                                          renderInStrips(fixture.panel, stripWidth)) <=
+                       seamTolerance,
+                   "a recoloured lane must not depend on the damaged region");
+        }
+
+        beginTest("A track property change repaints only what the arrangement draws of it");
+        {
+            PaintFixture fixture;
+            auto& tracks = TrackManager::getInstance();
+            tracks.createTrack("Above", TrackType::Media);
+            const auto trackId = tracks.createTrack("Lane", TrackType::Media);
+            const auto aux = tracks.createTrack("Aux", TrackType::Aux);
+            fixture.panel.setSize(400, 300);
+            fixture.panel.tracksChanged();
+            fixture.panel.setVisible(true);
+            auto* recorder = new RepaintRecorder(fixture.panel);
+            fixture.panel.setCachedComponentImage(recorder);  // the panel owns it
+            recorder->areas.clear();
+
+            const auto& laneIds = fixture.panel.getVisibleTrackIds();
+            const auto lane =
+                static_cast<int>(std::ranges::find(laneIds, trackId) - laneIds.begin());
+            expect(lane > 0 && lane < static_cast<int>(laneIds.size()), "the lane has one above");
+            const auto laneTop = fixture.panel.getTrackYPosition(lane);
+            const auto laneBottom = fixture.panel.getTrackYPosition(lane + 1);
+
+            tracks.setTrackVolume(trackId, 0.5f);
+            tracks.setTrackPan(trackId, -0.5f);
+            tracks.setTrackMuted(trackId, true);
+            expect(recorder->areas.isEmpty(), "volume, pan and mute are not drawn in the lanes");
+
+            tracks.setTrackColour(trackId, juce::Colours::orange);
+            expect(!recorder->areas.isEmpty(), "a colour change repaints the lane");
+            expect(recorder->areas.getBounds().getY() >= laneTop &&
+                       recorder->areas.getBounds().getBottom() <= laneBottom,
+                   "a colour change repaints only that lane");
+
+            recorder->areas.clear();
+            tracks.setTrackFrozen(trackId, true);
+            expect(!recorder->areas.isEmpty() && recorder->areas.getBounds().getY() >= laneTop,
+                   "freezing repaints the lane alone");
+
+            recorder->areas.clear();
+            std::vector<SendInfo> sends(1);
+            sends.front().destTrackId = aux;
+            expect(tracks.applyTrackSends(trackId, sends), "the send is accepted");
+            expect(recorder->areas.containsRectangle(fixture.panel.getLocalBounds()),
+                   "a new send destination repaints every automation header");
+
+            recorder->areas.clear();
+            tracks.setTrackName(trackId, "Renamed");
+            expect(recorder->areas.containsRectangle(fixture.panel.getLocalBounds()),
+                   "a rename repaints every automation header");
+
+            fixture.panel.setCachedComponentImage(nullptr);
+        }
+
+        beginTest("Visible clip bounds only cover clips inside the area asked for");
+        {
+            PaintFixture fixture;
+            const auto trackId = TrackManager::getInstance().createTrack("Lane", TrackType::Media);
+            auto& cm = ClipManager::getInstance();
+            cm.createMidiClipBeats(trackId, 0.0, 4.0, ClipView::Arrangement);    // x ~0-160
+            cm.createMidiClipBeats(trackId, 20.0, 4.0, ClipView::Arrangement);   // x ~800-960
+            fixture.panel.setSize(2000, 200);
+            fixture.panel.tracksChanged();
+
+            const int y = 20;
+            const juce::Point<int> first{100, y}, second{880, y};
+            const auto all = fixture.panel.getVisibleClipBounds(fixture.panel.getLocalBounds());
+            expect(all.containsPoint(first) && all.containsPoint(second),
+                   "the whole panel covers both clips");
+
+            const juce::Rectangle<int> left{0, 0, 400, 200};
+            const auto culled = fixture.panel.getVisibleClipBounds(left);
+            expect(culled.containsPoint(first), "the clip inside the area is kept");
+            expect(!culled.containsPoint(second), "the clip outside the area is dropped");
+            for (const auto& rect : culled)
+                expect(rect.intersects(left), "every rect returned meets the area");
+
+            expect(fixture.panel.getVisibleClipBounds({400, 0, 200, 200}).isEmpty(),
+                   "the gap between the clips holds no clip");
         }
     }
 };

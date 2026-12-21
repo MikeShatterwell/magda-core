@@ -12,4 +12,6 @@ target_sources(magda_daw PRIVATE
 target_sources(magda_daw_app PRIVATE
     ArrangementHitTester.cpp
     ArrangementCursorMap.cpp
+    ArrangementPaste.cpp
+    ArrangementPaste.hpp
 )

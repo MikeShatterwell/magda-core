@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ChordFoldControls.hpp"
 
 #include "core/Config.hpp"
@@ -66,7 +67,7 @@ void FoldedChordStrip::paint(juce::Graphics& g) {
     constexpr int kChevronRow = 26;
     const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_STOP_ROW));
-    g.fillRoundedRectangle(bounds, 6.0f);
+    ruin::fillRoundedRectangle(g, bounds, 6.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL_BORDER));
     g.drawRoundedRectangle(bounds, 6.0f, 1.0f);
     {
@@ -90,7 +91,7 @@ void FoldedChordStrip::paint(juce::Graphics& g) {
     g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi)
                        .translated(0.0f, static_cast<float>(kChevronRow + textLength)));
     g.setFont(font);
-    g.drawText(track->name, 0, 0, textLength, getWidth(), juce::Justification::centred, true);
+    ruin::drawText(g, track->name, 0, 0, textLength, getWidth(), juce::Justification::centred, true);
 }
 
 void FoldedChordStrip::mouseUp(const juce::MouseEvent& event) {

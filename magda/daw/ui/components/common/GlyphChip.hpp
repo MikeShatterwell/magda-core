@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "../../themes/ActiveTheme.hpp"
@@ -28,7 +29,7 @@ class GlyphChip : public juce::Button {
         g.setColour(ActiveTheme::getColour(highlighted || down ? ActiveTheme::SURFACE_HOVER
                                                                : ActiveTheme::SURFACE)
                         .withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(bounds, 4.0f);
+        ruin::fillRoundedRectangle(g, bounds, 4.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withMultipliedAlpha(alpha));
         g.drawRoundedRectangle(bounds, 4.0f, 1.0f);
 
@@ -47,7 +48,7 @@ class GlyphChip : public juce::Button {
             g.strokePath(p, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved));
         } else {
             g.setFont(juce::FontOptions(11.0f, juce::Font::bold));
-            g.drawText(letter_, bounds, juce::Justification::centred, false);
+            ruin::drawText(g, letter_, bounds, juce::Justification::centred, false);
         }
     }
 

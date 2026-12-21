@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AutomationCurveEditor.hpp"
 
 #include <algorithm>
@@ -524,10 +525,10 @@ void AutomationCurveEditor::paintOverrideOverlay(juce::Graphics& g) {
     auto labelRect = juce::Rectangle<int>(tx, ty, textW, textH);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TOOLTIP_BACKGROUND).withAlpha(0xDD / 255.0f));
-    g.fillRoundedRectangle(labelRect.toFloat(), 3.0f);
+    ruin::fillRoundedRectangle(g, labelRect.toFloat(), 3.0f);
     g.setColour(overlayColour.brighter(0.2f));
     g.drawRoundedRectangle(labelRect.toFloat(), 3.0f, 1.0f);
-    g.drawText(label, labelRect, juce::Justification::centred, false);
+    ruin::drawText(g, label, labelRect, juce::Justification::centred, false);
 }
 
 void AutomationCurveEditor::showContextMenu() {

@@ -12,6 +12,7 @@
 #include "../dialogs/ExportFormats.hpp"
 #include "../dialogs/ExportMidiDialog.hpp"
 #include "MainWindow.hpp"
+#include "RuinPrompts.hpp"
 #include "audio/insert_capture/InsertRenderCapture.hpp"
 #include "core/ClipManager.hpp"
 #include "core/Config.hpp"
@@ -52,12 +53,12 @@ struct ExportRenderState {
  * Progress window for audio export that runs the engine-neutral render tasks in
  * a background thread, one file after another.
  */
-class ExportProgressWindow : public juce::ThreadWithProgressWindow {
+class ExportProgressWindow : public ruin_prompts::ProgressTask {
   public:
     ExportProgressWindow(std::unique_ptr<OfflineRenderSession> renderSession,
                          std::vector<OfflineRenderRequest> requests, const juce::String& title,
                          juce::String successMessage, std::function<void()> onComplete)
-        : ThreadWithProgressWindow(title, true, true),
+        : ProgressTask(title, true, true),
           state_(std::make_shared<ExportRenderState>()),
           requests_(std::move(requests)),
           successMessage_(std::move(successMessage)),
@@ -110,14 +111,14 @@ class ExportProgressWindow : public juce::ThreadWithProgressWindow {
             if (onComplete)
                 onComplete();
             if (userPressedCancel) {
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon,
+                ruin_prompts::alert(juce::AlertWindow::InfoIcon,
                                                        tr("export.alert.cancelled_title"),
                                                        tr("export.alert.cancelled_body"));
             } else if (success) {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::InfoIcon, tr("export.alert.complete_title"), successMessage);
             } else {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::WarningIcon, tr("export.alert.failed_title"),
                     errorMessage.isEmpty() ? tr("export.error.unknown") : errorMessage);
             }
@@ -203,6 +204,13 @@ class InsertCaptureProgressBox : private juce::Timer {
         : service_(service),
           window_(tr("export.capture.title"), tr("export.capture.body"),
                   juce::MessageBoxIconType::InfoIcon) {
+        if (ruin_prompts::enabled) {
+            ticket_ = ruin_prompts::post(tr("export.capture.title"), tr("export.capture.body"),
+                                         {}, {}, tr("export.capture.cancel"),
+                                         [&service](int) { service.cancelCapturePass(); }, true);
+            startTimerHz(10);
+            return;
+        }
         window_.addProgressBarComponent(progress_);
         window_.addButton(tr("export.capture.cancel"), 0);
         // cancelCapturePass no-ops once the pass has ended, so the callback is
@@ -213,17 +221,20 @@ class InsertCaptureProgressBox : private juce::Timer {
     }
 
     ~InsertCaptureProgressBox() override {
+        if (ticket_) ruin_prompts::finish(ticket_);
         stopTimer();
     }
 
   private:
     void timerCallback() override {
         progress_ = service_.getProgress();
+        if (ticket_) ticket_->progress = progress_;
     }
 
     magda::InsertRenderCapture& service_;
     double progress_ = 0.0;
     juce::AlertWindow window_;
+    ruin_prompts::Ticket ticket_;
 };
 
 /** @brief What every file of one export shares: its format, range, tail and lead-in. */
@@ -296,7 +307,7 @@ void startAudioExport(AudioEngine* engine, std::vector<OfflineRenderRequest> req
                          captureService]() {
         auto renderSession = engine->createOfflineRenderSession(resumePlayback);
         if (!renderSession) {
-            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                    tr("dialogs.export_audio"),
                                                    tr("export.error.render_failed"));
             if (captureService)
@@ -339,11 +350,11 @@ void startAudioExport(AudioEngine* engine, std::vector<OfflineRenderRequest> req
                 const auto error = captureService->getLastPassError();
                 captureService->cleanupAfterRender();
                 if (error != PassError::None) {
-                    juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                    ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                            tr("export.alert.failed_title"),
                                                            tr("export.capture.error_failed"));
                 } else {
-                    juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon,
+                    ruin_prompts::alert(juce::AlertWindow::InfoIcon,
                                                            tr("export.alert.cancelled_title"),
                                                            tr("export.alert.cancelled_body"));
                 }
@@ -357,7 +368,7 @@ void startAudioExport(AudioEngine* engine, std::vector<OfflineRenderRequest> req
     // hardware returns; only proceed when there was genuinely
     // nothing to capture.
     if (captureService->getLastPassError() != PassError::None) {
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+        ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                tr("export.alert.failed_title"),
                                                tr("export.capture.error_setup"));
     } else {
@@ -369,7 +380,7 @@ void startAudioExport(AudioEngine* engine, std::vector<OfflineRenderRequest> req
 void MainWindow::performExport(const ExportAudioDialog::Settings& settings, AudioEngine* engine,
                                BeatRange selection) {
     if (!engine || !engine->hasActiveEdit()) {
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+        ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                tr("dialogs.export_audio"),
                                                tr("dialogs.error.export_no_edit"));
         return;
@@ -455,7 +466,7 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
 
         const auto* tempoMap = engine->tempoMap();
         if (tempoMap == nullptr) {
-            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                    tr("dialogs.export_audio"),
                                                    tr("export.error.render_failed"));
             return;
@@ -486,7 +497,7 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
 
         auto requests = stemRequests(base, settings, chosen, extension);
         if (requests.empty()) {
-            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                    tr("dialogs.export_audio"),
                                                    tr("export.error.no_stems"));
             return;
@@ -510,6 +521,13 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
             return;
         }
 
+        if (ruin_prompts::enabled) {
+            ruin_prompts::post(tr("export.alert.replace_title"),
+                               tr("export.alert.replace_body").replace("{0}", juce::String(existing)),
+                               tr("export.alert.replace_button"), {}, tr("dialogs.cancel"),
+                               [start](int result) { if (result == 1) start(); });
+            return;
+        }
         juce::AlertWindow::showOkCancelBox(
             juce::AlertWindow::QuestionIcon, tr("export.alert.replace_title"),
             tr("export.alert.replace_body").replace("{0}", juce::String(existing)),
@@ -575,7 +593,7 @@ void MainWindow::performMidiExport(const ExportMidiDialog::Settings& settings,
 
     if (rangeEndBeats <= rangeStartBeats) {
         DBG("No MIDI clips found - rangeEndBeats <= rangeStartBeats");
-        juce::AlertWindow::showMessageBoxAsync(
+        ruin_prompts::alert(
             juce::AlertWindow::WarningIcon,
             tr("action.export")
                 .replace("{0}", magda::technicalText(magda::TechnicalTextToken::Midi)),
@@ -624,7 +642,7 @@ void MainWindow::performMidiExport(const ExportMidiDialog::Settings& settings,
     DBG("Track data count: " << trackData.size());
     if (trackData.empty()) {
         DBG("No MIDI clips with notes found");
-        juce::AlertWindow::showMessageBoxAsync(
+        ruin_prompts::alert(
             juce::AlertWindow::WarningIcon,
             tr("action.export")
                 .replace("{0}", magda::technicalText(magda::TechnicalTextToken::Midi)),
@@ -753,20 +771,20 @@ void MainWindow::performMidiExport(const ExportMidiDialog::Settings& settings,
                                       << ", file size: " << file.getSize());
 
             if (written) {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::InfoIcon, tr("export.alert.complete_title"),
                     tr("export.alert.midi_success_prefix")
                             .replace("{0}", magda::technicalText(magda::TechnicalTextToken::Midi)) +
                         "\n" + file.getFullPathName());
             } else {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::WarningIcon, tr("export.alert.failed_title"),
                     tr("export.error.midi_write_failed")
                         .replace("{0}", magda::technicalText(magda::TechnicalTextToken::Midi)));
             }
         } else {
             DBG("Failed to open output stream for: " << file.getFullPathName());
-            juce::AlertWindow::showMessageBoxAsync(
+            ruin_prompts::alert(
                 juce::AlertWindow::WarningIcon, tr("export.alert.failed_title"),
                 tr("export.error.cannot_create_file") + "\n" + file.getFullPathName());
         }

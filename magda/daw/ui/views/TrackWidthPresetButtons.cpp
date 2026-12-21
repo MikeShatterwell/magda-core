@@ -62,8 +62,10 @@ juce::Rectangle<int> TrackWidthPresetButtons::boundsInRail(juce::Rectangle<int> 
 
 void TrackWidthPresetButtons::resized() {
     auto stack = getLocalBounds();
+    const bool wide = getWidth() > getHeight();
     for (auto& button : buttons_)
-        button->setBounds(stack.removeFromTop(BUTTON_HEIGHT));
+        button->setBounds(wide ? stack.removeFromLeft(getWidth()/NUM_PRESETS)
+                               : stack.removeFromTop(getHeight()/NUM_PRESETS));
 }
 
 void TrackWidthPresetButtons::mouseDown(const juce::MouseEvent& event) {

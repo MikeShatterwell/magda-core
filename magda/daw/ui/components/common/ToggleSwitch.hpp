@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
@@ -38,10 +39,10 @@ class ToggleSwitch : public juce::Component, public juce::SettableTooltipClient 
         if (on_) {
             g.setColour(
                 ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withMultipliedAlpha(alpha));
-            g.fillRoundedRectangle(track, radius);
+            ruin::fillRoundedRectangle(g, track, radius);
         } else {
             g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE).withMultipliedAlpha(alpha));
-            g.fillRoundedRectangle(track, radius);
+            ruin::fillRoundedRectangle(g, track, radius);
             g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withMultipliedAlpha(alpha));
             g.drawRoundedRectangle(track.reduced(0.5f), radius, 1.0f);
         }

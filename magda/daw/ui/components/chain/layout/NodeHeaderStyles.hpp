@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "../../../themes/RuinPaint.hpp"
+#include "../../../themes/RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ui/components/common/SvgButton.hpp"
@@ -22,7 +24,7 @@ inline SmallButtonLookAndFeel& getDeltaSoloButtonLookAndFeel() {
 // Flat-thumb LookAndFeel for the device/rack gain slider: draws no track,
 // just a thin horizontal bar at the slider position. Designed to overlay
 // on a LevelMeter so the meter strip remains visible behind the thumb.
-class FlatGainSliderLookAndFeel : public juce::LookAndFeel_V4 {
+class FlatGainSliderLookAndFeel : public ::magda::ruin::Controls {
   public:
     void drawLinearSlider(juce::Graphics& g, int x, int /*y*/, int width, int /*height*/,
                           float sliderPos, float /*minSliderPos*/, float /*maxSliderPos*/,
@@ -47,7 +49,7 @@ class FlatGainSliderLookAndFeel : public juce::LookAndFeel_V4 {
 // Compact rotary used for the device wet/dry mix knob at the top of the
 // meter strip. Draws a small filled circle with a single pointer line —
 // no track, no labels — so it reads at ~16px.
-class MixKnobLookAndFeel : public juce::LookAndFeel_V4 {
+class MixKnobLookAndFeel : public ::magda::ruin::Controls {
   public:
     // The side strip's MIX box: caption over the wet percentage, dragged
     // vertically like the knob it replaced.
@@ -56,7 +58,7 @@ class MixKnobLookAndFeel : public juce::LookAndFeel_V4 {
                           float /*rotaryEndAngle*/, juce::Slider& /*slider*/) override {
         auto box = juce::Rectangle<int>(x, y, width, height).toFloat().reduced(0.5f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(box, 4.0f);
+        ruin::fillRoundedRectangle(g, box, 4.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE));
         g.drawRoundedRectangle(box, 4.0f, 1.0f);
 
@@ -64,11 +66,11 @@ class MixKnobLookAndFeel : public juce::LookAndFeel_V4 {
         auto area = box.toNearestInt().reduced(2, 3);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
         g.setFont(fonts.getMonoFont(9.0f));
-        g.drawText("MIX", area.removeFromTop(area.getHeight() / 2), juce::Justification::centred,
+        ruin::drawText(g, "MIX", area.removeFromTop(area.getHeight() / 2), juce::Justification::centred,
                    false);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
         g.setFont(fonts.getMonoFont(11.0f).boldened());
-        g.drawText(juce::String(juce::roundToInt(sliderPosProportional * 100.0f)), area,
+        ruin::drawText(g, juce::String(juce::roundToInt(sliderPosProportional * 100.0f)), area,
                    juce::Justification::centred, false);
     }
 
@@ -230,14 +232,14 @@ inline void applyDeviceSoloStyle(magda::SvgButton& btn, float buttonHeight = 26.
 
 /** @brief A text toggle with no fill (chain M / S): the glyph colour carries the state and
  *  hover fills like a device icon button. Set textColourOnId for the on colour. */
-class GlyphToggleLookAndFeel : public juce::LookAndFeel_V4 {
+class GlyphToggleLookAndFeel : public ::magda::ruin::Controls {
   public:
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&,
                               bool highlighted, bool down) override {
         if (!highlighted && !down)
             return;
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_ICON_HOVER_BG));
-        g.fillRoundedRectangle(button.getLocalBounds().toFloat(), 5.0f);
+        ruin::fillRoundedRectangle(g, button.getLocalBounds().toFloat(), 5.0f);
     }
 
     void drawButtonText(juce::Graphics& g, juce::TextButton& button, bool highlighted,
@@ -249,7 +251,7 @@ class GlyphToggleLookAndFeel : public juce::LookAndFeel_V4 {
                                                      : ActiveTheme::DEVICE_ICON);
         g.setColour(colour);
         g.setFont(FontManager::getInstance().getMonoFont(12.0f).boldened());
-        g.drawText(button.getButtonText(), button.getLocalBounds(), juce::Justification::centred,
+        ruin::drawText(g, button.getButtonText(), button.getLocalBounds(), juce::Justification::centred,
                    false);
     }
 

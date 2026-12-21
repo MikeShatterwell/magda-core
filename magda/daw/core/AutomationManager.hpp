@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "AutomationInfo.hpp"
@@ -193,6 +194,19 @@ class AutomationManager : public TrackManagerListener {
         return globalLaneVisibilityEnabled_;
     }
     void setGlobalLaneVisibility(bool enabled);
+
+    /** @brief Whether a track's lanes are folded away: simple headers fold them until opened. */
+    bool areTrackLanesFolded(TrackId trackId) const;
+    void setTrackLanesFolded(TrackId trackId, bool folded);
+    void showAllTrackLanes();
+    /** @brief Whether a track's lanes show at all: not hidden globally and not folded. */
+    bool areLanesShownFor(TrackId trackId) const {
+        return globalLaneVisibilityEnabled_ && !areTrackLanesFolded(trackId);
+    }
+    /** @brief Tell the views the folding rule changed (simple headers switched). */
+    void refreshLaneFolding() {
+        notifyLanesChanged();
+    }
 
     /** Enter transient Touching/Writing authority for the target's lane. */
     void beginTargetGesture(const AutomationTarget& target);
@@ -449,11 +463,9 @@ class AutomationManager : public TrackManagerListener {
     void addListener(AutomationManagerListener* listener);
     void removeListener(AutomationManagerListener* listener);
 
-    // Coalesce automationPointsChanged notifications across a batch. While
-    // suppression is active, notifyPointsChanged() records the affected lane
-    // IDs and returns without firing. The outermost endBatch() fires one
-    // notification per distinct lane. Nestable via a counter — safe to call
-    // from compound undo ops that themselves wrap other batched work.
+    // Coalesce notifications across a batch: lanes-changed, lane-property,
+    // clips-changed and points-changed are recorded per distinct lane, and the
+    // outermost endBatch() fires them in that order. Nestable via a counter.
     void beginNotificationBatch();
     void endNotificationBatch();
 
@@ -601,9 +613,14 @@ class AutomationManager : public TrackManagerListener {
     int nextPointId_ = 1;
 
     int notificationBatchDepth_ = 0;
+    bool pendingLanesChanged_ = false;
+    std::vector<AutomationLaneId> pendingLanePropertyLanes_;
+    std::vector<AutomationLaneId> pendingClipsChangedLanes_;
     std::vector<AutomationLaneId> pendingPointsChangedLanes_;
 
     bool globalLaneVisibilityEnabled_ = true;
+    std::unordered_map<TrackId, bool> trackFolds_;  // explicit session overrides
+    void revealTrack(TrackId trackId);
 
     // Notification helpers
     void notifyLanesChanged();

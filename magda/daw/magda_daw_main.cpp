@@ -58,7 +58,12 @@
 #include "ui/themes/MainLookAndFeel.hpp"
 #include "ui/themes/UserTheme.hpp"
 #include "ui/windows/MainWindow.hpp"
+#include "ui/windows/RuinHost.hpp"
+#include "ui/windows/SamuraiPanel.hpp"
 #include "version.hpp"
+#if JUCE_WINDOWS
+#include <windows.h>
+#endif
 
 using namespace juce;
 
@@ -132,6 +137,7 @@ class MagdaDAWApplication : public JUCEApplication {
     // change, but we only want to auto-load the active script once.
     bool scriptAutoLoaded_ = false;
     std::unique_ptr<magda::MainWindow> mainWindow_;
+    std::unique_ptr<magda::RuinHost> ruinHost_;
     std::unique_ptr<magda::MainLookAndFeel> lookAndFeel_;
     std::unique_ptr<magda::SplashScreen> splashScreen_;
     // False for a second launch the single-instance gate turns away before
@@ -179,9 +185,14 @@ class MagdaDAWApplication : public JUCEApplication {
   public:
     MagdaDAWApplication() = default;
 
-    // Not the edition's name: JUCE keys the single-instance lock on it, and every
-    // edition shares one install's data.
+    // One MAGDA, one profile: `--samurai` only opens the OST Maker panel at launch.
+    static bool isSamurai(const String& commandLine) {
+        return commandLine.trim() == "--samurai";
+    }
+
+    // Not the edition's name: JUCE keys the single-instance lock on it.
     const String getApplicationName() override {
+        if(getCommandLineParameters()=="--samurai-layout-test")return "SamuraiLayoutTest";
         return "MAGDA";
     }
     const String getApplicationVersion() override {
@@ -203,8 +214,13 @@ class MagdaDAWApplication : public JUCEApplication {
     }
 
     void initialise(const String& commandLine) override {
+        if(commandLine=="--samurai-layout-test"){
+            magda::SamuraiPanel test(false);
+            setApplicationReturnValue(test.renderLayouts()?0:1);
+            quit();
+            return;
+        }
         runningAsApp_ = true;
-
         // 0. Configurable user-data paths. Two-phase resolution (issue:
         //    custom data dir).
         //    Phase 1: env vars only — Config not yet loaded. Lets MAGDA_DATA_DIR
@@ -450,17 +466,13 @@ class MagdaDAWApplication : public JUCEApplication {
                 oscFeedback_->makeControllerFeedbackSink());
         }
 
+#if JUCE_WINDOWS && JUCE_64BIT
+        if (juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {}) != "0")
+            ruinHost_ = std::make_unique<magda::RuinHost>(*mainWindow_, *daw_engine_, remoteApi_->service());
+#endif
+
         // 5. Dismiss splash screen
         splashScreen_.reset();
-
-        if (const auto crashed = magda::crashedAudioDeviceThisLaunch())
-            juce::AlertWindow::showMessageBoxAsync(
-                juce::MessageBoxIconType::WarningIcon,
-                magda::tr("audio_settings.crash_recovery.title"),
-                magda::tr("audio_settings.crash_recovery.message")
-                    .replace("{0}", crashed->isNotEmpty()
-                                        ? *crashed
-                                        : magda::tr("audio_settings.crash_recovery.default")));
 
         // 6. Auto-load local model if configured and enabled
         {
@@ -486,7 +498,7 @@ class MagdaDAWApplication : public JUCEApplication {
                             return;
 
                         juce::MessageManager::callAsync([error]() {
-                            juce::AlertWindow::showMessageBoxAsync(
+                            magda::ruin_prompts::alert(
                                 juce::MessageBoxIconType::WarningIcon, "Local AI unavailable",
                                 error);
                         });
@@ -518,7 +530,7 @@ class MagdaDAWApplication : public JUCEApplication {
                 case magda::ProjectManager::RecoveryChoice::Recover:
                     untitledRecoverySucceeded = mainWindow_->recoverProject(recovery);
                     if (!untitledRecoverySucceeded)
-                        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                        magda::ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                                "Recovery Failed",
                                                                projectManager.getLastError());
                     break;
@@ -546,7 +558,7 @@ class MagdaDAWApplication : public JUCEApplication {
         // Open project file if passed on command line (e.g. double-click .mgd in file manager)
         auto cmdLine = getCommandLineParameters();
         if (!untitledRecoverySucceeded && cmdLine.isNotEmpty()) {
-            auto filePath = cmdLine.unquoted().trim();
+            auto filePath = cmdLine.trim().unquoted();
             juce::File projectFile(filePath);
             if (projectFile.existsAsFile() && projectFile.hasFileExtension("mgd")) {
                 juce::Logger::writeToLog("Opening project from command line: " + filePath);
@@ -554,6 +566,18 @@ class MagdaDAWApplication : public JUCEApplication {
             }
         }
 
+
+        if (const auto crashed = magda::crashedAudioDeviceThisLaunch())
+            magda::ruin_prompts::alert(
+                juce::MessageBoxIconType::WarningIcon,
+                magda::tr("audio_settings.crash_recovery.title"),
+                magda::tr("audio_settings.crash_recovery.message")
+                    .replace("{0}", crashed->isNotEmpty()
+                                        ? *crashed
+                                        : magda::tr("audio_settings.crash_recovery.default")));
+
+        if (isSamurai(cmdLine))
+            juce::MessageManager::callAsync([] { magda::SamuraiPanel::show(); });
         juce::Logger::writeToLog("=== MAGDA is ready! ===");
 
         // Silent GitHub release check. Rate-limited to once per 24h via
@@ -568,15 +592,14 @@ class MagdaDAWApplication : public JUCEApplication {
                 magda::UpdateChecker::markChecked();
                 if (!r.updateAvailable)
                     return;
-                juce::AlertWindow::showOkCancelBox(
+                magda::ruin_prompts::confirm(
                     juce::AlertWindow::InfoIcon, "MAGDA " + r.latestVersion + " available",
                     "A new version of MAGDA is available (" + r.latestVersion +
                         "). You're running " + r.currentVersion + ".",
-                    "View release", "Later", nullptr,
-                    juce::ModalCallbackFunction::create([url = r.releaseUrl](int result) {
+                    "View release", "Later", [url = r.releaseUrl](int result) {
                         if (result == 1 && url.isNotEmpty())
                             juce::URL(url).launchInDefaultBrowser();
-                    }));
+                    });
             });
         }
     }
@@ -610,6 +633,7 @@ class MagdaDAWApplication : public JUCEApplication {
         // sockets whose threads are calling into the dispatcher, and its model
         // bridge is attached to managers that are about to shut down.
         DBG("[0] Remote API shutdown...");
+        ruinHost_.reset();
         remoteApi_.reset();
 
         // Same argument for OSC: its receive thread is posting parameter
@@ -677,7 +701,13 @@ class MagdaDAWApplication : public JUCEApplication {
         // Some third-party plugins (e.g. "Kick 3") have buggy static destructors
         // that cause heap corruption during normal exit(). Since all our own
         // cleanup is already done above, _exit() is safe here.
-        std::_Exit(0);
+       #if JUCE_WINDOWS
+        // _Exit still runs DLL_PROCESS_DETACH on Windows. Plugin detach can
+        // spin forever after the GUI, API and engine have already shut down.
+        // Exit only this process after completing the normal save/close path.
+        ::TerminateProcess(::GetCurrentProcess(), static_cast<UINT>(getApplicationReturnValue()));
+       #endif
+        std::_Exit(getApplicationReturnValue());
     }
 
     void anotherInstanceStarted(const String& commandLine) override {
@@ -693,14 +723,17 @@ class MagdaDAWApplication : public JUCEApplication {
         // ours instead. Unconditional: a bare relaunch carries no file and would
         // otherwise look like the launch did nothing at all.
         mainWindow_->toFront(true);
+        if (isSamurai(commandLine))
+            magda::SamuraiPanel::show();
 
-        auto filePath = commandLine.unquoted().trim();
+        auto filePath = commandLine.trim().unquoted();
         juce::File projectFile(filePath);
         if (projectFile.existsAsFile() && projectFile.hasFileExtension("mgd"))
             mainWindow_->openProjectFile(projectFile);
     }
 
     void systemRequestedQuit() override {
+        if (magda::ruin_prompts::enabled && !magda::ruin_prompts::pending.empty()) return;
         auto& pm = magda::ProjectManager::getInstance();
         if (pm.isDirty()) {
             if (!pm.showUnsavedChangesDialog())

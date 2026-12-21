@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MixerToggleRail.hpp"
 
 #include <BinaryData.h>
 
 #include "../../themes/ActiveTheme.hpp"
+#include "../../themes/FontManager.hpp"
 #include "MixAnalysisModal.hpp"
 #include "core/Config.hpp"
 
@@ -49,48 +51,73 @@ MixerToggleRail::MixerToggleRail() {
                 BinaryData::iconinsertsboldm_svgSize, "Show mini FX chain",
                 cfg.getMixerShowFxChain(),
                 [](bool v) { Config::getInstance().setMixerShowFxChain(v); });
+
+    setupButton(waveformButton_, "MixerShowWaveform", BinaryData::sinewave_svg,
+                BinaryData::sinewave_svgSize, "Show a scrolling level waveform on every strip",
+                cfg.getMixerShowWaveform(),
+                [](bool v) { Config::getInstance().setMixerShowWaveform(v); });
+
+    setupButton(analyzerButton_, "MixerShowAnalyzer", BinaryData::analysis2_svg,
+                BinaryData::analysis2_svgSize,
+                "Show the master analyzer: spectrum, stereo field and phase correlation",
+                cfg.getMixerShowAnalyzer(),
+                [](bool v) { Config::getInstance().setMixerShowAnalyzer(v); });
+    rows_ = {{fxChainButton_.get(), "Inserts"},    {sendsButton_.get(), "Sends"},
+             {oscilloscopeButton_.get(), "Scope"}, {spectrumButton_.get(), "Spectrum"},
+             {waveformButton_.get(), "History"},   {analyzerButton_.get(), "Analyzer"},
+             {analyzeButton_.get(), "Analyze"},    {routingButton_.get(), "Routing"},
+             {monitorButton_.get(), "Monitor"}};
 }
 
 void MixerToggleRail::paint(juce::Graphics& g) {
-    auto bounds = getLocalBounds();
-    g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
-    g.fillRect(bounds.getRight() - 1, bounds.getY(), 1, bounds.getHeight());
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    g.setColour(ActiveTheme::getBorderColour());
+    g.fillRect(getWidth() - 1, 0, 1, getHeight());
+    if (!showsLabels())
+        return;
+    for (const auto& [button, label] : rows_) {
+        auto row = button->getBounds().withRight(getWidth() - 4);
+        const bool action = button == analyzeButton_.get();
+        const auto accent =
+            ActiveTheme::getColour(action ? ActiveTheme::ACCENT_INFO : ActiveTheme::ACCENT_PRIMARY);
+        if (button->isActive() || action) {
+            g.setColour(accent.withAlpha(button->isActive() ? 0.15f : 0.07f));
+            ruin::fillRoundedRectangle(g, row.toFloat(), 3);
+        }
+        g.setColour(button->isActive() || action ? ActiveTheme::getTextColour()
+                                                 : ActiveTheme::getSecondaryTextColour());
+        g.setFont(FontManager::getInstance().getUIFont(13));
+        ruin::drawText(g, label, row.withLeft(button->getRight() + 5), juce::Justification::centredLeft);
+    }
+}
+
+void MixerToggleRail::mouseUp(const juce::MouseEvent& e) {
+    if (!showsLabels() || e.mouseWasDraggedSinceMouseDown() || e.mods.isPopupMenu())
+        return;
+    for (auto& [button, label] : rows_)
+        if (button->getBounds().withRight(getWidth() - 4).contains(e.getPosition())) {
+            button->triggerClick();
+            return;
+        }
 }
 
 void MixerToggleRail::resized() {
-    constexpr int BTN_SIZE = 28;
-    constexpr int BTN_SPACING = 6;
-    constexpr int EDGE_PADDING = 8;
-
-    auto bounds = getLocalBounds();
-    int x = (bounds.getWidth() - BTN_SIZE) / 2;
-
-    // Rail mirrors the channel-strip layout: things that live near the top of
-    // the strip (sends / analyzers / FX chain) anchor to the top of the rail;
-    // things that live near the bottom of the strip (routing / monitor)
-    // anchor to the bottom. The whole-mix Analyze action sits on its own, centred.
-    SvgButton* topGroup[] = {sendsButton_.get(), oscilloscopeButton_.get(), spectrumButton_.get(),
-                             fxChainButton_.get()};
-    SvgButton* bottomGroup[] = {routingButton_.get(), monitorButton_.get()};
-
-    int yTop = EDGE_PADDING;
-    for (auto* btn : topGroup) {
-        if (btn != nullptr) {
-            btn->setBounds(x, yTop, BTN_SIZE, BTN_SIZE);
-            yTop += BTN_SIZE + BTN_SPACING;
-        }
-    }
-
-    // Analyze: centred vertically in the rail, distinct from the toggle groups.
-    if (analyzeButton_ != nullptr)
-        analyzeButton_->setBounds(x, (bounds.getHeight() - BTN_SIZE) / 2, BTN_SIZE, BTN_SIZE);
-
-    int yBottom = bounds.getHeight() - EDGE_PADDING - BTN_SIZE;
-    for (auto* btn : bottomGroup) {
-        if (btn != nullptr) {
-            btn->setBounds(x, yBottom, BTN_SIZE, BTN_SIZE);
-            yBottom -= BTN_SIZE + BTN_SPACING;
-        }
+    if (rows_.empty())
+        return;
+    // Reserve the width presets before spacing the nine rows. The analyze action
+    // previously sat at half height and covered the sixth toggle on short mixers.
+    const int available = juce::jmax(0, getHeight() - presetHeight() - 10);
+    const int stride = juce::jmin(35, available / 9);
+    const int size = juce::jlimit(0, 28, stride - 2);
+    const int spare = available - 9 * stride;
+    for (size_t i = 0; i < rows_.size(); ++i) {
+        const int y = 5 + static_cast<int>(i) * stride + (stride - size) / 2 +
+                      (i >= 7   ? spare
+                       : i == 6 ? juce::jmin(16, spare / 2)
+                                : 0);
+        auto* button = rows_[i].first;
+        button->setIconPadding(juce::jmax(1.f, (size - 14) * 0.5f));
+        button->setBounds(showsLabels() ? 5 : (getWidth() - size) / 2, y, size, size);
     }
 }
 
@@ -114,6 +141,7 @@ void MixerToggleRail::setupButton(std::unique_ptr<SvgButton>& btn, const juce::S
         bool newState = !raw->isActive();
         setter(newState);
         applyToggleState(raw, newState);
+        repaint();
         Config::getInstance().save();
         if (onToggleChanged)
             onToggleChanged();
@@ -191,6 +219,7 @@ void MixerToggleRail::updateAnalyzeButtonMode() {
         analyzeButton_->setNormalColor(hasData ? base : base.withAlpha(0.3f));
     }
     analyzeButton_->repaint();
+    repaint();
 }
 
 void MixerToggleRail::mixAnalysisChanged() {

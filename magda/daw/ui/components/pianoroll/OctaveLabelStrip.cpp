@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "OctaveLabelStrip.hpp"
 
 #include <limits>
@@ -55,7 +56,7 @@ void OctaveLabelStrip::paint(juce::Graphics& g) {
             auto labelArea =
                 juce::Rectangle<int>(bounds.getX(), labelY, bounds.getWidth(), labelHeight);
             g.setColour(ActiveTheme::getColour(ActiveTheme::ICON_NEUTRAL));
-            g.drawText(noteLabel(note), labelArea.reduced(2, 0), juce::Justification::centred,
+            ruin::drawText(g, noteLabel(note), labelArea.reduced(2, 0), juce::Justification::centred,
                        false);
             if (octave != prevOctave) {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -80,7 +81,7 @@ void OctaveLabelStrip::paint(juce::Graphics& g) {
             auto labelArea =
                 juce::Rectangle<int>(bounds.getX(), labelY, bounds.getWidth(), labelHeight);
             g.setColour(ActiveTheme::getColour(ActiveTheme::ICON_NEUTRAL));
-            g.drawText(noteLabel(note), labelArea.reduced(2, 0), juce::Justification::centred,
+            ruin::drawText(g, noteLabel(note), labelArea.reduced(2, 0), juce::Justification::centred,
                        false);
 
             // Hairline at the octave boundary (bottom of C row).

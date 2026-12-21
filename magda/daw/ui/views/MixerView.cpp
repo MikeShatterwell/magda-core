@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
+#include "../themes/RuinControls.hpp"
+#include "ui/components/automation/AutomationMenu.hpp"
 #include "MixerView.hpp"
 
 #include <algorithm>
@@ -94,7 +97,7 @@ class AddSendButton : public juce::Button {
         else if (isHighlighted)
             fill = fill.brighter(0.1f);
         g.setColour(fill.withMultipliedAlpha(opacity));
-        g.fillRoundedRectangle(box, 4.0f);
+        ruin::fillRoundedRectangle(g, box, 4.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withMultipliedAlpha(opacity));
         g.drawRoundedRectangle(box, 4.0f, 1.0f);
 
@@ -104,9 +107,9 @@ class AddSendButton : public juce::Button {
         g.setColour(
             ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withMultipliedAlpha(opacity));
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("Add Send", bounds.reduced(6, 0), juce::Justification::centredLeft);
+        ruin::drawText(g, "Add Send", bounds.reduced(6, 0), juce::Justification::centredLeft);
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText("+", plusRect, juce::Justification::centred);
+        ruin::drawText(g, "+", plusRect, juce::Justification::centred);
     }
 };
 
@@ -197,7 +200,7 @@ class StripDropLine : public juce::Component {
         setInterceptsMouseClicks(false, false);
     }
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
     }
 };
 
@@ -378,7 +381,7 @@ class MixerView::ChannelStrip::DbScale : public juce::Component {
 
             float textHeight = metrics.labelTextHeight;
             float textY = y - textHeight / 2.0f;
-            g.drawText(labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
+            ruin::drawText(g, labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
                        static_cast<int>(labelWidth), static_cast<int>(textHeight),
                        juce::Justification::centredLeft, false);
         }
@@ -522,6 +525,7 @@ void MixerView::ChannelStrip::setupControls() {
     panSlider->setRange(-1.0, 1.0, 0.01);
     panSlider->setValue(0.0, juce::dontSendNotification);
     panSlider->setFont(FontManager::getInstance().getUIFont(10.0f));
+    panSlider->setKnobStyle(true);
     panSlider->onValueChanged = [this](double val) {
         auto& sel = SelectionManager::getInstance();
         const bool multi =
@@ -551,6 +555,12 @@ void MixerView::ChannelStrip::setupControls() {
         panTarget.kind = ControlTarget::Kind::TrackPan;
         panTarget.devicePath = magda::ChainNodePath::trackLevel(trackId_);
         panSlider->setAutomationTarget(panTarget);
+        panSlider->setRightClickEditsText(false);
+        panSlider->onRightClicked = [panTarget] {
+            juce::PopupMenu menu;
+            addAutomationClipItem(menu, panTarget);
+            menu.showMenuAsync(juce::PopupMenu::Options());
+        };
     }
     addAndMakeVisible(*panSlider);
 
@@ -633,11 +643,17 @@ void MixerView::ChannelStrip::setupControls() {
     // peakLabel, and the slider itself only paints the thumb on top of the
     // LevelMeter that shares its bounds.
     volumeSlider->setShowText(false);
-    if (!isMaster_) {
+    {
         AutomationTarget volTarget;
         volTarget.kind = ControlTarget::Kind::TrackVolume;
         volTarget.devicePath = magda::ChainNodePath::trackLevel(trackId_);
         volumeSlider->setAutomationTarget(volTarget);
+        volumeSlider->setRightClickEditsText(false);
+        volumeSlider->onRightClicked = [volTarget] {
+            juce::PopupMenu menu;
+            addAutomationClipItem(menu, volTarget);
+            menu.showMenuAsync(juce::PopupMenu::Options());
+        };
     }
     addAndMakeVisible(*volumeSlider);
 
@@ -718,6 +734,9 @@ void MixerView::ChannelStrip::setupControls() {
             if (auto* parent = findParentComponentOfClass<MixerView>())
                 parent->relayoutAllStrips();
         };
+        peakHistory_ = std::make_unique<PeakHistoryView>();
+        addChildComponent(*peakHistory_);
+
         miniOscilloscopeUI_ = std::make_unique<daw::ui::OscilloscopeUI>();
         miniOscilloscopeUI_->setCompact(true);
         miniOscilloscopeUI_->setPersistGlobalDefaults(false);
@@ -1215,9 +1234,27 @@ void MixerView::ChannelStrip::paint(juce::Graphics& g) {
         else
             g.setColour(swatch);
     };
-    g.setColour(ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
-                                                : ActiveTheme::PANEL_BACKGROUND));
-    g.fillRect(ownBounds);
+    const auto panel = ActiveTheme::getPanelBackgroundColour();
+    const auto identity = coloured ? swatch : ActiveTheme::getAccentColour();
+    const auto face = panel.interpolatedWith(identity, selected ? 0.19f : 0.035f);
+    ruin::surface(g, ownBounds, ruin::Surface::rail, face);
+    if (selected) {
+        g.setColour(identity);
+        g.fillRect(ownBounds.getX(),0,2,ownBounds.getHeight());
+    }
+    // Brushed panel: lit along the left edge, with a recessed bay behind the meter and fader.
+    g.setColour(juce::Colours::white.withAlpha(0.05f));
+    g.fillRect(ownBounds.getX(), 0, 1, ownBounds.getHeight());
+    if (!faderArea_.isEmpty())
+        daw::ui::skeuo::fillInset(g, meterArea_.getUnion(faderArea_).expanded(3, 4).toFloat(),
+                                  juce::Colours::black.withAlpha(0.28f), 3.0f);
+
+    if (!faderArea_.isEmpty() && volumeSlider && volumeSlider->isVisible()) {
+        const float unity = faderArea_.getY() + faderArea_.getHeight() * (1.f-dbToMeterPos(0.f));
+        g.setColour(ActiveTheme::getTextColour().withAlpha(0.58f));
+        g.fillRect(static_cast<float>(faderArea_.getX()),unity-0.5f,
+                   static_cast<float>(faderArea_.getWidth()),1.f);
+    }
 
     // Separator on right side of own column
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
@@ -1232,6 +1269,7 @@ void MixerView::ChannelStrip::paint(juce::Graphics& g) {
             g.setGradientFill(deriveTrackHeadGradient(trackColour_, shade_, area.getBottomLeft(),
                                                       area.getTopLeft(), kMixerHeadTintSpan));
             g.fillRect(head);
+            daw::ui::skeuo::shadeRaised(g, area, 0.0f, 0.8f);
             if (selected) {
                 g.setColour(swatch.brighter(0.6f));
                 g.fillRect(head.withTop(head.getBottom() - 2));
@@ -1446,6 +1484,18 @@ void MixerView::ChannelStrip::resized() {
     const bool isChord = trackType_ == TrackType::Chord;
     const bool oscEnabled = cfg.getMixerShowOscilloscope();
     const bool specEnabled = cfg.getMixerShowSpectrum();
+    if (peakHistory_) {
+        const bool showWave = cfg.getMixerShowWaveform();
+        if (showWave) {
+            // Chord strips keep the gap so every fader stays level.
+            peakHistory_->setBounds(bounds.removeFromTop(PeakHistoryView::kHeight));
+            peakHistory_->setTraceColour(trackColour_ == juce::Colour(0xFF444444)
+                                             ? juce::Colour(0xFF8FD0A0)
+                                             : trackColour_.brighter(0.25f));
+            bounds.removeFromTop(2);
+        }
+        peakHistory_->setVisible(showWave && !isChord);
+    }
     if (oscEnabled && miniOscilloscopeUI_) {
         if (isChord) {
             bounds.removeFromTop(miniAnalyzerHeight + 2);  // empty spacer
@@ -1594,7 +1644,7 @@ void MixerView::ChannelStrip::resized() {
     } else {
         panSlider->setVisible(true);
         bounds.removeFromBottom(2);
-        panSlider->setBounds(bounds.removeFromBottom(20));
+        panSlider->setBounds(bounds.removeFromBottom(28));
         bounds.removeFromBottom(2);
     }
 
@@ -1678,7 +1728,10 @@ void MixerView::ChannelStrip::resized() {
     auto scaleColumn = layoutArea.removeFromRight(scaleWidth);
     layoutArea.removeFromRight(scaleGap);
 
-    meterArea_ = layoutArea;
+    // Meter on the left, fader in its own slot on the right.
+    const int meterWidth = juce::jlimit(8, 22, layoutArea.getWidth() * 2 / 5);
+    meterArea_ = layoutArea.removeFromLeft(meterWidth);
+    layoutArea.removeFromLeft(3);
     faderArea_ = layoutArea;
     levelMeter->setBounds(meterArea_);
     // Chord track emits no audio yet: just the fader, no meter underlaid.
@@ -1702,6 +1755,8 @@ void MixerView::ChannelStrip::setMeterLevels(float leftLevel, float rightLevel) 
     if (levelMeter) {
         levelMeter->setLevels(leftLevel, rightLevel);
     }
+    if (peakHistory_ && peakHistory_->isVisible())
+        peakHistory_->push(leftLevel, rightLevel);
 
     // Update peak value
     float maxLevel = std::max(leftLevel, rightLevel);
@@ -1738,6 +1793,7 @@ void MixerView::configChanged() {
     for (auto* strips : {&channelStrips, &pinnedStrips})
         for (auto& strip : *strips)
             strip->applyLabelColour();
+    relayoutAllStrips();  // The effect-slot rows can be switched on from outside the rail.
     repaint();
 }
 
@@ -1935,6 +1991,9 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     };
     addAndMakeVisible(*masterStrip);
 
+    analyzerPanel_ = std::make_unique<MasterAnalyzerPanel>();
+    // The main window docks the analyzer alongside any production view.
+
     // Channel resize handles are created lazily, one per top-level strip, in
     // layoutChannelResizeHandles().
 
@@ -1942,6 +2001,10 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
     toggleRail_ = std::make_unique<MixerToggleRail>();
     toggleRail_->onToggleChanged = [this]() {
         reconcileAnalysisDevices();
+        if (analyzerPanel_)
+            analyzerPanel_->refreshSources();
+        if (onAnalyzerChanged)
+            onAnalyzerChanged();
         resized();
         relayoutAllStrips();
     };
@@ -2240,6 +2303,8 @@ void MixerView::rebuildChannelStrips() {
     juce::Component::SafePointer<MixerView> safeThis(this);
     juce::MessageManager::callAsync([safeThis]() {
         if (auto* self = safeThis.getComponent()) {
+            if (self->analyzerPanel_)
+                self->analyzerPanel_->refreshSources();
             for (auto& strip : self->channelStrips)
                 strip->refreshMiniAnalyzers();
             for (auto& strip : self->pinnedStrips)
@@ -2378,7 +2443,7 @@ void MixerView::masterChannelChanged() {
 
 void MixerView::paint(juce::Graphics& g) {
     MAGDA_MONITOR_SCOPE("UIFrame");
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
     // Left border (visible when side panel is collapsed)
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
@@ -2594,9 +2659,10 @@ void MixerView::resized() {
 
     // Left-edge toggle rail (always visible)
     if (toggleRail_) {
-        toggleRail_->setBounds(bounds.removeFromLeft(MixerToggleRail::RAIL_WIDTH));
-        widthPresets_->setBounds(
-            TrackWidthPresetButtons::boundsInRail(toggleRail_->getLocalBounds()));
+        toggleRail_->setBounds(bounds.removeFromLeft(bounds.getWidth() >= 900 ? 112 : MixerToggleRail::RAIL_WIDTH));
+        const int presetHeight = toggleRail_->presetHeight();
+        widthPresets_->setVisible(presetHeight > 0);
+        widthPresets_->setBounds(toggleRail_->getLocalBounds().removeFromBottom(presetHeight).reduced(4,2));
     }
 
     // Master strip on the right (only if visible)
@@ -2606,11 +2672,12 @@ void MixerView::resized() {
                                    .withTrimmedBottom(MainViewScrollContainer::SLIM_BAR_HEIGHT));
     }
 
-    // Aux strips between regular channels and master
-    int numPinned = static_cast<int>(pinnedStrips.size());
     int pinnedWidth = 0;
     for (const auto& strip : pinnedStrips)
         pinnedWidth += strip->preferredChannelWidth();
+
+    // Aux strips between regular channels and master
+    int numPinned = static_cast<int>(pinnedStrips.size());
     if (pinnedWidth > 0) {
         auto pinnedArea = bounds.removeFromRight(pinnedWidth);
         pinnedContainer->setBounds(pinnedArea);
@@ -2929,6 +2996,9 @@ void MixerView::reconcileAnalysisDevices() {
     }
     reconcileOne(MASTER_TRACK_ID, "oscilloscope", "Oscilloscope", wantOsc);
     reconcileOne(MASTER_TRACK_ID, "spectrumanalyzer", "Spectrum Analyzer", wantSpec);
+
+    if (cfg.getMixerShowAnalyzer())
+        MasterAnalyzerPanel::ensureDevices();
 }
 
 void MixerView::relayoutAllStrips() {
@@ -3159,6 +3229,18 @@ void MixerView::selectChannel(int index, bool isMaster) {
     // Notify listener
     if (onChannelSelected) {
         onChannelSelected(selectedChannelIndex, selectedIsMaster);
+    }
+}
+
+void MixerView::revealChannel(TrackId id) {
+    for (const auto& strip : channelStrips) {
+        if (strip->getTrackId() != id || !strip->isShowing() ||
+            !channelContainer->isParentOf(strip.get()))
+            continue;
+        const int centre = channelContainer->getLocalPoint(strip.get(),juce::Point<int>(
+            strip->preferredChannelWidth()/2,0)).x;
+        channelViewport->setViewPosition(juce::jmax(0,centre-channelViewport->getWidth()/2),0);
+        return;
     }
 }
 

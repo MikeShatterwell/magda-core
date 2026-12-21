@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MasterChannelStrip.hpp"
 
 #include <cmath>
@@ -215,7 +216,7 @@ class MasterChannelStrip::DbScale : public juce::Component {
 
             float textHeight = metrics.labelTextHeight;
             float textY = y - textHeight / 2.0f;
-            g.drawText(labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
+            ruin::drawText(g, labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
                        static_cast<int>(labelWidth), static_cast<int>(textHeight),
                        juce::Justification::centredLeft, false);
         }
@@ -457,6 +458,9 @@ void MasterChannelStrip::setupControls() {
             onSendAreaResized();
     };
 
+    peakHistory_ = std::make_unique<PeakHistoryView>();
+    addChildComponent(*peakHistory_);
+
     miniOscilloscopeUI_ = std::make_unique<daw::ui::OscilloscopeUI>();
     miniOscilloscopeUI_->setCompact(true);
     miniOscilloscopeUI_->setPersistGlobalDefaults(false);
@@ -516,11 +520,14 @@ void MasterChannelStrip::trackPropertyChanged(int trackId) {
 }
 
 void MasterChannelStrip::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     // Draw border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRect(getLocalBounds(), 1);
+    if (!faderArea_.isEmpty())
+        daw::ui::skeuo::fillInset(g, peakMeterArea_.getUnion(faderArea_).expanded(3, 4).toFloat(),
+                                  juce::Colours::black.withAlpha(0.28f), 3.0f);
 
     auto ownBounds = getLocalBounds();
     const int stripHeight = 4;
@@ -604,6 +611,14 @@ void MasterChannelStrip::resized() {
         // visibility; refreshMiniAnalyzers() resolves the live plugin.
         constexpr int miniAnalyzerHeight = 64;
         const auto& cfg = Config::getInstance();
+        if (peakHistory_) {
+            const bool showWave = cfg.getMixerShowWaveform();
+            if (showWave) {
+                peakHistory_->setBounds(bounds.removeFromTop(PeakHistoryView::kHeight));
+                bounds.removeFromTop(2);
+            }
+            peakHistory_->setVisible(showWave);
+        }
         if (cfg.getMixerShowOscilloscope() && miniOscilloscopeUI_) {
             const int h = miniAnalyzerHeight + miniOscilloscopeUI_->compactExtraHeight();
             miniOscilloscopeUI_->setBounds(bounds.removeFromTop(h));
@@ -662,7 +677,10 @@ void MasterChannelStrip::resized() {
         auto scaleColumn = layoutArea.removeFromRight(scaleWidth);
         layoutArea.removeFromRight(scaleGap);
 
-        peakMeterArea_ = layoutArea;
+        // Meter on the left, fader in its own slot on the right.
+        const int meterWidth = juce::jlimit(8, 22, layoutArea.getWidth() * 2 / 5);
+        peakMeterArea_ = layoutArea.removeFromLeft(meterWidth);
+        layoutArea.removeFromLeft(3);
         faderArea_ = layoutArea;
         peakMeter->setBounds(peakMeterArea_);
         volumeSlider->setBounds(faderArea_);
@@ -722,6 +740,8 @@ void MasterChannelStrip::setPeakLevels(float leftPeak, float rightPeak) {
     if (peakMeter) {
         peakMeter->setLevels(leftPeak, rightPeak);
     }
+    if (peakHistory_ && peakHistory_->isVisible())
+        peakHistory_->push(leftPeak, rightPeak);
 
     // Update peak value display (show max of both channels)
     float maxPeak = std::max(leftPeak, rightPeak);

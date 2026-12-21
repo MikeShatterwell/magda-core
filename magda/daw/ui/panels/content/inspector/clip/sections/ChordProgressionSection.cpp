@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../../../themes/RuinPaint.hpp"
 #include "ChordProgressionSection.hpp"
 
 #include <algorithm>
@@ -69,12 +70,12 @@ void ChordProgressionSection::paint(juce::Graphics& g) {
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     g.setFont(FontManager::getInstance().getUIFontMedium(11.0f));
-    g.drawText("PROGRESSION", area.removeFromTop(HEADER_H), juce::Justification::centredLeft);
+    ruin::drawText(g, "PROGRESSION", area.removeFromTop(HEADER_H), juce::Justification::centredLeft);
 
     if (clip->chordAnnotations.empty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.6f));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawFittedText(kEmptyHint, area.removeFromTop(emptyHintFits() ? ROW_H : 2 * ROW_H),
+        ruin::drawFittedText(g, kEmptyHint, area.removeFromTop(emptyHintFits() ? ROW_H : 2 * ROW_H),
                          juce::Justification::centredLeft, 2, 1.0f);
         return;
     }
@@ -102,17 +103,17 @@ void ChordProgressionSection::paint(juce::Graphics& g) {
         // Bar.beat marker
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-        g.drawText(juce::String(barNum) + "." + juce::String(static_cast<int>(beat)),
+        ruin::drawText(g, juce::String(barNum) + "." + juce::String(static_cast<int>(beat)),
                    row.removeFromLeft(40), juce::Justification::centredLeft);
 
         // Length (bars or beats)
-        g.drawText(juce::String(c.lengthBeats / bar, 1) + " bar", row.removeFromRight(56),
+        ruin::drawText(g, juce::String(c.lengthBeats / bar, 1) + " bar", row.removeFromRight(56),
                    juce::Justification::centredRight);
 
         // Chord name
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(FontManager::getInstance().getUIFontMedium(12.0f));
-        g.drawText(notation.format(c.chordName), row, juce::Justification::centredLeft, true);
+        ruin::drawText(g, notation.format(c.chordName), row, juce::Justification::centredLeft, true);
     }
 }
 

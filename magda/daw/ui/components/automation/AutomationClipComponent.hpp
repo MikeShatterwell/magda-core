@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "../../themes/RuinInput.hpp"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -115,11 +116,11 @@ class AutomationClipComponent : public juce::Component,
     // Helpers
     void showContextMenu();
     void updateCursor(int x);
-    static bool isOnLeftEdge(int x) {
-        return x < RESIZE_EDGE_WIDTH;
+    bool isOnLeftEdge(int x) const {
+        return ruin::grips(getWidth(), RESIZE_EDGE_WIDTH, true).at(x) == ruin::Part::start;
     }
     bool isOnRightEdge(int x) const {
-        return x >= getWidth() - RESIZE_EDGE_WIDTH;
+        return ruin::grips(getWidth(), RESIZE_EDGE_WIDTH, true).at(x) == ruin::Part::end;
     }
     const AutomationClipInfo* getClipInfo() const;
     void paintMiniCurve(juce::Graphics& g, juce::Rectangle<int> bounds);

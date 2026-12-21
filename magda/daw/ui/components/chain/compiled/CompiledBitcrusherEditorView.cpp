@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledBitcrusherEditorView.hpp"
 
 #include <cmath>
@@ -76,7 +77,7 @@ void CompiledBitcrusherEditorView::timerCallback() {
 void CompiledBitcrusherEditorView::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
 
     auto plot = bounds.reduced(kPadX, kPadY);
     if (plot.getWidth() < 32.0f || plot.getHeight() < 16.0f)
@@ -121,11 +122,11 @@ void CompiledBitcrusherEditorView::paint(juce::Graphics& g) {
     // Rate readout top-right.
     g.setColour(textColour.withAlpha(0.55f));
     g.setFont(FontManager::getInstance().getMonoFont(10.0f));
-    g.drawFittedText(formatRate(rateHz_),
+    ruin::drawFittedText(g, formatRate(rateHz_),
                      juce::Rectangle<int>(static_cast<int>(plot.getRight()) - 80,
                                           static_cast<int>(plot.getY()) + 2, 76, 14),
                      juce::Justification::right, 1);
-    g.drawFittedText(juce::String(bitsInt) + " bits",
+    ruin::drawFittedText(g, juce::String(bitsInt) + " bits",
                      juce::Rectangle<int>(static_cast<int>(plot.getX()),
                                           static_cast<int>(plot.getY()) + 2, 76, 14),
                      juce::Justification::left, 1);

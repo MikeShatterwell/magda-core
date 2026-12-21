@@ -1001,6 +1001,7 @@ const juce::var& deviceParameterSchema() {
             "scale":{"type":"string",
                      "enum":["linear","logarithmic","exponential","discrete","boolean","fader_db"]},
             "choices":{"type":"array","items":{"type":"string"}},
+            "displayValue":{"type":"string"},
             "visible":{"type":"boolean"},
             "miniMixer":{"type":"boolean"},
             "aiAgentEnabled":{"type":"boolean"}
@@ -2323,6 +2324,8 @@ juce::var toJson(const DeviceParameterDto& dto) {
     for (const auto& choice : dto.choices)
         choices.add(choice);
     object->setProperty("choices", choices);
+    if (dto.displayValue.isNotEmpty())
+        object->setProperty("displayValue", dto.displayValue);
     object->setProperty("visible", dto.visible);
     object->setProperty("miniMixer", dto.miniMixer);
     object->setProperty("aiAgentEnabled", dto.aiAgentEnabled);
@@ -2893,6 +2896,7 @@ std::optional<DeviceParameterDto> deviceParameterFromJson(const juce::var& json,
         for (const auto& choice : *choices)
             dto.choices.push_back(choice.toString());
     }
+    dto.displayValue = json["displayValue"].toString();
     dto.visible = static_cast<bool>(json["visible"]);
     dto.miniMixer = static_cast<bool>(json["miniMixer"]);
     dto.aiAgentEnabled = static_cast<bool>(json["aiAgentEnabled"]);
@@ -4097,6 +4101,29 @@ OperationRegistry::OperationRegistry() {
         "parentPath", devicePathSchema());
     operations_.back().outputSchema["properties"].getDynamicObject()->setProperty(
         "devicePath", devicePathSchema());
+    add("devices.addSampler",
+        "Add a chromatic Sampler playing a host-local audio file, as a file drop onto the chain "
+        "does",
+        OperationAccess::Write, &handlers::devicesAddSampler, operationInputSchema(R"json({
+            "type":"object",
+            "properties":{
+                "trackId":{"type":"integer","minimum":0},
+                "parentPath":{},
+                "samplePath":{"type":"string","minLength":1,"maxLength":4096},
+                "rootNote":{"type":"integer","minimum":0,"maximum":127},
+                "index":{"type":"integer","minimum":-1}
+            },
+            "required":["samplePath"],"additionalProperties":false
+        })json"),
+        parseSchema(R"json({
+            "type":"object",
+            "properties":{"id":{"type":"integer","minimum":0},"devicePath":{}},
+            "required":["id","devicePath"],"additionalProperties":false
+        })json"));
+    operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
+        "parentPath", devicePathSchema());
+    operations_.back().outputSchema["properties"].getDynamicObject()->setProperty(
+        "devicePath", devicePathSchema());
     add("devices.remove", "Remove a device", OperationAccess::Write, &handlers::devicesRemove,
         operationInputSchema(R"json({
             "type":"object","properties":{"devicePath":{}},
@@ -4150,11 +4177,14 @@ OperationRegistry::OperationRegistry() {
     // compose with automation.addPoint's 0..1 domain.
     add("devices.listParameters",
         "List a device's parameters, in real units, with customization flags; filter by name "
-        "and page with offset and limit",
+        "and page with offset and limit. live bypasses document values for hosted plugins. "
+        "assignedOnly skips numbered # placeholders.",
         OperationAccess::Read, &handlers::devicesListParameters, operationInputSchema(R"json({
             "type":"object",
             "properties":{
                 "devicePath":{},
+                "live":{"type":"boolean"},
+                "assignedOnly":{"type":"boolean"},
                 "query":{"type":"string"},
                 "offset":{"type":"integer","minimum":0},
                 "limit":{"type":"integer","minimum":1}
@@ -4164,12 +4194,13 @@ OperationRegistry::OperationRegistry() {
         arraySchema(deviceParameterSchema()));
     operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
         "devicePath", devicePathSchema());
-    add("devices.setParameter", "Set one device parameter, in real units", OperationAccess::Write,
+    add("devices.setParameter", "Set one parameter in real units. expectedName checks the live name before writing", OperationAccess::Write,
         &handlers::devicesSetParameter, operationInputSchema(R"json({
             "type":"object",
             "properties":{
                 "devicePath":{},
                 "parameterIndex":{"type":"integer","minimum":0},
+                "expectedName":{"type":"string","minLength":1},
                 "value":{"type":"number"}
             },
             "required":["devicePath","parameterIndex","value"],"additionalProperties":false
@@ -4178,8 +4209,8 @@ OperationRegistry::OperationRegistry() {
     operations_.back().inputSchema["properties"].getDynamicObject()->setProperty(
         "devicePath", devicePathSchema());
     add("devices.setParameters",
-        "Set several device parameters in real units, checked as a whole so all or none are "
-        "written",
+        "Validate all edits, including any expectedName guards, before writing in real units. "
+        "A runtime failure reports how many edits were accepted.",
         OperationAccess::Write, &handlers::devicesSetParameters, operationInputSchema(R"json({
             "type":"object",
             "properties":{
@@ -4188,6 +4219,7 @@ OperationRegistry::OperationRegistry() {
                     "properties":{
                         "devicePath":{},
                         "parameterIndex":{"type":"integer","minimum":0},
+                        "expectedName":{"type":"string","minLength":1},
                         "value":{"type":"number"}
                     },
                     "required":["devicePath","parameterIndex","value"],
@@ -5050,6 +5082,7 @@ OperationRegistry::OperationRegistry() {
         {"chains.remove", Scope::Edit},
         {"chains.update", Scope::Edit},
         {"devices.add", Scope::Edit},
+        {"devices.addSampler", Scope::Edit},
         {"devices.applyPreset", Scope::Edit},
         {"devices.replace", Scope::Edit},
         {"pads.create", Scope::Edit},

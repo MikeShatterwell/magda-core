@@ -74,8 +74,14 @@ class SongNavigatorPanel : public juce::Component,
         return compact_ ? 0 : kRulerHeight;
     }
 
+    void repaintPlayheadStrip(int x);
+
     TimelineController* controller_ = nullptr;
     bool compact_ = false;
+    // Playhead x of the last repaint request; -1 before the first.
+    int requestedPlayheadX_ = -1;
+    // Set when paint() drew the line off the requested strip (after a resize).
+    bool playheadNeedsFullRepaint_ = false;
 
     DragMode dragMode_ = DragMode::None;
     double dragGrabOffsetBeats_ = 0.0;  // mouse-beat minus window-start-beat at grab

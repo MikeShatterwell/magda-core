@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinControls.hpp"
 #include "MagdaAlertWindow.hpp"
 
 #include <algorithm>
@@ -93,7 +95,7 @@ void drawAlertButtonBackground(juce::Graphics& g, juce::Button& button, bool ove
     else if (over)
         fill = fill.brighter(0.08f);
     g.setColour(fill);
-    g.fillRoundedRectangle(body, 6.0f);
+    ruin::fillRoundedRectangle(g, body, 6.0f);
     g.setColour(border);
     g.drawRoundedRectangle(body.reduced(0.5f), 6.0f, 1.0f);
     if (role == MagdaAlertWindow::ButtonRole::Primary) {
@@ -116,17 +118,17 @@ void drawAlertButtonText(juce::Graphics& g, juce::TextButton& button) {
     g.setColour(role == MagdaAlertWindow::ButtonRole::Discard
                     ? ActiveTheme::getColour(ActiveTheme::DEVICE_RED)
                     : ActiveTheme::getColour(ActiveTheme::DEVICE_TITLE));
-    g.drawText(label, area.removeFromLeft(labelWidth), juce::Justification::centred, false);
+    ruin::drawText(g, label, area.removeFromLeft(labelWidth), juce::Justification::centred, false);
     if (hint.isNotEmpty()) {
         g.setFont(hintFont());
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM).withAlpha(0.8f));
-        g.drawText(hint, area.withTrimmedLeft(7), juce::Justification::centredLeft, false);
+        ruin::drawText(g, hint, area.withTrimmedLeft(7), juce::Justification::centredLeft, false);
     }
 }
 
 namespace {
 
-class AlertControlsLookAndFeel : public juce::LookAndFeel_V4 {
+class AlertControlsLookAndFeel : public ::magda::ruin::Controls {
   public:
     void drawButtonBackground(juce::Graphics& g, juce::Button& button, const juce::Colour&,
                               bool over, bool down) override {
@@ -136,7 +138,7 @@ class AlertControlsLookAndFeel : public juce::LookAndFeel_V4 {
     void fillTextEditorBackground(juce::Graphics& g, int width, int height,
                                   juce::TextEditor& editor) override {
         g.setColour(editor.findColour(juce::TextEditor::backgroundColourId));
-        g.fillRoundedRectangle(juce::Rectangle<int>(width, height).toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, juce::Rectangle<int>(width, height).toFloat(), 6.0f);
     }
 
     void drawTextEditorOutline(juce::Graphics& g, int width, int height,
@@ -159,7 +161,7 @@ class Backdrop : public juce::Component {
         setInterceptsMouseClicks(true, false);
     }
     void paint(juce::Graphics& g) override {
-        g.fillAll(juce::Colours::black.withAlpha(0.55f));
+        ruin::fillAll(g, juce::Colours::black.withAlpha(0.55f));
     }
 };
 
@@ -454,7 +456,7 @@ void MagdaAlertWindow::paintShell(juce::Graphics& g) {
     const auto bounds = getLocalBounds().toFloat();
     constexpr float kRadius = 10.0f;
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
-    g.fillRoundedRectangle(bounds, kRadius);
+    ruin::fillRoundedRectangle(g, bounds, kRadius);
     if (!footerArea_.isEmpty()) {
         juce::Path footer;
         footer.addRoundedRectangle(footerArea_.toFloat().getX(), footerArea_.toFloat().getY(),
@@ -473,7 +475,7 @@ void MagdaAlertWindow::paintShell(juce::Graphics& g) {
                                                                        : ActiveTheme::DEVICE_BLUE);
         const auto chip = chipArea_.toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_BG).interpolatedWith(colour, 0.16f));
-        g.fillRoundedRectangle(chip, 8.0f);
+        ruin::fillRoundedRectangle(g, chip, 8.0f);
         g.setColour(colour.withAlpha(0.35f));
         g.drawRoundedRectangle(chip.reduced(0.5f), 8.0f, 1.0f);
         const juce::String glyph = t == Tone::Question ? juce::String("?")
@@ -483,7 +485,7 @@ void MagdaAlertWindow::paintShell(juce::Graphics& g) {
                                        : juce::String(juce::CharPointer_UTF8("\xc3\x97"));
         g.setColour(colour.brighter(0.3f));
         g.setFont(FontManager::getInstance().getUIFontMedium(t == Tone::Danger ? 20.0f : 17.0f));
-        g.drawText(glyph, chipArea_, juce::Justification::centred, false);
+        ruin::drawText(g, glyph, chipArea_, juce::Justification::centred, false);
     }
 
     titleLayout_.draw(g, titleArea_.toFloat());

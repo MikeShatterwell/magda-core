@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "SessionView.hpp"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -156,7 +157,7 @@ void paintColumnCards(juce::Graphics& g, int height, const std::vector<juce::Ran
                               .toFloat()
                               .reduced(0.5f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL));
-        g.fillRoundedRectangle(card, 6.0f);
+        ruin::fillRoundedRectangle(g, card, 6.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL_BORDER));
         g.drawRoundedRectangle(card, 6.0f, 1.0f);
     }
@@ -305,7 +306,7 @@ class SessionView::GridContent : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
     }
 
   private:
@@ -339,7 +340,7 @@ class SessionView::GridViewport : public WheelForwardingViewport {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
     }
 
   private:
@@ -464,7 +465,7 @@ class SessionView::PinnedBackdrop : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
         paintColumnCards(g, getHeight(), cards_);
     }
 
@@ -486,12 +487,12 @@ class SessionView::ScenesLabel : public juce::Component {
     void paint(juce::Graphics& g) override {
         const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_SCENE));
-        g.fillRoundedRectangle(bounds, session_paint::kCornerRadius);
+        ruin::fillRoundedRectangle(g, bounds, session_paint::kCornerRadius);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_SCENE_BORDER));
         g.drawRoundedRectangle(bounds, session_paint::kCornerRadius, 1.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_LABEL));
         g.setFont(session_paint::labelFont(9.5f));
-        g.drawText("SCENES", getLocalBounds().withTrimmedLeft(12), juce::Justification::centredLeft,
+        ruin::drawText(g, "SCENES", getLocalBounds().withTrimmedLeft(12), juce::Justification::centredLeft,
                    false);
     }
 };
@@ -962,7 +963,7 @@ void fitStripIcon(SvgButton& button, float glyphWidth, float glyphHeight) {
 void paintControlCard(juce::Graphics& g, juce::Rectangle<int> area) {
     const auto card = area.toFloat().reduced(0.5f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL));
-    g.fillRoundedRectangle(card, 6.0f);
+    ruin::fillRoundedRectangle(g, card, 6.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL_BORDER));
     g.drawRoundedRectangle(card, 6.0f, 1.0f);
 }
@@ -1109,7 +1110,7 @@ class SessionView::MiniChannelStrip : public juce::Component {
         const bool coloured = trackColour_ != juce::Colour(0xFF444444);
         g.setColour(ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
                                                     : ActiveTheme::SESSION_STOP_ROW));
-        g.fillRoundedRectangle(bounds, 6.0f);
+        ruin::fillRoundedRectangle(g, bounds, 6.0f);
         g.setColour(selected && fullBar() && coloured
                         ? deriveShadedTrackSwatch(trackColour_, shade_).brighter(0.6f)
                         : ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL_BORDER));
@@ -1127,7 +1128,7 @@ class SessionView::MiniChannelStrip : public juce::Component {
 
         if (coloured) {
             g.setColour(deriveShadedTrackSwatch(trackColour_, shade_));
-            g.fillRoundedRectangle(foot, 3.0f);
+            ruin::fillRoundedRectangle(g, foot, 3.0f);
         }
 
         paintControlCard(g, gainLabel_->getBounds());
@@ -1315,13 +1316,13 @@ class SessionView::MiniMasterStrip : public juce::Component {
     void paint(juce::Graphics& g) override {
         const auto bounds = getLocalBounds().toFloat().reduced(0.5f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_STOP_ROW));
-        g.fillRoundedRectangle(bounds, 6.0f);
+        ruin::fillRoundedRectangle(g, bounds, 6.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL_BORDER));
         g.drawRoundedRectangle(bounds, 6.0f, 1.0f);
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_LABEL));
         g.setFont(session_paint::labelFont(9.5f));
-        g.drawText(magda::technicalText(magda::TechnicalTextToken::Master).toUpperCase(),
+        ruin::drawText(g, magda::technicalText(magda::TechnicalTextToken::Master).toUpperCase(),
                    getLocalBounds().reduced(kStripPadding + 4, kStripPadding).withHeight(14),
                    juce::Justification::centredLeft, false);
         paintControlCard(g, gainLabel_->getBounds());
@@ -2147,7 +2148,7 @@ void SessionView::repaintGroupStrips() {
 }
 
 void SessionView::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
     paintGroupStrips(g);
 
     if (!masterSendCard_.isEmpty())

@@ -28,7 +28,7 @@ ParamControlStyle controlStyleFromKey(const juce::String& key) {
 ParamControlStyle resolveControlStyle(const juce::String& pluginOverride) {
     if (pluginOverride.isNotEmpty())
         return controlStyleFromKey(pluginOverride);
-    return ParamControlStyle::Text;
+    return ParamControlStyle::Knobs;
 }
 
 }  // namespace magda::daw::ui

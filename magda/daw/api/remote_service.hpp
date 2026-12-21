@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include <map>
 
 #include <atomic>
 #include <cstddef>
@@ -96,7 +97,8 @@ class RemoteApiService {
      * rejected before the hop.
      */
     void dispatch(const juce::String& operationName, const juce::var& input,
-                  const RequestContext& context, Callback onComplete);
+                  const RequestContext& context, Callback onComplete,
+                  std::shared_ptr<const std::atomic_bool> abandoned = {});
 
     /**
      * @brief Synchronous form, for callers already on the message thread.
@@ -108,6 +110,11 @@ class RemoteApiService {
                           const RequestContext& context);
 
     Revision currentRevision() const;
+
+    /// Staged device readings survive playback, changing the selection and clip edits.
+    Revision signalPathRevision() const {
+        return signalPathRevision_.load(std::memory_order_acquire);
+    }
 
     /// Cancel queued work and stop accepting new requests.
     void shutdown();
@@ -234,12 +241,18 @@ class RemoteApiService {
      */
     struct ExecutionState {
         std::mutex mutex;
+        std::map<juce::String, std::vector<Callback>> pendingSaves;
         RemoteApiService* service = nullptr;
         /// The revision at the moment this state was retired. Work that arrives
         /// afterwards reports it rather than zero, so a cancellation never moves
         /// a client's cursor backwards.
         Revision revisionAtRetirement = INITIAL_REVISION;
     };
+
+    bool deferLiveSave(const std::shared_ptr<ExecutionState>& state, const RequestContext& context,
+                       Callback reply);
+    static void completeLiveSave(const std::shared_ptr<ExecutionState>& state, const juce::String& key,
+                                 Callback reply, bool saved, const juce::String& error);
 
     /// Runs @p operation and shapes its reply as the request asked.
     Response execute(const OperationDescriptor& operation, const juce::var& input,
@@ -276,6 +289,11 @@ class RemoteApiService {
     std::shared_ptr<class RemoteSessionRecordings> sessionRecordings_;
     std::shared_ptr<std::atomic<Revision>> revision_ =
         std::make_shared<std::atomic<Revision>>(INITIAL_REVISION);
+    /// Moves with revision_ except on selection-only changes, so a render that
+    /// does not depend on the selection survives a click in the UI.
+    std::shared_ptr<std::atomic<Revision>> contentRevision_ =
+        std::make_shared<std::atomic<Revision>>(INITIAL_REVISION);
+    std::atomic<Revision> signalPathRevision_{INITIAL_REVISION};
     std::atomic<bool> shutdown_{false};
     std::atomic<bool> projectReplacementInProgress_{false};
 

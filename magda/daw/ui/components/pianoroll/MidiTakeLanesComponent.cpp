@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MidiTakeLanesComponent.hpp"
 
 #include <algorithm>
@@ -22,7 +23,7 @@ constexpr int kVMargin = 3;
 MidiTakeLanesComponent::MidiTakeLanesComponent() {
     foldMap_.setEnabled(true);
     // Match the audio take lanes: an I-beam signals the swipe-to-comp gesture.
-    setMouseCursor(juce::MouseCursor::IBeamCursor);
+    setMouseCursor(juce::MouseCursor::NormalCursor);
 }
 
 void MidiTakeLanesComponent::setClip(magda::ClipId clipId) {
@@ -123,7 +124,7 @@ void MidiTakeLanesComponent::paint(juce::Graphics& g) {
     const auto* clip = magda::ClipManager::getInstance().getClip(clipId_);
     const int n = laneCount();
     if (clip == nullptr || n <= 0) {
-        g.fillAll(ActiveTheme::getPanelBackgroundColour());
+        ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
         return;
     }
 
@@ -205,7 +206,7 @@ void MidiTakeLanesComponent::paint(juce::Graphics& g) {
         // Take name in the fixed left gutter.
         g.setColour(
             ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(isActive ? 0.85f : 0.5f));
-        g.drawText("Take " + juce::String(i + 1), 6, laneY, juce::jmax(0, labelGutter_ - 8), laneH,
+        ruin::drawText(g, "Take " + juce::String(i + 1), 6, laneY, juce::jmax(0, labelGutter_ - 8), laneH,
                    juce::Justification::centredLeft, false);
 
         // Gutter divider + separator.

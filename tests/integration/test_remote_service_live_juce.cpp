@@ -13,6 +13,7 @@
 #include "RemoteTestScopes.hpp"
 #include "magda/agents/agent_tool_bridge.hpp"
 #include "magda/daw/api/magda_api_live.hpp"
+#include "magda/daw/ui/windows/LiveEditStrip.hpp"
 #include "magda/daw/api/remote_engine_jobs.hpp"
 #include "magda/daw/api/remote_model_bridge.hpp"
 #include "magda/daw/api/remote_service.hpp"
@@ -452,6 +453,47 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
             expect(replaced.has_value() && replaced->state == RemoteJobState::Completed);
 
             expect(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+            target.getParentDirectory().deleteRecursively();
+        }
+
+        beginTest("Live saves release the dispatcher and report completion after writing");
+        {
+            Fixture fixture;
+            auto& pm = ProjectManager::getInstance();
+            expect(pm.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+            const auto target = ProjectManager::saveTargetFor(juce::File::createTempFile(".mgd"));
+            expect(pm.saveProjectAs(target));
+            pm.setTempo(123.);
+            LiveEditStrip strip;
+            auto& queue = *LiveEdits::active;
+            queue.cooperative = true;
+            auto ctx = fullyGrantedContext();
+            ctx.clientId = "live-save";
+            ctx.clientName = "Composer";
+            ctx.transport = "mcp";
+            ctx.requestId = "checkpoint";
+            ctx.expectedRevision = fixture.service.currentRevision();
+            std::vector<Response> replies;
+            auto send = [&] {
+                std::thread worker([&] {
+                    fixture.service.dispatch("project.save", object({}), ctx,
+                        [&](Response response) { replies.push_back(std::move(response)); });
+                });
+                worker.join();
+            };
+            send();
+            auto* loop = juce::MessageManager::getInstance();
+            for (int i = 0; i < 200 && replies.empty(); ++i)
+                loop->runDispatchLoopUntil(10);
+            expect(replies.size() == 1 && replies.front().ok);
+            expect(!pm.isDirty());
+            pm.setTempo(131.);
+            send();
+            for (int i = 0; i < 200 && replies.size() < 2; ++i)
+                loop->runDispatchLoopUntil(10);
+            expect(replies.size() == 2 && replies.back().ok);
+            expect(pm.isDirty());
+            expect(pm.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
             target.getParentDirectory().deleteRecursively();
         }
 
@@ -2511,6 +2553,149 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
             // A read is safe at any revision; only writes are gated.
             const auto response = fixture.run("tracks.list", object({}), context);
             expect(response.ok);
+        }
+
+        beginTest("Gain review survives playback and independent MIDI work, not chain changes");
+        {
+            Fixture fixture;
+            auto& service = fixture.service;
+            const auto initial = service.signalPathRevision();
+            service.noteModelChanged({Topic::Transport, Topic::Selection, Topic::Clips});
+            expect(service.signalPathRevision() == initial);
+            service.noteModelChanged(Topic::Devices);
+            const auto edited = service.signalPathRevision();
+            expect(edited > initial);
+            service.projectReplaced();
+            expect(service.signalPathRevision() > edited);
+        }
+
+        beginTest("Background MCP edits yield to the player and stop on a touched track");
+        {
+            Fixture fixture;
+            auto& tracks = TrackManager::getInstance();
+            const auto local = tracks.createTrack("Bass");
+            const auto agent = tracks.createTrack("Drums");
+            LiveEditStrip strip;
+            auto& queue = *LiveEdits::active;
+            auto* mm = juce::MessageManager::getInstance();
+            auto context = fullyGrantedContext();
+            context.transport = "mcp";
+            context.clientName = "Composer";
+            std::vector<Response> completed;
+            auto send = [&](int track, const char* name) {
+                std::thread worker([&] {
+                    fixture.service.dispatch("tracks.update",
+                        object({{"trackId", track}, {"name", name}}), context,
+                        [&](Response result) { completed.push_back(std::move(result)); });
+                });
+                worker.join();
+            };
+            queue.mode = LiveEdits::Mode::paused;
+            send(agent, "Kit");
+            mm->runDispatchLoopUntil(70);
+            expect(completed.empty());
+            expect(strip.isVisible());
+            tracks.setTrackName(local, "My bass");
+            queue.mode = LiveEdits::Mode::running;
+            for (int i = 0; i < 100 && completed.empty(); ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 1 && completed.front().ok);
+            expect(queue.highlight == agent);
+            expectEquals(tracks.getTrack(agent)->name, juce::String("Kit"));
+            send(local, "Overwrite");
+            for (int i = 0; i < 100 && completed.size() < 2; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 2 && completed.back().error.code == ErrorCode::Conflict);
+            expect(queue.mode == LiveEdits::Mode::conflict);
+            expectEquals(tracks.getTrack(local)->name, juce::String("My bass"));
+            queue.unlock();
+            context.transport = "in-app";
+            auto abandoned = std::make_shared<std::atomic_bool>(false);
+            std::thread worker([&] {
+                fixture.service.dispatch("tracks.update", object({{"trackId", agent}, {"name", "Late"}}),
+                    context, [&](Response response) { completed.push_back(std::move(response)); },
+                    abandoned);
+            });
+            worker.join();
+            abandoned->store(true);
+            for (int i = 0; i < 100 && completed.size() < 3; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 3 && completed.back().error.code == ErrorCode::Cancelled);
+            expectEquals(tracks.getTrack(agent)->name, juce::String("Kit"));
+            queue.cooperative = true;
+            queue.editing[&strip].insert(local);
+            send(agent, "Kick");
+            for (int i = 0; i < 100 && completed.size() < 4; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 4 && completed.back().ok);
+            expect(queue.commits == 1);
+            expect(queue.targetTracks.contains(agent));
+            expectEquals(queue.client, juce::String("Composer"));
+            expectEquals(queue.operation, juce::String("Mixing"));
+            queue.control("pause");
+            send(agent, "Paused");
+            for (int i = 0; i < 100 && completed.size() < 5; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 5 && completed.back().error.code == ErrorCode::Cancelled);
+            queue.control("resume");
+            send(local, "Collision");
+            for (int i = 0; i < 100 && completed.size() < 6; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 6 && completed.back().error.code == ErrorCode::Conflict);
+            expect(queue.refused);
+            expectEquals(tracks.getTrack(local)->name, juce::String("My bass"));
+            queue.control("allow");
+            queue.editing.clear();
+            send(agent, "Cymbals");
+            for (int i = 0; i < 100 && completed.size() < 7; ++i)
+                mm->runDispatchLoopUntil(10);
+            expect(completed.size() == 7 && completed.back().ok);
+            auto desktop = fullyGrantedContext();
+            desktop.transport = "desktop";
+            expect(fixture.service.dispatchSync("tracks.update", object({{"trackId", local}, {"name", "Player bass"}}), desktop).ok);
+            expect(queue.protectedTracks.contains(local));
+            expect(queue.commits == 2);
+            queue.stop();
+        }
+
+        beginTest("A streamed clip and its events undo together without reverting other clips");
+        {
+            Fixture fixture;
+            auto& clips = ClipManager::getInstance();
+            auto& tracks = TrackManager::getInstance();
+            auto& undo = UndoManager::getInstance();
+            const auto track = tracks.createTrack("Test section");
+            const auto other = tracks.createTrack("Local");
+            const auto original = clips.createMidiClipBeats(other, 0, 4);
+            auto context = fullyGrantedContext();
+            context.transport = "mcp";
+            const auto ref = object({{"$ref", "0.id"}});
+            auto step = [](const char* method, juce::var params) {
+                return object({{"method", method}, {"params", std::move(params)}});
+            };
+            const auto note = object({{"type", "note"}, {"beat", 0.0}, {"lengthBeats", 1.0},
+                                      {"note", 60}, {"velocity", 80}});
+            juce::Array<juce::var> steps{
+                step("clips.createMidi", object({{"placement", arrangementDestination(track, 4)},
+                                                 {"lengthBeats", 4.0}})),
+                step("clips.addMidiEvents", object({{"clipId", ref},
+                                                   {"events", juce::Array<juce::var>{note}}})),
+                step("clips.update", object({{"clipId", ref}, {"name", "Verse"}}))};
+            const auto result = fixture.run("batch.apply", object({{"steps", steps}}), context);
+            expect(result.ok, result.error.message);
+            const auto id = static_cast<int>(result.result["results"][0]["id"]);
+            const auto written = [&] {
+                const auto* clip = clips.getClip(id);
+                return clip && clip->name == "Verse" && clip->midiEventState().notes.size() == 1;
+            };
+            expect(written());
+            clips.getClip(original)->name = "Local change";
+            expect(undo.undo());
+            expect(!clips.getClip(id));
+            expectEquals(clips.getClip(original)->name, juce::String("Local change"));
+            expect(undo.redo());
+            expect(written());
+            expectEquals(clips.getClip(original)->name, juce::String("Local change"));
         }
 
         beginTest("A batch builds content as one undo step and rolls back in full on failure");

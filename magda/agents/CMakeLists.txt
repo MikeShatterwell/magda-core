@@ -39,6 +39,8 @@ set(AGENTS_SOURCES
     command_model_onnx.cpp
     command_model_downloader.hpp
     command_model_downloader.cpp
+    ascend_code_bridge.hpp
+    ascend_code_bridge.cpp
     music_agent.hpp
     music_agent.cpp
     chord_agent.hpp

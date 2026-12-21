@@ -201,7 +201,7 @@ class LiveEngineJobSource final : public EngineJobSource,
         const std::scoped_lock lock(mutex_);
         if (shutdown_)
             return EngineJobStartStatus::Unavailable;
-        if (render_ != nullptr || capture_.active)
+        if (render_ != nullptr || capture_.active || engine_.masterCaptureState().active)
             return EngineJobStartStatus::Busy;
         auto session = engine_.createOfflineRenderSession(false);
         if (session == nullptr)
@@ -340,7 +340,8 @@ class LiveEngineJobSource final : public EngineJobSource,
         auto result = capture_;
         const auto engineState = engine_.masterCaptureState();
         result.supported = engineState.supported;
-        result.active = result.active && engineState.active;
+        // A local Monolith recording also occupies the master, without a remote job ID.
+        result.active = engineState.active;
         result.failed = engineState.failed;
         return result;
     }

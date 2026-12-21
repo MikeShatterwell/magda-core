@@ -8,6 +8,7 @@
 #include "magda/daw/core/DeviceState.hpp"
 #include "magda/daw/core/DrumGridPads.hpp"
 #include "magda/daw/core/RackInfo.hpp"
+#include "magda/daw/ui/components/chain/drum_grid/DrumGridOpeningPad.hpp"
 
 // A Drum Grid's pads as model state (#2207).
 //
@@ -66,6 +67,21 @@ magda::DeviceInfo drumGridDevice(magda::DeviceId id = 7) {
 // ============================================================================
 // The pads as model state
 // ============================================================================
+
+TEST_CASE("Drum Grid opens on the lowest playable pad", "[drumgrid][pads]") {
+    using magda::daw::ui::drumGridOpeningPad;
+    auto device = drumGridDevice();
+    CHECK_FALSE(drumGridOpeningPad(device));
+    auto& pads = magda::ensurePads(device);
+    magda::ensurePadChain(pads, 0).name = "Unused";
+    CHECK_FALSE(drumGridOpeningPad(device));
+
+    for (int index : {63, 22, 18, 0}) {
+        auto& pad = magda::ensurePadChain(pads, index);
+        pad.elements.push_back(magda::padSamplerDevice("hat.wav", 60));
+        CHECK(drumGridOpeningPad(device) == index);
+    }
+}
 
 TEST_CASE("A Drum Grid's pads are keyed on the device that owns them", "[drumgrid][pads]") {
     auto device = drumGridDevice(7);

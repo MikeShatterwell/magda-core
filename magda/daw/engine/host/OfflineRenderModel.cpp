@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <set>
 
+#include "core/ChainWalk.hpp"
 #include "plan/TrackRouting.hpp"
 
 namespace magda::daw::engine_host {
@@ -26,6 +27,11 @@ bool rendersTrack(const OfflineRenderRequest& request, TrackId id) {
 bool hasHardwareOutput(const juce::String& output) {
     return output.isNotEmpty() && output != "master" &&
            engine::parseTrackRoute(output).kind == engine::RouteKind::External;
+}
+
+bool namesKeptTrack(const juce::String& device, const std::set<TrackId>& kept) {
+    const auto route = engine::parseTrackRoute(device);
+    return route.namesTrack() && kept.contains(route.trackId);
 }
 
 void routeHardwareOutputToOfflineMaster(TrackInfo& track) {
@@ -110,6 +116,75 @@ void isolateStem(TrackInfo& track, TrackId stemTrackId, const std::set<TrackId>&
         track.audioOutputDevice = engine::kNoRoute;
 }
 
+bool routesTo(const juce::String& device, TrackId trackId) {
+    const auto route = engine::parseTrackRoute(device);
+    return route.namesTrack() && route.trackId == trackId;
+}
+
+bool keysFrom(const TrackInfo& track, TrackId source) {
+    if (std::ranges::any_of(track.chain.postFxChainElements, [source](const auto& element) {
+            return element.device.sidechain.sourceTrackId == source;
+        }))
+        return true;
+
+    auto keyed = false;
+    chain_walk::forEachDevice(track.chain.fxChainElements, ChainNodePath::trackLevel(track.id),
+                              chain_walk::Pads::Enter,
+                              [&](const DeviceInfo& device, const ChainNodePath&) {
+                                  keyed = device.sidechain.sourceTrackId == source;
+                                  return !keyed;
+                              });
+    return keyed;
+}
+
+/** @brief Whether anything @p from plays, audio or MIDI, can reach @p to. Generous by design. */
+bool feeds(const TrackInfo& from, const TrackInfo& to, const std::vector<TrackInfo>& tracks) {
+    if (routesTo(from.audioOutputDevice, to.id) || routesTo(from.midiOutputDevice, to.id) ||
+        routesTo(to.midiInputDevice, from.id) || routesTo(to.audioInputDevice, from.id) ||
+        from.parentId == to.id || to.parentId == from.id)
+        return true;
+
+    if (to.multiOutLink && to.multiOutLink->sourceTrackId == from.id)
+        return true;
+
+    if (std::ranges::any_of(from.sends, [&](const SendInfo& send) {
+            return sendDestination(send, tracks) == to.id;
+        }))
+        return true;
+
+    return keysFrom(to, from.id);
+}
+
+/**
+ * @brief The tracks holding @p clipIds and every track they reach.
+ *
+ * The rest play nothing in a clip-restricted render but still cost their
+ * plugins' processing; a stem pass of three Serum 2 tracks spent most of its
+ * time on the two that had no clips.
+ */
+std::set<TrackId> reachedByClips(const OfflineRenderModel& model,
+                                 const std::vector<ClipId>& clipIds) {
+    std::set<TrackId> reached;
+    for (const auto& lane : model.lanes)
+        if (std::ranges::any_of(lane.clips, [&](const ClipInfo& clip) {
+                return std::ranges::find(clipIds, clip.id) != clipIds.end();
+            }))
+            reached.insert(lane.trackId);
+
+    for (auto grew = true; grew;) {
+        grew = false;
+        for (const auto& to : model.tracks) {
+            if (reached.contains(to.id))
+                continue;
+            if (std::ranges::any_of(model.tracks, [&](const TrackInfo& from) {
+                    return reached.contains(from.id) && feeds(from, to, model.tracks);
+                }))
+                grew = reached.insert(to.id).second || grew;
+        }
+    }
+    return reached;
+}
+
 bool automatesFader(const AutomationLaneInfo& lane, TrackId trackId) {
     return lane.target.devicePath.trackId == trackId &&
            (lane.target.kind == ControlTarget::Kind::TrackVolume ||
@@ -124,6 +199,12 @@ OfflineRenderModel narrowForRender(OfflineRenderModel model, const OfflineRender
     std::erase_if(model.tracks,
                   [&request](const TrackInfo& track) { return !rendersTrack(request, track.id); });
 
+    if (!request.clipIds.empty()) {
+        const auto reached = reachedByClips(model, request.clipIds);
+        std::erase_if(model.tracks,
+                      [&reached](const TrackInfo& track) { return !reached.contains(track.id); });
+    }
+
     std::set<TrackId> kept{model.master.id};
     for (const auto& track : model.tracks)
         kept.insert(track.id);
@@ -133,11 +214,16 @@ OfflineRenderModel narrowForRender(OfflineRenderModel model, const OfflineRender
     for (auto& track : model.tracks) {
         detachFromDropped(track, kept, original);
         routeHardwareOutputToOfflineMaster(track);
-        // A render plays nothing to the outside world (#3048).
-        track.midiOutputDevice.clear();
+        // A render plays nothing to the outside world (#3048). MIDI to a kept track is the mix.
+        if (!namesKeptTrack(track.midiOutputDevice, kept))
+            track.midiOutputDevice.clear();
 
-        // Live input is monitoring, and a render has nobody to monitor.
-        track.inputMonitor = InputMonitorMode::Off;
+        // Live input is monitoring, and a render has nobody to monitor. A layer playing another
+        // track's MIDI is not live input, so its switch stays as the mix has it.
+        if (!namesKeptTrack(track.midiInputDevice, kept))
+            track.inputMonitor = InputMonitorMode::Off;
+        else if (track.monitorsInput())
+            track.inputMonitor = InputMonitorMode::In;
         track.recordArmed = false;
 
         if (!request.usePlugins)

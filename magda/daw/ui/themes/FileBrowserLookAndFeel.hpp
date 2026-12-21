@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ActiveTheme.hpp"
@@ -15,7 +16,7 @@ namespace magda::daw::ui {
  * @brief LookAndFeel for the media browser's disk view, styled like its database view:
  *        a field-height path box and up button, and 30px rows with line glyphs.
  */
-class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
+class FileBrowserLookAndFeel : public ::magda::ruin::Controls {
   public:
     FileBrowserLookAndFeel() {
         refreshThemeColours();
@@ -40,6 +41,26 @@ class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
     // ── Shared with the media browser's other lists ─────────────────────
 
     static constexpr int kRowHeight = 30;
+
+    // Sample packs often put the take number and pitch at the end of each name.
+    static juce::String fitName(const juce::String& name, const juce::Font& font, int width) {
+        if (juce::GlyphArrangement::getStringWidth(font, name) <= width)
+            return name;
+        int low = 0, high = name.length();
+        const auto shorten = [&](int count) {
+            const int suffix = (count + 1) / 2;
+            return name.substring(0, count - suffix) + juce::String::charToString(0x2026)
+                   + name.substring(name.length() - suffix);
+        };
+        while (low + 1 < high) {
+            const int mid = (low + high) / 2;
+            if (juce::GlyphArrangement::getStringWidth(font, shorten(mid)) <= width)
+                low = mid;
+            else
+                high = mid;
+        }
+        return shorten(low);
+    }
     static constexpr int kFieldHeight = 30;
     static constexpr float kFieldRadius = 5.0f;
 
@@ -96,6 +117,8 @@ class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
     void drawComboBox(juce::Graphics& g, int width, int height, bool /*isButtonDown*/,
                       int /*buttonX*/, int /*buttonY*/, int /*buttonW*/, int /*buttonH*/,
                       juce::ComboBox& box) override {
+        if (ruin::available())
+            return Controls::drawComboBox(g, width, height, box.isPopupActive(), 0, 0, 0, 0, box);
         const auto bounds = juce::Rectangle<int>(0, 0, width, height).toFloat();
         g.setColour(ActiveTheme::getColour(box.isMouseOver(true) ? ActiveTheme::SURFACE_HOVER
                                                                  : ActiveTheme::SURFACE));
@@ -141,6 +164,9 @@ class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
                            bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
                            const juce::String& text, const juce::String& shortcutKeyText,
                            const juce::Drawable* icon, const juce::Colour* textColour) override {
+        if (ruin::menu(g, area, isSeparator, isActive, isHighlighted, isTicked, hasSubMenu,
+                       text, shortcutKeyText, icon, textColour))
+            return;
         if (isSeparator) {
             auto separatorArea = area.reduced(5, 0).withHeight(1);
             g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -165,6 +191,8 @@ class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
     }
 
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override {
+        if (ruin::available())
+            return Controls::drawPopupMenuBackground(g, width, height);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
         g.fillRect(0, 0, width, height);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -249,7 +277,9 @@ class FileBrowserLookAndFeel : public juce::LookAndFeel_V4 {
         }
         g.setFont(FontManager::getInstance().getUIFont(12.5f));
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(filename, text.withTrimmedRight(6), juce::Justification::centredLeft, true);
+        text.removeFromRight(6);
+        g.drawText(fitName(filename, g.getCurrentFont(), text.getWidth()), text,
+                   juce::Justification::centredLeft, false);
     }
 
     // ── Go-up button ────────────────────────────────────────────────────

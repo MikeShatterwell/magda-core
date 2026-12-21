@@ -3,6 +3,7 @@
 
 #include "SplashScreen.hpp"
 
+#include "../themes/RuinPaint.hpp"
 #include "BinaryData.h"
 #include "Mascot.hpp"
 #include "core/StringTable.hpp"
@@ -19,6 +20,86 @@ const juce::String kConceptualMachinesCopyright("(C) 2026 Conceptual Machines");
 
 /// Height of the band at the top of the splash that the mascot sits in.
 constexpr int kMascotBand = 200;
+#if JUCE_WINDOWS && JUCE_64BIT
+// The audio engine and the desktop service do not exist yet. A private Rust
+// surface can render status updates without touching either of them.
+class StartupSurface final : public juce::Component {
+    juce::DynamicLibrary dll;
+    void* state = nullptr;
+    void (*destroy)(void*) = nullptr;
+    const char* (*send)(void*, const char*) = nullptr;
+    const uint8_t* (*pixels)(void*, int, int) = nullptr;
+    juce::String status, engine;
+    juce::Image frame;
+    juce::var event(const juce::var& data) {
+        auto* text = send(state, juce::JSON::toString(data, true).toRawUTF8());
+        return text ? juce::JSON::parse(juce::String::fromUTF8(text)) : juce::var();
+    }
+    bool refresh() {
+        juce::var data(new juce::DynamicObject());
+        auto& d = *data.getDynamicObject();
+        d.setProperty("kind", "startup");
+        d.setProperty("name", extensions::currentEdition().productName);
+        d.setProperty("version", tr("splash.version_prefix") + MAGDA_VERSION);
+        d.setProperty("engine", engine);
+        d.setProperty("status", status);
+        if (!bool(event(data)["startup"]))
+            return false;
+        const auto* src = pixels(state, 450, 446);
+        if (!src)
+            return false;
+        if (!frame.isValid())
+            frame = juce::Image(juce::Image::ARGB, 450, 446, false, juce::SoftwareImageType{});
+        juce::Image::BitmapData bitmap(frame, juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < bitmap.height; ++y)
+            std::memcpy(bitmap.getLinePointer(y), src + size_t(y) * 450 * 4, 450 * 4);
+        repaint();
+        return true;
+    }
+
+  public:
+    ~StartupSurface() override {
+        if (state)
+            destroy(state);
+    }
+    bool init() {
+        if (juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {}) == "0")
+            return false;
+        auto dir =
+            juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+        if (!dll.open(dir.getChildFile("magda_frontend.dll").getFullPathName()))
+            return false;
+        auto create = reinterpret_cast<void* (*)(int)>(dll.getFunction("magda_ui_create"));
+        destroy = reinterpret_cast<decltype(destroy)>(dll.getFunction("magda_ui_destroy"));
+        send = reinterpret_cast<decltype(send)>(dll.getFunction("magda_ui_event"));
+        pixels = reinterpret_cast<decltype(pixels)>(dll.getFunction("magda_ui_pixels"));
+        if (!create || !destroy || !send || !pixels || !(state = create(2)))
+            return false;
+        setSize(450, 446);
+        return refresh();
+    }
+    void paint(juce::Graphics& g) override {
+        g.drawImage(frame, getLocalBounds().toFloat());
+    }
+    void setEngine(const juce::String& value) {
+        engine = value;
+        refresh();
+    }
+    void setStatus(const juce::String& value) {
+        status = value;
+        refresh();
+    }
+    void mouseDown(const juce::MouseEvent& e) override {
+        juce::var data(new juce::DynamicObject());
+        auto& d = *data.getDynamicObject();
+        d.setProperty("kind", "startupHit");
+        d.setProperty("x", e.x * 450 / juce::jmax(1, getWidth()));
+        d.setProperty("y", e.y * 446 / juce::jmax(1, getHeight()));
+        if (bool(event(data)["credits"]))
+            kConceptualMachinesUrl.launchInDefaultBrowser();
+    }
+};
+#endif
 }  // namespace
 
 // =============================================================================
@@ -52,7 +133,7 @@ class SplashScreen::ContentComponent : public juce::Component {
         auto bounds = getLocalBounds();
 
         // Dark background
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
         // Subtle rounded border
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -64,15 +145,15 @@ class SplashScreen::ContentComponent : public juce::Component {
         auto& fm = FontManager::getInstance();
         g.setFont(fm.getMicrogrammaFont(28.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-        g.drawText(extensions::currentEdition().productName, bounds.removeFromTop(40),
-                   juce::Justification::centred);
+        ruin::drawText(g, extensions::currentEdition().productName, bounds.removeFromTop(40),
+                       juce::Justification::centred);
 
         // Subtitle
         g.setFont(fm.getUIFont(14.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         // Brand tagline — MAGDA acronym expansion, do not translate.
-        g.drawText("Multi-Agent Digital Audio", bounds.removeFromTop(24),
-                   juce::Justification::centred);
+        ruin::drawText(g, "Multi-Agent Digital Audio", bounds.removeFromTop(24),
+                       juce::Justification::centred);
 
         // Version, and the engine beside it once there is one and it is not the
         // default: a report from the native engine says so from the first
@@ -83,13 +164,13 @@ class SplashScreen::ContentComponent : public juce::Component {
 
         g.setFont(fm.getUIFont(12.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText(versionText, bounds.removeFromTop(20), juce::Justification::centred);
+        ruin::drawText(g, versionText, bounds.removeFromTop(20), juce::Justification::centred);
 
         // Status text
         bounds.removeFromTop(4);
         g.setFont(fm.getUIFont(11.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-        g.drawText(statusText_, bounds.removeFromTop(18), juce::Justification::centred);
+        ruin::drawText(g, statusText_, bounds.removeFromTop(18), juce::Justification::centred);
 
         // Credits line
         bounds.removeFromTop(6);
@@ -125,7 +206,7 @@ class SplashScreen::ContentComponent : public juce::Component {
 
         auto centred = row.withSizeKeepingCentre(dspW + gap + faustLogoW, 20);
 
-        g.drawText(dspBy, centred.removeFromLeft(dspW), juce::Justification::centred);
+        ruin::drawText(g, dspBy, centred.removeFromLeft(dspW), juce::Justification::centred);
         centred.removeFromLeft(gap);
         if (faustLogo_)
             faustLogo_->drawWithin(g, centred.removeFromLeft(faustLogoW).toFloat(),
@@ -141,7 +222,7 @@ class SplashScreen::ContentComponent : public juce::Component {
                                                  juce::RectanglePlacement::centred, 1.0f);
             g.setFont(fm.getUIFont(9.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-            g.drawText(kConceptualMachinesCopyright, footer, juce::Justification::centred);
+            ruin::drawText(g, kConceptualMachinesCopyright, footer, juce::Justification::centred);
         } else {
             badgeBounds_ = {};
         }
@@ -181,7 +262,13 @@ class SplashScreen::ContentComponent : public juce::Component {
 
 SplashScreen::SplashScreen()
     : DocumentWindow("", ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND), 0) {
-    setContentOwned(new ContentComponent(), true);
+#if JUCE_WINDOWS && JUCE_64BIT
+    auto surface = std::make_unique<StartupSurface>();
+    if (surface->init())
+        setContentOwned(surface.release(), true);
+    else
+#endif
+        setContentOwned(new ContentComponent(), true);
     setUsingNativeTitleBar(false);
     setTitleBarHeight(0);
     setResizable(false, false);
@@ -200,17 +287,23 @@ void SplashScreen::dismiss() {
 }
 
 void SplashScreen::setEngine(const juce::String& engineName) {
+#if JUCE_WINDOWS && JUCE_64BIT
+    if (auto* surface = dynamic_cast<StartupSurface*>(getContentComponent()))
+        surface->setEngine(engineName);
+#endif
     if (auto* content = dynamic_cast<ContentComponent*>(getContentComponent()))
         content->setEngine(engineName);
 }
 
 void SplashScreen::setStatus(const juce::String& text) {
-    if (auto* content = dynamic_cast<ContentComponent*>(getContentComponent())) {
+#if JUCE_WINDOWS && JUCE_64BIT
+    if (auto* surface = dynamic_cast<StartupSurface*>(getContentComponent()))
+        surface->setStatus(text);
+#endif
+    if (auto* content = dynamic_cast<ContentComponent*>(getContentComponent()))
         content->setStatus(text);
-        // Pump the message loop so the repaint is processed immediately,
-        // since callers typically block the message thread during init.
-        juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
-    }
+    // Startup work blocks the message thread between updates.
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
 }
 
 std::unique_ptr<SplashScreen> SplashScreen::create() {

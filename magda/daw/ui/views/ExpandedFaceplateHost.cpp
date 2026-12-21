@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "ExpandedFaceplateHost.hpp"
 
 #include "BinaryData.h"
@@ -49,12 +50,12 @@ void ExpandedFaceplateHost::adoptFaceplate() {
 }
 
 void ExpandedFaceplateHost::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE));
     g.drawHorizontalLine(kTitleHeight - 1, 0.0f, static_cast<float>(getWidth()));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TITLE));
     g.setFont(FontManager::getInstance().getUIFontMedium(14.0f));
-    g.drawText(ExpandedFaceplate::getInstance().title(), titleArea_,
+    ruin::drawText(g, ExpandedFaceplate::getInstance().title(), titleArea_,
                juce::Justification::centredLeft, true);
 }
 

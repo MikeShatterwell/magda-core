@@ -20,6 +20,7 @@ set(TEST_SOURCES
     audio/test_audio_export.cpp
     audio/test_audio_to_midi.cpp
     project/test_command.cpp
+    agents/test_ascend_code_bridge.cpp
     agents/test_command_model.cpp
     agents/test_command_model_downloader.cpp
     agents/test_ranged_download.cpp
@@ -155,6 +156,7 @@ set(TEST_SOURCES
     clips/test_clip_batch_edit.cpp
     clips/test_slice_to_drum_grid.cpp
     clips/test_clip_commands.cpp
+    clips/test_clip_free_space.cpp
     clips/test_warp_marker_commands.cpp
     clips/test_clip_gain_envelope.cpp
     clips/test_clip_crossfades.cpp
@@ -273,6 +275,9 @@ set(TEST_SOURCES
     ui/test_panel_tab_persistence.cpp
     ../magda/daw/ui/panels/state/PanelController.cpp
     ../magda/daw/ui/panels/content/PanelContent.cpp
+    # The channel rack's pattern and step arithmetic
+    ui/test_pattern_ops.cpp
+    ../magda/daw/ui/panels/content/PatternOps.cpp
     # The Settings window's change count and Restore defaults (#3162)
     ui/test_settings_section.cpp
     ../magda/daw/ui/dialogs/settings/SettingsSection.cpp
@@ -377,6 +382,8 @@ set(TEST_SOURCES
     ui/test_menu_manager.cpp
     # MenuManager builds into magda_daw_app, so magda_tests needs its implementation directly.
     ../magda/daw/ui/windows/MenuManager.cpp
+    # ...and its Samurai panel calls MainWindow::openProjectFile, which the tests stub.
+    support/main_window_stub.cpp
     # MIDI device identifier matcher tests (issue #1050)
     controllers/test_midi_device_match.cpp
     # MIDI Learn session tests (issue #924)
@@ -959,6 +966,8 @@ target_sources(magda_juce_tests PRIVATE
     clips/test_clip_paint_juce.cpp
     clips/test_clip_nudge_juce.cpp
     clips/test_clip_drag_targets_juce.cpp
+    # A released curve point outlives the rebuild its move commits (2026-12-19 crash)
+    ui/test_curve_editor_rebuild_juce.cpp
     clips/test_clip_drop_stack_order_juce.cpp
     # A .mid dropped on the chord track arrives as chords
     ui/test_chord_track_file_drop_juce.cpp
@@ -972,6 +981,22 @@ target_sources(magda_juce_tests PRIVATE
     # (#2071). Needs a graphics context, so it lives here rather than in
     # magda_tests, which asserts the same layout as pure arithmetic.
     ui/test_transport_layout_juce.cpp
+    ui/test_studio_bar_juce.cpp
+    # The plugin gallery's sections, keyboard loading and painting
+    ui/test_plugin_gallery_juce.cpp
+    ui/test_ruin_workspace_juce.cpp
+    ui/test_ruin_release_juce.cpp
+    ../magda/daw/ui/panels/content/PluginGalleryView.cpp
+    ../magda/daw/ui/panels/content/SearchTextEditor.cpp
+    ../magda/daw/ui/windows/PluginThumbnails.cpp
+    # Exercise keyboard selection and right-button strokes on the production note grid.
+    ../magda/daw/ui/components/pianoroll/PianoRollGridComponent.cpp
+    ../magda/daw/ui/components/pianoroll/NoteComponent.cpp
+    ../magda/daw/ui/components/pianoroll/PitchFoldMap.cpp
+    ../magda/daw/ui/components/pianoroll/MidiEditorKey.cpp
+    ../magda/daw/ui/components/pianoroll/MidiEditTool.cpp
+    ../magda/daw/ui/components/common/NoteSlicePopup.cpp
+    ../magda/daw/ui/panels/content/ChannelRackContent.cpp
     ../magda/daw/ui/panels/TransportLayout.cpp
     ../magda/daw/ui/panels/TransportTextWidths.cpp
     # Keep test runs out of the developer's real config.json (see the copy in
@@ -1003,6 +1028,7 @@ target_sources(magda_juce_tests PRIVATE
     # target, and nothing else in either suite paints a lane header.
     automation/test_automation_grid_ticks_juce.cpp
     ../magda/daw/ui/components/automation/AutomationLaneHeader.cpp
+    ../magda/daw/ui/components/automation/AutomationMenu.cpp
     ui/test_runtime_theme_juce.cpp
     ui/test_track_swatch_juce.cpp
     ui/test_user_theme_juce.cpp
@@ -1037,6 +1063,7 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/clips/ClipEnvelopeOverlay.cpp
     ../magda/daw/ui/components/clips/ClipNotePainter.cpp
     ../magda/daw/ui/components/tracks/TrackContentPanel.cpp
+    ../magda/daw/ui/panels/content/PatternOps.cpp
     ../magda/daw/ui/components/tracks/TrackContentPanelClipDrag.cpp
     ../magda/daw/ui/components/automation/AutomationLaneComponent.cpp
     ../magda/daw/ui/components/automation/AutomationCurveEditor.cpp
@@ -1049,6 +1076,7 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/common/Toast.cpp
     ../magda/daw/ui/dialogs/settings/SettingsLink.cpp
     ../magda/daw/ui/interaction/ArrangementCursorMap.cpp
+    ../magda/daw/ui/interaction/ArrangementPaste.cpp
     ../magda/daw/ui/panels/state/PanelController.cpp
     # PanelController persists its tab layout by content-type id, which lives here
     ../magda/daw/ui/panels/content/PanelContent.cpp

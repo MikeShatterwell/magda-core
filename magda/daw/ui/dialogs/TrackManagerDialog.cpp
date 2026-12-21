@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "TrackManagerDialog.hpp"
 
 #include "../themes/ActiveTheme.hpp"
@@ -65,7 +66,7 @@ class TrackManagerDialog::ContentComponent : public juce::Component,
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     }
 
     void resized() override {
@@ -88,9 +89,9 @@ class TrackManagerDialog::ContentComponent : public juce::Component,
     void paintRowBackground(juce::Graphics& g, int rowNumber, int /*width*/, int /*height*/,
                             bool rowIsSelected) override {
         if (rowIsSelected) {
-            g.fillAll(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.3f));
+            ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.3f));
         } else if (rowNumber % 2 == 0) {
-            g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.05f));
+            ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.05f));
         }
     }
 
@@ -106,7 +107,7 @@ class TrackManagerDialog::ContentComponent : public juce::Component,
             if (columnId == TrackName) {
                 // Draw master track name with special styling
                 g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION));
-                g.drawText(magda::technicalText(magda::TechnicalTextToken::Master), 5, 0,
+                ruin::drawText(g, magda::technicalText(magda::TechnicalTextToken::Master), 5, 0,
                            width - 10, height, juce::Justification::centredLeft);
             } else {
                 // Draw checkbox for view mode columns
@@ -136,7 +137,7 @@ class TrackManagerDialog::ContentComponent : public juce::Component,
                 displayName = juce::String(juce::CharPointer_UTF8("\xe2\x96\xbc ")) + displayName;
             }
 
-            g.drawText(displayName, indent + 5, 0, width - indent - 10, height,
+            ruin::drawText(g, displayName, indent + 5, 0, width - indent - 10, height,
                        juce::Justification::centredLeft);
         } else {
             // Draw checkbox for view mode columns

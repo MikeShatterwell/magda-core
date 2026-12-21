@@ -1,20 +1,29 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "TrackContentPanel.hpp"
+
+#include "../../interaction/ClipPaint.hpp"
+
+#include "TrackRowHeight.hpp"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <tuple>
 
 #include "../../interaction/ArrangementHitTester.hpp"
+#include "../../interaction/ArrangementPaste.hpp"
+#include "../../panels/content/PatternOps.hpp"
 #include "../../panels/state/PanelController.hpp"
 #include "../../state/TimelineEvents.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/CursorManager.hpp"
+#include "../../interaction/TouchErase.hpp"
 #include "../../utils/SelectionPolicy.hpp"
 #include "../../utils/TimelineUtils.hpp"
 #include "../../views/ArrangementViewportPolicy.hpp"
@@ -23,6 +32,7 @@
 #include "../common/EditTool.hpp"
 #include "../common/InternalFileDrag.hpp"
 #include "TrackControlsPolicy.hpp"
+#include "audio/midi/QwertyMidiKeyboard.hpp"
 #include "core/AutomationCommands.hpp"
 #include "core/ChordProgressionConverter.hpp"
 #include "core/ClipCommands.hpp"
@@ -284,6 +294,8 @@ void TrackContentPanel::tracksChanged() {
         auto lane = std::make_unique<TrackLane>();
         // Use height from view settings
         lane->height = track->viewSettings.getHeight(currentViewMode_);
+        if (!track->isSeparator())
+            lane->height = track_row::shownHeight(lane->height);
         trackLanes.push_back(std::move(lane));
 
         // Add children if group is not collapsed
@@ -298,6 +310,12 @@ void TrackContentPanel::tracksChanged() {
     for (auto trackId : topLevelTracks) {
         addTrackRecursive(trackId, 0);
     }
+
+    paintedTrackStates_.clear();
+    for (const auto& track : trackManager.getTracks())
+        paintedTrackStates_[track.id] = paintedStateOf(track);
+    if (const auto* master = trackManager.getTrack(MASTER_TRACK_ID))
+        paintedTrackStates_[MASTER_TRACK_ID] = paintedStateOf(*master);
 
     resized();
     // The visible-track set just changed (track add/remove/reorder, group
@@ -418,7 +436,7 @@ void TrackContentPanel::timelineStateChanged(const TimelineState& state, ChangeF
     }
 
     if (needsRepaint) {
-        updateClipComponentPositions();
+        updateClipComponentPositions(false);
         resized();
         repaintVisible();
     }
@@ -459,7 +477,7 @@ void TrackContentPanel::rebuildGroupExtentCache() {
 }
 
 void TrackContentPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
 
     // Rebuild group extent cache if dirty (at most once per paint)
     if (groupExtentCacheDirty_)
@@ -481,18 +499,22 @@ void TrackContentPanel::paint(juce::Graphics& g) {
     }
 }
 
-juce::RectangleList<int> TrackContentPanel::getVisibleClipBounds() const {
+juce::RectangleList<int> TrackContentPanel::getVisibleClipBounds(
+    juce::Rectangle<int> within) const {
     juce::RectangleList<int> bounds;
     // Each clip clears its whole lane height, so no grid stubs show in the lane's margins.
     for (const auto& clip : clipComponents_) {
         if (clip == nullptr || !clip->isVisible())
             continue;
         auto area = clip->getBounds();
+        if (area.getRight() <= within.getX() || area.getX() >= within.getRight())
+            continue;
         if (const int lane = getTrackIndexAtY(area.getCentreY()); lane >= 0) {
             const auto laneArea = getTrackLaneArea(lane);
             area = area.withTop(laneArea.getY()).withBottom(laneArea.getBottom());
         }
-        bounds.add(area);
+        if (area.intersects(within))
+            bounds.add(area);
     }
     return bounds;
 }
@@ -508,6 +530,26 @@ void TrackContentPanel::paintOverChildren(juce::Graphics& g) {
 
     // Draw recording previews on top of any existing clip components
     paintRecordingPreviews(g);
+
+    if (paintSource_ != INVALID_CLIP_ID) {
+        const auto* source = ClipManager::getInstance().getClip(paintSource_);
+        auto lane = std::find(visibleTrackIds_.begin(), visibleTrackIds_.end(), paintTarget_);
+        if (source && lane != visibleTrackIds_.end()) {
+            const auto area = getTrackLaneArea(static_cast<int>(lane - visibleTrackIds_.begin()));
+            const auto colour = juce::Colour(projectDefaults.colourForIndex(
+                static_cast<int>(lane - visibleTrackIds_.begin())));
+            for (double beat : paintStarts_) {
+                const int x = beatsToPixel(beat);
+                const int end = beatsToPixel(beat + source->placement.lengthBeats);
+                const juce::Rectangle<float> box = juce::Rectangle<int>(
+                    x, area.getY() + 2, juce::jmax(1, end - x), area.getHeight() - 4).toFloat();
+                g.setColour(colour.withAlpha(0.42f));
+                ruin::fillRoundedRectangle(g, box, 3.0f);
+                g.setColour(colour.brighter().withAlpha(0.95f));
+                g.drawRoundedRectangle(box, 3.0f, 1.0f);
+            }
+        }
+    }
 
     paintClipDrawPreview(g);
 
@@ -562,7 +604,7 @@ void TrackContentPanel::paintOverChildren(juce::Graphics& g) {
                 const auto name = fileDropGhosts_[static_cast<size_t>(i)].name;
                 g.setColour(tint.brighter(0.3f));
                 g.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
-                g.drawFittedText(name, clipRect.reduced(6, 4), juce::Justification::centredLeft, 1);
+                ruin::drawFittedText(g, name, clipRect.reduced(6, 4), juce::Justification::centredLeft, 1);
 
                 // Insertion marker (left edge of the clip).
                 g.setColour(tint.withAlpha(0.9f));
@@ -635,10 +677,44 @@ void TrackContentPanel::trackSelectionChanged(TrackId trackId) {
         repaintVisiblePortion(getTrackLaneArea(selectedTrackIndex));
 }
 
-void TrackContentPanel::trackPropertyChanged(int /*trackId*/) {
-    // Repaint when track properties change (e.g. playback mode switching
-    // between Arrangement and Session) to update visual overlays.
-    repaintVisible();
+TrackContentPanel::PaintedTrackState TrackContentPanel::paintedStateOf(const TrackInfo& track) {
+    PaintedTrackState state{track.type,   track.name,         track.colour,
+                            track.frozen, track.playbackMode, track.isSeparator(),
+                            track.hasInstrument(), {}};
+    for (const auto& send : track.sends)
+        state.sendRoutes.emplace_back(send.busIndex, send.destTrackId);
+    return state;
+}
+
+void TrackContentPanel::trackPropertyChanged(int trackId) {
+    // The lanes and their automation headers draw only PaintedTrackState; not volume, pan, mute,
+    // solo or send levels.
+    const auto* track = TrackManager::getInstance().getTrack(trackId);
+    if (track == nullptr) {
+        paintedTrackStates_.erase(trackId);
+        repaintVisible();
+        return;
+    }
+
+    const auto state = paintedStateOf(*track);
+    const auto known = paintedTrackStates_.find(trackId);
+    if (known != paintedTrackStates_.end() && known->second == state)
+        return;
+
+    // Chord clips take the chord track's colour, and automation headers show track and send
+    // destination names.
+    const bool wholeView = known == paintedTrackStates_.end() || known->second.name != state.name ||
+                           known->second.sendRoutes != state.sendRoutes ||
+                           known->second.type == TrackType::Chord ||
+                           state.type == TrackType::Chord;
+    paintedTrackStates_[trackId] = state;
+
+    const auto lane = std::ranges::find(visibleTrackIds_, trackId);
+    if (wholeView || lane == visibleTrackIds_.end())
+        repaintVisible();
+    else
+        repaintVisiblePortion(
+            getTrackLaneArea(static_cast<int>(std::distance(visibleTrackIds_.begin(), lane))));
 }
 
 void TrackContentPanel::selectionTypeChanged(SelectionType /*newType*/) {
@@ -666,7 +742,7 @@ void TrackContentPanel::setTrackHeight(int trackIndex, int height) {
             return;
         trackLanes[trackIndex]->height = height;
 
-        updateClipComponentPositions();
+        updateClipComponentPositions(false);
         updateAutomationLanePositions();
         resized();
         repaintVisible();
@@ -689,7 +765,7 @@ void TrackContentPanel::setZoom(double zoom) {
     if (std::abs(zoom - currentZoom) < 0.001)
         return;
     currentZoom = zoom;
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     updateAutomationLanePositions();
     resized();
     repaintVisible();
@@ -700,7 +776,7 @@ void TrackContentPanel::setVerticalZoom(double zoom) {
     if (std::abs(zoom - verticalZoom) < 0.001)
         return;
     verticalZoom = zoom;
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     updateAutomationLanePositions();
     resized();
     repaintVisible();
@@ -763,7 +839,13 @@ void TrackContentPanel::paintTrackLane(juce::Graphics& g, const TrackLane& /*lan
     // Background (semi-transparent to let grid show through)
     auto bgColour = isSelected ? ActiveTheme::getColour(ActiveTheme::TRACK_SELECTED)
                                : ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND);
-    g.setColour(bgColour.withAlpha(0.7f));
+    if (!isSelected && trackIndex % 2 == 1)
+        bgColour = bgColour.interpolatedWith(ActiveTheme::getTextColour(),0.028f);
+    if (isSelected && juce::isPositiveAndBelow(trackIndex,static_cast<int>(visibleTrackIds_.size()))) {
+        if (const auto* selectedTrack = TrackManager::getInstance().getTrack(visibleTrackIds_[trackIndex]))
+            bgColour = bgColour.interpolatedWith(selectedTrack->colour,0.15f);
+    }
+    g.setColour(bgColour.withAlpha(isSelected ? 0.94f : 0.85f));
     g.fillRect(paintArea);
 
     // Border (horizontal separators between tracks). Drawn on the whole lane,
@@ -772,7 +854,7 @@ void TrackContentPanel::paintTrackLane(juce::Graphics& g, const TrackLane& /*lan
     // of around the lane. A clip moving away leaves its old bounds as the
     // damage, so that box stayed behind as a ghost outline (#2026). Fills are
     // uniform and can stay clipped; outlines cannot.
-    g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
+    g.setColour(ActiveTheme::getColour(ActiveTheme::TRACK_SEPARATOR));
     g.drawRect(area, 1);
 
     // Frozen overlay
@@ -807,7 +889,7 @@ void TrackContentPanel::paintTrackLane(juce::Graphics& g, const TrackLane& /*lan
                 // border above (#2026).
                 // Subtle filled background
                 g.setColour(juce::Colours::white.withAlpha(0.06f));
-                g.fillRoundedRectangle(extentArea.toFloat(), 3.0f);
+                ruin::fillRoundedRectangle(g, extentArea.toFloat(), 3.0f);
 
                 // Outline
                 g.setColour(juce::Colours::white.withAlpha(0.15f));
@@ -862,11 +944,11 @@ void TrackContentPanel::paintRecordingPreviews(juce::Graphics& g) {
 
         // Use the same colour the final clip will get (based on current clip count)
         juce::Colour baseColour = juce::Colour(projectDefaults.colourForIndex(
-            static_cast<int>(ClipManager::getInstance().getArrangementClips().size())));
+            static_cast<int>(ClipManager::getInstance().getArrangementClipCount())));
 
         // Background fill, in the tint and ink the finished clip will have
         g.setColour(deriveClipTint(baseColour));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
         const auto ink = deriveTrackAccent(baseColour);
 
         // Note area (below header)
@@ -935,7 +1017,7 @@ void TrackContentPanel::paintRecordingPreviews(juce::Graphics& g) {
                 float noteWidth = juce::jmax(2.0f, static_cast<float>(visibleLength / beatRange) *
                                                        noteArea.getWidth());
 
-                g.fillRoundedRectangle(noteX, noteY, noteWidth, noteHeight, 1.0f);
+                ruin::fillRoundedRectangle(g, noteX, noteY, noteWidth, noteHeight, 1.0f);
             }
         }
 
@@ -952,12 +1034,12 @@ void TrackContentPanel::paintRecordingPreviews(juce::Graphics& g) {
             g.setGradientFill(deriveTrackHeadGradient(baseColour, 0.0f, headerFill));
         else
             g.setColour(deriveTrackSwatch(baseColour));
-        g.fillRoundedRectangle(headerFill, CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, headerFill, CORNER_RADIUS);
 
         if (bounds.getWidth() > 40) {
             g.setColour((fullBar ? trackHeadNameColour() : juce::Colours::white).withAlpha(0.92f));
             g.setFont(10.0f);
-            g.drawText("Recording...", headerArea.reduced(4, 0), juce::Justification::centredLeft,
+            ruin::drawText(g, "Recording...", headerArea.reduced(4, 0), juce::Justification::centredLeft,
                        true);
         }
     }
@@ -1229,6 +1311,13 @@ bool TrackContentPanel::tryBeginTimeSelectionGrab(const juce::MouseEvent& event)
 }
 
 void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown()) {
+        auto* viewport = findParentComponentOfClass<juce::Viewport>();
+        pan_.begin(event.mods, event.getScreenPosition(),
+                   viewport ? viewport->getViewPosition() : juce::Point<int>{});
+        setMouseCursor(juce::MouseCursor::DraggingHandCursor);
+        return;
+    }
     // Grab keyboard focus so we can receive key events (like 'B' for blade)
     grabKeyboardFocus();
 
@@ -1242,6 +1331,16 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
 
     // Reset drag type
     currentDragType_ = DragType::None;
+
+    if (interaction::isTouchErase(event.mods)) {
+        rightErase_ = true;
+        eraseFrom_ = event.getPosition();
+        setMouseCursor(CursorManager::getInstance().getEraseCursor());
+        touchClips(eraseFrom_);
+        return;
+    }
+    if (event.mods.isPopupMenu())
+        return;
 
     if (event.mods.isShiftDown() && event.mods.isCtrlDown()) {
         if (auto* clipComp = getClipComponentAt(event.x, event.y)) {
@@ -1277,6 +1376,21 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
         }
     }
 
+    if (EditToolState::arrangement().getTool() == EditTool::Paint &&
+        event.mods.isLeftButtonDown() && !getClipComponentAt(event.x, event.y) &&
+        isInSelectableArea(event.x, event.y)) {
+        const int lane = getTrackIndexAtY(event.y);
+        const auto source = SelectionManager::getInstance().getSelectedClip();
+        if (lane >= 0 && lane < static_cast<int>(visibleTrackIds_.size()) &&
+            source != INVALID_CLIP_ID) {
+            paintSource_ = source;
+            paintTarget_ = visibleTrackIds_[lane];
+            paintMin_ = paintMax_ = paintAnchor_ = snappedBeatForPixel(event.x);
+            updateClipPaint(event.x);
+        }
+        return;
+    }
+
     if (handleToolMouseDown(event))
         return;
 
@@ -1297,10 +1411,6 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
             return;
         }
     }
-
-    // Right-click is handled in mouseUp (context menu); don't start drag/selection
-    if (event.mods.isPopupMenu())
-        return;
 
     // Zone-based behavior:
     // Upper half of track = clip operations
@@ -1428,6 +1538,20 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
+    if (pan_.active()) {
+        const auto pos = pan_.position(event.getScreenPosition());
+        if (auto* viewport = findParentComponentOfClass<juce::Viewport>())
+            viewport->setViewPosition(pos);
+        return;
+    }
+    if (paintSource_ != INVALID_CLIP_ID) {
+        updateClipPaint(event.x);
+        return;
+    }
+    if (rightErase_) {
+        touchClips(event.getPosition());
+        return;
+    }
     if (isErasingSweep_) {
         eraseClipAt(event.x, event.y);
         return;
@@ -1598,6 +1722,40 @@ void TrackContentPanel::mouseDrag(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
+    if (pan_.finish()) {
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        return;
+    }
+    if (paintSource_ != INVALID_CLIP_ID) {
+        updateClipPaint(event.x);
+        const auto source = std::exchange(paintSource_, INVALID_CLIP_ID);
+        const auto target = std::exchange(paintTarget_, INVALID_TRACK_ID);
+        paintClipCopies(source, target, std::exchange(paintStarts_, {}), tempoBPM);
+        repaintVisible();
+        return;
+    }
+    if (rightErase_) {
+        rightErase_ = false;
+        touchClips(event.getPosition());
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        auto touched = std::exchange(touchedClips_, {});
+        if (touched.empty()) {
+            if (!event.mouseWasDraggedSinceMouseDown() && !getClipComponentAt(event.x, event.y))
+                showEmptySpaceContextMenu(event);
+            return;
+        }
+        for (const auto& component : clipComponents_)
+            if (touched.contains(component->getClipId()))
+                component->setAlpha(1.f);
+        auto& undo = UndoManager::getInstance();
+        undo.beginCompoundOperation("Erase Clips");
+        for (auto id : touched)
+            if (clipIsEditable(id))
+                undo.executeCommand(std::make_unique<DeleteClipCommand>(id));
+        undo.endCompoundOperation();
+        return;
+    }
+
     if (isErasingSweep_) {
         isErasingSweep_ = false;
         UndoManager::getInstance().endCompoundOperation();
@@ -1942,6 +2100,8 @@ void TrackContentPanel::mouseUp(const juce::MouseEvent& event) {
 }
 
 void TrackContentPanel::mouseDoubleClick(const juce::MouseEvent& event) {
+    if (event.mods.isMiddleButtonDown())
+        return;
     // Double-clicking on an existing time selection creates a clip (only if no clip underneath)
     if (isOnExistingSelection(event.x, event.y) &&
         getClipComponentAt(event.x, event.y) == nullptr) {
@@ -1969,6 +2129,14 @@ void TrackContentPanel::createMidiClipAtPosition(TrackId trackId, double startTi
     if (clipId != INVALID_CLIP_ID) {
         SelectionManager::getInstance().selectClip(clipId);
     }
+}
+
+void TrackContentPanel::updateClipPaint(int x) {
+    const double beat = paintAnchor_ + (pixelToBeats(x) - pixelToBeats(mouseDownX));
+    paintMin_ = std::min(paintMin_, beat);
+    paintMax_ = std::max(paintMax_, beat);
+    paintStarts_ = clipPaintStarts(paintSource_, paintTarget_, paintAnchor_, paintMin_, paintMax_);
+    repaintVisible();
 }
 
 double TrackContentPanel::snappedBeatForPixel(int x) const {
@@ -2036,7 +2204,7 @@ void TrackContentPanel::paintClipDrawPreview(juce::Graphics& g) {
 
     const auto colour = juce::Colour(projectDefaults.colourForIndex(drawingClipTrackIndex_));
     g.setColour(colour.withAlpha(0.28f));
-    g.fillRoundedRectangle(rect.toFloat(), 3.0f);
+    ruin::fillRoundedRectangle(g, rect.toFloat(), 3.0f);
     g.setColour(colour.brighter(0.25f).withAlpha(0.9f));
     g.drawRoundedRectangle(rect.toFloat(), 3.0f, 1.0f);
 }
@@ -2120,16 +2288,7 @@ void TrackContentPanel::showEmptySpaceContextMenu(const juce::MouseEvent& event)
                     PasteTrackMode::PinToResolvedTrack, PasteInvocation::fromContextTrack(trackId));
                 if (!target.ok)
                     break;
-                auto cmd = std::make_unique<PasteClipCommand>(BeatPosition{startTime * bpm / 60.0},
-                                                              target.trackId);
-                auto* cmdPtr = cmd.get();
-                UndoManager::getInstance().executeCommand(std::move(cmd));
-
-                const auto& pastedClips = cmdPtr->getPastedClipIds();
-                if (!pastedClips.empty()) {
-                    std::unordered_set<ClipId> newSelection(pastedClips.begin(), pastedClips.end());
-                    SelectionManager::getInstance().selectClips(newSelection);
-                }
+                pasteClipsIntoArrangement(startTime * bpm / 60.0, target.trackId);
                 break;
             }
             case 3: {  // Select All
@@ -2247,9 +2406,14 @@ bool TrackContentPanel::duplicateSelectedArrangementClips(bool includeAutomation
     if (selectedClips.empty())
         return false;
 
-    auto commands = createArrangementBlockDuplicateCommands(selectedClips, tempoBPM, asGhost);
+    auto commands = createArrangementBlockDuplicateCommands(selectedClips, tempoBPM, asGhost, true);
     if (commands.empty())
         return false;
+    double sourceEndBeat = 0.0;
+    for (const auto id : selectedClips)
+        if (const auto* clip = clipManager.getClip(id))
+            sourceEndBeat =
+                std::max(sourceEndBeat, clip->placement.startBeat + clip->placement.lengthBeats);
 
     const bool compoundOperation = commands.size() > 1 || includeAutomation;
     if (compoundOperation) {
@@ -2288,8 +2452,15 @@ bool TrackContentPanel::duplicateSelectedArrangementClips(bool includeAutomation
     if (compoundOperation)
         UndoManager::getInstance().endCompoundOperation();
 
-    if (!newClipIds.empty())
+    if (!newClipIds.empty()) {
         selectionManager.selectClips(newClipIds);
+        placeEditCursorAfterClips(newClipIds);
+        double landedBeat = std::numeric_limits<double>::max();
+        for (const auto id : newClipIds)
+            if (const auto* clip = clipManager.getClip(id))
+                landedBeat = std::min(landedBeat, clip->placement.startBeat);
+        reportMovedToFreeSpace(sourceEndBeat, landedBeat, "Duplicated");
+    }
 
     return true;
 }
@@ -2377,6 +2548,10 @@ void TrackContentPanel::updateCursorForPosition(int x, int y) {
     // it's the Shift+wheel scroll modifier, and flashing the pen on every
     // Shift press read as noise.)
     const auto tool = EditToolState::arrangement().getTool();
+    if (tool == EditTool::Paint && !getClipComponentAt(x, y)) {
+        setMouseCursor(CursorManager::getInstance().getNoteDrawCursor());
+        return;
+    }
     if ((juce::ModifierKeys::currentModifiers.isAltDown() || tool == EditTool::Pencil) &&
         canDrawClipAt(x, y)) {
         setMouseCursor(CursorManager::getInstance().getNoteDrawCursor());
@@ -2466,6 +2641,19 @@ bool TrackContentPanel::handleToolMouseDown(const juce::MouseEvent& event) {
     return true;
 }
 
+void TrackContentPanel::touchClips(juce::Point<int> point) {
+    // Keep the pressed component alive for mouse capture until the button is up.
+    for (const auto& component : clipComponents_) {
+        if (!component->isVisible() ||
+            !interaction::touches(component->getBounds(), eraseFrom_, point))
+            continue;
+        const auto id = component->getClipId();
+        if (clipIsEditable(id) && touchedClips_.insert(id).second)
+            component->setAlpha(0.f);
+    }
+    eraseFrom_ = point;
+}
+
 void TrackContentPanel::eraseClipAt(int x, int y) {
     if (auto* clipComp = getClipComponentAt(x, y)) {
         const auto clipId = clipComp->getClipId();
@@ -2531,7 +2719,7 @@ void TrackContentPanel::clipPropertyChanged(ClipId clipId) {
             }
             // Update all clip positions (updateClipComponentPositions already
             // skips dragging clips internally)
-            updateClipComponentPositions();
+            updateClipComponentPositions(true);
             restackClipComponents();
 
             // What one clip draws depends on the clips it overlaps: AUTO-XFADE
@@ -2748,10 +2936,10 @@ void TrackContentPanel::rebuildClipComponents() {
         clipComponents_.push_back(std::move(clipComp));
     }
 
-    updateClipComponentPositions();
+    updateClipComponentPositions(true);
 }
 
-void TrackContentPanel::updateClipComponentPositions() {
+void TrackContentPanel::updateClipComponentPositions(bool refreshOverlaps) {
     // Get visible horizontal range from parent viewport for culling
     int visibleLeft = 0;
     int visibleRight = getWidth();
@@ -2763,11 +2951,13 @@ void TrackContentPanel::updateClipComponentPositions() {
     // Which stretch of each clip has another clip playing with it (#2003). It
     // takes a whole lane to work out, so it is resolved here once per track
     // rather than per clip at paint time, and only for lanes that actually hold
-    // more than one clip.
+    // more than one clip. Scroll and zoom keep the ranges from the last refresh.
     std::unordered_map<TrackId, std::vector<ClipInfo>> laneClips;
-    for (auto& clipComp : clipComponents_) {
-        if (const auto* clip = ClipManager::getInstance().getClip(clipComp->getClipId()))
-            laneClips[clip->trackId].push_back(*clip);
+    if (refreshOverlaps) {
+        for (auto& clipComp : clipComponents_) {
+            if (const auto* clip = ClipManager::getInstance().getClip(clipComp->getClipId()))
+                laneClips[clip->trackId].push_back(*clip);
+        }
     }
 
     for (auto& clipComp : clipComponents_) {
@@ -2776,12 +2966,14 @@ void TrackContentPanel::updateClipComponentPositions() {
             continue;
         }
 
-        const auto& lane = laneClips[clip->trackId];
-        const bool stacked = lane.size() > 1;
-        clipComp->setBothPlayRanges(stacked ? computeBothPlayRanges(lane, clip->id)
-                                            : std::vector<BeatRange>{});
-        clipComp->setShowThroughRanges(stacked ? computeShowThroughRanges(lane, clip->id)
-                                               : std::vector<BeatRange>{});
+        if (refreshOverlaps) {
+            const auto& lane = laneClips[clip->trackId];
+            const bool stacked = lane.size() > 1;
+            clipComp->setBothPlayRanges(stacked ? computeBothPlayRanges(lane, clip->id)
+                                                : std::vector<BeatRange>{});
+            clipComp->setShowThroughRanges(stacked ? computeShowThroughRanges(lane, clip->id)
+                                                   : std::vector<BeatRange>{});
+        }
 
         // Skip clips that are being dragged - they manage their own position
         if (clipComp->isCurrentlyDragging()) {
@@ -3001,6 +3193,13 @@ bool TrackContentPanel::keyStateChanged(bool isKeyDown) {
 }
 
 bool TrackContentPanel::keyPressed(const juce::KeyPress& key) {
+    if (paintSource_ != INVALID_CLIP_ID && key == juce::KeyPress::escapeKey) {
+        // Consume the rest of the drag without committing or starting a selection.
+        paintTarget_ = INVALID_TRACK_ID;
+        paintStarts_.clear();
+        repaintVisible();
+        return true;
+    }
     auto& selectionManager = SelectionManager::getInstance();
     auto forwardToParent = [this, &key]() {
         auto* parent = getParentComponent();
@@ -3121,7 +3320,7 @@ bool TrackContentPanel::keyPressed(const juce::KeyPress& key) {
 
     // B: Blade - Split clips at edit cursor position
     // Works on selected clips if they contain the cursor, otherwise splits any clip under cursor
-    if (key == juce::KeyPress('b')) {
+    if (key == juce::KeyPress('b') && !QwertyMidiKeyboard::claimsKey(key)) {
         if (!timelineController) {
             return false;
         }
@@ -3199,10 +3398,9 @@ void TrackContentPanel::syncAutomationLaneVisibility() {
     visibleAutomationLanes_.clear();
 
     auto& manager = AutomationManager::getInstance();
-    if (!manager.isGlobalLaneVisibilityEnabled())
-        return;  // Global override: treat all lanes as hidden
-
     for (auto trackId : visibleTrackIds_) {
+        if (!manager.areLanesShownFor(trackId))
+            continue;
         auto laneIds = manager.getLanesForTrack(trackId);
         for (auto laneId : laneIds) {
             const auto* lane = manager.getLane(laneId);
@@ -3216,7 +3414,7 @@ void TrackContentPanel::syncAutomationLaneVisibility() {
 void TrackContentPanel::automationLanesChanged() {
     syncAutomationLaneVisibility();
     rebuildAutomationLaneComponents();
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     resized();
     repaintVisible();
 }
@@ -3236,7 +3434,7 @@ void TrackContentPanel::automationLanePropertyChanged(AutomationLaneId /*laneId*
         updateAutomationLanePositions();
     }
 
-    updateClipComponentPositions();
+    updateClipComponentPositions(false);
     resized();
     repaintVisible();
 }
@@ -3379,7 +3577,7 @@ void TrackContentPanel::rebuildAutomationLaneComponents() {
 
             entry.component->onHeightChanged = [this](AutomationLaneId, int) {
                 updateAutomationLanePositions();
-                updateClipComponentPositions();
+                updateClipComponentPositions(false);
                 resized();
                 repaintVisible();
             };
@@ -3862,7 +4060,7 @@ juce::String dragType(const juce::DragAndDropTarget::SourceDetails& details) {
 
 bool TrackContentPanel::isInterestedInDragSource(const SourceDetails& details) {
     const auto type = dragType(details);
-    if (type == "plugin")
+    if (type == "plugin" || type == "pattern")
         return true;
     if (type == "files")
         return isInterestedInFileDrag(extractFilePathsFromDescription(details.description));
@@ -3875,6 +4073,8 @@ void TrackContentPanel::itemDragEnter(const SourceDetails& details) {
                                details.localPosition.x, details.localPosition.y);
         return;
     }
+    if (dragType(details) == "pattern")
+        return;
 
     showPluginDropOverlay_ = true;
     pluginDropTrackIndex_ = getTrackIndexAtY(details.localPosition.y);
@@ -3886,6 +4086,8 @@ void TrackContentPanel::itemDragMove(const SourceDetails& details) {
         updateFilesDropFeedback(details.localPosition.x, details.localPosition.y);
         return;
     }
+    if (dragType(details) == "pattern")
+        return;
 
     int prev = pluginDropTrackIndex_;
     pluginDropTrackIndex_ = getTrackIndexAtY(details.localPosition.y);
@@ -3909,6 +4111,22 @@ void TrackContentPanel::itemDropped(const SourceDetails& details) {
         endFilesDropFeedback();
         importFilesAtPosition(extractFilePathsFromDescription(details.description),
                               details.localPosition.x, details.localPosition.y);
+        return;
+    }
+
+    // A pattern from the channel rack lands as a linked copy on the track under the pointer.
+    if (dragType(details) == "pattern") {
+        const auto clipId = static_cast<ClipId>(
+            static_cast<int>(details.description.getProperty("clipId", INVALID_CLIP_ID)));
+        const int trackIndex = getTrackIndexAtY(details.localPosition.y);
+        const auto trackId =
+            trackIndex >= 0 && trackIndex < static_cast<int>(visibleTrackIds_.size())
+                ? visibleTrackIds_[static_cast<size_t>(trackIndex)]
+                : INVALID_TRACK_ID;
+        double beat = juce::jmax(0.0, pixelToBeats(details.localPosition.x));
+        if (snapBeatsToGrid)
+            beat = snapBeatsToGrid(beat);
+        pattern_ops::stampPattern(clipId, beat, trackId);
         return;
     }
 

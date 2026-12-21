@@ -14,6 +14,7 @@
 #include "magda/daw/core/TempoMap.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/project/ProjectManager.hpp"
+#include "magda/daw/ui/interaction/ClipPaint.hpp"
 
 /**
  * Tests for ClipCommand undo/redo operations
@@ -1038,6 +1039,118 @@ TEST_CASE("MoveClipCommand - merge consecutive moves", "[clip][command][move][me
     cmd1.mergeWith(&cmd2);
     cmd1.execute();
     REQUIRE(ClipManager::getInstance().getClip(clipId)->placement.startBeat == Catch::Approx(6.0));
+}
+
+namespace {
+
+// Removes the listener on scope exit so a failed REQUIRE cannot leave it in the singleton.
+struct ScopedClipListener {
+    explicit ScopedClipListener(ClipManagerListener& listener) : listener_(listener) {
+        ClipManager::getInstance().addListener(&listener_);
+    }
+    ~ScopedClipListener() {
+        ClipManager::getInstance().removeListener(&listener_);
+    }
+    ClipManagerListener& listener_;
+};
+
+struct ClipLayout {
+    ClipId id;
+    TrackId trackId;
+    double startBeat;
+    double lengthBeats;
+    int linkGroupId;
+    size_t noteCount;
+    bool operator==(const ClipLayout&) const = default;
+};
+
+std::vector<ClipLayout> arrangementLayout() {
+    std::vector<ClipLayout> layout;
+    for (const auto& clip : ClipManager::getInstance().getArrangementClips())
+        layout.push_back({clip.id, clip.trackId, clip.placement.startBeat,
+                          clip.placement.lengthBeats, clip.linkGroupId, clip.midiNotes.size()});
+    std::ranges::sort(layout, {}, &ClipLayout::id);
+    return layout;
+}
+
+/// Twenty MIDI clips on one track, the first with a ghost copy; returns {source, ghost}.
+std::pair<ClipId, ClipId> makeLinkedArrangement(std::vector<ClipId>& ids) {
+    auto& cm = ClipManager::getInstance();
+    const TrackId track = createTrack();
+    for (int i = 0; i < 20; ++i)
+        ids.push_back(createMidi(track, i * 4.0, 1.0, {0.0}));
+    const ClipId ghost = cm.duplicateClipAsGhost(ids.front());
+    REQUIRE(ghost != INVALID_CLIP_ID);
+    REQUIRE(cm.getLinkGroupSiblings(ids.front()) == std::vector<ClipId>{ghost});
+    return {ids.front(), ghost};
+}
+
+void requireLinked(ClipId a, ClipId b) {
+    auto& cm = ClipManager::getInstance();
+    REQUIRE(cm.getLinkGroupSiblings(a) == std::vector<ClipId>{b});
+    REQUIRE(cm.getLinkGroupSiblings(b) == std::vector<ClipId>{a});
+}
+
+}  // namespace
+
+TEST_CASE("MoveClipCommand - snapshot undo fires one clipsChanged and keeps link groups",
+          "[clips][clip][command][move][undo]") {
+    resetState();
+    std::vector<ClipId> ids;
+    const auto [source, ghost] = makeLinkedArrangement(ids);
+    const auto before = arrangementLayout();
+
+    MoveClipCommand cmd(ids[5], BeatPosition{400.0});
+    cmd.execute();
+    const auto moved = arrangementLayout();
+    REQUIRE(moved != before);
+
+    RecordingClipListener listener;
+    {
+        ScopedClipListener guard(listener);
+        cmd.undo();
+        REQUIRE(listener.clipsChangedCount == 1);
+        REQUIRE(arrangementLayout() == before);
+        requireLinked(source, ghost);
+
+        listener.clipsChangedCount = 0;
+        cmd.execute();
+        REQUIRE(listener.clipsChangedCount <= 1);
+        REQUIRE(arrangementLayout() == moved);
+    }
+}
+
+TEST_CASE("RecordSessionToArrangementCommand - snapshot undo/redo fire one clipsChanged each",
+          "[clips][clip][command][undo]") {
+    resetState();
+    std::vector<ClipId> ids;
+    const auto [source, ghost] = makeLinkedArrangement(ids);
+    auto& cm = ClipManager::getInstance();
+    const auto preRecord = cm.getArrangementClips();
+    const auto before = arrangementLayout();
+
+    const TrackId recordTrack = createTrack("Rec");
+    for (int i = 0; i < 3; ++i)
+        createMidi(recordTrack, i * 2.0, 1.0, {0.0});
+    RecordSessionToArrangementCommand cmd(preRecord);
+    cmd.execute();
+    const auto after = arrangementLayout();
+    REQUIRE(after.size() == before.size() + 3);
+
+    RecordingClipListener listener;
+    {
+        ScopedClipListener guard(listener);
+        cmd.undo();
+        REQUIRE(listener.clipsChangedCount == 1);
+        REQUIRE(arrangementLayout() == before);
+        requireLinked(source, ghost);
+
+        listener.clipsChangedCount = 0;
+        cmd.execute();
+        REQUIRE(listener.clipsChangedCount == 1);
+        REQUIRE(arrangementLayout() == after);
+        requireLinked(source, ghost);
+    }
 }
 
 // ============================================================================
@@ -2397,4 +2510,47 @@ TEST_CASE("No gesture puts a clip on a track that takes none", "[clip][command][
               .canExecute());
     cm.copyToClipboard({source});
     CHECK(cm.pasteFromClipboardBeats(0.0, other, ClipView::Session, 1).size() == 1);
+}
+
+TEST_CASE("Clip paint fills swept slots without covering existing clips", "[clips][paint]") {
+    resetState();
+    auto& undo = UndoManager::getInstance();
+    undo.clearHistory();
+    auto& clips = ClipManager::getInstance();
+    const auto from = createTrack("Source");
+    const auto to = createTrack("Destination");
+    const auto source = createMidi(from, 0.0, 1.0, {0.0});
+    const auto obstacle = createMidi(to, 1.5, 0.5);
+    const auto length = clips.getClip(source)->placement.lengthBeats;
+    REQUIRE(length > 0);
+    const auto starts = clipPaintStarts(source, to, 2 * length, -length, 3.5 * length);
+    REQUIRE(starts == std::vector<double>{0, 2 * length, 3 * length});
+    paintClipCopies(source, to, starts, 120);
+    CHECK(clips.getClipsOnTrack(to).size() == 4);
+    for (auto id : clips.getClipsOnTrack(to)) {
+        if (id != obstacle) {
+            REQUIRE(clips.getClip(id)->midiNotes.size() == 1);
+            CHECK(clips.getClip(id)->linkGroupId == 0);
+        }
+    }
+    REQUIRE(undo.undo());
+    CHECK(clips.getClipsOnTrack(to) == std::vector<ClipId>{obstacle});
+    CHECK(clips.getClip(source) != nullptr);
+    REQUIRE(undo.redo());
+    CHECK(clips.getClipsOnTrack(to).size() == 4);
+    undo.clearHistory();
+}
+
+TEST_CASE("Clip paint respects fractional placement and the source", "[clips][paint]") {
+    resetState();
+    const auto track = createTrack();
+    const auto source = createAudio(track, 0, 1);
+    auto* clip = ClipManager::getInstance().getClip(source);
+    clip->setPlacementBeats(0.0, 0.75);
+    CHECK(clipPaintStarts(source, track, 1.5, 0, 3) ==
+          std::vector<double>{0.75, 1.5, 2.25, 3.0});
+    CHECK(clipPaintStarts(source, track, 1.5, 1.5, 1.5) == std::vector<double>{1.5});
+    CHECK(clipPaintStarts(INVALID_CLIP_ID, track, 0, 0, 3).empty());
+    TrackManager::getInstance().getTrack(track)->frozen = true;
+    CHECK(clipPaintStarts(source, track, 1.5, 0, 3).empty());
 }

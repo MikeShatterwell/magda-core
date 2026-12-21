@@ -37,7 +37,7 @@ std::vector<AutomationLaneId> visibleMasterAutomationLanes() {
     std::vector<AutomationLaneId> result;
     // Honour the global "Hide All Automation Lanes" override, same as the
     // per-track lanes, so the toggle affects the master band too.
-    if (!manager.isGlobalLaneVisibilityEnabled())
+    if (!manager.areLanesShownFor(MASTER_TRACK_ID))
         return result;
 
     const auto isVisible = [&manager](AutomationLaneId laneId) {
@@ -86,9 +86,17 @@ void MasterAutomationHeaderPanel::setVerticalZoom(double zoom) {
     repaint();
 }
 
+void MasterAutomationHeaderPanel::setScrollY(int scrollY) {
+    if (scrollY == scrollY_)
+        return;
+    scrollY_ = scrollY;
+    layoutButtons();
+    repaint();
+}
+
 void MasterAutomationHeaderPanel::paint(juce::Graphics& g) {
     auto& manager = AutomationManager::getInstance();
-    int y = 0;
+    int y = -scrollY_;
     for (auto laneId : visibleMasterAutomationLanes()) {
         const auto* lane = manager.getLane(laneId);
         if (!lane)
@@ -143,7 +151,7 @@ void MasterAutomationHeaderPanel::rebuildButtons() {
 
 void MasterAutomationHeaderPanel::layoutButtons() {
     auto& manager = AutomationManager::getInstance();
-    int y = 0;
+    int y = -scrollY_;
     for (auto laneId : visibleMasterAutomationLanes()) {
         const auto* lane = manager.getLane(laneId);
         if (!lane)

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "GainStagingDialog.hpp"
 
 #include "../themes/ActiveTheme.hpp"
@@ -64,7 +65,7 @@ GainStagingDialog::~GainStagingDialog() {
 }
 
 void GainStagingDialog::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 }
 
 void GainStagingDialog::lookAndFeelChanged() {

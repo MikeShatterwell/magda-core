@@ -16,6 +16,7 @@
 
 #include "../project/ProjectManager.hpp"
 #include "ChordProgressionConverter.hpp"
+#include "ClipOcclusion.hpp"
 #include "ClipOperations.hpp"
 #include "ClipPlacementPolicy.hpp"
 #include "CompSectionMath.hpp"
@@ -3232,6 +3233,11 @@ std::vector<ClipInfo> ClipManager::getArrangementClips() const {
            toStd<std::vector<ClipInfo>>();
 }
 
+size_t ClipManager::getArrangementClipCount() const {
+    return static_cast<size_t>(
+        std::ranges::count_if(clips_ | std::views::values, isArrangementClip));
+}
+
 std::vector<ClipInfo> ClipManager::getSessionClips() const {
     return clips_ | std::views::values | std::views::filter(isSessionClip) |
            toStd<std::vector<ClipInfo>>();
@@ -4075,6 +4081,67 @@ double ClipManager::getClipboardBeatSpan() const {
     for (const auto& clip : clipboard_)
         maxEnd = std::max(maxEnd, clip.placement.endBeat());
     return std::max(0.0, maxEnd - clipboardReferenceBeat_);
+}
+
+std::vector<ClipManager::ArrangementSpan> ClipManager::getClipboardArrangementSpans(
+    TrackId pinnedTrackId) const {
+    std::vector<ArrangementSpan> spans;
+    spans.reserve(clipboard_.size());
+    for (const auto& clip : clipboard_) {
+        const TrackId trackId = pinnedTrackId != INVALID_TRACK_ID ? pinnedTrackId : clip.trackId;
+        const double start = clip.placement.startBeat - clipboardReferenceBeat_;
+        spans.push_back({trackId, start, start + clip.placement.lengthBeats});
+    }
+    return spans;
+}
+
+double ClipManager::findFreeArrangementOffset(const std::vector<ArrangementSpan>& spans,
+                                              double desiredOffsetBeats,
+                                              const std::unordered_set<ClipId>& ignore) const {
+    // Exact neighbours sharing an endpoint do not overlap.
+    constexpr double epsilon = 1.0e-7;
+    double offset = desiredOffsetBeats;
+    // Each pass pushes the offset past every clip it meets, so it only grows
+    // and stops once the block clears the last clip on its lanes.
+    for (bool moved = true; moved;) {
+        moved = false;
+        for (const auto& span : spans) {
+            if (span.trackId == INVALID_TRACK_ID || span.endBeat <= span.startBeat)
+                continue;
+            for (const auto& [id, clip] : clips_) {
+                if (clip.trackId != span.trackId || clip.view != ClipView::Arrangement ||
+                    ignore.contains(id))
+                    continue;
+                const double clipStart = clip.placement.startBeat;
+                const double clipEnd = clipStart + clip.placement.lengthBeats;
+                if (span.startBeat + offset < clipEnd - epsilon &&
+                    span.endBeat + offset > clipStart + epsilon) {
+                    offset = clipEnd - span.startBeat;
+                    moved = true;
+                }
+            }
+        }
+    }
+    return offset;
+}
+
+std::vector<ClipId> ClipManager::getClipsHiddenBeneath(ClipId clipId) const {
+    std::vector<ClipId> hidden;
+    const auto* top = getClip(clipId);
+    if (top == nullptr || top->view != ClipView::Arrangement)
+        return hidden;
+    constexpr double epsilon = 1.0e-7;
+    const double topStart = top->placement.startBeat;
+    const double topEnd = topStart + top->placement.lengthBeats;
+    for (const auto& [id, clip] : clips_) {
+        if (id == clipId || clip.trackId != top->trackId || clip.view != ClipView::Arrangement)
+            continue;
+        const double start = clip.placement.startBeat;
+        const double end = start + clip.placement.lengthBeats;
+        if (clipSitsBelow(clip, *top) && start >= topStart - epsilon && end <= topEnd + epsilon)
+            hidden.push_back(id);
+    }
+    return hidden;
 }
 
 bool ClipManager::clipboardRequiresTargetTrack() const {

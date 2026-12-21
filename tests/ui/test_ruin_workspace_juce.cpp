@@ -1,0 +1,982 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "magda/daw/ui/components/timeline/TimelineComponent.hpp"
+#include "magda/daw/ui/interaction/ArrangementHitTester.hpp"
+#include "magda/daw/ui/layout/LayoutConfig.hpp"
+#include "magda/daw/ui/themes/RuinInput.hpp"
+#include "magda/daw/ui/themes/RuinPaint.hpp"
+#include "magda/daw/ui/windows/RuinAccessibility.hpp"
+#include "magda/daw/ui/windows/RuinClips.hpp"
+#include "magda/daw/ui/windows/RuinGain.hpp"
+#include "magda/daw/ui/windows/RuinParameters.hpp"
+#include "magda/daw/ui/windows/RuinPattern.hpp"
+#include "magda/daw/ui/windows/RuinSampler.hpp"
+#include "magda/daw/ui/windows/RuinScan.hpp"
+#include "magda/daw/ui/windows/RuinSong.hpp"
+#include "magda/daw/ui/windows/RuinSurface.hpp"
+
+namespace {
+namespace r = magda::ruin;
+
+class RuinWorkspaceTest final : public juce::UnitTest {
+  public:
+    RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
+
+    void runTest() override {
+        beginTest("Only unchanged MIDI arrays are reused between desktop frames");
+        {
+            magda::RuinClips cache;
+            magda::ClipInfo clip;
+            clip.id = 4;
+            clip.midiNotes.emplace_back().noteNumber = 63;
+            auto project = [&] {
+                auto entry = cache.append(clip, nullptr);
+                cache.finish();
+                return entry;
+            };
+            expectEquals(project()["notes"].size(), 1);
+            clip.name = "Edited";
+            const auto renamed = project();
+            expect(static_cast<bool>(renamed["retainMidi"]));
+            expectEquals(renamed["name"].toString(), juce::String("Edited"));
+            clip.midiNotes.front().noteNumber = 64;
+            expectEquals(static_cast<int>(project()["notes"][0]["note"]), 64);
+            clip.midiCCData.emplace_back().value = 70;
+            expectEquals(project()["midiEvents"].size(), 2);
+            cache.finish();
+            expectEquals(project()["midiEvents"].size(), 2);
+        }
+        beginTest("Late disk observations cannot attach to a different open project");
+        {
+            magda::ruin_song::DiskWatch watch;
+            const auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+            watch.reset(dir.getChildFile("A.mgd"));
+            const auto ticket = watch.generation;
+            watch.reset(dir.getChildFile("B.mgd"));
+            watch.observe(ticket, {juce::Time(100), 10});
+            expect(!watch.changed());
+            watch.observe(watch.generation, {juce::Time(200), 50});
+            expect(watch.changed());
+            watch.observe(watch.generation, watch.baseline);
+            expect(!watch.changed());
+        }
+        beginTest("OST focus cannot leak into another song or accept a reversed range");
+        {
+            magda::ruin_song::Scope scope;
+            auto dir = juce::File::getSpecialLocation(juce::File::tempDirectory);
+            auto project = dir.getChildFile("Test.mgd"), other = dir.getChildFile("Other.mgd");
+            scope.set(project, "Song", "Global");
+            const int initial = scope.focus;
+            scope.select(other, 4., 8., "Wrong", true);
+            scope.select(project, 8., 4., "Invalid", true);
+            expectEquals(scope.focus, initial);
+            scope.select(project, 4., 8., "Bridge", true);
+            expectEquals(scope.snapshot(project)["title"].toString(),
+                         juce::String("SONG  /  Bridge"));
+            expect(scope.snapshot(other).isVoid());
+        }
+        beginTest(
+            "Mono and poly sequencer edits preserve unrelated steps and refuse duplicate pitches");
+        {
+            magda::step_pattern::MonoPattern mono;
+            magda::step_pattern::PolyPattern poly;
+            using magda::ruin_pattern::edit;
+            auto args = juce::JSON::parse(R"({"index":1,"note":0,"field":"add","value":60})");
+            expect(edit(poly, args));
+            expect(!edit(poly, args));
+            expectEquals(poly.steps[1].noteCount, 1);
+            expectEquals(poly.steps[0].noteCount, 0);
+            args.getDynamicObject()->setProperty("field", "level");
+            expect(edit(poly, args));
+            expectEquals(poly.steps[1].notes[0].velocity, 60);
+            args.getDynamicObject()->setProperty("field", "accent");
+            expect(edit(mono, args));
+            expect(mono.steps[1].accent && !mono.steps[0].accent);
+            args.getDynamicObject()->setProperty("index", 32);
+            expect(!edit(mono, args));
+            expectEquals(magda::ruin_pattern::encode(poly)["steps"].size(), 32);
+        }
+        beginTest("Zone edits validate ranges and preserve the underlying file and sample markers");
+        {
+            magda::ruin_sampler::Zone z;
+            z.source = "C:/Samples/Drums/Kick.wav";
+            z.region.start = 0.25;
+            z.region.end = 1.5;
+            z.zones.keyFadeLow = 3;
+            auto value = magda::ruin_sampler::encode(z);
+            expectEquals(value["file"].toString(), juce::String("Kick.wav"));
+            auto* v = value.getDynamicObject();
+            v->setProperty("low", 24);
+            v->setProperty("file", "replacement.wav");
+            auto changed = magda::ruin_sampler::edited(z, value);
+            expect(changed && changed->source == z.source && changed->region == z.region &&
+                   changed->zones.keyLow == 24 && changed->zones.keyFadeLow == 3);
+            v->setProperty("high", 23);
+            expect(!magda::ruin_sampler::edited(z, value));
+            v->setProperty("high", 40);
+            v->setProperty("soft", 0);
+            expect(!magda::ruin_sampler::edited(z, value));
+        }
+        beginTest("Screen reader actions preserve the document revision and ignore mouse input");
+        {
+            juce::Component parent;
+            parent.setBounds(0, 0, 320, 160);
+            parent.setFocusContainerType(juce::Component::FocusContainerType::focusContainer);
+            parent.addToDesktop(juce::ComponentPeer::windowIsTemporary |
+                                juce::ComponentPeer::windowIgnoresKeyPresses);
+            magda::ruin_access::Tree tree;
+            juce::var result;
+            const auto receive = [&](juce::var packet) { result = packet; };
+            const auto item = juce::JSON::parse(
+                R"([{"id":"tempo","title":"Edit tempo","revision":23,"x":25,"y":4,"w":48,"h":20}])");
+            tree.update(parent, item, receive);
+            expectEquals(parent.getNumChildComponents(), 1);
+            if (auto* child = parent.getChildComponent(0)) {
+                expect(child->getBounds() == juce::Rectangle<int>(25, 4, 48, 20));
+                expect(!child->hitTest(4, 4));
+                auto* handler = child->getAccessibilityHandler();
+                expect(handler != nullptr);
+                if (handler) {
+                    expectEquals(handler->getTitle(), juce::String("Edit tempo"));
+                    expect(handler->getActions().invoke(juce::AccessibilityActionType::focus));
+                    expectEquals(result["kind"].toString(), juce::String("accessFocus"));
+                    expect(handler->getActions().invoke(juce::AccessibilityActionType::press));
+                    expectEquals(result["kind"].toString(), juce::String("accessPress"));
+                    expectEquals(int(result["control"]["revision"]), 23);
+                }
+                tree.update(parent, item, receive);
+                expect(parent.getChildComponent(0) == child);
+            }
+            tree.update(parent, {}, receive);
+            expectEquals(parent.getNumChildComponents(), 0);
+        }
+        beginTest("Workspace, hidden rows and hit regions agree across resizes");
+        const auto mode = juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {});
+        if (mode == "0" || mode == "1")
+            expect(r::available() == (mode == "1"));
+        std::array<r::Rect, 6> boxes{};
+        const std::array<int, 6> sizes{48, 84, 0, 4, -1, 31};
+        for (int width : {640, 1203, 1920, 3840, 640}) {
+            const r::Rect area(9, 11, width, 800);
+            bool laidOut = r::flow(area, r::Axis::column, sizes, boxes);
+            expect(laidOut == r::available());
+            if (!laidOut)
+                continue;
+            expect(boxes[2].isEmpty());
+            expect(boxes[4] == r::Rect(9, 147, width, 633));
+            expectEquals(boxes[5].getBottom(), area.getBottom());
+            for (int i : {0, 1, 3, 4, 5}) {
+                const auto& item = boxes[static_cast<size_t>(i)];
+                expectEquals(r::hit(area, r::Axis::column, sizes, item.getPosition()), i);
+                expectEquals(r::hit(area, r::Axis::column, sizes,
+                                    {item.getRight() - 1, item.getBottom() - 1}),
+                             i);
+            }
+            expectEquals(r::hit(area, r::Axis::column, sizes, {9, 811}), -1);
+        }
+        auto before = boxes;
+        expect(!r::flow({0, 0, 8, 12}, r::Axis::column, sizes, boxes));
+        expect(before == boxes);
+        if (r::available()) {
+            std::array<r::Rect, 3> slots{};
+            const std::array<int, 3> row{-1, 24, 30};
+            expect(r::flow({7, 8, 132, 26}, r::Axis::row, row, slots, 3));
+            expect(slots[0] == r::Rect(7, 8, 72, 26));
+            expectEquals(r::hit({7, 8, 132, 26}, r::Axis::row, row, {79, 14}, 3), -1);
+            expectEquals(r::hit({7, 8, 132, 26}, r::Axis::row, row, {82, 14}, 3), 1);
+        }
+
+        beginTest("Notes and clips keep a move target between disjoint trim handles");
+        for (int width : {1, 2, 3, 4, 8, 12, 15, 18, 120, 2000000}) {
+            auto grips = r::grips(width, 6);
+            expect(grips.at(width / 2) == r::Part::move);
+            if (width >= 3) {
+                expect(grips.at(0) == r::Part::start);
+                expect(grips.at(width - 1) == r::Part::end);
+            }
+            expect(grips.at(grips.left) == r::Part::move);
+            expect(grips.at(width - grips.right - 1) == r::Part::move);
+            magda::interaction::ClipSnapshot snapshot{};
+            snapshot.width = width;
+            snapshot.height = 44;
+            for (int x : {0, width / 2, width - 1}) {
+                auto result = magda::interaction::clipHit(x, 3, snapshot);
+                expect(result.onLeftEdge == (grips.at(x) == r::Part::start));
+                expect(result.onRightEdge == (grips.at(x) == r::Part::end));
+            }
+        }
+
+        beginTest("Folded and scrolled keyboard hit testing");
+        for (int rows : {1, 7, 12, 34, 128}) {
+            for (int y : {-1, 0, 7, 8, 95, 96, 143, 999, 1024})
+                expectEquals(r::pitchRow(y, 8, rows), juce::jlimit(0, rows - 1, y / 8));
+        }
+        beginTest("Large editor tiles, live paint colours and alpha masks");
+        juce::Image image(juce::Image::ARGB, 840, 280, true, juce::SoftwareImageType{});
+        juce::Graphics g(image);
+        r::surface(g, {0, 0, 840, 50}, r::Surface::panel, juce::Colour(0xff17283a),
+                   juce::Colour(0xff85adca), 5);
+        for (int x : {8, 72, 410, 832}) {
+            expect(image.getPixelAt(x, 20) == juce::Colour(0xff17283a));
+            expect(image.getPixelAt(x, 0).getBlue() > 120);
+        }
+        g.setFont(juce::FontOptions(17.f));
+        for (int i = 0; i < 2; ++i) {
+            const int y = 54 + i * 30;
+            g.setColour(i == 0 ? juce::Colours::red : juce::Colours::lime);
+            r::drawText(g, "Bells & Keys <Loop>", 12, y, 250, 28, juce::Justification::centredLeft);
+            r::fillRoundedRectangle(g, {275.f, static_cast<float>(y), 120.f, 22.f}, 6.f);
+            int count = 0;
+            for (int py = y; py < y + 28; py++)
+                for (int x = 12; x < 260; x++) {
+                    auto c = image.getPixelAt(x, py);
+                    if (c.getAlpha() > 80 && (i == 0 ? c.getRed() : c.getGreen()) > 180)
+                        ++count;
+                }
+            expect(count > 60);
+            expect(image.getPixelAt(300, y + 10) ==
+                   (i == 0 ? juce::Colours::red : juce::Colours::lime));
+            expect(image.getPixelAt(275, y).getAlpha() < 20);
+        }
+        beginTest("A reused Ruin canvas clears old content and survives recycling");
+        if (r::available()) {
+            juce::Image sample(juce::Image::ARGB, 24, 14, true, juce::SoftwareImageType{});
+            juce::Graphics graphics(sample);
+            for (int i = 0; i < 1050; ++i) {
+                const auto expected = juce::Colour(0xff100000u + static_cast<juce::uint32>(i));
+                if (!r::face(graphics, {0, 0, 24, 14}, expected, juce::Colours::transparentBlack,
+                             2) ||
+                    sample.getPixelAt(12, 7) != expected) {
+                    expect(false, "Stale or missing frame at " + juce::String(i));
+                    break;
+                }
+            }
+            sample.clear(sample.getBounds());
+            expect(r::face(graphics, {0, 0, 24, 14}, juce::Colours::transparentBlack,
+                           juce::Colours::transparentBlack, 2));
+            expectEquals(static_cast<int>(sample.getPixelAt(12, 7).getAlpha()), 0);
+        }
+        r::Controls controls;
+        juce::ToggleButton toggle("Monitor");
+        toggle.setSize(140, 30);
+        toggle.setToggleState(true, juce::dontSendNotification);
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            g.setOrigin(460, 12);
+            controls.drawToggleButton(g, toggle, true, false);
+        }
+        magda::TimelineComponent timeline;
+        timeline.setSize(840, magda::LayoutConfig::getInstance().timeRulerHeight);
+        timeline.setTimelineLength(120.0);
+        timeline.setZoom(32.0);
+        timeline.setLoopRegionBeats(4., 12.);
+        timeline.setLoopEnabled(true);
+        timeline.setTimeSelectionBeats(6., 16.);
+        {
+            juce::Graphics::ScopedSaveState state(g);
+            g.setOrigin(0, 128);
+            timeline.paintEntireComponent(g, false);
+        }
+        expect(image.getPixelAt(20, 136).getAlpha() > 200);
+        if (mode == "1")
+            expect(r::available());
+        auto output = juce::SystemStats::getEnvironmentVariable("MAGDA_STUDIO_SNAPSHOTS", {});
+        if (output.isNotEmpty()) {
+            juce::FileOutputStream out(juce::File(output).getChildFile("ruin-workspace.png"));
+            expect(out.setPosition(0) && out.truncate().wasOk());
+            expect(juce::PNGImageFormat().writeImageToStream(image, out));
+        }
+    }
+};
+static RuinWorkspaceTest ruinWorkspaceTest;
+}  // namespace
+
+#if JUCE_WINDOWS && JUCE_64BIT
+    #include "magda/daw/api/magda_api_live.hpp"
+    #include "magda/daw/api/remote_model_bridge.hpp"
+    #include "magda/daw/api/remote_service.hpp"
+    #include "magda/daw/core/ClipManager.hpp"
+    #include "magda/daw/core/TrackManager.hpp"
+    #include "magda/daw/core/UndoManager.hpp"
+    #include "magda/daw/ui/windows/MonolithRecorder.hpp"
+    #include "magda/daw/ui/windows/RuinCurve.hpp"
+    #include "magda/daw/ui/windows/RuinMedia.hpp"
+    #include "magda/daw/ui/windows/RuinProject.hpp"
+    #include "magda/daw/ui/windows/RuinPrompts.hpp"
+    #include "magda/daw/ui/windows/RuinSettings.hpp"
+    #include "magda/daw/ui/windows/RuinWave.hpp"
+
+namespace {
+class RustDesktopTest final : public juce::UnitTest {
+  public:
+    RustDesktopTest() : UnitTest("Rust desktop", "magda") {}
+    void runTest() override {
+        using namespace magda;
+        using namespace magda::remote;
+        beginTest("The release DLL edits a disposable live model through the desktop command path");
+        auto file = juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                        .getSiblingFile("magda_frontend.dll");
+        if (!file.existsAsFile() &&
+            juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {}) != "1")
+            return;
+        juce::DynamicLibrary dll(file.getFullPathName());
+        auto create = reinterpret_cast<void* (*)(int)>(dll.getFunction("magda_ui_create"));
+        auto destroy = reinterpret_cast<void (*)(void*)>(dll.getFunction("magda_ui_destroy"));
+        auto send = reinterpret_cast<const char* (*)(void*, const char*)>(
+            dll.getFunction("magda_ui_event"));
+        auto pixels = reinterpret_cast<const uint8_t* (*)(void*, int, int)>(
+            dll.getFunction("magda_ui_pixels"));
+        if (!create || !destroy || !send || !pixels) {
+            expect(false, "Missing Rust desktop ABI");
+            return;
+        }
+        expect(create(0) == nullptr);
+        std::unique_ptr<void, decltype(destroy)> ui(create(2), destroy);
+        expect(create(1) == nullptr);
+        if (!ui) {
+            expect(false);
+            return;
+        }
+        {
+            std::unique_ptr<void, decltype(destroy)> startup(create(2), destroy);
+            if (!startup) {
+                expect(false);
+                return;
+            }
+            const auto* reply =
+                send(startup.get(), R"({"kind":"startup","name":"MAGDA","status":"Starting"})");
+            expect(reply && bool(juce::JSON::parse(juce::String::fromUTF8(reply))["startup"]));
+            expect(pixels(startup.get(), 450, 446) != nullptr);
+        }
+        beginTest(
+            "Background Ruin layout publishes ordered frames and actions on the message thread");
+        {
+            auto* loop = juce::MessageManager::getInstance();
+            int frames = 0, callbacks = 0;
+            juce::String lastOperation;
+            {
+                RuinSurface surface(create, destroy, send, pixels,
+                                    [&](juce::var reply, juce::Image image, bool success) {
+                                        expect(loop->isThisTheMessageThread());
+                                        expect(success);
+                                        ++callbacks;
+                                        if (image.isValid()) {
+                                            expectEquals(image.getWidth(), 1280);
+                                            expectEquals(image.getHeight(), 760);
+                                            ++frames;
+                                        }
+                                        if (reply.hasProperty("op"))
+                                            lastOperation = reply["op"].toString();
+                                    });
+                surface.post(juce::JSON::parse(
+                    R"({"kind":"snapshot","revision":1,"project":{"open":true,"path":"demo","name":"Test","tempo":100},"tracks":[],"clips":[]})"));
+                surface.post(juce::JSON::parse(R"({"kind":"size","width":1280,"height":760})"));
+                expect(!surface.canSample());
+                surface.post(juce::JSON::parse(R"({"kind":"down","x":340,"y":26,"count":1})"));
+                surface.post(juce::JSON::parse(R"({"kind":"up","x":340,"y":26,"count":1})"));
+                expectEquals(callbacks, 0);
+                for (int i = 0; i < 200 && callbacks < 4; ++i)
+                    loop->runDispatchLoopUntil(10);
+                expectEquals(callbacks, 4);
+                expect(frames > 0);
+                expectEquals(lastOperation, juce::String("workspace.detach"));
+                expect(surface.canSample());
+                for (int i = 0; i < 100; ++i)
+                    surface.post(juce::JSON::parse(R"({"kind":"move","x":100,"y":22})"));
+            }
+            loop->runDispatchLoopUntil(10);
+            expectEquals(callbacks, 4);
+        }
+        beginTest("Desktop operations preserve engine selection and undo");
+        MagdaApiLive api;
+        RemoteApiService service(api);
+        ModelChangeBridge bridge(service);
+        RequestContext ctx;
+        ctx.clientId = "local-workspace";
+        ctx.transport = "desktop";
+        ctx.scopes = allScopes();
+        auto run = [&](const juce::String& op, const juce::var& args) {
+            auto response = service.dispatchSync(op, args, ctx);
+            expect(response.ok, op + " " + response.error.message);
+            return response.result;
+        };
+        auto event = [&](const juce::String& input) {
+            auto reply = send(ui.get(), input.toRawUTF8());
+            expect(reply != nullptr);
+            return reply ? juce::JSON::parse(juce::String::fromUTF8(reply)) : juce::var();
+        };
+        auto empty = juce::JSON::parse("{}");
+        auto snapshot = [&] {
+            juce::var frame(new juce::DynamicObject());
+            auto& body = *frame.getDynamicObject();
+            ctx.expectedRevision.reset();
+            body.setProperty("kind", "snapshot");
+            body.setProperty("revision", static_cast<juce::int64>(service.currentRevision()));
+            body.setProperty("project", run("project.get", empty));
+            body.setProperty("tracks", run("tracks.list", empty));
+            body.setProperty("clips", run("clips.list", empty));
+            body.setProperty("selection", run("selection.get", empty));
+            body.setProperty("devices", run("devices.list", empty)["devices"]);
+            body.setProperty("lanes", run("automation.listLanes", empty));
+            body.setProperty("session", run("session.get", empty));
+            event(juce::JSON::toString(frame, true));
+        };
+        auto gesture = [&](int x, int y, int offset, int clicks, const juce::String& op) {
+            auto pointer = [&](juce::String type, int px) {
+                return event("{\"kind\":\"" + type + "\",\"x\":" + juce::String(px) + ",\"y\":" +
+                             juce::String(y) + ",\"count\":" + juce::String(clicks) + "}");
+            };
+            pointer("down", x);
+            auto action = pointer("up", x + offset);
+            expectEquals(action["op"].toString(), op);
+            if (action["op"].toString() != op)
+                return;
+            ctx.expectedRevision =
+                static_cast<Revision>(static_cast<juce::int64>(action["revision"]));
+            run(op, action["args"]);
+            snapshot();
+        };
+        TrackManager::getInstance().clearAllTracks();
+        run("tracks.create", juce::JSON::parse(R"({"name":"Desktop","type":"audio"})"));
+        snapshot();
+        event(R"({"kind":"size","width":1280,"height":760})");
+        expect(pixels(ui.get(), 1280, 760) != nullptr);
+        expect(pixels(ui.get(), 1279, 760) == nullptr);
+        gesture(24, 169, 0, 1, "tracks.update");
+        gesture(258, 149, 0, 2, "clips.createMidi");
+        gesture(286, 150, 24, 1, "clips.move");
+        gesture(304, 150, 0, 2, "selection.set");
+        gesture(126, 197, 0, 2, "clips.addMidiNote");
+        auto clips = run("clips.list", empty);
+        expectEquals(clips.size(), 1);
+        if (clips.size() == 1) {
+            expectEquals(static_cast<double>(clips[0]["startBeat"]), 3.);
+            expectEquals(clips[0]["notes"].size(), 1);
+        }
+        expect(UndoManager::getInstance().canUndo());
+        beginTest("Piano roll duplicates and transposes only the pasted selection");
+        event(R"({"kind":"key","key":"a","ctrl":true})");
+        auto duplicate = event(R"({"kind":"key","key":"d","ctrl":true})");
+        expectEquals(duplicate["op"].toString(), juce::String("clips.addMidiEvents"));
+        if (duplicate["op"].toString() == "clips.addMidiEvents") {
+            auto updated = run("clips.addMidiEvents", duplicate["args"]);
+            expectEquals(updated["midiEvents"].size(), 2);
+            auto reply = juce::JSON::parse(R"({"kind":"reply","op":"clips.addMidiEvents"})");
+            reply.getDynamicObject()->setProperty("value", updated);
+            event(juce::JSON::toString(reply, true));
+            snapshot();
+            auto transpose = event(R"({"kind":"key","key":"up"})");
+            expectEquals(transpose["op"].toString(), juce::String("clips.updateMidiEvents"));
+            expectEquals(transpose["args"]["events"].size(), 1);
+            if (transpose["op"].toString() == "clips.updateMidiEvents") {
+                auto result = run("clips.updateMidiEvents", transpose["args"]);
+                expectEquals(static_cast<int>(result["midiEvents"][1]["note"]),
+                             static_cast<int>(result["midiEvents"][0]["note"]) + 1);
+                snapshot();
+            }
+        }
+        beginTest("An arrangement group duplicates in one undo step");
+        event(R"({"kind":"key","key":"F2"})");
+        auto copyArgs =
+            juce::JSON::parse(R"({"destination":{"view":"arrangement","startBeat":7}})");
+        copyArgs.getDynamicObject()->setProperty("clipId", clips[0]["id"]);
+        copyArgs["destination"].getDynamicObject()->setProperty("trackId", clips[0]["trackId"]);
+        run("clips.duplicate", copyArgs);
+        snapshot();
+        auto all = event(R"({"kind":"key","key":"a","ctrl":true})");
+        expectEquals(all["op"].toString(), juce::String("selection.set"));
+        if (all["op"].toString() == "selection.set") {
+            auto selected = run("selection.set", all["args"]);
+            expectEquals(selected["clipIds"].size(), 2);
+            snapshot();
+            auto group = event(R"({"kind":"key","key":"d","ctrl":true})");
+            expectEquals(group["op"].toString(), juce::String("batch.apply"));
+            if (group["op"].toString() == "batch.apply") {
+                run("batch.apply", group["args"]);
+                snapshot();
+                expectEquals(run("clips.list", empty).size(), 4);
+                expect(UndoManager::getInstance().undo());
+                snapshot();
+                expectEquals(run("clips.list", empty).size(), 2);
+            }
+        }
+        beginTest("Recorder session exposes only idle controls before a capture");
+        {
+            MonolithRecorder recorder;
+            auto req = juce::JSON::parse("{}");
+            auto act = [&](const char* mode) {
+                req.getDynamicObject()->setProperty("mode", mode);
+                return recorder.workspace(req);
+            };
+            auto idle = act("poll");
+            expect(!recorder.isShowing() && !recorder.capturing());
+            expect(!bool(idle["insert"]) && !bool(idle["rebuild"]));
+            expectEquals(idle["gate"].toString(), juce::String("-48 dB"));
+            expectEquals(act("gap")["gap"].toString(), juce::String("350 ms"));
+            expectEquals(act("pitch")["pitch"].toString(), juce::String("C#"));
+            expect(!bool(act("insert")["inserted"]));
+            expect(!bool(act("stop")["recording"]));
+            expect(!recorder.needsPoll());
+        }
+        beginTest("Modulation curves preserve handles and sample the engine evaluator");
+        {
+            namespace curve = magda::ruin_curve;
+            const std::vector<magda::CurvePointData> points{
+                {0, 0, 0, 0, 0, 0, 0.1f, 0.2f}, {0.5f, 1, 0, 2}, {1, 0}};
+            auto data = curve::encode(points);
+            expect(curve::decode(data) == points);
+            const auto preview = curve::preview(points);
+            expectEquals(preview.size(), 257);
+            expectWithinAbsoluteError(double(preview[192]), 1., 0.001);
+            data[1][0] = 0;
+            expect(!curve::decode(data));
+            data[1][0] = 0.5;
+            data[1][3] = 5;
+            expect(!curve::decode(data));
+            expect(!curve::decode(juce::JSON::parse("[[0,1],[1,0]]")));
+        }
+        beginTest("Notice IDs isolate callbacks and worker cancellation is cooperative");
+        {
+            namespace bus = magda::ruin_prompts;
+            int answer = -1;
+            int reviewAnswer = -1;
+            auto review =
+                bus::reviewEdit("Batch", "Details", [&](int result) { reviewAnswer = result; });
+            expect(bool(bus::snapshot()["review"]));
+            bus::declineReviews();
+            bus::respond(review->id, 2);
+            expectEquals(reviewAnswer, 0);
+            expect(bus::pending.empty());
+            auto ticket = bus::post("Recover", "Test", "Recover", "Discard", "Cancel",
+                                    [&](int choice) { answer = choice; });
+            bus::respond(ticket->id + 1, 2);
+            expectEquals(answer, -1);
+            expectEquals(static_cast<int>(bus::snapshot()["id"]), ticket->id);
+            bus::respond(ticket->id, 0);
+            expectEquals(answer, 0);
+            bus::respond(ticket->id, 2);
+            expectEquals(answer, 0);
+            int checks = 0;
+            auto option = bus::post("Convert", "Test", "Save copy", {}, "Not now");
+            option->option = "Do not ask again";
+            option->onChecked = [&] { ++checks; };
+            expectEquals(bus::snapshot()["option"].toString(), option->option);
+            bus::respond(option->id + 1, 0, true);
+            bus::respond(option->id, 2, true);
+            expectEquals(checks, 0);
+            bus::respond(option->id, 0, true);
+            bus::respond(option->id, 1, true);
+            expectEquals(checks, 1);
+            auto work = bus::post("Export", "Test", {}, {}, "Cancel", [&](int) { ++answer; }, true);
+            bus::respond(work->id, 1);
+            expectEquals(answer, 0);
+            bus::respond(work->id, 0);
+            bus::respond(work->id, 0);
+            expectEquals(answer, 1);
+            expect(work->cancelling);
+            bus::finish(work);
+            expect(bus::pending.empty());
+            juce::ScopedValueSetter<bool> enable(bus::enabled, true);
+            auto oldWait = std::move(bus::waitForChoice);
+            const auto ask = []() {
+                return bus::question("Changes", "Project", "Save", "Discard", "Cancel");
+            };
+            bus::waitForChoice = {};
+            expectEquals(ask(), 0);
+            for (int choice : {0, 1, 2}) {
+                bus::waitForChoice = [&](const auto& n) {
+                    expectEquals(ask(), 0);
+                    bus::respond(n->id, choice);
+                };
+                expectEquals(ask(), choice);
+                expect(bus::pending.empty());
+            }
+            bus::waitForChoice = [](const auto&) {};
+            expectEquals(ask(), 0);
+            expect(bus::pending.empty());
+            bus::waitForChoice = std::move(oldWait);
+        }
+        beginTest("Ruin indexes a disposable sound folder with explicit confirmation");
+        {
+            juce::TemporaryFile scratch;
+            const auto dir = scratch.getFile();
+            expect(dir.createDirectory().wasOk());
+            const auto folder = dir.getChildFile("Sounds");
+            expect(folder.createDirectory().wasOk());
+            auto file = folder.getChildFile("Tone.wav");
+            auto stream = file.createOutputStream();
+            juce::WavAudioFormat format;
+            auto writer = std::unique_ptr<juce::AudioFormatWriter>(
+                format.createWriterFor(stream.get(), 44100, 1, 16, {}, 0));
+            if (writer) {
+                stream.release();
+                juce::AudioBuffer<float> buffer(1, 4410);
+                buffer.clear();
+                expect(writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()));
+                writer.reset();
+            } else
+                expect(false);
+            auto args = juce::JSON::parse(R"({"policy":0,"tags":"Test,Kit","folders":true})");
+            magda::ruin_media::IndexRun job;
+            job.folder = folder.getFullPathName();
+            args.getDynamicObject()->setProperty("folder", job.folder);
+            expect(!job.valid(args));
+            args.getDynamicObject()->setProperty("confirm", true);
+            expect(job.valid(args));
+            const std::filesystem::path path(
+                dir.getChildFile("media.db").getFullPathName().toWideCharPointer());
+            job.run(args, path);
+            expect(!job.running);
+            expect(job.result.contains("1 new"), job.result);
+            auto bad = args.clone();
+            bad.getDynamicObject()->setProperty("policy", 3);
+            expect(!job.valid(bad));
+            magda::ruin_media::IndexRun repeat;
+            repeat.folder = job.folder;
+            repeat.run(args, path);
+            expect(repeat.result.contains("1 unchanged"), repeat.result);
+        }
+        beginTest(
+            "Ruin preserves parameter identities, unrelated values and internal restrictions");
+        {
+            magda::ruin_params::Draft draft;
+            draft.config.entries.resize(2);
+            draft.config.entries[0].id = "cutoff";
+            draft.config.entries[1].id = "drive";
+            auto saved = draft.config;
+            std::swap(saved.entries[0], saved.entries[1]);
+            saved.entries[0].miniMixer = true;
+            saved.entries[0].valueTable = std::vector<juce::String>{"a", "b"};
+            draft.merge(saved);
+            expect(bool(draft.describe()["entries"][1]["mini"]));
+            magda::PluginParameterConfig next;
+            auto args = juce::JSON::parse(
+                R"({"confirm":true,"token":0,"changes":[{"index":0,"agent":true,"mini":true,"min":0,"max":100,"center":25}]})");
+            expect(draft.edit(args, next));
+            expect(next.entries[0].aiAgent && next.entries[0].rangeCenter == 25.f);
+            expect(next.entries[1].valueTable == saved.entries[0].valueTable);
+            draft.internal = true;
+            expect(draft.edit(args, next));
+            expect(!next.entries[0].aiAgent && next.entries[0].miniMixer);
+            draft.internal = false;
+            args["changes"][0].getDynamicObject()->setProperty("center", 110);
+            expect(!draft.edit(args, next));
+            args.getDynamicObject()->setProperty("token", 1);
+            expect(!draft.edit(args, next));
+        }
+        beginTest("Gain staging rejects stale actions and drops unrelated agent replies");
+        {
+            magda::ruin_gain::Pass pass;
+            auto args = juce::JSON::parse(R"({"mode":"start","track":0,"version":0,"target":-12})");
+            pass.request(args, 1, false);
+            expect(!pass.active);
+            pass.request(juce::JSON::parse(R"({"mode":"start","track":0,"version":0,"target":42})"),
+                         1, true);
+            expect(!pass.active);
+            pass.pending = std::make_shared<magda::ruin_gain::Proposal>();
+            auto stale = pass.pending;
+            pass.clear("Cancelled");
+            stale->ready = true;
+            pass.poll(1);
+            expect(!pass.active && !pass.pending && pass.moves.empty());
+            expect(pass.status(0)["note"].toString() == "Cancelled");
+        }
+        beginTest("Sample browsing skips unsupported files and drops stale folder requests");
+        {
+            juce::TemporaryFile scratch;
+            auto dir = scratch.getFile();
+            expect(dir.createDirectory().wasOk());
+            expect(dir.getChildFile("kit").createDirectory().wasOk());
+            expect(dir.getChildFile("bell.wav").create().wasOk());
+            expect(dir.getChildFile("readme.txt").create().wasOk());
+            std::atomic<int> generation{4};
+            auto page = magda::ruin_media::list(dir, generation, 4);
+            expect(page["entries"].isArray());
+            expectEquals(page["entries"].size(), 2);
+            expect(magda::ruin_media::list(dir, generation, 3).isVoid());
+            const std::filesystem::path dbPath(
+                dir.getChildFile("check.db").getFullPathName().toWideCharPointer());
+            auto args = juce::JSON::parse(R"({"offset":0,"seed":-1})");
+            expect(magda::ruin_media::database(args, generation, 4, dbPath)["error"].isString());
+            expect(!std::filesystem::exists(dbPath));
+            {
+                magda::media::MediaDatabase db(dbPath);
+                db.execute(
+                    "INSERT INTO media_file(path,kind,format,size_bytes,mtime_ns,indexed_at) "
+                    "VALUES ('C:/Samples/TestBell.wav','audio','wav',0,0,1)");
+            }
+            expect(magda::ruin_media::database(args, generation, 3, dbPath).isVoid());
+            const auto indexed = magda::ruin_media::database(args, generation, 4, dbPath);
+            if (indexed["entries"].size() == 1) {
+                auto entry = indexed["entries"][0];
+                auto edit = entry.clone();
+                auto updated = entry["metadata"].clone();
+                updated.getDynamicObject()->setProperty("tags", "bright, bell");
+                updated.getDynamicObject()->setProperty("bpm", "126.5");
+                edit.getDynamicObject()->setProperty("before", entry["metadata"]);
+                edit.getDynamicObject()->setProperty("after", updated);
+                magda::media::MediaDatabase db(dbPath);
+                auto stale =
+                    magda::media::getEditableMediaRow(db, static_cast<juce::int64>(entry["id"]));
+                expect(magda::ruin_media::editMetadata(db, edit));
+                expect(!magda::ruin_media::editMetadata(db, edit));
+                if (stale) {
+                    magda::media::BulkEditableMediaUpdate patch;
+                    patch.bpm = 130;
+                    expectEquals(
+                        magda::media::updateEditableMediaRows(db, {stale->fileId}, patch, &*stale),
+                        0);
+                    auto current = magda::media::getEditableMediaRow(db, stale->fileId);
+                    expect(current && current->bpm == 126.5 && current->tags.size() == 2);
+                }
+            }
+            expectEquals(indexed["entries"].size(), 1);
+            if (indexed["entries"].size() == 1)
+                expectEquals(indexed["entries"][0]["name"].toString(),
+                             juce::String("TestBell.wav"));
+            expect(dir.deleteRecursively());
+        }
+
+        beginTest("Provider lists publish presence only and reject non-key input");
+        {
+            namespace settings = magda::ruin_settings;
+            auto list = settings::keyList([](const std::string& id) { return id == "anthropic"; });
+            expectEquals(list.size(), 5);
+            expect(bool(list[1]["configured"]));
+            expect(!bool(list[0]["configured"]));
+            for (const auto& row : *list.getArray())
+                expectEquals(row.getDynamicObject()->getProperties().size(), 3);
+            expect(settings::validKey("dummy-test_1234"));
+            expect(!settings::validKey("two tokens"));
+            expect(!settings::validKey("several\nlines"));
+            expect(!settings::validKey(""));
+        }
+        beginTest("Preferences use a private draft and reject stale or malformed edits");
+        auto draft = Config::getInstance().clone();
+        const auto baseline = ruin_settings::preferences(*draft);
+        auto appearanceDraft = Config::getInstance().clone();
+        expect(ruin_settings::update(
+            *appearanceDraft, baseline,
+            juce::JSON::parse(
+                R"({"Theme":"light","FontPercent":110,"FullTrackColour":true,"DensityPercent":120})")));
+        expect(appearanceDraft->getTheme() == "light" &&
+               appearanceDraft->getTrackColourStyle() == "full");
+        expectWithinAbsoluteError(appearanceDraft->getUIFontScale(), 1.1, 0.0001);
+        expect(
+            !ruin_settings::update(*appearanceDraft, ruin_settings::preferences(*appearanceDraft),
+                                   juce::JSON::parse(R"({"Theme":"../bad","FontPercent":200})")));
+        const auto swatches =
+            juce::JSON::parse(R"({"TrackPalette":[["45Ab97","Jade"],["ffeedd",""]]})");
+        expect(ruin_settings::update(*appearanceDraft, baseline, swatches));
+        const auto entries = appearanceDraft->getTrackColourPalette();
+        expect(entries.size() == 2 && entries[0].colour == 0xff45ab97u &&
+               entries[0].name == "Jade" && !entries[1].name.empty());
+        auto currentAppearance = ruin_settings::preferences(*appearanceDraft);
+        expect(!ruin_settings::update(*appearanceDraft, currentAppearance,
+                                      juce::JSON::parse(R"({"TrackPalette":[["123xyz","Bad"]]})")));
+        expect(ruin_settings::update(*appearanceDraft, currentAppearance,
+                                     juce::JSON::parse(R"({"TrackPalette":[]})")));
+        expect(!ruin_settings::update(*appearanceDraft, currentAppearance, swatches));
+        const auto initial = draft->getAutoSaveEnabled();
+        auto prefs = juce::JSON::parse(R"({"kind":"preferences","mode":"general"})");
+        prefs.getDynamicObject()->setProperty("values", baseline);
+        event(juce::JSON::toString(prefs, true));
+        event(R"({"kind":"down","x":1000,"y":184})");
+        event(R"({"kind":"up","x":1000,"y":184})");
+        auto save = event(R"({"kind":"key","key":"return"})");
+        expectEquals(save["op"].toString(), juce::String("workspace.preferences"));
+        expect(draft->getAutoSaveEnabled() == initial);
+        auto patch = save["args"]["patch"];
+        expect(patch.hasProperty("AutoSaveEnabled"));
+        expect(ruin_settings::update(*draft, baseline, patch));
+        expect(draft->getAutoSaveEnabled() != initial);
+        expect(!ruin_settings::update(*draft, baseline, patch));
+        auto edited = ruin_settings::preferences(*draft);
+        expect(!ruin_settings::update(
+            *draft, edited, juce::JSON::parse(R"({"CaptureBars":80,"RenderBitDepth":16})")));
+        expectEquals(draft->getRenderBitDepth(), static_cast<int>(edited["RenderBitDepth"]));
+        expect(
+            !ruin_settings::update(*draft, edited, juce::JSON::parse(R"({"UnknownField":true})")));
+        expect(ruin_settings::update(
+            *draft, edited,
+            juce::JSON::parse(
+                R"({"artist":"New artist","RenderSampleRate":96000,"RenderBitDepth":24})")));
+        auto advanced = ruin_settings::preferences(*draft);
+        expect(!advanced.hasProperty("LocalServerApiKey"));
+        expect(!advanced.hasProperty("LocalServerUrl"));
+        expect(!ruin_settings::update(*draft, advanced,
+                                      juce::JSON::parse(R"({"LocalLlamaPort":65536})")));
+        expect(!ruin_settings::update(*draft, advanced,
+                                      juce::JSON::parse(R"({"PreviewOutputChannel":3})")));
+        expect(!ruin_settings::update(
+            *draft, advanced, juce::JSON::parse(R"({"CustomPluginPaths":"relative/path"})")));
+        expect(!ruin_settings::update(
+            *draft, advanced,
+            juce::JSON::parse(R"({"AbletonLinkEnabled":true,"MidiClockInput":"Clock A"})")));
+        expect(!ruin_settings::update(
+            *draft, advanced,
+            juce::JSON::parse(
+                R"({"RemoteApiWebSocketEnabled":true,"RemoteApiMcpEnabled":true,"RemoteApiPort":4500,"RemoteApiMcpPort":4500})")));
+        expect(ruin_settings::update(
+            *draft, advanced,
+            juce::JSON::parse(
+                R"({"AbletonLinkEnabled":false,"MidiClockInput":"Clock A","MidiClockOutputs":"A | B | A","PreviewOutputChannel":2})")));
+        expectEquals(int(draft->getMidiClockOutputs().size()), 2);
+        expectEquals(draft->getPreviewOutputChannel(), 2);
+        expectEquals(draft->getRenderSampleRate(), 96000.);
+        expectEquals(ruin_settings::preferences(*draft)["artist"].toString(),
+                     juce::String("New artist"));
+        event(R"({"kind":"preferences","mode":"general","saved":true})");
+        beginTest("Project settings survive a release DLL round trip and reject partial edits");
+        ProjectInfo info;
+        info.timelineLengthBars = 160;
+        info.metadata.artist = "Strings & Keys";
+        info.metadata.comment = "First line\nSecond line";
+        auto form = juce::JSON::parse(R"({"kind":"form","form":"settings"})");
+        form.getDynamicObject()->setProperty("values", ruin_project::settings(info));
+        event(juce::JSON::toString(form, true));
+        expect(pixels(ui.get(), 1280, 760) != nullptr);
+        auto answer = event(R"({"kind":"key","key":"return"})");
+        expectEquals(answer["op"].toString(), juce::String("workspace.submit"));
+        auto data = answer["args"];
+        ProjectInfo copy;
+        expect(ruin_project::applySettings(data, copy));
+        expectEquals(copy.timelineLengthBars, 160);
+        expectEquals(copy.metadata.artist, info.metadata.artist);
+        expectEquals(copy.metadata.comment, info.metadata.comment);
+        if (data.isObject() && data["fields"].size() == 13) {
+            data.getDynamicObject()->setProperty("bars", 256);
+            data["fields"][12].getDynamicObject()->setProperty("key", "wrong");
+            expect(!ruin_project::applySettings(data, copy));
+            expectEquals(copy.timelineLengthBars, 160);
+        }
+
+        beginTest("Audio export captures the selection and validates the encoder options");
+        event(
+            R"({"kind":"form","form":"audio","rate":96000,"format":"MP3","mp3":1000,"tracks":[2,4],"start":1.25,"end":3.75})");
+        auto output = event(R"({"kind":"key","key":"return"})")["args"];
+        const BeatRange selection{{1.25}, {3.75}};
+        auto audio = ruin_project::audio(output, selection, false, {2, 4});
+        expect(audio.has_value());
+        if (audio) {
+            expectEquals(audio->sampleRate, 48000.);
+            expect(audio->vbrQuality && *audio->vbrQuality == 0);
+            expect(audio->dither == OfflineRenderDither::None);
+            expect(audio->stemTrackIds.empty());
+            auto& fields = *output.getDynamicObject();
+            fields.setProperty("range", "selection");
+            fields.setProperty("stems", true);
+            audio = ruin_project::audio(output, selection, false, {2, 4});
+            expect(audio && audio->stemTrackIds == std::vector<TrackId>{2, 4});
+            expect(!ruin_project::audio(output, selection, false, {2}));
+            expect(!ruin_project::audio(output, {}, false, {2, 4}));
+            fields.setProperty("mp3", 1001);
+            expect(!ruin_project::audio(output, selection, false, {2, 4}));
+            fields.setProperty("format", "FLAC");
+            fields.setProperty("depth", 32);
+            expect(!ruin_project::audio(output, selection, false, {2, 4}));
+            fields.setProperty("depth", 24);
+            fields.setProperty("range", "loop");
+            expect(!ruin_project::audio(output, selection, false, {2, 4}));
+            expect(ruin_project::audio(output, selection, true, {2, 4}).has_value());
+        }
+        event(R"({"kind":"form","form":"midi","loop":true})");
+        auto midi = event(R"({"kind":"key","key":"return"})")["args"];
+        expect(static_cast<bool>(midi["multi"]));
+        expect(ruin_project::range<ExportMidiDialog::ExportRange>(midi, {}, true) ==
+               ExportMidiDialog::ExportRange::EntireSong);
+        beginTest("Gain and warp gestures edit source seconds with native undo");
+        juce::TemporaryFile source(".wav");
+        {
+            auto stream =
+                std::unique_ptr<juce::OutputStream>(source.getFile().createOutputStream());
+            juce::WavAudioFormat wav;
+            auto options = juce::AudioFormatWriterOptions{}
+                               .withSampleRate(44100)
+                               .withNumChannels(1)
+                               .withBitsPerSample(16);
+            auto writer = wav.createWriterFor(stream, options);
+            juce::AudioBuffer<float> silence(1, 44100);
+            silence.clear();
+            expect(writer && writer->writeFromAudioSampleBuffer(silence, 0, 44100));
+        }
+        const auto track = static_cast<int>(clips[0]["trackId"]);
+        auto audioId = ClipManager::getInstance().createAudioClipBeats(
+            track, 64., 2., source.getFile().getFullPathName());
+        auto edit = [audioId](const juce::String& json) {
+            auto v = juce::JSON::parse(json);
+            v.getDynamicObject()->setProperty("clipId", audioId);
+            return ruin_wave::edit(v);
+        };
+        auto inspect = [audioId] {
+            auto v = juce::JSON::parse(R"({"audio":{}})");
+            v.getDynamicObject()->setProperty("id", audioId);
+            ruin_wave::append(v);
+            return v["audio"];
+        };
+        expectEquals(inspect()["markers"].size(), 2);
+        expect(edit(R"({"mode":"toggle"})"));
+        expect(static_cast<bool>(inspect()["warped"]));
+        expect(edit(R"({"mode":"add","warp":true,"source":0.25,"target":0.25})"));
+        expectEquals(inspect()["markers"].size(), 3);
+        expect(!edit(
+            R"({"mode":"move","warp":true,"index":1,"source":0.25,"before":0.5,"target":0.4})"));
+        expect(edit(
+            R"({"mode":"move","warp":true,"index":1,"source":0.25,"before":0.25,"target":0.4})"));
+        expectWithinAbsoluteError(static_cast<double>(inspect()["markers"][1]["warp"]), 0.4, 1.e-6);
+        expect(UndoManager::getInstance().undo());
+        expectWithinAbsoluteError(static_cast<double>(inspect()["markers"][1]["warp"]), 0.25,
+                                  1.e-6);
+        expect(edit(R"({"mode":"add","source":0.55,"gain":-3.0})"));
+        expect(edit(R"({"mode":"move","index":0,"before":0.55,"source":0.7,"gain":-4.0})"));
+        expect(!edit(R"({"mode":"remove","index":0,"before":0.55,"source":0.7})"));
+        expect(edit(R"({"mode":"remove","index":0,"before":0.7,"source":0.7})"));
+        beginTest("A reviewed Ruin gain proposal applies once and undo restores both devices");
+        {
+            auto& tm = TrackManager::getInstance();
+            auto& manager = GainStagingManager::getInstance();
+            DeviceInfo device;
+            device.pluginId = "test-gain";
+            device.name = "Dry";
+            device.gainDb = -1.f;
+            tm.addDeviceToTrack(track, device);
+            device.name = "Wet";
+            tm.addDeviceToTrack(track, device);
+            ruin_gain::Pass pass;
+            auto args = juce::JSON::parse(R"({"mode":"start","target":-12,"version":0})");
+            args.getDynamicObject()->setProperty("track", track);
+            pass.request(args, 2, true);
+            expect(pass.owns() && manager.isCollecting());
+            expectEquals(pass.status(track)["entries"].size(), 2);
+            // Simulate a completed proposal with known trims. No provider or audio device.
+            pass.capture = manager.finishCaptureForAi();
+            pass.reasons.resize(pass.capture.size());
+            for (const auto& d : pass.capture)
+                pass.moves.emplace_back(d.path, -6.f);
+            args.getDynamicObject()->setProperty("mode", "apply");
+            pass.request(args, 2, true);
+            expect(pass.active);
+            args.getDynamicObject()->setProperty("version", pass.version);
+            auto get = [&](const auto& path) { return tm.getDeviceInChainByPath(path)->gainDb; };
+            const auto frozen = pass.capture;
+            pass.request(args, 2, true);
+            expect(!pass.active);
+            for (const auto& d : frozen)
+                expectWithinAbsoluteError(get(d.path), -6.f, 0.001f);
+            expect(UndoManager::getInstance().undo());
+            for (const auto& d : frozen)
+                expectWithinAbsoluteError(get(d.path), -1.f, 0.001f);
+            args.getDynamicObject()->setProperty("mode", "start");
+            args.getDynamicObject()->setProperty("version", pass.version);
+            pass.request(args, 3, true);
+            expect(manager.isCollecting());
+            pass.poll(4);
+            expect(!manager.isCollecting() && !pass.active);
+        }
+        ClipManager::getInstance().clearAllClips();
+        TrackManager::getInstance().clearAllTracks();
+        UndoManager::getInstance().clearHistory();
+    }
+};
+static RustDesktopTest rustDesktopTest;
+}  // namespace
+#endif

@@ -5,11 +5,14 @@
 
 #include "JuceTestStateGuard.hpp"
 #include "magda/daw/core/AutomationManager.hpp"
+#include "magda/daw/core/Config.hpp"
+#include "magda/daw/ui/components/automation/AutomationLaneHeader.hpp"
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/SelectionManager.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/core/UndoManager.hpp"
 #include "magda/daw/ui/components/tracks/TrackContentPanel.hpp"
+#include "magda/daw/ui/components/clips/ClipComponent.hpp"
 #include "magda/daw/ui/state/TimelineController.hpp"
 #include "magda/daw/ui/state/TimelineEvents.hpp"
 
@@ -122,9 +125,69 @@ class ClipDragTargetsJuceTest final : public juce::UnitTest {
         testDragPinsWhenNoLaneAccepts();
         testFrozenLanesAreSteppedOver();
         testAnAutomationLaneBelongsToItsOwnTrack();
+#if !JUCE_MAC
+        testCtrlClickTogglesAndCtrlDragCopies();
+#endif
     }
 
   private:
+    static ClipComponent* componentFor(DragFixture& f, ClipId id) {
+        for (auto* child : f.panel.getChildren())
+            if (auto* clip = dynamic_cast<ClipComponent*>(child); clip && clip->getClipId() == id)
+                return clip;
+        return nullptr;
+    }
+
+    // Ctrl is the Windows copy modifier: a click still toggles the selection,
+    // a drag leaves the original where it is and drops a copy.
+    void testCtrlClickTogglesAndCtrlDragCopies() {
+        beginTest("Ctrl+click toggles a clip, Ctrl+drag copies it");
+        magda::test::runWithCleanJuceState([this] {
+            DragFixture f;
+            const auto a = f.addClip(f.topTrack, 0.0);
+            const auto b = f.addClip(f.topTrack, 8.0);
+            auto* component = componentFor(f, b);
+            expect(component != nullptr);
+            if (component == nullptr)
+                return;
+            auto& selection = SelectionManager::getInstance();
+            selection.selectClip(a);
+
+            const auto mods = juce::ModifierKeys(juce::ModifierKeys::commandModifier |
+                                                 juce::ModifierKeys::leftButtonModifier);
+            const juce::Point<float> down{static_cast<float>(component->getWidth()) / 2.0f, 8.0f};
+            auto event = [&](juce::Point<float> p) {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p, mods,
+                                        0, 0, 0, 0, 0, component, component,
+                                        juce::Time::getCurrentTime(), down,
+                                        juce::Time::getCurrentTime(), 1, p != down);
+            };
+
+            component->mouseDown(event(down));
+            component->mouseUp(event(down));
+            expect(selection.isClipSelected(a) && selection.isClipSelected(b),
+                   "Ctrl+click adds the clip to the selection");
+
+            component->mouseDown(event(down));
+            component->mouseUp(event(down));
+            expect(selection.isClipSelected(a) && !selection.isClipSelected(b),
+                   "a second Ctrl+click takes it out again");
+
+            auto& clips = ClipManager::getInstance();
+            const auto before = clips.getArrangementClips().size();
+            selection.selectClip(b);
+            component = componentFor(f, b);
+            const juce::Point<float> up = down + juce::Point<float>{100.0f, 0.0f};
+            component->mouseDown(event(down));
+            component->mouseDrag(event(up));
+            component->mouseUp(event(up));
+            expectEquals(static_cast<int>(clips.getArrangementClips().size()),
+                         static_cast<int>(before) + 1, "Ctrl+drag makes one copy");
+            expectWithinAbsoluteError(clips.getClip(b)->placement.startBeat, 8.0, 1.0e-9,
+                                      "the original stays put");
+        });
+    }
+
     // The ghost the drag is showing, expressed as the lane it sits on, which is
     // the thing the user is reading off the screen.
     int ghostLane(const DragFixture& f, ClipId clipId) {
@@ -173,6 +236,66 @@ class ClipDragTargetsJuceTest final : public juce::UnitTest {
     }
 
     void testPreviewAndReleaseAgree() {
+        beginTest("Right-drag from a clip erases crossed clips in one undo step");
+        magda::test::runWithCleanJuceState([this] {
+            DragFixture f;
+            const auto a = f.addClip(f.topTrack, 0.0);
+            const auto b = f.addClip(f.topTrack, 5.0);
+            const auto c = f.addClip(f.topTrack, 10.0);
+            const auto untouched = f.addClip(f.bottomTrack, 0.0);
+            ClipComponent* start = nullptr;
+            ClipComponent* end = nullptr;
+            for (auto* child : f.panel.getChildren()) {
+                if (auto* clip = dynamic_cast<ClipComponent*>(child)) {
+                    if (clip->getClipId() == a)
+                        start = clip;
+                    if (clip->getClipId() == c)
+                        end = clip;
+                }
+            }
+            expect(start && end);
+            if (!start || !end)
+                return;
+            const auto down = start->getLocalBounds().getCentre().toFloat();
+            const auto up = (end->getBounds().getCentre() - start->getPosition()).toFloat();
+            auto press = [&](juce::Point<float> p) {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p,
+                                        juce::ModifierKeys::rightButtonModifier, 0, 0, 0, 0, 0,
+                                        start, start, juce::Time::getCurrentTime(), down,
+                                        juce::Time::getCurrentTime(), 1, p != down);
+            };
+            start->mouseDown(press(down));
+            start->mouseDrag(press(up));
+            start->mouseUp(press(up));
+            auto& cm = ClipManager::getInstance();
+            expect(!cm.getClip(a) && !cm.getClip(b) && !cm.getClip(c) && cm.getClip(untouched));
+            expect(UndoManager::getInstance().undo());
+            expect(cm.getClip(a) && cm.getClip(b) && cm.getClip(c) && cm.getClip(untouched));
+        });
+        beginTest("Small vertical slips stay in lane. Occupied lanes take the drop on top");
+        magda::test::runWithCleanJuceState([this] {
+            DragFixture f;
+            const auto clip = f.addClip(f.middleTrack, 0.0);
+            const auto other = f.addClip(f.middleTrack, 32.0);
+            const auto existing = f.addClip(f.bottomTrack, 0.0);
+            const int y = f.centreOfLane(f.laneOf(f.middleTrack));
+            SelectionManager::getInstance().selectClips({clip, other});
+            f.panel.startMultiClipDrag(clip, {100, y});
+            const int edge = f.panel.getTrackYPosition(f.laneOf(f.bottomTrack));
+            expectEquals(f.panel.clipDragSlotDelta(edge + 3), 0);
+            f.panel.updateMultiClipDrag({100, f.centreOfLane(f.laneOf(f.bottomTrack))});
+            f.panel.finishMultiClipDrag();
+            auto& cm = ClipManager::getInstance();
+            for (auto id : {clip, other, existing}) {
+                const auto* result = cm.getClip(id);
+                expect(result && result->trackId == f.bottomTrack);
+            }
+            // Stacked like a same-lane drop: the covered clip stays, below the moved one.
+            const auto* moved = cm.getClip(clip);
+            const auto* covered = cm.getClip(existing);
+            expect(moved && covered && clipSitsBelow(*covered, *moved));
+        });
+
         beginTest("The lane the ghost sits on at release is the lane the clip lands on");
 
         // Every lane in the stack, including the refusing one, because the
@@ -301,6 +424,47 @@ class ClipDragTargetsJuceTest final : public juce::UnitTest {
     // second as the first sends the ghost to the bottom of the stack from a
     // position the user is holding halfway up it.
     void testAnAutomationLaneBelongsToItsOwnTrack() {
+        beginTest("Per-track disclosure, lane titles and global hide keep rows aligned");
+        magda::test::runWithCleanJuceState([this] {
+            DragFixture f;
+            auto& am = AutomationManager::getInstance();
+            auto& config = Config::getInstance();
+            const auto saved = config.getSimpleTrackHeaders();
+            const int row = f.laneOf(f.topTrack);
+            const auto height = [&] { return f.panel.getTrackTotalHeight(row); };
+            const int base = height();
+            const auto id = f.showAutomationLaneOn(f.topTrack);
+            f.showAutomationLaneOn(f.middleTrack);
+            am.setLaneName(id, "Swell");
+            expect(automationDestination(*am.getLane(id)).contains("Top"));
+            expect(automationDestination(*am.getLane(id)).contains("Track Volume"));
+            juce::Component host;
+            auto buttons = makeAutoLaneHeaderButtons(id, host);
+            const int full = height();
+            buttons->titleBtn->onClick();
+            expect(height() > base && height() < full);
+            buttons->titleBtn->onClick();
+            expectEquals(height(), full);
+            for (bool simple : {false, true}) {
+                config.setSimpleTrackHeaders(simple);
+                am.setTrackLanesFolded(f.topTrack, true);
+                expectEquals(height(), base);
+                expect(am.areLanesShownFor(f.middleTrack));
+                am.setGlobalLaneVisibility(false);
+                am.setTrackLanesFolded(f.topTrack, false);
+                expectEquals(height(), full);
+                expect(!am.areLanesShownFor(f.middleTrack));
+                am.setLaneVisible(id, false);
+                expectEquals(height(), base);
+                am.setTrackLanesFolded(f.topTrack, false);
+                expectEquals(height(), full);
+                am.showAllTrackLanes();
+                expect(am.areLanesShownFor(f.middleTrack));
+                expectEquals(am.getLane(id)->name, juce::String("Swell"));
+            }
+            config.setSimpleTrackHeaders(saved);
+        });
+
         beginTest("A pointer over an automation lane resolves to the track above it");
 
         magda::test::runWithCleanJuceState([this] {

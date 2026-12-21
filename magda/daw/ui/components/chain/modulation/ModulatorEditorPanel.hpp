@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
@@ -262,7 +263,7 @@ class EnvelopeDisplay : public juce::Component, private juce::Timer {
         const int s = juce::jlimit(0, 4, mod->envStage);
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION).withAlpha(0.6f));
         g.setFont(FontManager::getInstance().getUIFont(8.0f));
-        g.drawText(kStageNames[s], bounds.toNearestInt().removeFromTop(12),
+        ruin::drawText(g, kStageNames[s], bounds.toNearestInt().removeFromTop(12),
                    juce::Justification::topRight);
     }
 

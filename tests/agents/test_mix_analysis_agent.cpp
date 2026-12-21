@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <iostream>
 
 #include "magda/agents/mixing_agent.hpp"
+#include "magda/daw/audio/analysis/OfflineMixAnalysis.hpp"
+#include "magda/daw/core/TrackManager.hpp"
 
 using namespace magda;
 
@@ -149,4 +152,50 @@ TEST_CASE("MixAnalysisAgent: live analysis of a full mix", "[.][mix_analysis][ll
               << result.analysis << "\n========\n";
 
     CHECK_FALSE(result.analysis.empty());
+}
+
+// The render thread reads only this snapshot, so a track deleted mid-analysis
+// must not change or invalidate it.
+TEST_CASE("OfflineMixAnalysis: track snapshot outlives the tracks it copied", "[mix_analysis]") {
+    using daw::audio::OfflineMixAnalysis;
+    auto& tmgr = TrackManager::getInstance();
+    tmgr.clearAllTracks();
+
+    const auto synthId = tmgr.createTrack("Synth", TrackType::Media);
+    const auto voxId = tmgr.createTrack("Vox", TrackType::Media);
+
+    DeviceInfo synth;
+    synth.name = "Poly Synth";
+    synth.pluginId = "magda_polysynth";
+    synth.deviceType = DeviceType::Instrument;
+    synth.isInstrument = true;
+    tmgr.addDeviceToTrack(synthId, synth);
+
+    DeviceInfo eq;
+    eq.name = "EQ";
+    eq.pluginId = "magda_eq";
+    eq.deviceType = DeviceType::Effect;
+    tmgr.addDeviceToTrack(voxId, eq);
+
+    constexpr TrackId kMissing = 9999;
+    const auto snapshot = OfflineMixAnalysis::snapshotTracks({synthId, kMissing, voxId});
+    REQUIRE(snapshot.size() == 2);
+
+    tmgr.deleteTrack(synthId);
+    REQUIRE(tmgr.getTrack(synthId) == nullptr);
+
+    CHECK(snapshot[0].id == synthId);
+    CHECK(snapshot[0].name == "Synth");
+    CHECK(snapshot[0].role == "MIDI");
+    CHECK(snapshot[1].id == voxId);
+    CHECK(snapshot[1].name == "Vox");
+    CHECK(snapshot[1].role == "audio");
+    REQUIRE(snapshot[1].chain.size() == 1);
+    CHECK(snapshot[1].chain.front() == "EQ");
+
+    const auto all = OfflineMixAnalysis::snapshotTracks({});
+    CHECK(std::ranges::none_of(all, [synthId](const auto& t) { return t.id == synthId; }));
+    CHECK(std::ranges::any_of(all, [voxId](const auto& t) { return t.id == voxId; }));
+
+    tmgr.clearAllTracks();
 }

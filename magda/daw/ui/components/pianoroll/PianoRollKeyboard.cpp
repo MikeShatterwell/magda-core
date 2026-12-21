@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinInput.hpp"
+#include "../../themes/RuinPaint.hpp"
 #include "PianoRollKeyboard.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -8,6 +10,7 @@
 #include <cmath>
 
 #include "../../themes/ActiveTheme.hpp"
+#include "../../themes/Skeuo.hpp"
 #include "../../themes/FontManager.hpp"
 #include "MidiEditorKey.hpp"
 #include "PitchFoldMap.hpp"
@@ -43,6 +46,7 @@ void PianoRollKeyboard::paint(juce::Graphics& g) {
     g.setColour(accidentalKey);
     g.fillRect(bounds);
 
+    const bool folded = foldMap_ != nullptr && foldMap_->isActive();
     const int rows = rowCount();
     for (int row = 0; row < rows; row++) {
         const int note = noteForRow(row);
@@ -61,39 +65,80 @@ void PianoRollKeyboard::paint(juce::Graphics& g) {
         const bool isPressed = note >= 0 && note < static_cast<int>(pressedNotes_.size()) &&
                                pressedNotes_[static_cast<size_t>(note)];
 
-        if (isPressed) {
-            // Highlight color for pressed key
-            g.setColour(ActiveTheme::getColour(ActiveTheme::PIANO_ROLL_KEY_HIGHLIGHT));
-        } else if (isBlackKey(note)) {
-            g.setColour(accidentalKey);
+        // Chromatic rows draw a real keybed: short glossy accidentals over full-length naturals.
+        const bool shortAccidental = isBlackKey(note) && !folded;
+        const auto pressedColour = ActiveTheme::getColour(ActiveTheme::PIANO_ROLL_KEY_HIGHLIGHT);
+        auto blackKeyArea = keyArea;
+        if (shortAccidental) {
+            g.setColour(naturalKey);
+            g.fillRect(keyArea);
+            g.setColour(keySeparator);
+            g.fillRect(bounds.getX(), y + noteHeight_ / 2, bounds.getWidth(), 1);
+            blackKeyArea = juce::Rectangle<int>(bounds.getX(), y, bounds.getWidth() * 5 / 8,
+                                                juce::jmax(1, noteHeight_ - 1))
+                               .getIntersection(bounds);
+            g.setColour(juce::Colours::black.withAlpha(0.35f));
+            g.fillRect(blackKeyArea.translated(2, 1));
+            daw::ui::skeuo::fillRaised(g, blackKeyArea.toFloat(),
+                                       isPressed ? pressedColour : accidentalKey.brighter(0.12f),
+                                       0.0f, 1.4f);
         } else {
-            g.setColour(key.contains(note) ? naturalKey : naturalOutOfScale);
+            if (isPressed)
+                g.setColour(pressedColour);
+            else if (isBlackKey(note))
+                g.setColour(accidentalKey);
+            else
+                g.setColour(key.contains(note) ? naturalKey : naturalOutOfScale);
+            g.fillRect(keyArea);
         }
-        g.fillRect(keyArea);
+
+        // Every natural carries its name; each C is tinted so octaves stand out.
+        if (!isBlackKey(note) && !folded && !isPressed) {
+            if (note % 12 == 0) {
+                g.setColour(juce::Colours::black.withAlpha(0.14f));
+                g.fillRect(keyArea);
+            }
+            if (!key.isRoot(note) && noteHeight_ >= 9) {
+                g.setColour(accidentalKey.withAlpha(0.75f));
+                g.setFont(FontManager::getInstance().getUIFont(
+                    juce::jmin(9.0f, static_cast<float>(noteHeight_) - 1.0f)));
+                ruin::drawText(g, juce::MidiMessage::getMidiNoteName(note, true, true, 4),
+                           keyArea.withTrimmedRight(4), juce::Justification::centredRight, false);
+            }
+        }
 
         if (key.isRoot(note) && noteHeight_ >= 9) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_PLAYHEAD));
             g.setFont(FontManager::getInstance().getUIFontBold(
                 juce::jmin(10.0f, static_cast<float>(noteHeight_) - 1.0f)));
-            g.drawText(juce::MidiMessage::getMidiNoteName(note, true, true, 4),
+            ruin::drawText(g, juce::MidiMessage::getMidiNoteName(note, true, true, 4),
                        keyArea.withTrimmedRight(4), juce::Justification::centredRight, false);
         }
 
         if (highlightedNotes_.find(note) != highlightedNotes_.end()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::PIANO_ROLL_PITCH_HIGHLIGHT)
                             .withAlpha(0x55 / 255.0f));
-            g.fillRect(keyArea);
+            g.fillRect(shortAccidental ? blackKeyArea : keyArea);
         }
 
         // Note names live in OctaveLabelStrip now (next to the keyboard).
 
         // Subtle separator line between white keys
-        if (!isBlackKey(note)) {
+        if (!isBlackKey(note) && (folded || !isBlackKey(note - 1))) {
             g.setColour(keySeparator);
             g.drawHorizontalLine(y + noteHeight_ - 1, static_cast<float>(bounds.getX()),
                                  static_cast<float>(bounds.getRight()));
         }
     }
+
+    // Keybed lighting: shadow under the fallboard on the left, key fronts on the right.
+    const auto bed = bounds.toFloat();
+    g.setGradientFill(juce::ColourGradient(juce::Colours::black.withAlpha(0.30f), bed.getX(), 0.0f,
+                                           juce::Colours::transparentBlack,
+                                           bed.getX() + bed.getWidth() * 0.35f, 0.0f, false));
+    g.fillRect(bed);
+    g.setColour(juce::Colours::black.withAlpha(0.22f));
+    g.fillRect(bed.withLeft(bed.getRight() - 3.0f));
 }
 
 void PianoRollKeyboard::setNoteHeight(int height) {
@@ -163,7 +208,7 @@ juce::String PianoRollKeyboard::getNoteName(int noteNumber) {
 
 int PianoRollKeyboard::yToNoteNumber(int y) const {
     int adjustedY = y + scrollOffsetY_;
-    int row = juce::jlimit(0, rowCount() - 1, adjustedY / noteHeight_);
+    const int row = ruin::pitchRow(adjustedY, noteHeight_, rowCount());
     return juce::jlimit(minNote_, maxNote_, noteForRow(row));
 }
 

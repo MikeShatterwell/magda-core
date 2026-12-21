@@ -85,16 +85,16 @@ Follow actions chain session clips together for generative arrangement. Once the
 ## Selecting Clips
 
 - **Click** a clip to select it
-- ++cmd++ **+ click** (++ctrl++ **+ click** on Windows/Linux) to add or remove clips from the selection
+- ++cmd++ **+ click** (++ctrl++ **+ click** on Windows/Linux) to add or remove clips from the selection. On Windows/Linux, ++ctrl++ **+ drag** on a clip copies it instead (with the rest of the selection).
 - ++cmd+a++ (++ctrl+a++ on Windows/Linux) selects all clips in the arrangement, or all notes when a MIDI editor is focused
 - **Double-click** a clip to open the bottom editor panel on it, and double-click again to close it. Selecting a clip switches the panel to the right editor but never reopens a panel you collapsed — the panel stays as you left it until you double-click a clip or use the collapse button in the footer.
 
 ## Editing Clips
 
-- **Move** — Drag a clip to reposition it on the timeline or move it to another track
+- **Move** — Drag a clip from anywhere on its body to reposition it on the timeline or move it to another track, selected or not. A drop on top of other clips, on the same track or another one, stacks the moved clip over them: the covered clips are hidden, not deleted, and come back when you move it away.
 - **Nudge** — With clips selected, ++shift+arrow-left++ / ++shift+arrow-right++ moves them one grid step along the timeline, and ++shift+arrow-up++ / ++shift+arrow-down++ moves them to the neighbouring track. The whole selection moves together, keeping its spacing, and stops rather than piling up when it reaches the first track, the last track, or the start of the timeline. With snap on, the move lands on the grid; with snap off it steps by one grid unit from wherever the clip sits.
 - **Resize** — Drag the left or right edge of a clip to trim its start or end point
-- **Duplicate** — Hold ++alt++ and drag a clip, or press ++cmd+d++
+- **Duplicate** — Hold ++alt++ and drag a clip (or ++ctrl++ and drag on Windows/Linux), or press ++cmd+d++. ++cmd+d++ places the copy right after the selection, or further on at the first stretch where it covers no other clip; the edit cursor then sits at the copy's end.
 - **Duplicate with or without automation** — Right-click a clip and choose **Duplicate With Automation** to copy the clip together with the automation under it, or **Duplicate Without Automation** to copy just the clip. Plain **Duplicate** behaves the same as the menu's default.
 - **Split** — Use **Edit > Split / Trim** or press ++cmd+e++ to split the clips at the edit cursor. With a time selection, it splits them at the selection's edges instead. The clip's right-click menu has the same **Split / Trim** item.
 - **Delete** — Select the clip and press ++delete++ or ++backspace++
@@ -108,7 +108,9 @@ Clips on a [frozen track](tracks.md#freezing-tracks) can't be edited until the t
 
 - ++cmd+x++ — Cut the selected clip(s)
 - ++cmd+c++ — Copy the selected clip(s)
-- ++cmd+v++ — Paste at the playhead position on the same track
+- ++cmd+v++ — Paste at the edit cursor. Copying leaves the edit cursor at the end of what you copied, so ++cmd+c++ then ++cmd+v++ lays the copy right after the original, and each further ++cmd+v++ follows on from the last.
+
+Paste never lands on top of other clips. If the clipboard would cover a clip at the edit cursor, it goes to the first stretch further on where it fits, and a message says where it went. The paste goes on the selected track, or on the track of the selected clip when no track is selected; a block copied from several tracks goes back onto those tracks.
 
 ## Linked (Ghost) Clips
 
@@ -140,7 +142,7 @@ The enabled state is per-clip: disabling one member of a [link group](#linked-gh
 
 ## Overlapping clips
 
-Arrangement clips stack rather than erase each other. Drag a clip onto one that is already there and the clip underneath keeps its position and its full contents; it is covered, not trimmed. Move the covering clip away again and the material underneath comes back on its own, because what a clip plays is worked out from the lane each time rather than stored.
+Arrangement clips stack rather than erase each other. Drag a clip onto one that is already there and the clip underneath keeps its position and its full contents; it is covered, not trimmed. A clip that hides others completely shows **+N** in its header, the number of clips underneath, and a drop that hides a clip says so. Move the covering clip away again and the material underneath comes back on its own, because what a clip plays is worked out from the lane each time rather than stored.
 
 The clip on top owns the span it covers, and the one underneath plays what is left. A clip covered end to end plays nothing while staying exactly where it is. Which clip is on top is set when you place or move it, so the most recently moved clip wins, and the lane draws in that same order: what you see stacked is what you hear.
 

@@ -127,7 +127,7 @@ bool isRegularFileMode(const int mode) {
 }
 
 std::optional<std::string> physicalFileKey(const std::filesystem::path& path) {
-    struct stat st {};
+    struct stat st{};
     const auto text = path.string();
     if (::stat(text.c_str(), &st) != 0 || !isRegularFileMode(st.st_mode)) {
         return std::nullopt;
@@ -824,13 +824,20 @@ bool updateEditableMediaRow(MediaDatabase& db, const EditableMediaRow& row) {
 }
 
 int updateEditableMediaRows(MediaDatabase& db, const std::vector<std::int64_t>& fileIds,
-                            const BulkEditableMediaUpdate& update) {
+                            const BulkEditableMediaUpdate& update,
+                            const EditableMediaRow* expectedSingleRow) {
     auto* handle = db.handle();
     if (fileIds.empty() ||
         sqlite3_exec(handle, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
         return 0;
     }
 
+    // Recheck the editor snapshot under the same write lock as the update.
+    if (expectedSingleRow &&
+        (fileIds.size() != 1 || getEditableMediaRow(db, fileIds.front()) != *expectedSingleRow)) {
+        sqlite3_exec(handle, "ROLLBACK", nullptr, nullptr, nullptr);
+        return 0;
+    }
     int updatedRows = 0;
     bool ok = true;
     sqlite3_stmt* upd = nullptr;
@@ -930,8 +937,10 @@ int updateEditableMediaRows(MediaDatabase& db, const std::vector<std::int64_t>& 
     if (ok) {
         ok = rebuildFts(handle);
     }
-    sqlite3_exec(handle, ok ? "COMMIT" : "ROLLBACK", nullptr, nullptr, nullptr);
-    return ok ? updatedRows : 0;
+    if (ok && sqlite3_exec(handle, "COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK)
+        return updatedRows;
+    sqlite3_exec(handle, "ROLLBACK", nullptr, nullptr, nullptr);
+    return 0;
 }
 
 int clearMediaRowMetadata(MediaDatabase& db, const std::vector<std::int64_t>& fileIds) {

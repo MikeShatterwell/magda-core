@@ -131,6 +131,7 @@ class NoteComponent : public juce::Component, private juce::Timer {
 
     // Interaction state
     enum class DragMode { None, Move, ResizeLeft, ResizeRight };
+    bool forwardingGesture_ = false;  // grid owns the pan or erase stroke
     DragMode dragMode_ = DragMode::None;
 
     // Drag state
@@ -166,7 +167,7 @@ class NoteComponent : public juce::Component, private juce::Timer {
     void timerCallback() override;
 
     // Interaction helpers
-    static bool isOnLeftEdge(int x);
+    bool isOnLeftEdge(int x) const;
     bool isOnRightEdge(int x) const;
     void updateCursor();
 

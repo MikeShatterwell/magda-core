@@ -5,6 +5,7 @@
 #include <catch2/interfaces/catch_interfaces_config.hpp>
 #include <catch2/internal/catch_context.hpp>
 
+#include "magda/daw/project/ProjectManager.hpp"
 #include "magda/daw/project/RecoverySession.hpp"
 
 using namespace magda;
@@ -214,6 +215,76 @@ TEST_CASE("Clean shutdown retires the session in a copied data directory",
     RecoverySession next(destination, "build A");
     REQUIRE_FALSE(next.startupCandidate().snapshot.existsAsFile());
     REQUIRE(next.entries().empty());
+}
+
+TEST_CASE("Autosave waits for an edit to settle, up to the deferral cap", "[project][autosave]") {
+    constexpr juce::int64 start = 1'000'000'000;
+    constexpr auto settle = ProjectManager::kAutosaveSettleMs;
+    constexpr auto cap = ProjectManager::kAutosaveMaxDeferMs;
+    const auto settled = start + settle;
+
+    SECTION("an unsettled edit defers") {
+        REQUIRE(ProjectManager::shouldDeferAutosave(settled - 1, start, start));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(settled, start, start - 60'000));
+    }
+    SECTION("the cap forces an autosave through continuous editing") {
+        REQUIRE(ProjectManager::shouldDeferAutosave(start + cap - 1, start + cap - 2, start));
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(start + cap, start + cap - 1, start));
+    }
+    SECTION("the cap is short enough to bound the work a crash can take") {
+        STATIC_REQUIRE(cap <= 60 * 1000);
+    }
+    SECTION("a cleared deferral does not inherit an old start") {
+        const auto later = start + 10 * cap;
+        // A stale start would skip the settle wait mid-gesture; a reset one starts now.
+        REQUIRE_FALSE(ProjectManager::shouldDeferAutosave(later, later, start));
+        REQUIRE(ProjectManager::shouldDeferAutosave(later, later, 0));
+    }
+}
+
+TEST_CASE("A running transport never holds the autosave back", "[project][autosave]") {
+    // 2026-12-19: "deferred until the transport stops", then a crash took seven minutes.
+    using Step = ProjectManager::AutosaveStep;
+    constexpr juce::int64 start = 1'000'000'000;
+    const auto settled = start + ProjectManager::kAutosaveSettleMs;
+    ProjectManager::AutosaveDeferral deferral;
+
+    // Playing: a settled edit is snapshotted at once, from the model, without reading plugins.
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, settled, start, true) == Step::SaveModel);
+    REQUIRE(deferral.sinceMs == 0);
+    // Stopped: the full snapshot, plugins included.
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, settled, start, false) == Step::Save);
+
+    // Editing continuously while playing still saves once the cap is reached.
+    const auto cap = ProjectManager::kAutosaveMaxDeferMs;
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start, start, true) == Step::Defer);
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start + cap - 1, start + cap - 2, true) ==
+            Step::Defer);
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start + cap, start + cap - 1, true) ==
+            Step::SaveModel);
+}
+
+TEST_CASE("An autosave tick with nothing to snapshot closes the deferral", "[project][autosave]") {
+    using Step = ProjectManager::AutosaveStep;
+    constexpr juce::int64 start = 1'000'000'000;
+    constexpr auto cap = ProjectManager::kAutosaveMaxDeferMs;
+    ProjectManager::AutosaveDeferral deferral;
+
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, start, start, true) == Step::Defer);
+    REQUIRE(deferral.sinceMs == start);
+
+    // Saved (clean) or already snapshotted: the open deferral is dropped.
+    REQUIRE(ProjectManager::stepAutosave(deferral, false, start + 1000, start, true) == Step::Skip);
+    REQUIRE(deferral.sinceMs == 0);
+
+    // A fresh edit long after the cap waits to settle instead of saving mid-gesture.
+    const auto later = start + 10 * cap;
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, later, later, false) == Step::Defer);
+    REQUIRE(deferral.sinceMs == later);
+    REQUIRE(ProjectManager::stepAutosave(deferral, true, later + ProjectManager::kAutosaveSettleMs,
+                                         later, false) == Step::Save);
+    REQUIRE(deferral.sinceMs == 0);
 }
 
 TEST_CASE("Recovery process helper", "[.recovery-process-helper]") {

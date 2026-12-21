@@ -1775,6 +1775,14 @@ class MockDeviceApi : public DeviceApi {
         added.push_back({parentPath, catalogId, index});
         return nextDeviceId++;
     }
+    DeviceId addSampler(const ChainNodePath& parentPath, const juce::String& samplePath,
+                        int rootNote, int index) override {
+        if (samplePath.isEmpty() || rootNote < 0 || rootNote > 127)
+            return INVALID_DEVICE_ID;
+        addedSamplers.push_back({parentPath, samplePath, rootNote, index});
+        return nextDeviceId++;
+    }
+    std::vector<std::tuple<ChainNodePath, juce::String, int, int>> addedSamplers;
     bool removeDevice(const ChainNodePath& devicePath) override {
         if (getDevice(devicePath) == nullptr)
             return false;

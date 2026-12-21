@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "CCLaneComponent.hpp"
 
 #include <algorithm>
@@ -341,11 +342,11 @@ void CCLaneComponent::paintGrid(juce::Graphics& g) {
         // Labels
         g.setColour(labelColour);
 
-        g.drawText("0", labelMargin, clampLabelY(centerY), labelWidth, labelH,
+        ruin::drawText(g, "0", labelMargin, clampLabelY(centerY), labelWidth, labelH,
                    juce::Justification::centredLeft, false);
-        g.drawText("+" + juce::String(pitchBendRange_), labelMargin, clampLabelY(yToPixel(1.0)),
+        ruin::drawText(g, "+" + juce::String(pitchBendRange_), labelMargin, clampLabelY(yToPixel(1.0)),
                    labelWidth, labelH, juce::Justification::centredLeft, false);
-        g.drawText("-" + juce::String(pitchBendRange_), labelMargin, clampLabelY(yToPixel(0.0)),
+        ruin::drawText(g, "-" + juce::String(pitchBendRange_), labelMargin, clampLabelY(yToPixel(0.0)),
                    labelWidth, labelH, juce::Justification::centredLeft, false);
 
         // Intermediate labels if enough room
@@ -353,10 +354,10 @@ void CCLaneComponent::paintGrid(juce::Graphics& g) {
             int halfRange = pitchBendRange_ / 2;
             if (halfRange > 0) {
                 double fracHalf = static_cast<double>(halfRange) / pitchBendRange_;
-                g.drawText("+" + juce::String(halfRange), labelMargin,
+                ruin::drawText(g, "+" + juce::String(halfRange), labelMargin,
                            clampLabelY(yToPixel(0.5 + fracHalf * 0.5)), labelWidth, labelH,
                            juce::Justification::centredLeft, false);
-                g.drawText("-" + juce::String(halfRange), labelMargin,
+                ruin::drawText(g, "-" + juce::String(halfRange), labelMargin,
                            clampLabelY(yToPixel(0.5 - fracHalf * 0.5)), labelWidth, labelH,
                            juce::Justification::centredLeft, false);
             }
@@ -378,7 +379,7 @@ void CCLaneComponent::paintGrid(juce::Graphics& g) {
         auto drawLabel = [&](int pct) {
             int value = (maxVal * pct) / 100;
             int y = yToPixel(pct / 100.0);
-            g.drawText(juce::String(value), labelMargin, clampLabelY(y), labelWidth, labelH,
+            ruin::drawText(g, juce::String(value), labelMargin, clampLabelY(y), labelWidth, labelH,
                        juce::Justification::centredLeft, false);
         };
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/StudioIcons.hpp"
 #include <algorithm>
 #include <atomic>
 #include <set>
@@ -21,7 +22,11 @@
 #include "../views/MainView.hpp"
 #include "../views/MixerView.hpp"
 #include "MainWindow.hpp"
+#include "RuinPrompts.hpp"
 #include "MenuManager.hpp"
+#include "RuinProject.hpp"
+#include "extensions/Extension.hpp"
+#include "magda.hpp"
 #include "audio/FourOscMigration.hpp"
 #include "core/Config.hpp"
 #include "core/StringTable.hpp"
@@ -41,10 +46,10 @@ namespace {
 // Copies the collected files off the message thread (cancellable), then applies
 // the repointing + summary on completion (message thread). The scan has already
 // run on the message thread; this owns the resulting plan.
-class CollectFilesProgressWindow : public juce::ThreadWithProgressWindow {
+class CollectFilesProgressWindow : public ruin_prompts::ProgressTask {
   public:
     explicit CollectFilesProgressWindow(MediaCollector::Plan plan)
-        : ThreadWithProgressWindow(trEllipsis("collect.progress.title"), true, true),
+        : ProgressTask(trEllipsis("collect.progress.title"), true, true),
           plan_(std::move(plan)),
           strCopying_(trEllipsis("collect.progress.copying")) {
         setStatusMessage(strCopying_);
@@ -77,13 +82,13 @@ class CollectFilesProgressWindow : public juce::ThreadWithProgressWindow {
 
         juce::MessageManager::callAsync([plan = std::move(plan), cancelled]() mutable {
             if (cancelled) {
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon,
+                ruin_prompts::alert(juce::AlertWindow::InfoIcon,
                                                        tr("collect.title"),
                                                        tr("collect.alert.cancelled"));
                 return;
             }
             const auto summary = MediaCollector::apply(plan);
-            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon, tr("collect.title"),
+            ruin_prompts::alert(juce::AlertWindow::InfoIcon, tr("collect.title"),
                                                    summary.toMessage());
         });
     }
@@ -98,7 +103,7 @@ class CollectFilesProgressWindow : public juce::ThreadWithProgressWindow {
 // Directory traversal can be slow on a large sample drive. Keep it off the
 // message thread, and return only the pure path matches; applying them remains
 // a message-thread ProjectManager operation.
-class MissingMediaSearchWindow : public juce::ThreadWithProgressWindow {
+class MissingMediaSearchWindow : public ruin_prompts::ProgressTask {
   public:
     using Completion =
         std::function<void(std::vector<ProjectManager::MissingMediaFile>,
@@ -106,7 +111,7 @@ class MissingMediaSearchWindow : public juce::ThreadWithProgressWindow {
 
     MissingMediaSearchWindow(std::vector<ProjectManager::MissingMediaFile> missing,
                              juce::File directory, Completion completion)
-        : ThreadWithProgressWindow(trEllipsis("missing_media.searching"), true, true),
+        : ProgressTask(trEllipsis("missing_media.searching"), true, true),
           missing_(std::move(missing)),
           directory_(std::move(directory)),
           completion_(std::move(completion)) {
@@ -186,15 +191,8 @@ void MainWindow::offerMissingMediaRecovery(std::vector<ProjectManager::MissingMe
                          "\n\n" + paths.joinIntoString("\n");
 
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
-    juce::AlertWindow::showAsync(
-        juce::MessageBoxOptions{}
-            .withIconType(juce::MessageBoxIconType::WarningIcon)
-            .withTitle(tr("missing_media.title"))
-            .withMessage(message)
-            .withButton(tr("missing_media.search_folder"), 1)
-            .withButton(tr("missing_media.locate_files"), 2)
-            .withButton(tr("missing_media.keep_offline"), 0)
-            .withAssociatedComponent(this),
+    ruin_prompts::offer(this, juce::MessageBoxIconType::WarningIcon, tr("missing_media.title"), message,
+        tr("missing_media.search_folder"), tr("missing_media.locate_files"), tr("missing_media.keep_offline"),
         [safeThis, missing = std::move(missing), generation](int result) mutable {
             if (safeThis == nullptr || !safeThis->isCurrentProjectGeneration(generation))
                 return;
@@ -273,14 +271,8 @@ void MainWindow::completeMissingMediaSearch(
                              .replace("{0}", juce::String(repaired))
                              .replace("{1}", juce::String(static_cast<int>(remaining.size())));
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
-    juce::AlertWindow::showAsync(
-        juce::MessageBoxOptions{}
-            .withIconType(juce::MessageBoxIconType::InfoIcon)
-            .withTitle(tr("missing_media.title"))
-            .withMessage(message)
-            .withButton(tr("missing_media.locate_remaining"), 1)
-            .withButton(tr("missing_media.keep_offline"), 0)
-            .withAssociatedComponent(this),
+    ruin_prompts::offer(this, juce::MessageBoxIconType::InfoIcon, tr("missing_media.title"), message,
+        tr("missing_media.locate_remaining"), {}, tr("missing_media.keep_offline"),
         [safeThis, remaining = std::move(remaining), generation, repaired](int result) mutable {
             if (safeThis == nullptr || !safeThis->isCurrentProjectGeneration(generation))
                 return;
@@ -360,14 +352,8 @@ void MainWindow::locateMissingMediaFiles(std::vector<ProjectManager::MissingMedi
                 }
 
                 const auto retrySafe = safeThis;
-                juce::AlertWindow::showAsync(
-                    juce::MessageBoxOptions{}
-                        .withIconType(juce::MessageBoxIconType::WarningIcon)
-                        .withTitle(tr("missing_media.title"))
-                        .withMessage(tr("missing_media.relink_failed"))
-                        .withButton(tr("missing_media.retry"), 1)
-                        .withButton(tr("missing_media.skip"), 0)
-                        .withAssociatedComponent(safeThis.getComponent()),
+                ruin_prompts::offer(safeThis.getComponent(), juce::MessageBoxIconType::WarningIcon, tr("missing_media.title"),
+                    tr("missing_media.relink_failed"), tr("missing_media.retry"), {}, tr("missing_media.skip"),
                     [retrySafe, missing = std::move(missing), index, generation,
                      repairedCount](int result) mutable {
                         if (retrySafe == nullptr ||
@@ -388,12 +374,7 @@ void MainWindow::finishMissingMediaRecovery(const juce::String& message, std::ui
     if (!isCurrentProjectGeneration(generation))
         return;
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
-    juce::AlertWindow::showAsync(juce::MessageBoxOptions{}
-                                     .withIconType(juce::MessageBoxIconType::InfoIcon)
-                                     .withTitle(tr("missing_media.title"))
-                                     .withMessage(message)
-                                     .withButton(tr("dialogs.ok"), 0)
-                                     .withAssociatedComponent(this),
+    ruin_prompts::offer(this, juce::MessageBoxIconType::InfoIcon, tr("missing_media.title"), message, tr("dialogs.ok"), {}, {},
                                  [safeThis, generation](int) {
                                      if (safeThis != nullptr &&
                                          safeThis->isCurrentProjectGeneration(generation))
@@ -432,7 +413,7 @@ void MainWindow::openProjectFile(const juce::File& file) {
                 // Empty error = user cancelled the unsaved-changes prompt;
                 // nothing went wrong, so stay silent.
                 if (error.isNotEmpty()) {
-                    juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                    ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                            tr("dialogs.open_project"), error);
                 }
             } else {
@@ -477,22 +458,185 @@ bool MainWindow::recoverProject(const RecoveryEntry& entry) {
 void MainWindow::offerRecovery(const RecoveryEntry& entry) {
     auto& manager = ProjectManager::getInstance();
     manager.markRecoveryOffered(entry);
-    switch (ProjectManager::promptRecovery(entry)) {
-        case ProjectManager::RecoveryChoice::Recover:
-            if (!recoverProject(entry) && manager.getLastError().isNotEmpty())
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
-                                                       "Recovery Failed", manager.getLastError());
-            break;
-        case ProjectManager::RecoveryChoice::Discard:
-            if (!manager.discardRecovery(entry))
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
-                                                       "Could Not Discard",
-                                                       "The recovery file could not be removed.");
-            break;
-        case ProjectManager::RecoveryChoice::Cancel:
-            break;
+    auto finish = [safe = juce::Component::SafePointer<MainWindow>(this), entry](
+                      ProjectManager::RecoveryChoice choice) {
+        if (!safe)
+            return;
+        auto& manager = ProjectManager::getInstance();
+        switch (choice) {
+            case ProjectManager::RecoveryChoice::Recover:
+                if (!safe->recoverProject(entry) && manager.getLastError().isNotEmpty())
+                    ruin_prompts::alert(juce::AlertWindow::WarningIcon,
+                                                           "Recovery Failed", manager.getLastError());
+                break;
+            case ProjectManager::RecoveryChoice::Discard:
+                if (!manager.discardRecovery(entry))
+                    ruin_prompts::alert(juce::AlertWindow::WarningIcon,
+                                                           "Could Not Discard",
+                                                           "The recovery file could not be removed.");
+                break;
+            case ProjectManager::RecoveryChoice::Cancel:
+                break;
+        }
+    };
+    if (ruin_prompts::enabled) {
+        using Choice = ProjectManager::RecoveryChoice;
+        ruin_prompts::post("Recover Unsaved Project", ProjectManager::describeRecovery(entry),
+                           "Recover", "Discard", "Cancel", [finish](int choice) {
+                               finish(choice == 1 ? Choice::Recover
+                                                  : choice == 2 ? Choice::Discard : Choice::Cancel);
+                           });
+    } else {
+        finish(ProjectManager::promptRecovery(entry));
     }
 }
+
+void MainWindow::browseOlderAutosave() {
+    auto safeThis = juce::Component::SafePointer<MainWindow>(this);
+    if (safeThis->fileChooser_)
+        return;
+    safeThis->fileChooser_ = std::make_unique<juce::FileChooser>(
+        "Open Older Autosave",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.autosave");
+    safeThis->fileChooser_->launchAsync(
+        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis](const juce::FileChooser& chooser) {
+            if (!safeThis)
+                return;
+            const auto file = chooser.getResult();
+            safeThis->fileChooser_.reset();
+            const auto entry = ProjectManager::inspectLegacyRecovery(file);
+            if (entry.snapshot.existsAsFile())
+                safeThis->offerRecovery(entry);
+        });
+}
+
+// Read when an export dialog opens (#3211). As for bounce, an automation-only
+// selection is not an arrangement range.
+BeatRange MainWindow::exportTimeSelection() const {
+    if (!mainComponent || !mainComponent->mainView)
+        return {};
+    const auto& selection =
+        mainComponent->mainView->getTimelineController().getState().selection;
+    if (!selection.isVisuallyActive() || selection.automationOnly)
+        return {};
+    return {{selection.startBeats}, {selection.endBeats}};
+}
+
+void MainWindow::selectWorkspaceRange(BeatRange range) {
+    if (!mainComponent || !mainComponent->mainView)
+        return;
+    auto& timeline = mainComponent->mainView->getTimelineController();
+    if (range.isValid() && range.start.value >= 0)
+        timeline.dispatch(SetTimeSelectionBeatsEvent::allTracks(range.start.value, range.end.value));
+    else
+        timeline.dispatch(ClearTimeSelectionEvent{});
+}
+
+juce::var MainWindow::projectForm(const juce::var& data, bool submit) {
+    const auto form = data["form"].toString();
+    auto& pm = ProjectManager::getInstance();
+    juce::var reply(new juce::DynamicObject());
+    auto& obj = *reply.getDynamicObject();
+    obj.setProperty("kind", submit ? "formResult" : "form");
+    obj.setProperty("form", form);
+    auto error = [&](const juce::String& reason) {
+        obj.setProperty("error", reason);
+        return reply;
+    };
+    if (form == "settings") {
+        if (!submit) {
+            obj.setProperty("values", ruin_project::settings(pm.getCurrentProjectInfo()));
+            return reply;
+        }
+        if (!ruin_project::applySettings(data, pm.getMutableProjectInfo()))
+            return error("Check the timeline length and project format.");
+        pm.markDirty();
+        if (auto* tc = TimelineController::getCurrent())
+            tc->dispatch(SetTimelineLengthBeatsEvent{
+                pm.getCurrentProjectInfo().timelineLengthBars * tc->getState().tempo.beatsPerBar()});
+        return reply;
+    }
+    if (fileChooser_)
+        return error("Finish the current file operation first.");
+    if (form == "recovery") {
+        if (submit && static_cast<bool>(data["browse"])) {
+            browseOlderAutosave();
+            return reply;
+        }
+        juce::Array<juce::var> entries;
+        for (const auto& entry : pm.getRecoveryEntries()) {
+            if (entry.running)
+                continue;
+            if (submit) {
+                if (data["path"].toString() == entry.snapshot.getFullPathName() &&
+                    static_cast<juce::int64>(data["saved"]) == entry.saved.toMilliseconds() &&
+                    entry.snapshot.existsAsFile()) {
+                    offerRecovery(entry);
+                    return reply;
+                }
+                continue;
+            }
+            juce::var row(new juce::DynamicObject());
+            auto& item = *row.getDynamicObject();
+            item.setProperty("name", entry.name);
+            item.setProperty("path", entry.snapshot.getFullPathName());
+            item.setProperty("saved", entry.saved.toMilliseconds());
+            item.setProperty("date", entry.saved.toString(true, true));
+            item.setProperty("version", entry.version);
+            item.setProperty("tracks", entry.tracks);
+            item.setProperty("clips", entry.clips);
+            entries.add(row);
+        }
+        if (submit)
+            return error("The autosave changed. Reopen recovery to refresh the list.");
+        obj.setProperty("entries", entries);
+        return reply;
+    }
+    if (form != "audio" && form != "midi")
+        return error("Unknown project action.");
+    auto* engine = mainComponent ? mainComponent->getAudioEngine() : nullptr;
+    if (form == "audio" && (!engine || !engine->hasActiveEdit()))
+        return error(tr("dialogs.error.export_no_edit"));
+    const auto selection = exportTimeSelection();
+    const bool looping = engine && engine->isLooping();
+    const auto& selected = SelectionManager::getInstance().getSelectedTracks();
+    std::vector<TrackId> tracks(selected.begin(), selected.end());
+    std::sort(tracks.begin(), tracks.end());
+    auto& cfg = Config::getInstance();
+    if (!submit) {
+        juce::Array<juce::var> ids;
+        for (const auto track : tracks)
+            ids.add(track);
+        obj.setProperty("tracks", ids);
+        obj.setProperty("start", selection.start.value);
+        obj.setProperty("end", selection.end.value);
+        obj.setProperty("loop", looping);
+        obj.setProperty("format", normaliseExportFormat(cfg.getExportFormat()));
+        obj.setProperty("mp3", cfg.getExportMp3QualityId());
+        obj.setProperty("opus", cfg.getExportBitrateKbps());
+        obj.setProperty("depth", pm.getCurrentProjectInfo().renderBitDepth);
+        obj.setProperty("rate", pm.getCurrentProjectInfo().sampleRate);
+        return reply;
+    }
+    if (form == "midi") {
+        auto region = ruin_project::range<ExportMidiDialog::ExportRange>(data, selection, looping);
+        if (!region || !data["multi"].isBool())
+            return error("Check the MIDI format and selected range.");
+        ExportMidiDialog::Settings settings;
+        settings.exportRange = *region;
+        settings.midiFormat = static_cast<bool>(data["multi"]) ? 1 : 0;
+        performMidiExport(settings, selection);
+    } else {
+        const auto settings = ruin_project::audio(data, selection, looping, tracks);
+        if (!settings)
+            return error("Check the export format, range and selected tracks.");
+        ExportAudioDialog::savePreferences(*settings);
+        performExport(*settings, engine, selection);
+    }
+    return reply;
+}
+
 
 void MainWindow::showRecoveryBrowser() {
     const auto entries = ProjectManager::getInstance().getRecoveryEntries();
@@ -508,28 +652,17 @@ void MainWindow::showRecoveryBrowser() {
     menu.addSeparator();
     menu.addItem(browseId, "Open Older Autosave...");
     auto safeThis = juce::Component::SafePointer<MainWindow>(this);
+    studio_icons::style(menu, [browseId](int id) -> studio_icons::Mark {
+        using G = studio_icons::Glyph;
+        return id == browseId ? G::folder : G::clock;
+    });
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safeThis, entries,
                                                                               browseId](
                                                                                  int result) {
         if (!safeThis || result <= 0)
             return;
         if (result == browseId) {
-            if (safeThis->fileChooser_)
-                return;
-            safeThis->fileChooser_ = std::make_unique<juce::FileChooser>(
-                "Open Older Autosave",
-                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.autosave");
-            safeThis->fileChooser_->launchAsync(
-                juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                [safeThis](const juce::FileChooser& chooser) {
-                    if (!safeThis)
-                        return;
-                    const auto file = chooser.getResult();
-                    safeThis->fileChooser_.reset();
-                    const auto entry = ProjectManager::inspectLegacyRecovery(file);
-                    if (entry.snapshot.existsAsFile())
-                        safeThis->offerRecovery(entry);
-                });
+            safeThis->browseOlderAutosave();
         } else if (result <= static_cast<int>(entries.size())) {
             safeThis->offerRecovery(entries[static_cast<size_t>(result - 1)]);
         }
@@ -557,7 +690,7 @@ void MainWindow::importDawProjectFile(const juce::File& file) {
         [safeThis](bool ok, const juce::String& error) {
             // Empty error = user cancelled the unsaved-changes prompt; stay silent.
             if (!ok && error.isNotEmpty()) {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::WarningIcon,
                     tr("action.import")
                         .replace("{0}",
@@ -589,7 +722,7 @@ void MainWindow::setupMenuCallbacks() {
             // no error to report, just abort silently.
             if (lastError.isNotEmpty()) {
                 auto message = tr("dialogs.error.new_project") + juce::String("\n\n") + lastError;
-                juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                        tr("dialogs.new_project"), message);
             }
         } else {
@@ -640,7 +773,7 @@ void MainWindow::setupMenuCallbacks() {
     callbacks.onOpenRecentProject = [this](const juce::String& path) {
         juce::File file(path);
         if (!file.existsAsFile()) {
-            juce::AlertWindow::showMessageBoxAsync(
+            ruin_prompts::alert(
                 juce::AlertWindow::WarningIcon, tr("dialogs.open_project"),
                 tr("dialogs.error.file_not_found") + "\n" + path);
             return;
@@ -655,7 +788,7 @@ void MainWindow::setupMenuCallbacks() {
             const auto lastError = projectManager.getLastError();
             // Empty lastError = user cancelled the unsaved-changes prompt.
             if (lastError.isNotEmpty()) {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::WarningIcon, tr("dialogs.close_project"),
                     tr("dialogs.error.close_failed") + " " + lastError);
             }
@@ -715,7 +848,7 @@ void MainWindow::setupMenuCallbacks() {
 
                 auto& projectManager = ProjectManager::getInstance();
                 if (!projectManager.saveProjectAs(file)) {
-                    juce::AlertWindow::showMessageBoxAsync(
+                    ruin_prompts::alert(
                         juce::AlertWindow::WarningIcon, tr("dialogs.save_project_as"),
                         tr("dialogs.error.save_failed") + " " + projectManager.getLastError());
                 } else {
@@ -730,12 +863,13 @@ void MainWindow::setupMenuCallbacks() {
             return;
         }
 
-        // File path exists, just save
-        if (!projectManager.saveProject()) {
-            juce::AlertWindow::showMessageBoxAsync(
-                juce::AlertWindow::WarningIcon, tr("dialogs.save_project"),
-                tr("dialogs.error.save_failed") + " " + projectManager.getLastError());
-        }
+        // File path exists: write it in the background so a large project doesn't freeze the UI.
+        projectManager.saveProjectInBackground([](bool saved, const juce::String& error) {
+            if (!saved)
+                ruin_prompts::alert(
+                    juce::AlertWindow::WarningIcon, tr("dialogs.save_project"),
+                    tr("dialogs.error.save_failed") + " " + error);
+        });
     };
 
     callbacks.onSaveProjectAs = [this]() {
@@ -774,7 +908,7 @@ void MainWindow::setupMenuCallbacks() {
 
             auto& projectManager = ProjectManager::getInstance();
             if (!projectManager.saveProjectAs(file)) {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::WarningIcon, "Save Project As",
                     "Failed to save project: " + projectManager.getLastError());
             } else {
@@ -791,7 +925,7 @@ void MainWindow::setupMenuCallbacks() {
     callbacks.onCollectFiles = [this]() {
         auto* engine = mainComponent->getAudioEngine();
         if (!engine || !engine->hasActiveEdit()) {
-            juce::AlertWindow::showMessageBoxAsync(
+            ruin_prompts::alert(
                 juce::AlertWindow::WarningIcon, tr("collect.title"), tr("collect.alert.no_edit"));
             return;
         }
@@ -800,7 +934,7 @@ void MainWindow::setupMenuCallbacks() {
         // external there's no work, so report and stop without a progress window.
         auto plan = MediaCollector::scan();
         if (!plan.hasWork()) {
-            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon, tr("collect.title"),
+            ruin_prompts::alert(juce::AlertWindow::InfoIcon, tr("collect.title"),
                                                    MediaCollector::apply(plan).toMessage());
             return;
         }
@@ -809,19 +943,7 @@ void MainWindow::setupMenuCallbacks() {
         (new CollectFilesProgressWindow(std::move(plan)))->launchThread();
     };
 
-    // Read when an export dialog opens (#3211). As for bounce, an automation-only
-    // selection is not an arrangement range.
-    auto exportTimeSelection = [this]() -> BeatRange {
-        if (!mainComponent || !mainComponent->mainView)
-            return {};
-        const auto& selection =
-            mainComponent->mainView->getTimelineController().getState().selection;
-        if (!selection.isVisuallyActive() || selection.automationOnly)
-            return {};
-        return {{selection.startBeats}, {selection.endBeats}};
-    };
-
-    callbacks.onExportAudio = [this, exportTimeSelection]() {
+    callbacks.onExportAudio = [this]() {
         // Prevent multiple simultaneous exports
         if (fileChooser_ != nullptr) {
             return;  // Export already in progress
@@ -829,7 +951,7 @@ void MainWindow::setupMenuCallbacks() {
 
         auto* engine = mainComponent->getAudioEngine();
         if (!engine || !engine->hasActiveEdit()) {
-            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+            ruin_prompts::alert(juce::AlertWindow::WarningIcon,
                                                    tr("dialogs.export_audio"),
                                                    tr("dialogs.error.export_no_edit"));
             return;
@@ -851,7 +973,7 @@ void MainWindow::setupMenuCallbacks() {
             std::vector<TrackId>(selectedTracks.begin(), selectedTracks.end()));
     };
 
-    callbacks.onExportMidi = [this, exportTimeSelection]() {
+    callbacks.onExportMidi = [this]() {
         if (fileChooser_ != nullptr)
             return;
 
@@ -922,7 +1044,7 @@ void MainWindow::setupMenuCallbacks() {
 
             auto& projectManager = ProjectManager::getInstance();
             if (!projectManager.exportDawProject(file)) {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::WarningIcon,
                     tr("action.export")
                         .replace("{0}",
@@ -1138,6 +1260,10 @@ void MainWindow::setupMenuCallbacks() {
 
     callbacks.onToggleFullscreen = [this]() { setFullScreen(!isFullScreen()); };
 
+    callbacks.onInvokeCommand = [this](juce::CommandID command) {
+        mainComponent->getCommandManager().invokeDirectly(command, false);
+    };
+
     callbacks.onToggleScrollbarPosition = [this]() {
         auto& config = Config::getInstance();
         config.setScrollbarOnLeft(!config.getScrollbarOnLeft());
@@ -1173,10 +1299,7 @@ void MainWindow::setupMenuCallbacks() {
 
     callbacks.onToggleLoop = [this]() {
         if (mainComponent && mainComponent->mainView) {
-            auto& tc = mainComponent->mainView->getTimelineController();
-            bool currentlyLooping = tc.getState().loop.enabled;
-            tc.dispatch(SetLoopEnabledEvent{!currentlyLooping});
-            mainComponent->mainView->setLoopEnabled(!currentlyLooping);
+            mainComponent->mainView->toggleLoop();
         }
     };
 
@@ -1308,7 +1431,7 @@ void MainWindow::setupMenuCallbacks() {
     callbacks.onZoom = []() {
         // TODO: Implement window zoom functionality
         // Note: JUCE DocumentWindow doesn't have simple maximize methods on all platforms
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon, "Zoom",
+        ruin_prompts::alert(juce::AlertWindow::InfoIcon, "Zoom",
                                                "Window zoom functionality not yet implemented.");
     };
 
@@ -1317,7 +1440,7 @@ void MainWindow::setupMenuCallbacks() {
     // Help menu callbacks
     callbacks.onShowHelp = []() {
         // TODO: Implement help
-        juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon, "Help",
+        ruin_prompts::alert(juce::AlertWindow::InfoIcon, "Help",
                                                "Help functionality not yet implemented.");
     };
 
@@ -1328,26 +1451,26 @@ void MainWindow::setupMenuCallbacks() {
     callbacks.onCheckForUpdates = []() {
         UpdateChecker::checkAsync([](const UpdateChecker::Result& r) {
             if (!r.success) {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::WarningIcon, tr("dialogs.updates.title"),
                     tr("dialogs.updates.error").replace("{0}", r.errorMessage));
                 return;
             }
             UpdateChecker::markChecked();
             if (r.updateAvailable) {
-                juce::AlertWindow::showOkCancelBox(
+                ruin_prompts::confirm(
                     juce::AlertWindow::InfoIcon, tr("dialogs.updates.title"),
                     tr("dialogs.updates.available_body")
                         .replace("{0}", r.latestVersion)
                         .replace("{1}", r.currentVersion)
                         .replace("{2}", magda::technicalText(magda::TechnicalTextToken::Magda)),
-                    tr("dialogs.updates.view_release"), tr("dialogs.cancel"), nullptr,
-                    juce::ModalCallbackFunction::create([url = r.releaseUrl](int result) {
+                    tr("dialogs.updates.view_release"), tr("dialogs.cancel"),
+                    [url = r.releaseUrl](int result) {
                         if (result == 1 && url.isNotEmpty())
                             juce::URL(url).launchInDefaultBrowser();
-                    }));
+                    });
             } else {
-                juce::AlertWindow::showMessageBoxAsync(
+                ruin_prompts::alert(
                     juce::AlertWindow::InfoIcon, tr("dialogs.updates.title"),
                     tr("dialogs.updates.up_to_date")
                         .replace("{0}", r.currentVersion)
@@ -1358,6 +1481,17 @@ void MainWindow::setupMenuCallbacks() {
 
     callbacks.onAbout = [this]() {
         auto* engine = mainComponent ? mainComponent->getAudioEngine() : nullptr;
+        if (ruin_prompts::enabled) {
+            const auto& edition = extensions::currentEdition();
+            const auto body = juce::String("MAGDA  ") + MAGDA_VERSION + "    /    Ruin desktop" +
+                              "\n" + (engine ? engine->engineName() : juce::String()) +
+                              "\n(C) 2026 Conceptual Machines\n" + edition.licenseNotice;
+            ruin_prompts::offer(this, juce::MessageBoxIconType::InfoIcon, "About MAGDA", body,
+                                "Close", "View license", {}, [url=edition.licenseUrl](int choice) {
+                                    if (choice == 2) url.launchInDefaultBrowser();
+                                });
+            return;
+        }
         AboutDialog::show(engine != nullptr ? engine->engineName() : juce::String());
     };
 

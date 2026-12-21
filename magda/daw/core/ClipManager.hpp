@@ -742,6 +742,9 @@ class ClipManager {
      */
     std::vector<ClipInfo> getArrangementClips() const;
 
+    /** @brief The number of arrangement clips, without copying them. */
+    size_t getArrangementClipCount() const;
+
     /**
      * @brief Get all session clips (scene-based)
      */
@@ -873,6 +876,28 @@ class ClipManager {
      * @brief True when clipboard clips have no source track and paste must supply one.
      */
     bool clipboardRequiresTargetTrack() const;
+
+    /// A beat range one clip would occupy on an arrangement lane.
+    struct ArrangementSpan {
+        TrackId trackId = INVALID_TRACK_ID;
+        double startBeat = 0.0;
+        double endBeat = 0.0;
+    };
+
+    /// Where the clipboard would land with a paste at beat 0 on @p pinnedTrackId
+    /// (INVALID_TRACK_ID keeps each clip's own track).
+    std::vector<ArrangementSpan> getClipboardArrangementSpans(TrackId pinnedTrackId) const;
+
+    /// Smallest offset >= @p desiredOffsetBeats at which every span, shifted by
+    /// it, covers no arrangement clip on its lane. Clips in @p ignore don't count.
+    /// Paste and duplicate use it so they never hide what is already there.
+    double findFreeArrangementOffset(const std::vector<ArrangementSpan>& spans,
+                                     double desiredOffsetBeats,
+                                     const std::unordered_set<ClipId>& ignore = {}) const;
+
+    /// Arrangement clips that @p clipId hides completely: on its lane, below it
+    /// in the stack, and inside its extent.
+    std::vector<ClipId> getClipsHiddenBeneath(ClipId clipId) const;
 
     /**
      * @brief Clear clipboard

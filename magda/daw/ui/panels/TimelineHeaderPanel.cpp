@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "TimelineHeaderPanel.hpp"
 
 #include "../components/timeline/TimelineComponent.hpp"
@@ -67,14 +68,14 @@ void TimelineHeaderPanel::paint(juce::Graphics& g) {
     g.setFont(FontManager::getInstance().getUIFont(10.0f));
 
     // Left section label
-    g.drawText("TRACKS", 8, 0, leftPanelWidth - 16, getHeight(), juce::Justification::centredLeft);
+    ruin::drawText(g, "TRACKS", 8, 0, leftPanelWidth - 16, getHeight(), juce::Justification::centredLeft);
 
     // Center section label
-    g.drawText("TIMELINE", leftPanelWidth + 8, 0, rightDivider - leftPanelWidth - 16, getHeight(),
+    ruin::drawText(g, "TIMELINE", leftPanelWidth + 8, 0, rightDivider - leftPanelWidth - 16, getHeight(),
                juce::Justification::centredLeft);
 
     // Right section label
-    g.drawText("MIXER", rightDivider + 8, 0, rightPanelWidth - 16, getHeight(),
+    ruin::drawText(g, "MIXER", rightDivider + 8, 0, rightPanelWidth - 16, getHeight(),
                juce::Justification::centredLeft);
 }
 

@@ -18,27 +18,46 @@ void LoopMarkerInteraction::setLoopRange(double start, double end, bool enabled)
 }
 
 bool LoopMarkerInteraction::mouseDown(int x, int y) {
-    if (startPosition_ < 0 || endPosition_ <= startPosition_)
-        return false;
-
+    const bool hasLoop = startPosition_ >= 0 && endPosition_ > startPosition_;
     bool isStart = false;
-    if (isOnMarker(x, y, isStart)) {
+    if (hasLoop && isOnMarker(x, y, isStart)) {
         draggingStart_ = isStart;
         draggingEnd_ = !isStart;
         return true;
     }
 
-    if (isOnTopBorder(x, y)) {
+    if (hasLoop && isOnTopBorder(x, y)) {
         draggingRegion_ = true;
         double clickPosition = host_.pixelToPosition(x);
         dragOffset_ = clickPosition - startPosition_;
         return true;
     }
 
+    if (host_.onLoopDrawn) {
+        drawingNew_ = true;
+        drawMoved_ = false;
+        drawAnchor_ = applySnap(juce::jlimit(0.0, host_.maxPosition, host_.pixelToPosition(x)));
+        return true;
+    }
     return false;
 }
 
 bool LoopMarkerInteraction::mouseDrag(int x, int /*y*/) {
+    if (drawingNew_) {
+        const auto position =
+            applySnap(juce::jlimit(0.0, host_.maxPosition, host_.pixelToPosition(x)));
+        if (position == drawAnchor_)
+            return true;
+        drawMoved_ = true;
+        startPosition_ = juce::jmin(drawAnchor_, position);
+        endPosition_ = juce::jmax(drawAnchor_, position);
+        enabled_ = true;
+        host_.onLoopDrawn(startPosition_, endPosition_);
+        if (host_.onRepaint)
+            host_.onRepaint();
+        return true;
+    }
+
     if (draggingStart_ || draggingEnd_) {
         double newPosition = host_.pixelToPosition(x);
         newPosition = juce::jlimit(0.0, host_.maxPosition, newPosition);
@@ -84,7 +103,10 @@ bool LoopMarkerInteraction::mouseDrag(int x, int /*y*/) {
 }
 
 bool LoopMarkerInteraction::mouseUp(int /*x*/, int /*y*/) {
-    bool wasDragging = draggingStart_ || draggingEnd_ || draggingRegion_;
+    // A press that never moved drew nothing: report it unhandled so the host treats it as a click.
+    bool wasDragging = draggingStart_ || draggingEnd_ || draggingRegion_ || drawMoved_;
+    drawingNew_ = false;
+    drawMoved_ = false;
     draggingStart_ = false;
     draggingEnd_ = false;
     draggingRegion_ = false;
@@ -92,8 +114,10 @@ bool LoopMarkerInteraction::mouseUp(int /*x*/, int /*y*/) {
 }
 
 juce::MouseCursor LoopMarkerInteraction::getCursor(int x, int y) const {
+    const juce::MouseCursor fallback =
+        host_.onLoopDrawn ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor;
     if (startPosition_ < 0 || endPosition_ <= startPosition_)
-        return {};
+        return fallback;
 
     bool isStart = false;
     if (isOnMarker(x, y, isStart))
@@ -102,11 +126,11 @@ juce::MouseCursor LoopMarkerInteraction::getCursor(int x, int y) const {
     if (isOnTopBorder(x, y))
         return juce::MouseCursor::DraggingHandCursor;
 
-    return {};
+    return fallback;
 }
 
 bool LoopMarkerInteraction::isDragging() const {
-    return draggingStart_ || draggingEnd_ || draggingRegion_;
+    return draggingStart_ || draggingEnd_ || draggingRegion_ || drawMoved_;
 }
 
 bool LoopMarkerInteraction::isOnMarker(int x, bool& isStart) const {

@@ -18,6 +18,9 @@ namespace magda {}  // namespace magda
 
 namespace magda::daw::ui {
 
+class PluginGalleryView;
+struct PluginGalleryItem;
+
 /**
  * @brief Plugin info for browser display
  * Wraps either a real PluginDescription or mock data
@@ -63,8 +66,14 @@ class PluginBrowserContent : public PanelContent,
                              public magda::PluginPreferences::Listener,
                              public magda::PresetManager::Listener {
   public:
-    PluginBrowserContent();
+    /// @p gallery shows the list as a wall of cards for a large window, not the side-panel tree.
+    explicit PluginBrowserContent(bool gallery = false, bool inPanel = false);
     ~PluginBrowserContent() override;
+
+    /// Brings up the selected track's device chain; set by the main window.
+    static inline std::function<void()> onShowTrackChain;
+    /// Opens the gallery window; set by the main window.
+    static inline std::function<void()> onOpenGallery;
 
     // ChangeListener — auto-refresh when KnownPluginList changes (e.g. after scan)
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
@@ -109,6 +118,9 @@ class PluginBrowserContent : public PanelContent,
   private:
     // UI Components
     SearchTextEditor searchBox_{"Search plugins"};
+    juce::TextButton all_{"All"}, instruments_{"Instruments"}, effects_{"FX"}, stars_{"Fav"};
+    juce::Label empty_;
+    juce::TextButton* filter_ = &all_;
     juce::TreeView pluginTree_;
     juce::ComboBox viewModeSelector_;
 
@@ -129,6 +141,12 @@ class PluginBrowserContent : public PanelContent,
     static ViewMode viewModeFromId(const std::string& id);
     void saveViewMode() const;
 
+    std::unique_ptr<PluginGalleryView> gallery_;
+    /// Every live browser, so a favourite or a load in one shows in the others.
+    static inline std::vector<PluginBrowserContent*> instances_;
+    void captureScreenshots();
+    static void openProjectDevice(const PluginGalleryItem& item);
+
     // Plugin data
     std::vector<PluginBrowserInfo> plugins_;
     /// Registered on the plugin list, which only exists once an engine is up.
@@ -147,7 +165,7 @@ class PluginBrowserContent : public PanelContent,
     void showPluginContextMenu(const PluginBrowserInfo& plugin, juce::Point<int> position);
     void showParameterConfigDialog(const PluginBrowserInfo& plugin);
     /** @brief Adds the plugin to the selected track's chain; no-op without a selected track. */
-    static void addToSelectedTrack(const PluginBrowserInfo& plugin);
+    static void addToSelectedTrack(PluginBrowserInfo plugin, bool newTrack = false);
 
     // Favorites
     void toggleFavorite(const PluginBrowserInfo& plugin);

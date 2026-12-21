@@ -20,8 +20,15 @@ class PitchFoldMap;
  * Displays note names and responds to vertical scroll offset.
  * A press plays the key; a drag plays each key it crosses.
  */
-class PianoRollKeyboard : public juce::Component {
+class PianoRollKeyboard : public juce::Component, public juce::TooltipClient {
   public:
+    juce::String getTooltip() override {
+        const int note = yToNoteNumber(getMouseXYRelative().y);
+        if (note < 0 || note > 127)
+            return {};
+        return "MIDI " + juce::String(note) + "   Click or drag across keys to audition.";
+    }
+
     PianoRollKeyboard();
     ~PianoRollKeyboard() override = default;
 

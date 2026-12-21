@@ -1,0 +1,17 @@
+[package]
+name = "magda_frontend"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ruin = { default-features = false, git = "https://github.com/Azazel-Labs/Ruin.git", rev = "5423bc18f19992c1ce69d5bcfdc6d842a300a064" }
+serde_json = "1"
+
+[dev-dependencies]
+png = "0.18"

@@ -17,6 +17,7 @@
 #include "../common/TextSlider.hpp"
 #include "ClickableLabel.hpp"
 #include "LevelMeter.hpp"
+#include "PeakHistoryView.hpp"
 #include "RoutingSelector.hpp"
 #include "core/TrackManager.hpp"
 
@@ -99,6 +100,7 @@ class MasterChannelStrip : public juce::Component, public TrackManagerListener {
 
     // Mini Oscilloscope / Spectrum — driven by the mixer rail toggles and
     // bound to a MixerAnalysis device on the master track.
+    std::unique_ptr<PeakHistoryView> peakHistory_;
     std::unique_ptr<daw::ui::OscilloscopeUI> miniOscilloscopeUI_;
     std::unique_ptr<daw::ui::SpectrumAnalyzerUI> miniSpectrumUI_;
     std::shared_ptr<daw::ui::OscilloscopeTelemetrySource> miniOscilloscopeTelemetry_;

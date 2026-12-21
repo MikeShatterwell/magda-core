@@ -1,0 +1,43 @@
+/* All geometry is in logical pixels. Palette values come from the active MAGDA theme. */
+.surface { width:100vw; height:100vh; box-sizing:border-box; overflow:hidden; }
+.filters { display:flex; gap:2px; padding:0 1px; }
+.filters > div { flex:1; height:100%; }
+.filters > #i { flex:3; }
+.line { display:flex; align-items:center; }
+.centre { justify-content:center; text-align:center; }
+.face { border:1px solid transparent; }
+.title, .alias, .badge, .key { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.title { text-fit:shrink 84%; }
+.entry { font-size:11px; font-weight:500; gap:5px; padding:0 3px; }
+.strong { font-weight:700; }
+.alias { color:var(--muted); max-width:28%; font-size:10px; flex-shrink:2; }
+.badge { margin-left:auto; flex-shrink:0; max-width:38%; font-size:9px; font-weight:600; color:var(--muted); padding:2px 5px; border-radius:4px; background:var(--tint); }
+.finder { gap:10px; font-size:12px; }
+.finder .title { flex:1; font-size:13px; font-weight:550; }
+.group { width:80px; color:var(--muted); }
+.key { max-width:115px; color:var(--muted); font-size:11px; }
+.gallery { display:flex; flex-direction:column; justify-content:center; gap:3px; }
+.gallery .title { font-size:12px; font-weight:650; }
+.gallery .maker { color:var(--muted); font-size:10px; font-weight:450; }
+
+/* MAGDA workspace, editors and controls share logical coordinates and theme tokens. */
+.flow { display:flex; align-items:stretch; }
+.flow.down { flex-direction:column; }
+.flow.across { flex-direction:row; }
+.flow > div { min-width:0; min-height:0; }
+.skin { background-color:var(--base); border:1px solid var(--edge); }
+.skin.raised, .skin.fader, .skin.note {
+    background-image:linear-gradient(to bottom, #ffffff19, #ffffff02 44%, #00000024);
+}
+.skin.well { background-image:linear-gradient(to bottom, #00000025, #00000000 24%); }
+.skin.rail, .skin.clip { background-image:linear-gradient(to bottom, #ffffff08, #00000008); }
+.end { justify-content:flex-end; text-align:right; }
+.switch { display:flex; align-items:center; padding:2px; border-radius:100px; }
+.switch.on { justify-content:flex-end; }
+.switch > div { border-radius:100px; }
+.menu { gap:12px; font-weight:500; }
+.menu .title { flex:1; }
+.menu .key { flex-shrink:0; }
+
+.literal { min-width:0; white-space:pre; overflow:hidden; }
+.literal.ellipsis { text-overflow:ellipsis; text-fit:shrink 84%; }

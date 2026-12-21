@@ -791,7 +791,7 @@ void McpEndpoint::callTool(const Call& call, const Completion& onComplete) {
 
     service_.dispatch(
         name, arguments, *context,
-        [onComplete, modern, info, wrapResult](const Response& response) {
+        [onComplete, modern, info, wrapResult, defer = call.deferToolText](const Response& response) {
             auto result = makeObject();
             if (modern)
                 setProperty(result, "resultType", "complete");
@@ -811,7 +811,8 @@ void McpEndpoint::callTool(const Call& call, const Completion& onComplete) {
                 // ever shows text to the model, would otherwise render an empty
                 // tool result for a call that succeeded. It carries the same wrapped
                 // shape, so text and structure never describe different things.
-                content.add(textContent(juce::JSON::toString(structured, true)));
+                if (!defer)
+                    content.add(textContent(juce::JSON::toString(structured, true)));
                 setProperty(result, "structuredContent", structured);
                 setProperty(result, "isError", false);
             } else {
@@ -839,6 +840,12 @@ void McpEndpoint::callTool(const Call& call, const Completion& onComplete) {
 
             onComplete(McpReply::ok(result));
         });
+}
+
+void McpEndpoint::finishToolText(juce::var& result) {
+    if (result.hasProperty("structuredContent"))
+        setProperty(result, "content", juce::Array<juce::var>{
+            textContent(juce::JSON::toString(result["structuredContent"], true))});
 }
 
 void McpEndpoint::readResource(const Call& call, const Completion& onComplete) {

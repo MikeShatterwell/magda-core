@@ -15,6 +15,8 @@ const std::vector<juce::String>& batchStepOperations();
 
 namespace remote::handlers {
 
+// Pure schema, reference and permission checks, before the UI handoff.
+HandlerResult validateBatch(const juce::var&, const RequestContext&);
 HandlerResult batchApply(MagdaApi&, const juce::var&, const RequestContext&);
 
 /**
@@ -139,6 +141,7 @@ HandlerResult devicePresetsList(MagdaApi&, const juce::var&, const RequestContex
 HandlerResult devicesApplyPreset(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult devicesReplace(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult devicesAdd(MagdaApi&, const juce::var&, const RequestContext&);
+HandlerResult devicesAddSampler(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult devicesRemove(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult devicesMove(MagdaApi&, const juce::var&, const RequestContext&);
 HandlerResult devicesSetBypassed(MagdaApi&, const juce::var&, const RequestContext&);

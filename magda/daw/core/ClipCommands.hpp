@@ -332,8 +332,11 @@ class DuplicateClipCommand : public ValidatedCommand {
     ClipId duplicatedClipId_ = INVALID_CLIP_ID;
 };
 
+/// Copies of the selection placed right after it. With @p findFreeSpace the block
+/// moves on to the first stretch where it covers no clip on any of its lanes.
 std::vector<std::unique_ptr<DuplicateClipCommand>> createArrangementBlockDuplicateCommands(
-    const std::unordered_set<ClipId>& clipIds, double tempo, bool asGhost = false);
+    const std::unordered_set<ClipId>& clipIds, double tempo, bool asGhost = false,
+    bool findFreeSpace = false);
 
 /**
  * @brief Command for detaching a ghost clip from its link group
@@ -376,7 +379,24 @@ class PasteClipCommand : public ValidatedCommand {
         return pastedClipIds_;
     }
 
+    /// An arrangement paste moves on to the first stretch where it covers
+    /// nothing, instead of landing on top of what is there. Set before execute.
+    void setFindFreeSpace(bool findFreeSpace) {
+        findFreeSpace_ = findFreeSpace;
+    }
+    double getRequestedBeat() const {
+        return requestedBeat_;
+    }
+    /// Where the paste landed, after any move to free space.
+    double getPasteBeat() const {
+        return pasteBeat_;
+    }
+    /// End of the pasted block, in beats.
+    double getPastedEndBeat() const;
+
   private:
+    double requestedBeat_;
+    bool findFreeSpace_ = false;
     double pasteBeat_;
     TrackId targetTrackId_;
     ClipView targetView_;

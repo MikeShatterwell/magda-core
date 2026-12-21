@@ -22,23 +22,21 @@ class SearchTextEditor : public juce::TextEditor {
     /** @brief Focuses the field on Cmd+F; the owning panel calls this from keyPressed. */
     bool handleFocusShortcut(const juce::KeyPress& key);
 
-    /**
-     * @brief Joins the one search term shared by every field that calls this, so typing in
-     * either browser updates the other and switching keeps the term (#3217).
-     */
-    void shareSearchTerm();
-
-    void mouseDown(const juce::MouseEvent& event) override;
+    std::function<bool(const juce::KeyPress&)> onResultKey;
+    bool keyPressed(const juce::KeyPress& key) override;
+    void resized() override {
+        juce::TextEditor::resized();
+        clear_.setBounds(getLocalBounds().removeFromRight(25).reduced(2, 4));
+    }
+    void refreshClearButton() {
+        clear_.setVisible(!isEmpty());
+    }
     void paintOverChildren(juce::Graphics& g) override;
     void lookAndFeelChanged() override;
 
   private:
-    struct SharedTerm {
-        juce::Value text;
-    };
-
     juce::String placeholder_;
-    std::unique_ptr<juce::SharedResourcePointer<SharedTerm>> sharedTerm_;
+    juce::TextButton clear_{"x"};
 
     void applyThemeColours();
 };

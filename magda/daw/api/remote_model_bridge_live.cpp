@@ -8,6 +8,7 @@
 #include "../project/ProjectManager.hpp"
 #include "remote_model_bridge.hpp"
 #include "remote_service.hpp"
+#include "live_edits.hpp"
 #include "transport_api.hpp"
 
 namespace magda::remote {
@@ -78,11 +79,13 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
         // adds or removes a whole column of the grid.
         service_.noteModelChanged({Topic::Tracks, Topic::Session});
     }
-    void trackPropertyChanged(int) override {
+    void trackPropertyChanged(int id) override {
         if (AutomationManager::getInstance().isApplyingAutomationWrite())
             service_.noteModelActivity(Topic::Tracks);
-        else
+        else {
+            protect(id);
             service_.noteModelChanged({Topic::Tracks, Topic::Session});
+        }
     }
     void trackPlaybackModeChanged(TrackId) override {
         service_.noteModelActivity(Topic::Session);
@@ -96,7 +99,8 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
     void trackSelectionChanged(TrackId) override {
         service_.noteModelChanged(Topic::Selection);
     }
-    void trackDevicesChanged(TrackId) override {
+    void trackDevicesChanged(TrackId id) override {
+        protect(id);
         service_.noteModelChanged(Topic::Devices);
     }
     void deviceModifiersChanged(TrackId) override {
@@ -105,7 +109,8 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
     void modulationNamesChanged(TrackId) override {
         service_.noteModelChanged(Topic::Devices);
     }
-    void devicePropertyChanged(const ChainNodePath&) override {
+    void devicePropertyChanged(const ChainNodePath& path) override {
+        protect(path.trackId);
         service_.noteModelChanged(Topic::Devices);
     }
     void deviceAdded(const ChainNodePath&, const DeviceInfo&) override {
@@ -133,10 +138,13 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
         service_.noteModelChanged({Topic::Clips, Topic::Session});
         service_.pollSessionRecordings();
     }
-    void clipPropertyChanged(ClipId) override {
+    void clipPropertyChanged(ClipId id) override {
+        protectClip(id);
         service_.noteModelChanged({Topic::Clips, Topic::Session});
     }
-    void clipPropertiesChanged(const std::vector<ClipId>&) override {
+    void clipPropertiesChanged(const std::vector<ClipId>& ids) override {
+        for (auto id : ids)
+            protectClip(id);
         // Overridden rather than inherited: the base implementation fans out to
         // one clipPropertyChanged per id, which would be one revision bump per
         // clip for what the user did as a single multi-selection drag.
@@ -170,7 +178,10 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
     void automationClipsChanged(AutomationLaneId) override {
         service_.noteModelChanged(Topic::Automation);
     }
-    void automationPointsChanged(AutomationLaneId) override {
+    void automationPointsChanged(AutomationLaneId id) override {
+        if (LiveEdits::active && !service_.isExecutingOnThisThread())
+            if (auto* lane = AutomationManager::getInstance().getLane(id))
+                protect(lane->target.devicePath.trackId);
         service_.noteModelChanged(Topic::Automation);
     }
     void automationPointDragPreview(AutomationLaneId, AutomationPointId, double, double) override {
@@ -208,6 +219,12 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
     // ---- ProjectManagerListener -----------------------------------------
 
     void projectTeardown() override {
+        if (auto* live = LiveEdits::active) {
+            live->protectedTracks.clear();
+            live->clearTargets();
+            live->editing.clear();
+            live->activity.clear();
+        }
         service_.projectReplacementStarted();
     }
 
@@ -236,6 +253,15 @@ class ModelChangeBridge::Impl final : public TrackManagerListener,
     }
 
   private:
+    void protect(int id) {
+        if (LiveEdits::active && !service_.isExecutingOnThisThread())
+            LiveEdits::active->touched(id);
+    }
+    void protectClip(ClipId id) {
+        if (LiveEdits::active && !service_.isExecutingOnThisThread())
+            if (auto* clip = ClipManager::getInstance().getClip(id))
+                protect(clip->trackId);
+    }
     RemoteApiService& service_;
     TransportApi* transport_ = nullptr;
     int transportListener_ = 0;

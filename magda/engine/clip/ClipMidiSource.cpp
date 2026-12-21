@@ -175,9 +175,11 @@ void ClipMidiSource::startNote(juce::MidiBuffer& out, const BlockInfo& block,
         active_.startBeat(channel, note) == timelineBeat)
         return;
 
-    // A bend strikes a pitch again while it still sounds; the old one ends where the new begins.
-    if (std::isfinite(endBeat) && active_.active(channel, note) &&
-        active_.owner(channel, note) == clip.clipId)
+    // Overlapping same-pitch notes lose the earlier scheduled off at compile
+    // time. Release it here, before the replacement on at the same sample, so
+    // instruments that ignore an already-held key hear every attack. This also
+    // covers time bends. The chase duplicate guard above must run first.
+    if (active_.active(channel, note) && active_.owner(channel, note) == clip.clipId)
         endNote(out, block.eventForBeat(timelineBeat), channel, note);
 
     // The dynamics scale the velocity as it plays; the clip keeps the one written.
@@ -408,11 +410,20 @@ void ClipMidiSource::renderClip(juce::MidiBuffer& out, const BlockInfo& block,
         if (pass.startsPass)
             chaseClip(out, block, clip, pass, pass.timelineOfContentZero + pass.windowStart);
 
-        const auto searchFrom = std::max(pass.windowStart, pass.contentStart);
-        const auto searchTo = std::min(pass.windowEnd, pass.contentEnd);
-
-        const auto first = list.lowerBound(searchFrom);
-        const auto last = list.lowerBound(searchTo);
+        // Compare block edges in the same timeline coordinates used for emission.
+        // Subtracting the origin from a block edge and adding it to an event
+        // need not round identically. A trimmed note-off can otherwise be
+        // rejected by the previous block and skipped by this one's search.
+        const auto timelineBound = [&](double beat) {
+            const auto it = std::lower_bound(
+                list.events.begin(), list.events.end(), beat,
+                [&](const MidiClipEvent& event, double edge) {
+                    return pass.timelineOfContentZero + event.beat < edge;
+                });
+            return static_cast<std::size_t>(it - list.events.begin());
+        };
+        const auto first = timelineBound(from);
+        const auto last = timelineBound(to);
 
         // Two walks rather than a scratch sort. juce::MidiBuffer inserts by
         // sample and keeps insertion order for ties, so the output lands in the
@@ -446,7 +457,7 @@ void ClipMidiSource::renderClip(juce::MidiBuffer& out, const BlockInfo& block,
 
                 const auto timelineBeat = pass.timelineOfContentZero + event.beat;
 
-                if (timelineBeat < from || timelineBeat >= to)
+                if (event.beat < pass.windowStart || event.beat >= pass.windowEnd)
                     continue;
 
                 if (isOn) {

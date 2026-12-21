@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinInput.hpp"
 #include "TimeRuler.hpp"
 
 #include <algorithm>
@@ -12,6 +14,7 @@
 #include "LayoutConfig.hpp"
 #include "LoopStripRenderer.hpp"
 #include "TimelineState.hpp"
+#include "core/Config.hpp"
 #include "core/TempoUtils.hpp"
 
 namespace magda {
@@ -26,11 +29,14 @@ TimeRuler::~TimeRuler() {
 
 void TimeRuler::paint(juce::Graphics& g) {
     // Background
-    g.fillAll(
+    ruin::fillAll(g,
         ActiveTheme::getColour(compact_ ? ActiveTheme::MIDI_LANE : ActiveTheme::BACKGROUND_ALT));
 
     int height = getHeight();
-    int tickAreaTop = height - tickHeightMajor();
+    std::array<ruin::Rect,2> zones;
+    const std::array<int,2> heights{-1, tickHeightMajor()};
+    const int tickAreaTop = ruin::flow({0,0,8,height},ruin::Axis::column,heights,zones)
+        ? zones[1].getY() : height - tickHeightMajor();
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
 
@@ -215,9 +221,19 @@ void TimeRuler::mouseDown(const juce::MouseEvent& event) {
         }
     }
 
-    // Try loop marker interaction first
-    if (loopInteraction_.mouseDown(event.x, event.y))
+    // Keep the labels and ticks seekable even directly beneath a loop handle.
+    if ((!compact_ || event.y < loopStripHeight()) &&
+        loopInteraction_.mouseDown(event.x, event.y))
         return;
+
+    // Transport navigation is independent of the piano roll's note editing preferences.
+    const bool pianoRoll = isPianoRuler();
+    if (event.mods.isLeftButtonDown() && onPlayheadPositionClicked &&
+        (pianoRoll || Config::getInstance().getFlStyleNoteEditing())) {
+        dragMode = DragMode::Scrub;
+        scrubTo(event);
+        return;
+    }
 
     mouseDownX = event.x;
     mouseDownY = event.y;
@@ -251,8 +267,17 @@ void TimeRuler::mouseDrag(const juce::MouseEvent& event) {
         return;
     }
 
+    if (dragMode == DragMode::Scrub) {
+        scrubTo(event);
+        return;
+    }
+
     // Try loop marker interaction first
     if (loopInteraction_.mouseDrag(event.x, event.y))
+        return;
+
+    // Never fall through to the generic ruler zoom gesture after a loop or secondary press.
+    if (isPianoRuler())
         return;
 
     const int deltaX = std::abs(event.x - mouseDownX);
@@ -328,6 +353,11 @@ void TimeRuler::mouseUp(const juce::MouseEvent& event) {
         return;
     }
 
+    if (dragMode == DragMode::Scrub) {
+        dragMode = DragMode::None;
+        return;
+    }
+
     // Complete loop marker interaction
     if (loopInteraction_.mouseUp(event.x, event.y)) {
         if (onLoopDragEnded)
@@ -361,6 +391,9 @@ void TimeRuler::mouseDoubleClick(const juce::MouseEvent& event) {
     // Above the ticks, a double-click fits the view to the loop, or to the clip when it
     // does not loop.
     if (!pressOnTicks_) {
+        // Both presses already seek on mouseDown. A repeated seek must not fit the clip.
+        if (isPianoRuler())
+            return;
         const double origin = relativeMode ? 0.0 : timeOffset;
         if (onZoomToLoopRequested && loopEnabled && loopLength > 0.0)
             onZoomToLoopRequested(origin + loopOffset, origin + loopOffset + loopLength);
@@ -378,6 +411,21 @@ void TimeRuler::mouseDoubleClick(const juce::MouseEvent& event) {
         if (onEditCursorRequested)
             onEditCursorRequested(time, bypassSnap);
     }
+}
+
+void TimeRuler::scrubTo(const juce::MouseEvent& event) {
+    const bool bypassSnap = event.mods.isAltDown();
+    double time = juce::jlimit(0.0, timelineLength, pixelToTime(event.x));
+    if (!bypassSnap)
+        time = snapTimeToGrid(time);
+    if (onPlayheadPositionClicked)
+        onPlayheadPositionClicked(time, bypassSnap);
+}
+
+bool TimeRuler::overTicks(int y) const {
+    const std::array<int, 2> rows{-1, tickHeightMajor()};
+    const int zone = ruin::hit({0,0,8,getHeight()},ruin::Axis::column,rows,{4,y});
+    return zone < 0 ? y >= getHeight() - tickHeightMajor() : zone == 1;
 }
 
 bool TimeRuler::onTicks(int y) const {
@@ -406,29 +454,22 @@ void TimeRuler::endTickHold() {
 }
 
 juce::MouseCursor TimeRuler::cursorAt(int x, int y, juce::ModifierKeys mods) const {
-    juce::MouseCursor desiredCursor =
-        onTicks(y) ? juce::MouseCursor::IBeamCursor : CursorManager::getInstance().getZoomCursor();
-
-    // Alt+hover near phase marker shows resize cursor
     if (mods.isAltDown() && loopEnabled && (loopPhaseVisible || loopPhaseHoverOnly)) {
-        double phaseTime = relativeMode ? loopPhasePosition : (timeOffset + loopPhasePosition);
-        int phaseX = timeToPixel(phaseTime);
-        if (std::abs(x - phaseX) <= 8) {
-            desiredCursor = juce::MouseCursor::LeftRightResizeCursor;
-        }
+        const double phaseTime = relativeMode ? loopPhasePosition : timeOffset + loopPhasePosition;
+        if (std::abs(x - timeToPixel(phaseTime)) <= 8)
+            return juce::MouseCursor::LeftRightResizeCursor;
     }
 
-    // Always consult loopInteraction for the cursor — its hit-zone may extend
-    // a few pixels above the visible strip, and previously gating on a strict
-    // inLoopStrip check left the zoom cursor showing in that band even though
-    // a click there got captured as a loop-region drag.
-    if (desiredCursor == CursorManager::getInstance().getZoomCursor() ||
-        desiredCursor == juce::MouseCursor::IBeamCursor) {
+    if (!compact_ || y < loopStripHeight()) {
         auto loopCursor = loopInteraction_.getCursor(x, y);
         if (loopCursor != juce::MouseCursor::NormalCursor)
-            desiredCursor = std::move(loopCursor);
+            return loopCursor;
     }
-    return desiredCursor;
+
+    if (isPianoRuler() || onTicks(y) ||
+        Config::getInstance().getFlStyleNoteEditing())
+        return juce::MouseCursor::NormalCursor;
+    return CursorManager::getInstance().getZoomCursor();
 }
 
 void TimeRuler::mouseMove(const juce::MouseEvent& event) {
@@ -459,10 +500,32 @@ void TimeRuler::mouseExit(const juce::MouseEvent& /*event*/) {
 
 void TimeRuler::mouseWheelMove(const juce::MouseEvent& event,
                                const juce::MouseWheelDetails& wheel) {
+    if (isPianoRuler()) {
+        if (!onPlayheadPositionClicked || dragMode != DragMode::None || tempo <= 0.0)
+            return;
+        const auto delta = std::abs(wheel.deltaX) > std::abs(wheel.deltaY)
+                               ? -wheel.deltaX : wheel.deltaY;
+        if (delta == 0.0f || wheel.isInertial)
+            return;
+        const bool bypass = event.mods.isAltDown();
+        const double current = playheadPosition >= 0.0 ? playheadPosition
+                               : playheadHandlePosition_ >= 0.0 ? playheadHandlePosition_
+                                                               : pixelToTime(event.x);
+        const double grid = gridResolutionBeats > 0.0 ? gridResolutionBeats : 1.0;
+        const double step = (snapEnabled && !bypass ? grid : 1.0 / 16.0) * 60.0 / tempo;
+        double next = current + (delta > 0.0f ? step : -step);
+        if (snapEnabled && !bypass)
+            next = snapTimeToGrid(next);
+        onPlayheadPositionClicked(juce::jlimit(0.0, timelineLength, next), bypass);
+        return;
+    }
+
     const auto gesture = GestureRouter::getInstance().resolve(
         gestureContext_, GestureArea::Ruler, wheel, event.mods, event.getPosition());
-    if (gesture.type != GestureActionType::ScrollHorizontal || !onScrollRequested)
+    if (gesture.type != GestureActionType::ScrollHorizontal || !onScrollRequested) {
+        juce::Component::mouseWheelMove(event, wheel);  // zoom belongs to the editor around it
         return;
+    }
 
     const int scrollAmount = static_cast<int>(-gesture.magnitude);
     if (scrollAmount != 0)
@@ -511,7 +574,7 @@ void TimeRuler::drawSecondsMode(juce::Graphics& g) {
             int lblBottom = tickBottom - tickHeightMajor() - loopSpace;
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
             juce::String label = formatTimeLabel(time, interval);
-            g.drawText(label, x - 30, 1, 60, lblBottom - 1, juce::Justification::centredTop, false);
+            ruin::drawText(g, label, x - 30, 1, 60, lblBottom - 1, juce::Justification::centredTop, false);
         }
     }
 }
@@ -670,9 +733,12 @@ void TimeRuler::drawBarsBeatsMode(juce::Graphics& g) {
 
             int bar = static_cast<int>(barStep) + 1;
             if ((bar - 1) % barLabelInterval == 0) {
-                g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                g.setFont(FontManager::getInstance().getUIFont(12.0f).boldened());
-                g.drawText(juce::String(bar), labelBox(x, 35), labelJustification);
+                const bool phrase = (bar - 1) % 4 == 0;
+                g.setColour(phrase ? ActiveTheme::getAccentColour() : ActiveTheme::getTextColour());
+                g.setFont(FontManager::getInstance().getUIFont(phrase ? 13.5f : 12.f).boldened());
+                ruin::drawText(g, juce::String(bar), labelBox(x, 35), labelJustification);
+                if (phrase)
+                    g.fillRect(x, getHeight()-2, juce::jmin(20,juce::roundToInt(pixelsPerBar)),2);
             }
 
             // Also draw bar tick for non-aligned grids (aligned grids drew it in pass 1)
@@ -723,7 +789,7 @@ void TimeRuler::drawBarsBeatsMode(juce::Graphics& g) {
 
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText(juce::String(bar) + "." + juce::String(beatInBar), labelBox(x, 25),
+            ruin::drawText(g, juce::String(bar) + "." + juce::String(beatInBar), labelBox(x, 25),
                        labelJustification);
 
             // Also draw beat tick for non-aligned grids
@@ -795,7 +861,7 @@ void TimeRuler::drawBarsBeatsMode(juce::Graphics& g) {
             if (isOn16th) {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                 g.setFont(FontManager::getInstance().getUIFont(8.0f));
-                g.drawText(juce::String(bar) + "." + juce::String(beatInBar) + "." +
+                ruin::drawText(g, juce::String(bar) + "." + juce::String(beatInBar) + "." +
                                juce::String(sixteenth + 1),
                            labelBox(x, 30), labelJustification);
             }

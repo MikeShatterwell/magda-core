@@ -3,13 +3,15 @@
 
 #include <juce_core/juce_core.h>
 
+#include <atomic>
+
 #include "magda/daw/audio/MidiBridge.hpp"
 #include "magda/daw/core/MidiTypes.hpp"
 
 // Covers the note-event fan-out shared by the real-MIDI path
 // (handleIncomingMidiMessage) and the synthesized QWERTY path
 // (broadcastSynthesizedNote). The latter is public, so it exercises the shared
-// MidiBridge::notifyNoteEventIfMonitored helper directly: onNoteEvent must fire
+// MidiBridge::notifyNoteEventIfMonitored helper directly: note listeners must fire
 // only for tracks that are both routed to the source device and monitored.
 class MidiBridgeNoteEventsTest final : public juce::UnitTest {
   public:
@@ -20,6 +22,8 @@ class MidiBridgeNoteEventsTest final : public juce::UnitTest {
         testSynthesizedNoteSilentWhenNotMonitored();
         testSynthesizedNoteSilentForUnroutedDevice();
         testAllRoutingMatchesSynthesizedNote();
+        testListenersAreKeyedByOwner();
+        testRecordingQueueTakesArmedTracksOnly();
 
         // The callbacks above close over stack frames that are gone.
         magda::MidiBridge::getInstance().resetTestState();
@@ -43,20 +47,21 @@ class MidiBridgeNoteEventsTest final : public juce::UnitTest {
         return bridge;
     }
 
-    // Installs an onNoteEvent callback that records what it receives.
+    // Registers a note listener, owned by the capture, that records what it receives.
     static void captureInto(magda::MidiBridge& bridge, Capture& capture) {
-        bridge.onNoteEvent = [&capture](magda::TrackId trackId, const magda::MidiNoteEvent& event) {
+        bridge.addNoteEventListener(&capture, [&capture](magda::TrackId trackId,
+                                                         const magda::MidiNoteEvent& event) {
             capture.lastTrack = trackId;
             capture.lastEvent = event;
             if (event.isNoteOn)
                 ++capture.noteOnCount;
             else
                 ++capture.noteOffCount;
-        };
+        });
     }
 
     void testSynthesizedNoteFiresForMonitoredTrack() {
-        beginTest("Synthesized note fires onNoteEvent for a monitored, routed track");
+        beginTest("Synthesized note fires the note listener for a monitored, routed track");
 
         auto& bridge = freshBridge();
         bridge.setTrackMidiInput(kTrackId, kDeviceId);
@@ -129,6 +134,72 @@ class MidiBridgeNoteEventsTest final : public juce::UnitTest {
         expectEquals(capture.noteOnCount, 1, "\"all\" routing should match any source device");
         expectEquals(capture.lastEvent.noteNumber, 72,
                      "Note number should be forwarded under \"all\"");
+    }
+
+    void testListenersAreKeyedByOwner() {
+        beginTest("Note listeners register and unregister by owner, in any order");
+
+        auto& bridge = freshBridge();
+        bridge.setTrackMidiInput(kTrackId, kDeviceId);
+        bridge.startMonitoring(kTrackId);
+
+        Capture first;
+        Capture second;
+        captureInto(bridge, first);
+        captureInto(bridge, second);
+
+        bridge.broadcastSynthesizedNote(kDeviceId, 60, 100, /*isNoteOn=*/true);
+        expectEquals(first.noteOnCount, 1, "First listener should hear the note");
+        expectEquals(second.noteOnCount, 1, "Second listener should hear the note");
+
+        // The first one to register goes first: the second must stay connected.
+        bridge.removeNoteEventListener(&first);
+        bridge.broadcastSynthesizedNote(kDeviceId, 62, 100, /*isNoteOn=*/true);
+        expectEquals(first.noteOnCount, 1, "A removed listener must not be called");
+        expectEquals(second.noteOnCount, 2, "Removing another owner must keep this listener");
+
+        // Re-registering an owner replaces its listener rather than adding a second.
+        captureInto(bridge, first);
+        captureInto(bridge, first);
+        bridge.broadcastSynthesizedNote(kDeviceId, 64, 100, /*isNoteOn=*/true);
+        expectEquals(first.noteOnCount, 2, "One owner should hold one listener");
+        expectEquals(second.noteOnCount, 3, "Second listener should still hear the note");
+
+        // And the other order.
+        bridge.removeNoteEventListener(&second);
+        bridge.removeNoteEventListener(&first);
+        bridge.removeNoteEventListener(&first);  // a second removal is a no-op
+        bridge.broadcastSynthesizedNote(kDeviceId, 65, 100, /*isNoteOn=*/true);
+        expectEquals(first.noteOnCount, 2, "No stale listener after both are removed");
+        expectEquals(second.noteOnCount, 3, "No stale listener after both are removed");
+    }
+
+    void testRecordingQueueTakesArmedTracksOnly() {
+        beginTest("While recording, a note is queued for the armed track only");
+
+        constexpr magda::TrackId kOtherTrackId = kTrackId + 1;
+        auto& bridge = freshBridge();
+        bridge.setTrackMidiInput(kTrackId, kDeviceId);
+        bridge.setTrackMidiInput(kOtherTrackId, kDeviceId);
+        bridge.setArmedTracks({kTrackId});
+
+        magda::RecordingNoteQueue queue;
+        std::atomic<double> position{1.5};
+        bridge.setRecordingQueue(&queue, &position);
+
+        bridge.broadcastSynthesizedNote(kDeviceId, 60, 100, /*isNoteOn=*/true);
+
+        magda::RecordingNoteEvent event;
+        expect(queue.pop(event), "The armed track's note should be queued");
+        expectEquals(event.trackId, static_cast<int>(kTrackId), "Queued for the armed track");
+        expectEquals(event.noteNumber, 60, "Note number should be queued");
+        expect(!queue.pop(event), "The unarmed track's note must not be queued");
+
+        bridge.setTrackArmed(kTrackId, false);
+        bridge.broadcastSynthesizedNote(kDeviceId, 61, 100, /*isNoteOn=*/true);
+        expect(!queue.pop(event), "Nothing is queued once the track is disarmed");
+
+        bridge.setRecordingQueue(nullptr, nullptr);
     }
 };
 

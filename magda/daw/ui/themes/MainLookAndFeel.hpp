@@ -3,17 +3,19 @@
 
 #pragma once
 
+#include "RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <utility>
 
 #include "ActiveTheme.hpp"
 #include "FontManager.hpp"
+#include "Ruin.hpp"
 #include "ui/components/common/MagdaAlertWindow.hpp"
 
 namespace magda {
 
-class MainLookAndFeel : public juce::LookAndFeel_V4 {
+class MainLookAndFeel : public ::magda::ruin::Controls {
   public:
     static constexpr int kTitleBarHeight = 22;
 

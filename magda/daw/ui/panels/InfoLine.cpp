@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "InfoLine.hpp"
 
 #include "../themes/ActiveTheme.hpp"
@@ -173,7 +174,7 @@ void InfoLine::paint(juce::Graphics& g) {
         const int w = widthOf(font, text);
         g.setFont(font);
         g.setColour(colour);
-        g.drawText(text, row.removeFromLeft(w + 2), juce::Justification::centredLeft, false);
+        ruin::drawText(g, text, row.removeFromLeft(w + 2), juce::Justification::centredLeft, false);
         row.removeFromLeft(kPartGap - 2);
     };
 
@@ -189,7 +190,7 @@ void InfoLine::paint(juce::Graphics& g) {
         g.drawRoundedRectangle(keyBox.reduced(0.5f), 3.0f, 1.0f);
         g.setFont(font);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText(shortcut_, keyBox, juce::Justification::centred, false);
+        ruin::drawText(g, shortcut_, keyBox, juce::Justification::centred, false);
     }
 }
 

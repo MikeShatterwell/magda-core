@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "layout/DeviceShellPainter.hpp"
 
 #include <cmath>
@@ -11,6 +12,7 @@
 #include "engine/AudioEngine.hpp"
 #include "ui/components/mixer/LevelMeterScale.hpp"
 #include "ui/themes/ActiveTheme.hpp"
+#include "ui/themes/Skeuo.hpp"
 #include "ui/themes/FontManager.hpp"
 
 namespace magda::daw::ui::device_shell {
@@ -28,6 +30,12 @@ void paintHeader(juce::Graphics& g, juce::Rectangle<float> frame, int headerHeig
     header.addRoundedRectangle(frame.getX(), frame.getY(), width, static_cast<float>(headerHeight),
                                kRadius, kRadius, true, full, false, false);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_HEAD));
+    g.fillPath(header);
+    // Faceplate lip: lit along the top, falling away toward the rule.
+    g.setGradientFill(juce::ColourGradient(
+        juce::Colours::white.withAlpha(0.10f), frame.getX(), frame.getY(),
+        juce::Colours::black.withAlpha(0.14f), frame.getX(),
+        frame.getY() + static_cast<float>(headerHeight), false));
     g.fillPath(header);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE));
     g.fillRect(frame.getX(), frame.getY() + static_cast<float>(headerHeight) - 1.0f, width, 1.0f);
@@ -84,7 +92,7 @@ void paintFooter(juce::Graphics& g, juce::Rectangle<float> frame, const ShellRow
     if (!rows.footerInfo.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
         g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-        g.drawText(footerInfo, rows.footerInfo, juce::Justification::centredLeft, false);
+        ruin::drawText(g, footerInfo, rows.footerInfo, juce::Justification::centredLeft, false);
     }
 }
 
@@ -107,7 +115,7 @@ void paintFrame(juce::Graphics& g, juce::Rectangle<int> bounds, int headerHeight
                 const ShellRows& rows, const juce::String& footerInfo, bool midiLedLit) {
     const auto frame = bounds.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_BG));
-    g.fillRoundedRectangle(frame, kRadius);
+    ruin::fillRoundedRectangle(g, frame, kRadius);
 
     if (headerHeight > 0)
         paintHeader(g, frame, headerHeight, rows);
@@ -117,6 +125,8 @@ void paintFrame(juce::Graphics& g, juce::Rectangle<int> bounds, int headerHeight
     if (!rows.midiLed.isEmpty())
         paintMidiLed(g, rows.midiLed, midiLedLit);
 
+    g.setColour(juce::Colours::white.withAlpha(0.06f));
+    g.drawRoundedRectangle(frame.reduced(1.5f), kRadius - 1.0f, 1.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FRAME_BORDER));
     g.drawRoundedRectangle(frame.reduced(0.5f), kRadius, 1.0f);
 }
@@ -124,7 +134,7 @@ void paintFrame(juce::Graphics& g, juce::Rectangle<int> bounds, int headerHeight
 void paintGainSlider(juce::Graphics& g, juce::Rectangle<int> area, double db, double minDb) {
     const auto track = area.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(track, 4.0f);
+    ruin::fillRoundedRectangle(g, track, 4.0f);
 
     const float fill =
         track.getWidth() * static_cast<float>(magda::level_meter_scale::dbFillProportion(db));
@@ -133,7 +143,7 @@ void paintGainSlider(juce::Graphics& g, juce::Rectangle<int> area, double db, do
             ActiveTheme::getColour(ActiveTheme::DEVICE_SLIDER_FILL_LO), track.getX(), 0.0f,
             ActiveTheme::getColour(ActiveTheme::DEVICE_SLIDER_FILL_HI), track.getRight(), 0.0f,
             false));
-        g.fillRoundedRectangle(track.withWidth(fill), 4.0f);
+        ruin::fillRoundedRectangle(g, track.withWidth(fill), 4.0f);
     }
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(track.reduced(0.5f), 4.0f, 1.0f);
@@ -141,13 +151,13 @@ void paintGainSlider(juce::Graphics& g, juce::Rectangle<int> area, double db, do
     const auto text = db <= minDb + 0.05 ? juce::String("-inf dB") : juce::String(db, 1) + " dB";
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_VALUE_TEXT));
     g.setFont(FontManager::getInstance().getMonoFont(10.5f));
-    g.drawText(text, area, juce::Justification::centred, false);
+    ruin::drawText(g, text, area, juce::Justification::centred, false);
 }
 
 void paintPanSlider(juce::Graphics& g, juce::Rectangle<int> area, double pan) {
     const auto track = area.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(track, 4.0f);
+    ruin::fillRoundedRectangle(g, track, 4.0f);
 
     const float amount = static_cast<float>(juce::jlimit(-1.0, 1.0, pan));
     const float centre = track.getCentreX();
@@ -166,7 +176,7 @@ void paintPanSlider(juce::Graphics& g, juce::Rectangle<int> area, double pan) {
         percent == 0 ? juce::String("C") : juce::String(percent) + (amount < 0.0f ? " L" : " R");
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
     g.setFont(FontManager::getInstance().getMonoFont(10.5f));
-    g.drawText(text, area, juce::Justification::centred, false);
+    ruin::drawText(g, text, area, juce::Justification::centred, false);
 }
 
 juce::Colour chainColour(int index) {

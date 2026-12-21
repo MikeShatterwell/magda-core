@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MidiActivityLed.hpp"
 
 #include "../../../audio/TrackMeters.hpp"
@@ -105,7 +106,7 @@ void MidiActivityLed::paint(juce::Graphics& g) {
         return;
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
     g.setFont(FontManager::getInstance().getMonoFont(7.5f).boldened());
-    g.drawText("MIDI", labelArea, juce::Justification::centredTop, false);
+    ruin::drawText(g, "MIDI", labelArea, juce::Justification::centredTop, false);
 }
 
 }  // namespace magda::daw::ui

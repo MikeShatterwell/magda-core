@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AutomationClipEditorContent.hpp"
 
 #include <cmath>
 
+#include "../../components/automation/AutomationLaneHeader.hpp"
 #include "../../components/common/GridDivisionMenu.hpp"
 #include "../../components/waveform/ClipWaveformPainter.hpp"
 #include "../../state/TimelineController.hpp"
@@ -250,11 +252,11 @@ void AutomationClipEditorContent::onDeactivated() {
 }
 
 void AutomationClipEditorContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getBackgroundColour());
     if (editor_ == nullptr) {
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(13.0f));
-        g.drawText("No automation clip selected", getLocalBounds(), juce::Justification::centred);
+        ruin::drawText(g, "No automation clip selected", getLocalBounds(), juce::Justification::centred);
         return;
     }
 
@@ -434,7 +436,7 @@ void AutomationClipEditorContent::paintTrackGhost(juce::Graphics& g) {
         const double t = 0.5 - (n.pitch - midPitch) / pitchSpan;  // 0 top .. 1 bottom
         const float y = bandTop + static_cast<float>(t) * (bandBottom - bandTop);
         g.setColour(n.colour.withAlpha(0.35f));
-        g.fillRoundedRectangle(juce::Rectangle<float>(x, y, w, kNoteH), 1.5f);
+        ruin::fillRoundedRectangle(g, juce::Rectangle<float>(x, y, w, kNoteH), 1.5f);
     }
 }
 
@@ -477,7 +479,7 @@ void AutomationClipEditorContent::updateTitle() {
         return;
     juce::String title = clip->name;
     if (const auto* lane = magda::AutomationManager::getInstance().getLane(selection_.laneId))
-        title = magda::getDisplayNameForTarget(lane->target) + "  -  " + clip->name;
+        title = magda::automationDestination(*lane) + "  -  " + clip->name;
     titleLabel_.setText(title, juce::dontSendNotification);
 }
 

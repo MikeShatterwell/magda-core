@@ -843,9 +843,7 @@ void SetAutomationLanePointsCommand::execute() {
     // One batch so listeners see the replacement as a single change rather than
     // a clear followed by N inserts.
     AutomationManager::BatchScope batch;
-    mgr.clearLanePoints(laneId_);
-    for (const auto& point : points_)
-        mgr.addPoint(laneId_, point.beatPosition, point.value, point.curveType);
+    mgr.replaceLanePoints(laneId_, points_);
 
     applied_ = true;
 }
