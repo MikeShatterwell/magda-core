@@ -1438,12 +1438,63 @@ juce::var AIChatConsoleContent::workspaceConsole(const juce::var& request) {
         return result;
     }
     const auto mode = request["mode"].toString();
-    const bool external = magda::Config::getInstance().getAscendCode().enabled;
-    if (mode == "send") {
+    auto& config = magda::Config::getInstance();
+    const auto route = config.getAscendCode();
+    const auto current = [&] {
+        return route.enabled == static_cast<bool>(request["external"]) &&
+               route.provider == request["provider"].toString().toStdString() &&
+               route.model == request["model"].toString().toStdString();
+    };
+    if (mode == "providers" || mode == "choose") {
+        juce::Array<juce::var> options;
+        std::vector<assistant::Route> choices;
+        auto add = [&](const juce::String& label, const assistant::Route& next) {
+            options.add(label);
+            choices.push_back(next);
+        };
+        auto next = route;
+        next.enabled = false;
+        add("MAGDA agents", next);
+        next.enabled = true;
+        add("Ascend Code   /   " + assistant::name(next.provider) + "   /   " + assistant::modelName(next.model), next);
+        if (!route.threadId.empty()) {
+            next.threadId.clear();
+            add("New Ascend conversation", next);
+        }
+        for (const auto& provider : assistant::providers()) {
+            auto models = provider.models;
+            if (route.provider == provider.id.toStdString() && !route.assistModel.empty())
+                models.addIfNotAlreadyThere(route.assistModel);
+            for (const auto& model : models) {
+                auto choice = route;
+                choice.enabled = true;
+                assistant::choose(choice, provider, model);
+                add(provider.name + "   /   " + assistant::modelName(model), choice);
+            }
+        }
+        if (mode == "providers") {
+            out.setProperty("choices", options);
+        } else {
+            const int index = request["index"];
+            if (!current() || chat->processing_ || index < 0 || index >= options.size() ||
+                options[index].toString() != request["label"].toString()) {
+                out.setProperty("error", "Assistant changed. Review the current provider.");
+            } else {
+                auto selected = assistant::reconcile(route, choices[static_cast<size_t>(index)]);
+                const auto error = selected.enabled ? magda::ascend::validate({selected.cli, selected.project, selected.provider, selected.model, selected.threadId}) : juce::String();
+                if (error.isNotEmpty()) out.setProperty("error", error);
+                else {
+                    config.setAscendCode(selected);
+                    config.save();
+                    out.setProperty("chosen", true);
+                }
+            }
+        }
+    } else if (mode == "send") {
         const auto text = request["text"].toString().trim();
         if (chat->processing_ || text.isEmpty() || text.length() > 32768 ||
             !chat->inputDocument_.getAllContent().isEmpty() ||
-            external != static_cast<bool>(request["external"]) ||
+            !current() ||
             chat->contextEnabled_ != static_cast<bool>(request["context"]) ||
             chat->contextText_ != request["target"].toString()) {
             out.setProperty("error", "Request held. Check the draft, provider and selection.");
@@ -1466,7 +1517,11 @@ juce::var AIChatConsoleContent::workspaceConsole(const juce::var& request) {
     out.setProperty("busy", chat->processing_.load());
     out.setProperty("waiting", chat->waitingForAscend_);
     out.setProperty("context", chat->contextEnabled_);
-    out.setProperty("external", external);
+    const auto& active = config.getAscendCode();
+    out.setProperty("external", active.enabled);
+    out.setProperty("provider", juce::String(active.provider));
+    out.setProperty("model", juce::String(active.model));
+    out.setProperty("label", active.enabled ? assistant::name(active.provider) + "  /  " + assistant::modelName(active.model) : juce::String("MAGDA agents"));
     out.setProperty("target", chat->contextText_);
     out.setProperty("last", chat->lastPrompt_);
     out.setProperty("draft", !chat->inputDocument_.getAllContent().isEmpty());

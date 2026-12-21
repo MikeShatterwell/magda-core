@@ -2,6 +2,8 @@
 #pragma once
 #include <map>
 
+#include "../../api/remote_api_host.hpp"
+#include "../../api/remote_clients.hpp"
 #include "../../api/remote_diagnostics.hpp"
 #include "../../api/remote_handlers.hpp"
 #include "../../api/remote_jobs.hpp"
@@ -13,6 +15,7 @@
 #include "../panels/content/AIChatConsoleContent.hpp"
 #include "../state/TimelineController.hpp"
 #include "MainWindow.hpp"
+#include "RuinAnalysis.hpp"
 #include "RuinMedia.hpp"
 #include "RuinProject.hpp"
 #include "RuinPrompts.hpp"
@@ -41,6 +44,9 @@ class RuinHost final : public juce::Component,
     const uint8_t* (*pixels)(void*, int, int) = nullptr;
     std::optional<remote::Revision> displayed;
     juce::Image buffer;
+    std::unique_ptr<ruin_analysis::Reader> analyzer;
+    int analysisMode = -1, analysisTick = 0, analysisSeconds = 8;
+    bool analysisHold = false;
     bool consoleVisible = false;
     int consoleTick = 0;
     juce::String lastConsole;
@@ -183,6 +189,70 @@ class RuinHost final : public juce::Component,
         put(result, "playing", auditioning);
         deliver(result);
     }
+    void clients(const juce::var& args) {
+        using namespace ruin_settings;
+        auto msg = message("clients");
+        const auto name = args["name"].toString();
+        put(msg, "name", name);
+        auto* host = remote::activeHost();
+        if (!host) {
+            put(msg, "error", "Remote services unavailable.");
+            return deliver(msg);
+        }
+        auto& registry = host->clients();
+        auto permissions = [](const remote::ScopeSet& scopes) {
+            auto flags = object();
+            for (auto scope : remote::allScopeValues())
+                flags.getDynamicObject()->setProperty(juce::Identifier(remote::scopeName(scope)),
+                                                      scopes.has(scope));
+            return flags;
+        };
+        const auto mode = args["mode"].toString();
+        if (mode.isNotEmpty()) {
+            const auto current = registry.peekScopes(name);
+            if (!current ||
+                juce::JSON::toString(permissions(*current), true) != args["version"].toString()) {
+                put(msg, "error", "Client permissions changed. Review before applying again.");
+            } else if (mode == "forget")
+                registry.forget(name);
+            else if (mode == "disconnect")
+                registry.disconnectClient(name);
+            else if (mode == "apply") {
+                auto next = *current;
+                bool valid = true;
+                for (auto scope : remote::allScopeValues()) {
+                    auto key = juce::Identifier(remote::scopeName(scope));
+                    const auto& value = args["flags"][key];
+                    if (!value.isBool() ||
+                        (scope == remote::Scope::Read && !static_cast<bool>(value)))
+                        valid = false;
+                    else
+                        next.set(scope, static_cast<bool>(value));
+                }
+                if (valid)
+                    registry.setScopes(name, next);
+                else
+                    put(msg, "error", "Invalid permission selection.");
+            }
+        }
+        const auto connections = registry.connections();
+        juce::Array<Value> entries;
+        for (const auto& grant : registry.grants()) {
+            auto item = object();
+            put(item, "name", grant.name);
+            auto flags = permissions(grant.scopes);
+            put(item, "flags", flags);
+            put(item, "version", juce::JSON::toString(flags, true));
+            juce::StringArray ports;
+            for (const auto& connection : connections)
+                if (connection.name == grant.name)
+                    ports.addIfNotAlreadyThere(connection.transport);
+            put(item, "ports", ports.joinIntoString(", "));
+            entries.add(item);
+        }
+        put(msg, "entries", entries);
+        deliver(msg);
+    }
     void media(const juce::var& args) {
         using File = juce::File;
         const auto mode = args["mode"].toString();
@@ -254,7 +324,7 @@ class RuinHost final : public juce::Component,
     std::map<int, std::unique_ptr<FloatingPanel>> panels;
     void openPanel(const juce::var& args) {
         const int page = args["page"];
-        if (floating || page < 0 || page > 7)
+        if (floating || page < 0 || page > 8)
             return;
         auto& panel = panels[page];
         if (!panel) {
@@ -584,8 +654,22 @@ class RuinHost final : public juce::Component,
             return console(action["args"]);
         if (op == "workspace.recent")
             return recent(action);
+        if (op == "workspace.clients")
+            return clients(action["args"]);
         if (op == "workspace.media")
             return media(action["args"]);
+        if (op == "workspace.analysis") {
+            if (!floating)
+                return;
+            const auto& args = action["args"];
+            if (args["reset"] && analyzer)
+                analyzer->reset();
+            analysisMode = juce::jlimit(0, 2, static_cast<int>(args["mode"]));
+            analysisSeconds = args["seconds"];
+            analysisHold = args["hold"];
+            analysisTick = 12;
+            return;
+        }
         if (op == "workspace.detach") {
             if (floating)
                 floating->closeButtonPressed();
@@ -849,8 +933,11 @@ class RuinHost final : public juce::Component,
         return active;
     }
     void timerCallback() override {
-        if (busy || !isVisible() || failed || (floating && !floating->isVisible()))
+        if (busy || !isVisible() || failed || (floating && !floating->isVisible())) {
+            if (floating && !floating->isVisible())
+                analyzer.reset();
             return;
+        }
         if (showNotice() || deciding)
             return;
         const auto text =
@@ -863,6 +950,24 @@ class RuinHost final : public juce::Component,
             auto msg = message("toast");
             ruin_settings::put(msg, "text", text);
             deliver(msg);
+        }
+        if (!floating && ruin_prompts::reviewClient.isNotEmpty()) {
+            auto args = ruin_settings::object();
+            ruin_settings::put(args, "name", std::exchange(ruin_prompts::reviewClient, {}));
+            clients(args);
+        }
+        if (analysisMode >= 0) {
+            const int interval = analysisMode == 0 ? 2 : (analysisMode == 1 ? 6 : 12);
+            if (!analysisHold && ++analysisTick >= interval) {
+                analysisTick = 0;
+                if (!analyzer)
+                    analyzer = std::make_unique<ruin_analysis::Reader>();
+                auto data = analyzer->read(engine, analysisMode, analysisSeconds);
+                if (analysisMode == 2)
+                    ruin_settings::put(data, "health", diagnostics->health());
+                deliver(data);
+            }
+            return;
         }
         if (consoleVisible && ++consoleTick >= 5) {
             consoleTick = 0;
@@ -947,6 +1052,7 @@ class RuinHost final : public juce::Component,
         window.setMenuBar(show ? nullptr : MenuManager::getInstance().getMenuBarModel());
         ruin_prompts::enabled = show;
         previous.setVisible(!show);
+        previous.resized();
         setVisible(show);
         if (show) {
             displayed.reset();
@@ -1123,6 +1229,7 @@ class RuinHost final : public juce::Component,
                 ruin_prompts::enabled = false;
                 ruin_prompts::waitForChoice = {};
                 ruin_prompts::toastText.clear();
+                ruin_prompts::reviewClient.clear();
                 ruin_prompts::pending.clear();
                 window.removeKeyListener(this);
                 previous.removeComponentListener(this);

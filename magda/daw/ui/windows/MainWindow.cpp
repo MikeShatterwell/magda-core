@@ -413,6 +413,20 @@ void MainWindow::timerCallback() {
             ? "Keep read-only"
             : "Keep current access";
     const auto safeThis = juce::Component::SafePointer<MainWindow>(this);
+    if (ruin_prompts::enabled) {
+        auto notice = ruin_prompts::post(
+            "Remote client permissions", message, "Review", "Allow and save", keepLabel,
+            [safeThis, host, request = *request](int result) {
+                if (!safeThis) return;
+                if (remote::activeHost() == host) {
+                    host->clients().resolvePermissionRequest(request.client, request.scopes, result == 2);
+                    if (result == 1) ruin_prompts::reviewClient = request.client;
+                }
+                safeThis->permissionPromptActive_ = false;
+            });
+        notice->confirmAlternate = "Confirm access";
+        return;
+    }
     juce::AlertWindow::showAsync(juce::MessageBoxOptions{}
                                      .withIconType(juce::MessageBoxIconType::QuestionIcon)
                                      .withTitle("Remote client permissions")
@@ -2141,7 +2155,10 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
     auto& config = Config::getInstance();
     const bool analyzing = config.getMixerShowAnalyzer();
     bool floating = analyzing && config.getAnalyzerFloating();
-    if (floating && analyzerWidget_ == nullptr && !isShowing()) {
+    if (ruin_prompts::enabled) {
+        if (analyzerWidget_) analyzerWidget_->setVisible(false);
+        analyzer.setVisible(false);
+    } else if (floating && analyzerWidget_ == nullptr && !isShowing()) {
         // No main window on screen yet to place the widget over: come back once there is.
         floating = false;
         if (!analyzerWidgetPending_) {

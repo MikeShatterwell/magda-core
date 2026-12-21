@@ -8,6 +8,9 @@ pub(super) struct Console {
     pub data: V,
     pub draft: Option<Edit>,
     scroll: usize,
+    choices: V,
+    selected: Option<usize>,
+    first: usize,
     error: String,
 }
 impl Console {
@@ -19,6 +22,17 @@ impl Console {
         }
         if !s(&data["error"]).is_empty() {
             self.error = s(&data["error"]).to_owned();
+        }
+        if data["choices"].is_array() {
+            self.choices = data["choices"].clone();
+            self.selected = None;
+            self.first = 0;
+            self.error.clear();
+        }
+        if yes(&data["chosen"]) {
+            self.choices = V::Null;
+            self.selected = None;
+            self.error.clear();
         }
         self.data = data;
     }
@@ -48,7 +62,26 @@ impl Workspace {
         let request = |mode: &str| op("workspace.console", json!({"mode":mode}));
         match key {
             "chatOpen" => return request("open"),
+            "chatProvider" if !yes(&d["busy"]) => return request("providers"),
+            "chatBack" => {
+                c.choices = V::Null;
+                c.selected = None;
+                c.error.clear();
+            }
+            "chatChoose" if !yes(&d["busy"]) => {
+                let Some(i) = c.selected else {
+                    return V::Null;
+                };
+                return op(
+                    "workspace.console",
+                    json!({"mode":"choose","provider":d["provider"],"model":d["model"],"external":d["external"],"index":i,"label":c.choices[i]}),
+                );
+            }
+            _ if key.starts_with("chatOption") => {
+                c.selected = key[10..].parse().ok();
+            }
             "chatClose" | "chatOutside" => {
+                c.choices = V::Null;
                 c.data = V::Null;
                 c.error.clear();
             }
@@ -66,7 +99,7 @@ impl Workspace {
                 if !text.is_empty() {
                     return op(
                         "workspace.console",
-                        json!({"mode":"send","text":text,"external":d["external"],"context":d["context"],"target":d["target"]}),
+                        json!({"mode":"send","text":text,"provider":d["provider"],"model":d["model"],"external":d["external"],"context":d["context"],"target":d["target"]}),
                     );
                 }
             }
@@ -90,9 +123,22 @@ impl Workspace {
         self.rebuild = true;
         let key = s(&e["key"]).to_lowercase();
         if key == "escape" {
-            return self.console_action("chatClose");
+            return self.console_action(if self.console.choices.is_array() {
+                "chatBack"
+            } else {
+                "chatClose"
+            });
         }
         let c = &mut self.console;
+        if c.choices.is_array() {
+            if e["kind"] == "wheel" {
+                c.first = c
+                    .first
+                    .saturating_add_signed(if n(&e["dy"]) > 0. { -3 } else { 3 })
+                    .min(rows(&c.choices).len().saturating_sub(1));
+            }
+            return V::Null;
+        }
         if e["kind"] == "wheel" {
             let total = c.lines((self.w - 76).min(940)).len();
             c.scroll = c
@@ -129,14 +175,54 @@ impl Workspace {
         );
         b.add("chatBody", "sheet", (x - 16, y - 8, w + 32, h + 16), "", "");
         b.text("sheetTitle", (x, y, w - 368, 36), "AI Chat");
-        b.text(
-            "cap",
-            (x + w - 360, y, 270, 36),
-            if yes(&d["external"]) {
-                "ASCEND CODE"
+        if c.choices.is_array() {
+            b.button("chatBack", (x + w - 84, y + 4, 84, 30), "Back", false);
+            b.text(
+                "cap",
+                (x, y + 39, w, 27),
+                "ASSISTANT   /   CHOOSE A PROVIDER AND MODEL",
+            );
+            for (i, choice) in rows(&c.choices).iter().enumerate().skip(c.first) {
+                let top = y + 73 + ((i - c.first) as i32) * 36;
+                if top + 33 > y + h - 57 {
+                    break;
+                }
+                b.add(
+                    &format!("chatOption{i}"),
+                    if c.selected == Some(i) { "lit" } else { "item" },
+                    (x, top, w, 31),
+                    s(choice),
+                    "",
+                );
+            }
+            if c.selected.is_some() {
+                b.button(
+                    "chatChoose",
+                    (x + w - 110, y + h - 43, 110, 32),
+                    "Apply",
+                    true,
+                );
+            }
+            b.text(
+                "muted",
+                (x, y + h - 43, w - 120, 32),
+                if c.error.is_empty() {
+                    "Changing models starts a new conversation. Your draft stays here."
+                } else {
+                    &c.error
+                },
+            );
+            return;
+        }
+        b.button(
+            "chatProvider",
+            (x + w - 360, y + 4, 270, 29),
+            d["label"].as_str().unwrap_or(if yes(&d["external"]) {
+                "Ascend Code"
             } else {
-                "MAGDA AGENTS"
-            },
+                "MAGDA agents"
+            }),
+            false,
         );
         b.button("chatClose", (x + w - 78, y + 4, 78, 29), "Close", false);
         let context = yes(&d["context"]);

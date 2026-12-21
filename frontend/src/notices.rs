@@ -174,7 +174,7 @@ impl Workspace {
                 },
                 (x + 22, y + 224, 164, 34),
                 if self.notices.discard {
-                    "Confirm discard"
+                    v["confirmAlternate"].as_str().unwrap_or("Confirm discard")
                 } else {
                     s(&v["alternate"])
                 },

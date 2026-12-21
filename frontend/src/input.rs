@@ -476,6 +476,29 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.clients.data.is_object() {
+            match kind {
+                "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
+                    return self.client_action("clientClose", 0);
+                }
+                "key" | "wheel" | "paste" | "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
+        } else if let Some(m) = self.monitor.as_mut() {
+            match kind {
+                "wheel" => {
+                    m.wheel(n(&e["dy"]));
+                    self.rebuild = true;
+                    return V::Null;
+                }
+                "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
+                    return m.action("monitorClose", 0);
+                }
+                "key" | "paste" | "drop" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.timeline_ui.palette {
             match kind {
                 "key" => {
@@ -1255,6 +1278,18 @@ impl Workspace {
         if self.notices.data.is_object() {
             return self.notice_action(name);
         }
+        if self.clients.data.is_object() || what == "clientOpen" {
+            return self.client_action(what, k as usize);
+        }
+        if let Some(m) = self.monitor.as_mut() {
+            return m.action(what, k as usize);
+        }
+        if what == "monitorOpen" {
+            return op(
+                "workspace.detach",
+                json!({"page":8,"title":"Master monitor"}),
+            );
+        }
         if self.timeline_ui.palette {
             if what == "editTool" && (0..=3).contains(&k) {
                 if self.page == Notes {
@@ -1273,7 +1308,7 @@ impl Workspace {
             return self.recent_action(what);
         }
         if self.console.data.is_object() || what == "chatOpen" {
-            return self.console_action(what);
+            return self.console_action(name);
         }
         if self.wave.clip.is_some() {
             return self.wave_action(what, k as usize);

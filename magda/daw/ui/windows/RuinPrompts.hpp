@@ -11,6 +11,7 @@ namespace magda::ruin_prompts {
 struct Notice {
     int id = 0;
     juce::String title, body, accept, alternate, cancel;
+    juce::String confirmAlternate = "Confirm discard";
     bool working = false, cancelling = false;
     double progress = 0;
     std::function<void(int)> respond;
@@ -19,7 +20,7 @@ using Ticket = std::shared_ptr<Notice>;
 inline bool enabled = false;
 inline int nextId = 0;
 inline std::function<void(const Ticket&)> waitForChoice;
-inline juce::String toastText;
+inline juce::String toastText, reviewClient;
 inline double toastUntil = 0;
 inline void toast(const juce::String& text, int durationMs) {
     toastText = text;
@@ -69,6 +70,7 @@ inline juce::var snapshot() {
         o.setProperty("body", n.body);
         o.setProperty("accept", n.accept);
         o.setProperty("alternate", n.alternate);
+        o.setProperty("confirmAlternate", n.confirmAlternate);
         o.setProperty("cancel", n.cancel);
         o.setProperty("working", n.working);
         o.setProperty("cancelling", n.cancelling);

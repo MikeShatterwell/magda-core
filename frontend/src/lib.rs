@@ -10,6 +10,7 @@ use std::{
 };
 mod arrangement;
 mod automation;
+mod clients;
 mod console;
 mod devices;
 mod docks;
@@ -17,6 +18,7 @@ mod graph;
 mod input;
 mod library;
 mod modulation;
+mod monitor;
 mod navigation;
 mod notes;
 mod notices;
@@ -108,6 +110,7 @@ struct Press {
     ctrl: bool,
 }
 pub struct Workspace {
+    monitor: Option<monitor::Monitor>,
     timeline_ui: timeline::Timeline,
     performance: session::SessionTarget,
     wave: wave::Wave,
@@ -151,6 +154,7 @@ pub struct Workspace {
     docks: docks::Docks,
     graph: graph::Graph,
     rack: devices::Rack,
+    clients: clients::Clients,
     console: console::Console,
     recent: recent::Recent,
     modulation: modulation::Modulation,
@@ -171,6 +175,7 @@ pub struct Workspace {
 impl Workspace {
     fn new() -> Self {
         Self {
+            monitor: None,
             timeline_ui: Default::default(),
             performance: Default::default(),
             wave: Default::default(),
@@ -214,6 +219,7 @@ impl Workspace {
             docks: Default::default(),
             graph: Default::default(),
             rack: Default::default(),
+            clients: Default::default(),
             console: Default::default(),
             recent: Default::default(),
             modulation: Default::default(),
@@ -438,6 +444,11 @@ impl Workspace {
                 self.rebuild = true;
             }
             "notice" => self.receive_notice(data),
+            "clients" => {
+                self.press = None;
+                self.clients.receive(data);
+                self.rebuild = true;
+            }
             "console" => {
                 self.console.receive(data);
                 self.rebuild = true;
@@ -465,6 +476,14 @@ impl Workspace {
                 };
                 self.rebuild = true;
             }
+            "analysis" => {
+                if let Some(m) = self.monitor.as_mut()
+                    && data["mode"] == m.mode
+                {
+                    m.data = data;
+                    self.rebuild = true;
+                }
+            }
             "detached" => {
                 self.form = None;
                 self.prefs = None;
@@ -479,6 +498,12 @@ impl Workspace {
                 self.docks.detached = true;
                 if let Some((page, _)) = PAGES.get(id(&data["page"]) as usize) {
                     self.switch(*page);
+                } else if data["page"] == 8 {
+                    let monitor = monitor::Monitor::new();
+                    response = monitor.request(false);
+                    self.monitor = Some(monitor);
+                    self.rebuild = true;
+                    self.press = None;
                 }
             }
             "size" => {

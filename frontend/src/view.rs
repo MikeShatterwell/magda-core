@@ -80,6 +80,11 @@ impl Workspace {
             controls: vec![],
         };
         let (w, h) = (self.w, self.h);
+        if let Some(m) = &self.monitor {
+            m.draw(&mut b, w, h);
+            b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
+            return b;
+        }
         let p = &self.model["project"];
         let t = &self.transport;
         b.rect("bar transport", (0, 0, w, 54));
@@ -432,6 +437,9 @@ impl Workspace {
                 &self.toast,
                 "padding-left:15px;color:#aaf1df;border-left:3px solid #74e8ce",
             );
+        }
+        if self.clients.data.is_object() {
+            self.draw_clients(&mut b);
         }
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
@@ -1121,6 +1129,14 @@ impl Workspace {
 
     fn mixer(&self, b: &mut PageMarkup) {
         b.text("cap", (16, 101, 315, 25), "CHANNELS     /     VOLUME & PAN");
+        if !self.docks.detached {
+            b.button(
+                "monitorOpen",
+                (self.w - 257, 100, 144, 24),
+                "Master monitor",
+                false,
+            );
+        }
         b.button("newtrack", (self.w - 104, 100, 90, 24), "+ Track", false);
         let h = self.mixer_height();
         for (j, t) in rows(&self.model["tracks"])

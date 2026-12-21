@@ -371,6 +371,14 @@ impl Preferences {
         );
         b.add("prefsPanel", "sheet", (x, y, w, h), "", "");
         b.text("sheetTitle", (l, y + 10, w - 190, 38), title);
+        if !keys && !io {
+            b.button(
+                "clientOpen",
+                (r - 145, y + 14, 145, 28),
+                "Remote clients",
+                false,
+            );
+        }
         if keys {
             b.item(
                 "prefClear",

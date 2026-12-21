@@ -1048,6 +1048,14 @@ fn console_preserves_drafts_and_requires_explicit_send() {
     a.event(data.clone());
     a.event(json!({"kind":"size","width":800,"height":480}));
     check_frame(&mut a, "SmallConsole");
+    assert_eq!(click(&mut a, "chatProvider")["args"]["mode"], "providers");
+    let mut providers = data.clone();
+    providers["choices"] = json!(["MAGDA agents", "Ascend Code", "New conversation"]);
+    a.event(providers);
+    assert!(click(&mut a, "chatOption0")["op"].is_null());
+    assert_eq!(click(&mut a, "chatChoose")["args"]["label"], "MAGDA agents");
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert!(a.console.draft.is_some());
     click(&mut a, "chatClose");
     assert!(!a.console.data.is_object());
     a.event(data);
@@ -1146,4 +1154,65 @@ fn timeline_tools_are_scoped_and_bars_respond_to_position_preferences() {
     assert!(a.doc.element_by_id("scrollRows").is_none());
     a.event(json!({"kind":"move","x":4,"y":150}));
     assert!(a.doc.element_by_id("scrollRows").is_some());
+}
+
+#[test]
+fn analyzer_and_load_views_use_only_passive_engine_data() {
+    let mut a = ui();
+    click(&mut a, "page2");
+    assert_eq!(click(&mut a, "monitorOpen")["args"]["page"], 8);
+    let req = a.event(json!({"kind":"detached","page":8}));
+    assert_eq!(req["op"], "workspace.analysis");
+    assert_eq!(req["args"]["mode"], 0);
+    a.event(json!({"kind":"size","width":830,"height":495}));
+    let values = (0..96)
+        .map(|i| -18. - 0.47 * i as f64 + 10. * (i as f64 * 0.4).sin())
+        .collect::<Vec<_>>();
+    let dots = (0..128)
+        .flat_map(|i| [(i as f64 * 0.9).cos() * 0.6, (i as f64 * 0.25).sin() * 1.2])
+        .collect::<Vec<_>>();
+    a.event(json!({"kind":"analysis","mode":0,"short":-17.5,"momentary":-14.3,"integrated":-16.7,"peak":-2.2,"truePeak":true,"values":values,"dots":dots,"correlation":0.54,"high":20000.}));
+    check_frame(&mut a, "Monitor");
+    assert_eq!(click(&mut a, "monitorHold")["args"]["hold"], true);
+    assert_eq!(click(&mut a, "monitorTab1")["args"]["mode"], 1);
+    assert_eq!(click(&mut a, "monitorSpan")["args"]["seconds"], 16);
+    let grid = (0..1440)
+        .map(|i| -85. + (i % 24) as f64 * 2.3 + (i / 24 % 8) as f64 * 2.)
+        .collect::<Vec<_>>();
+    a.event(json!({"kind":"analysis","mode":1,"values":grid,"high":20000.}));
+    check_frame(&mut a, "SpectrumHistory");
+    assert_eq!(click(&mut a, "monitorTab2")["args"]["mode"], 2);
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    a.event(json!({"kind":"analysis","mode":2,"health":{"callbackLoad":0.32,"xrunCount":2},"cpu":0.25,"entries":[{"track":1,"name":"Piano","ahead":0.1,"callback":0.08},{"track":1,"child":true,"name":"Reverb","ahead":0.05,"callback":0.03}]}));
+    click(&mut a, "monitorTrack0");
+    check_frame(&mut a, "SmallLoad");
+    assert_eq!(click(&mut a, "monitorClose")["op"], "workspace.detach");
+}
+
+#[test]
+fn remote_client_permissions_are_staged_and_explicit() {
+    let mut a = ui();
+    a.event(json!({"kind":"preferences","mode":"general","values":{"AutoSaveEnabled":true}}));
+    assert_eq!(click(&mut a, "clientOpen")["op"], "workspace.clients");
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    a.event(json!({"kind":"clients","entries":[{"name":"Preview","ports":"websocket","version":"shown","flags":{"read":true,"edit":false,"session":false,"hardware-midi":false,"transport":false}}]}));
+    assert!(a.doc.element_by_id("clientApply").is_none());
+    assert!(click(&mut a, "clientScope1")["op"].is_null());
+    check_frame(&mut a, "SmallPermissions");
+    assert!(click(&mut a, "clientApply")["op"].is_null());
+    let change = click(&mut a, "clientApply");
+    assert_eq!(change["args"]["version"], "shown");
+    assert_eq!(change["args"]["flags"]["read"], true);
+    assert_eq!(change["args"]["flags"]["edit"], true);
+    assert_eq!(change["args"]["flags"]["hardware-midi"], false);
+    assert!(click(&mut a, "clientForget")["op"].is_null());
+    assert!(a.event(json!({"kind":"key","key":"escape"}))["op"].is_null());
+    assert!(a.prefs.is_some());
+    a.event(json!({"kind":"notice","id":34,"title":"Remote client permissions","body":"Denied","accept":"Review","alternate":"Allow and save","confirmAlternate":"Confirm access","cancel":"Keep read-only"}));
+    assert!(a.event(json!({"kind":"key","key":"return"}))["op"].is_null());
+    assert!(click(&mut a, "noticeAlternate")["op"].is_null());
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"escape"}))["args"]["choice"],
+        0
+    );
 }
