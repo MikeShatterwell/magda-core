@@ -764,6 +764,18 @@ class RustDesktopTest final : public juce::UnitTest {
         expect(
             !ruin_settings::update(*appearanceDraft, ruin_settings::preferences(*appearanceDraft),
                                    juce::JSON::parse(R"({"Theme":"../bad","FontPercent":200})")));
+        const auto swatches =
+            juce::JSON::parse(R"({"TrackPalette":[["45Ab97","Jade"],["ffeedd",""]]})");
+        expect(ruin_settings::update(*appearanceDraft, baseline, swatches));
+        const auto entries = appearanceDraft->getTrackColourPalette();
+        expect(entries.size() == 2 && entries[0].colour == 0xff45ab97u &&
+               entries[0].name == "Jade" && !entries[1].name.empty());
+        auto currentAppearance = ruin_settings::preferences(*appearanceDraft);
+        expect(!ruin_settings::update(*appearanceDraft, currentAppearance,
+                                      juce::JSON::parse(R"({"TrackPalette":[["123xyz","Bad"]]})")));
+        expect(ruin_settings::update(*appearanceDraft, currentAppearance,
+                                     juce::JSON::parse(R"({"TrackPalette":[]})")));
+        expect(!ruin_settings::update(*appearanceDraft, currentAppearance, swatches));
         const auto initial = draft->getAutoSaveEnabled();
         auto prefs = juce::JSON::parse(R"({"kind":"preferences","mode":"general"})");
         prefs.getDynamicObject()->setProperty("values", baseline);

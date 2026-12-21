@@ -608,7 +608,7 @@ impl Workspace {
             }
             "themeChoices" => {
                 if let Some(p) = self.prefs.as_mut() {
-                    p.themes = data["options"].take();
+                    p.theme_choices(data);
                     self.rebuild = true;
                 }
             }

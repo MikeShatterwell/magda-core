@@ -2250,3 +2250,40 @@ fn appearance_uses_installed_theme_ids_and_preserves_the_draft() {
     assert_eq!(patch["args"]["patch"]["FullTrackColour"], false);
     assert_eq!(a.model["preferences"]["Theme"], "light");
 }
+
+#[test]
+fn track_palette_and_theme_import_stay_in_the_draft_until_apply() {
+    let mut a = ui();
+    a.event(example());
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    let values = json!({"Theme":"light","TrackPalette":[["65D3C3","Jade"],["CE98FA","Iris"],["F8A26C","Coral"],["9BC6F9","Sky"]]});
+    for cancel in [true, false] {
+        a.event(json!({"kind":"preferences","mode":"general","values":values,"hasProject":true}));
+        click(&mut a, "prefMore");
+        click(&mut a, "prefTab14");
+        click(&mut a, "prefPalette");
+        assert_eq!(click(&mut a, "prefThemeFile1")["args"]["base"], "light");
+        a.event(json!({"kind":"themeChoices","options":{"light":"Light","coral":"Coral"},"selected":"coral"}));
+        click(&mut a, "prefSwatch4");
+        click(&mut a, "prefColour0");
+        a.event(json!({"kind":"paste","text":"#DEF851"}));
+        click(&mut a, "prefColour1");
+        a.event(json!({"kind":"paste","text":"Lime"}));
+        click(&mut a, "prefUsePalette");
+        check_frame(&mut a, "TrackPalette");
+        if cancel {
+            let cancelled = click(&mut a, "prefClose");
+            assert!(s(&cancelled["op"]).is_empty(), "{cancelled}");
+            assert!(a.prefs.is_none());
+        } else {
+            click(&mut a, "prefPalette");
+            let action = click(&mut a, "prefSave");
+            assert_eq!(
+                action["args"]["patch"]["TrackPalette"][4],
+                json!(["DEF851", "Lime"])
+            );
+            assert_eq!(action["args"]["patch"]["Theme"], "coral");
+            assert_eq!(action["args"]["applyPalette"], true);
+        }
+    }
+}

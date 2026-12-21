@@ -263,6 +263,11 @@ pub(super) fn request(mode: &str) -> V {
 pub(super) struct Preferences {
     mode: String,
     pub themes: V,
+    palette: bool,
+    swatch: usize,
+    apply_palette: bool,
+    has_project: bool,
+    file_status: String,
     values: V,
     patch: BTreeMap<String, V>,
     section: usize,
@@ -294,8 +299,43 @@ impl Preferences {
             self.patch.insert(key.to_string(), v);
         }
     }
+    pub(super) fn theme_choices(&mut self, mut data: V) {
+        self.themes = data["options"].take();
+        self.file_status = s(&data["status"]).into();
+        let selected = s(&data["selected"]);
+        if !selected.is_empty() && self.themes[selected].is_string() {
+            self.set("Theme", json!(selected));
+            self.file_status = "Imported. Apply to use this theme.".into();
+        }
+    }
     fn commit(&mut self) -> bool {
         if let Some(edit) = self.edit.take() {
+            if self.palette {
+                let mut colours = self.value("TrackPalette").clone();
+                let text = edit.text.trim();
+                let normalized = if edit.index == 0 {
+                    let hex = text.strip_prefix('#').unwrap_or(text);
+                    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        self.error = "Use six hex digits, such as 56BFA8.".into();
+                        self.edit = Some(edit);
+                        return false;
+                    }
+                    hex.to_ascii_uppercase()
+                } else {
+                    if text.chars().count() > 128 {
+                        self.error = "Use a shorter colour name.".into();
+                        self.edit = Some(edit);
+                        return false;
+                    }
+                    text.into()
+                };
+                if let Some(row) = colours.get_mut(self.swatch) {
+                    row[edit.index] = json!(normalized);
+                    self.set("TrackPalette", colours);
+                }
+                self.error.clear();
+                return true;
+            }
             let (key, _, min, max, step) = FIELDS[self.section][edit.index];
             let text = edit.text.trim();
             if step < 0 {
@@ -369,6 +409,43 @@ impl Preferences {
         }
         self.record = None;
         match what {
+            "prefPalette" => {
+                self.palette = !self.palette;
+                self.file_status.clear();
+                self.swatch = self
+                    .swatch
+                    .min(rows(self.value("TrackPalette")).len().saturating_sub(1));
+            }
+            "prefThemeFile" => {
+                return op(
+                    "workspace.themeFile",
+                    json!({"import": k == 0,"base": self.value("Theme")}),
+                );
+            }
+            "prefSwatch" => {
+                let mut colours = rows(self.value("TrackPalette")).to_vec();
+                if k == colours.len() && k < 16 {
+                    colours.push(json!(["66D9BA", format!("Colour {}", k + 1)]));
+                    self.set("TrackPalette", json!(colours));
+                }
+                if k < colours.len() {
+                    self.swatch = k;
+                }
+            }
+            "prefColour" => {
+                if let Some(row) = rows(self.value("TrackPalette")).get(self.swatch) {
+                    self.edit = Some(Edit::new(k, s(&row[k]).into()));
+                }
+            }
+            "prefDropColour" => {
+                let mut colours = rows(self.value("TrackPalette")).to_vec();
+                if self.swatch < colours.len() {
+                    colours.remove(self.swatch);
+                    self.swatch = self.swatch.min(colours.len().saturating_sub(1));
+                    self.set("TrackPalette", json!(colours));
+                }
+            }
+            "prefUsePalette" => self.apply_palette = !self.apply_palette,
             "prefMore" => {
                 self.section = if self.section < SECTIONS.len() {
                     SECTIONS.len()
@@ -411,9 +488,13 @@ impl Preferences {
                     self.confirm = true;
                     return V::Null;
                 }
+                let mut patch = self.patch.clone();
+                if self.apply_palette {
+                    patch.insert("TrackPalette".into(), self.value("TrackPalette").clone());
+                }
                 return op(
                     "workspace.preferences",
-                    json!({"mode":"general","patch":self.patch}),
+                    json!({"mode":"general","patch":patch,"applyPalette":self.apply_palette}),
                 );
             }
             "prefClear" => {
@@ -534,6 +615,107 @@ impl Preferences {
             "background:#060a11c9",
         );
         b.add("prefsPanel", "sheet", (x, y, w, h), "", "");
+        if self.palette {
+            let top = y + 58;
+            let bottom = y + h - 49;
+            let span = r - l;
+            let colours = rows(self.value("TrackPalette"));
+            b.text("sheetTitle", (l, y + 10, span - 290, 36), "Track colours");
+            b.button(
+                "prefThemeFile0",
+                (r - 281, y + 12, 126, 30),
+                "Import theme",
+                false,
+            );
+            b.button(
+                "prefThemeFile1",
+                (r - 148, y + 12, 148, 30),
+                "Save template",
+                false,
+            );
+            let cell = span / 8;
+            for i in 0..=colours.len().min(15) {
+                let bounds = (
+                    l + i as i32 % 8 * cell,
+                    top + i as i32 / 8 * 42,
+                    cell - 5,
+                    36,
+                );
+                if let Some(row) = colours.get(i) {
+                    let rgb = u32::from_str_radix(s(&row[0]), 16).unwrap_or(0) & 0xffffff;
+                    let bright =
+                        (rgb >> 16) * 299 + (rgb >> 8 & 255) * 587 + (rgb & 255) * 114 > 136000;
+                    let ink = if bright { "#091524" } else { "#ffffff" };
+                    let border = if self.swatch == i { 3 } else { 0 };
+                    b.add(&format!("prefSwatch{i}"),"control",bounds,&format!("{:02}",i+1),
+                        &format!("background:#{rgb:06x};color:{ink};border:{border}px solid {ink};border-radius:6px"));
+                } else {
+                    b.button(&format!("prefSwatch{i}"), bounds, "+", false);
+                }
+            }
+            if let Some(row) = colours.get(self.swatch) {
+                for (i, (left, ww)) in [(l, 114), (l + 122, span - 218)].into_iter().enumerate() {
+                    let edit = self.edit.as_ref().filter(|e| e.index == i);
+                    let text = edit
+                        .map(|e| e.preview(ww - 18))
+                        .unwrap_or_else(|| s(&row[i]).to_owned());
+                    b.add(
+                        &format!("prefColour{i}"),
+                        if edit.is_some() { "entryFocus" } else { "item" },
+                        (left, top + 90, ww, 34),
+                        &text,
+                        "",
+                    );
+                }
+                b.button(
+                    "prefDropColour",
+                    (r - 90, top + 90, 90, 34),
+                    "Remove",
+                    false,
+                );
+            } else {
+                b.text(
+                    "muted",
+                    (l, top + 90, span, 34),
+                    "Using built-in colours. Press + for a custom palette.",
+                );
+            }
+            if self.has_project {
+                b.button(
+                    "prefUsePalette",
+                    (l, top + 136, span, 32),
+                    if self.apply_palette {
+                        "Use for new projects and this project"
+                    } else {
+                        "Use for new projects only"
+                    },
+                    self.apply_palette,
+                );
+            }
+            b.text(
+                if self.error.is_empty() {
+                    "muted"
+                } else {
+                    "formError"
+                },
+                (l, top + 176, span, 30),
+                if !self.error.is_empty() {
+                    &self.error
+                } else if !self.file_status.is_empty() {
+                    &self.file_status
+                } else {
+                    "Select a colour to edit its hex value and name."
+                },
+            );
+            b.button("prefClose", (l, bottom, 96, 32), "Cancel", false);
+            b.button(
+                "prefPalette",
+                (r - 152, bottom, 152, 32),
+                "Back to settings",
+                true,
+            );
+            return;
+        }
         b.text(
             "sheetTitle",
             (l, y + 10, if keys || io { w - 60 } else { w - 467 }, 38),
@@ -745,6 +927,15 @@ impl Preferences {
             b.button("pluginOpen", (start, bottom, 89, 32), "Plug-ins", false);
             start += 96;
         }
+        if !keys && !io && self.section == FIELDS.len() - 1 {
+            b.button(
+                "prefPalette",
+                (start, bottom, 116, 32),
+                "Palette / files",
+                false,
+            );
+            start += 124;
+        }
         let note = if !self.error.is_empty() {
             self.error.clone()
         } else if io {
@@ -815,6 +1006,9 @@ impl Workspace {
                 ..Default::default()
             };
         }
+        if data["hasProject"].is_boolean() {
+            p.has_project = yes(&data["hasProject"]);
+        }
         if !data["values"].is_null() {
             p.values = data["values"].clone();
         }
@@ -853,7 +1047,11 @@ impl Workspace {
                         && p.record.take().is_none()
                         && p.picker.take().is_none()
                     {
-                        self.prefs = None;
+                        if p.palette {
+                            p.palette = false;
+                        } else {
+                            self.prefs = None;
+                        }
                     }
                 } else if let Some(i) = p.record.take() {
                     return op(
@@ -863,6 +1061,8 @@ impl Workspace {
                 } else if key == "return" {
                     if p.edit.is_some() {
                         p.commit();
+                    } else if p.palette {
+                        p.palette = false;
                     } else if p.mode == "general" {
                         return p.activate("prefSave", 0, self.h);
                     }

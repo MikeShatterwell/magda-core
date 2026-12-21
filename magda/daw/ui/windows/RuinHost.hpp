@@ -726,30 +726,90 @@ class RuinHost final : public juce::Component,
     juce::var openPreferences;
     int themeGeneration = 0;
     juce::var themeChoices;
-    void listThemes() {
+    std::unique_ptr<juce::FileChooser> themePicker;
+    std::uint64_t paletteProject = 0;
+    void chooseThemeFile(const juce::var& args) {
+        if (themePicker || !mediaWorker || !args["import"].isBool())
+            return;
+        const bool importing = args["import"];
+        const bool light = args["base"].toString() == "light";
+        auto dir = paths::themesDir();
+        themePicker = std::make_unique<juce::FileChooser>(
+            importing ? "Import MAGDA theme" : "Save a new MAGDA theme template",
+            importing ? dir : dir.getChildFile(light ? "Light Theme.json" : "Dark Theme.json"),
+            "*.json");
+        using Browser = juce::FileBrowserComponent;
+        themePicker->launchAsync(
+            Browser::canSelectFiles | (importing ? Browser::openMode : Browser::saveMode),
+            [self = SafePointer<RuinHost>(this), ticket = themeGeneration, importing, light,
+             dir](const juce::FileChooser& picker) {
+                if (!self)
+                    return;
+                auto file = picker.getResult();
+                self->themePicker.reset();
+                if (file == juce::File() || self->themeGeneration != ticket)
+                    return;
+                self->mediaWorker->addJob([self, ticket, importing, light, dir, file] {
+                    juce::String selected, status;
+                    if (importing) {
+                        auto dest = dir.getChildFile(file.getFileName());
+                        if (!file.hasFileExtension("json") || file.getSize() > 4 * 1024 * 1024 ||
+                            !loadThemeFile(file) ||
+                            ThemeManager::isBuiltInTheme(
+                                file.getFileNameWithoutExtension().toStdString()))
+                            status = "Invalid theme or reserved name.";
+                        else if (file != dest && dest.exists())
+                            status = "Name in use. Rename the file.";
+                        else if (file != dest &&
+                                 (dir.createDirectory().failed() || !file.copyFileTo(dest)))
+                            status = "Theme import failed.";
+                        else
+                            selected = dest.getFileNameWithoutExtension();
+                    } else {
+                        auto dest = file.withFileExtension("json");
+                        if (dest.exists())
+                            status = "Choose a new file name.";
+                        else if (!writeThemeTemplate(
+                                     dest, light ? "light" : "dark",
+                                     dest.getFileNameWithoutExtension().toStdString()))
+                            status = "Template could not be saved.";
+                        else
+                            status = "Template saved.";
+                    }
+                    juce::MessageManager::callAsync([self, ticket, selected, status] {
+                        if (self && self->themeGeneration == ticket)
+                            self->listThemes(selected, status);
+                    });
+                });
+            });
+    }
+    void listThemes(const juce::String& selected = {}, const juce::String& status = {}) {
         if (!mediaWorker)
             mediaWorker = std::make_unique<juce::ThreadPool>(1);
-        mediaWorker->addJob([self = SafePointer<RuinHost>(this), ticket = ++themeGeneration] {
-            auto options = ruin_settings::object();
-            ruin_settings::put(options, "dark", "Studio dark");
-            ruin_settings::put(options, "light", "Light");
-            ruin_settings::put(options, "high-contrast", "High contrast");
-            for (const auto& t : factoryThemes())
-                ruin_settings::put(options, juce::Identifier(juce::String(t.id)),
-                                   juce::String(t.name));
-            for (const auto& t : scanUserThemes())
-                if (!t.id.empty() && !ThemeManager::isBuiltInTheme(t.id))
+        mediaWorker->addJob(
+            [self = SafePointer<RuinHost>(this), ticket = ++themeGeneration, selected, status] {
+                auto options = ruin_settings::object();
+                ruin_settings::put(options, "dark", "Studio dark");
+                ruin_settings::put(options, "light", "Light");
+                ruin_settings::put(options, "high-contrast", "High contrast");
+                for (const auto& t : factoryThemes())
                     ruin_settings::put(options, juce::Identifier(juce::String(t.id)),
                                        juce::String(t.name));
-            juce::MessageManager::callAsync([self, ticket, options] {
-                if (!self || ticket != self->themeGeneration)
-                    return;
-                self->themeChoices = options;
-                auto reply = message("themeChoices");
-                ruin_settings::put(reply, "options", options);
-                self->deliver(reply);
+                for (const auto& t : scanUserThemes())
+                    if (!t.id.empty() && !ThemeManager::isBuiltInTheme(t.id))
+                        ruin_settings::put(options, juce::Identifier(juce::String(t.id)),
+                                           juce::String(t.name));
+                juce::MessageManager::callAsync([self, ticket, options, selected, status] {
+                    if (!self || ticket != self->themeGeneration)
+                        return;
+                    self->themeChoices = options;
+                    auto reply = message("themeChoices");
+                    ruin_settings::put(reply, "options", options);
+                    ruin_settings::put(reply, "selected", selected);
+                    ruin_settings::put(reply, "status", status);
+                    self->deliver(reply);
+                });
             });
-        });
     }
     static juce::var appearance() {
         auto v = ruin_settings::object();
@@ -895,6 +955,14 @@ class RuinHost final : public juce::Component,
             return reply;
         }
         if (args.hasProperty("patch")) {
+            auto& project = ProjectManager::getInstance();
+            const bool applyPalette = args["applyPalette"].isBool() && bool(args["applyPalette"]);
+            if (applyPalette &&
+                (!project.hasOpenProject() || project.getProjectGeneration() != paletteProject ||
+                 !args["patch"].hasProperty("TrackPalette"))) {
+                put(reply, "error", "Project changed. Reopen preferences.");
+                return reply;
+            }
             const auto theme = args["patch"]["Theme"].toString();
             if ((args["patch"].hasProperty("Theme") &&
                  (theme.isEmpty() || !themeChoices.hasProperty(juce::Identifier(theme)))) ||
@@ -903,6 +971,8 @@ class RuinHost final : public juce::Component,
                     "Invalid or changed preferences. Review your edits or reopen this panel.");
                 return reply;
             }
+            if (applyPalette)
+                project.applyConfigPaletteToCurrentProject();
             if (theme.isNotEmpty())
                 applyThemeById(cfg.getTheme());
             cfg.save();
@@ -912,8 +982,12 @@ class RuinHost final : public juce::Component,
             window.applyLayoutFromConfig();
             put(reply, "saved", true);
         }
-        if (!args.hasProperty("patch"))
+        if (!args.hasProperty("patch")) {
+            auto& project = ProjectManager::getInstance();
+            paletteProject = project.getProjectGeneration();
+            put(reply, "hasProject", project.hasOpenProject());
             listThemes();
+        }
         openPreferences = preferences(cfg);
         put(reply, "values", openPreferences);
         return reply;
@@ -1306,6 +1380,10 @@ class RuinHost final : public juce::Component,
         if (op == "workspace.classic") {
             if (!recorder || !recorder->capturing())
                 showWorkspace(false);
+            return;
+        }
+        if (op == "workspace.themeFile") {
+            chooseThemeFile(action["args"]);
             return;
         }
         if (op == "workspace.preferences") {

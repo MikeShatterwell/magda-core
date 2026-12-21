@@ -76,7 +76,11 @@ In the sampler instrument view, Map opens a key and velocity editor. Drag a zone
 
 ### Appearance
 
-In Preferences > Advanced, choose Appearance (Look at compact widths). The arrows cycle through built-in, factory and installed user themes. Studio dark uses the shared OST Maker palette. Other themes use MAGDA's resolved surface, text and control colours. The mint local and violet agent badges retain their labels and colours. Adjust text size, device spacing, full track tint and the colour policy for new clips. Apply saves the draft. Cancel leaves the workspace unchanged.
+In Preferences > Advanced, choose Appearance (Look at compact widths). The arrows cycle through built-in, factory and installed user themes. Studio dark uses the shared OST Maker palette. Other themes use MAGDA's resolved surface, text and control colours. The mint local and violet agent badges retain their labels and colours. Adjust text size, device spacing, full track tint and the colour policy for new clips. Apply saves the draft. Cancel discards the draft.
+
+Palette / files opens the track colour editor. Select a swatch or press +, then enter six hexadecimal digits and a name. Up to 16 colours are supported. Remove all entries to use the defaults. New projects use the saved palette. To include the open project, toggle the scope before returning to settings and applying. A changed project or saved palette invalidates that update.
+
+Import theme validates a local JSON file and adds it to the Themes folder. Save template writes an editable light or dark JSON file. Both file actions run independently of Apply and refuse to overwrite an existing file. Cancelling preferences leaves those files on disk and keeps the current theme selected.
 
 ### Gain staging, plug-ins and media
 

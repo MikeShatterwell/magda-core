@@ -85,6 +85,37 @@ inline Value preferences(Config& c, const Value& edits = {}, bool apply = false)
             return v.isString() && v.toString().isNotEmpty() &&
                    !v.toString().containsAnyOf("/\\:") && v.toString().length() < 256;
         });
+    juce::Array<Value> swatches;
+    for (const auto& entry : c.getTrackColourPalette()) {
+        auto hex =
+            String::toHexString(int(entry.colour & 0xffffff)).paddedLeft('0', 6).toUpperCase();
+        swatches.add(juce::Array<Value>{hex, String(entry.name)});
+    }
+    bind(
+        "TrackPalette", swatches,
+        [&](const Value& v) {
+            std::vector<Config::TrackColourEntry> palette;
+            for (const auto& row : *v.getArray()) {
+                auto name = row[1].toString().trim();
+                if (name.isEmpty())
+                    name = "Colour " + String(int(palette.size()) + 1);
+                palette.push_back({0xff000000u | uint32_t(row[0].toString().getHexValue32()),
+                                   name.toStdString()});
+            }
+            c.setTrackColourPalette(palette);
+        },
+        [](const Value& v) {
+            if (!v.isArray() || v.size() > 16)
+                return false;
+            for (const auto& row : *v.getArray())
+                if (!row.isArray() || row.size() != 2 || !row[0].isString() ||
+                    row[0].toString().length() != 6 ||
+                    !row[0].toString().containsOnly("0123456789ABCDEFabcdef") ||
+                    !row[1].isString() || row[1].toString().length() > 128 ||
+                    row[1].toString().containsAnyOf("\r\n"))
+                    return false;
+            return true;
+        });
     bind(
         "FullTrackColour", c.getTrackColourStyle() == "full",
         [&](const Value& v) { c.setTrackColourStyle(bool(v) ? "full" : "spine"); }, flag);
@@ -252,7 +283,11 @@ inline bool update(Config& config, const Value& baseline, const Value& patch) {
     if (!current.isObject())
         return false;
     for (const auto& item : patch.getDynamicObject()->getProperties())
-        if (!baseline.hasProperty(item.name) || baseline[item.name] != current[item.name])
+        if (!baseline.hasProperty(item.name) ||
+            (item.name == juce::Identifier("TrackPalette")
+                 ? juce::JSON::toString(baseline[item.name], true) !=
+                       juce::JSON::toString(current[item.name], true)
+                 : baseline[item.name] != current[item.name]))
             return false;
     auto proposed = [&](const char* name) {
         return patch.hasProperty(name) ? patch[name] : current[name];
