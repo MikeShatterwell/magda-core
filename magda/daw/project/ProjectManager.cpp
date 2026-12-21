@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ProjectManager.hpp"
+#include "AutosaveActivity.hpp"
 #include "../ui/windows/RuinPrompts.hpp"
 
 #include <juce_events/juce_events.h>
@@ -1772,8 +1773,10 @@ void ProjectManager::autoSaveTick() {
     const bool unsnapshottedEdit = isDirty_ && (autosavedGeneration_ != projectGeneration_ ||
                                                 autosavedRevision_ != mutationRevision_);
     const bool transportRunning = isTransportRunning && isTransportRunning();
+    const auto now = juce::Time::currentTimeMillis();
+    const auto deferred = autosaveDeferral_.sinceMs > 0 ? now - autosaveDeferral_.sinceMs : 0;
     const auto step =
-        stepAutosave(autosaveDeferral_, unsnapshottedEdit, juce::Time::currentTimeMillis(),
+        stepAutosave(autosaveDeferral_, unsnapshottedEdit, now,
                      currentProject_.lastModified.toMilliseconds(), transportRunning);
     if (step == AutosaveStep::Skip)
         return;
@@ -1784,16 +1787,17 @@ void ProjectManager::autoSaveTick() {
     autoSaveTimer_->startTimer(autoSaveIntervalMs_);
     if (step == AutosaveStep::SaveModel && onBeforeAutosave)
         startBackgroundAutosave(false);
-    else if (onBeforeAutosave && pluginStateCaptures)
+    else if (onBeforeAutosave && pluginStateCaptures) {
+        autosaveActivity.beginCapture(now, kAutosaveMaxDeferMs - deferred);
         startSteppedAutosave();
-    else
+    } else
         startBackgroundAutosave(true);
 }
 
 void ProjectManager::startSteppedAutosave() {
     auto capture = std::make_unique<AutosaveCapture>();
     capture->steps = pluginStateCaptures();
-    capture->epoch = autosaveEpoch_;
+    capture->epoch = ++autosaveEpoch_;
     capture->generation = projectGeneration_;
     autosaveCapture_ = std::move(capture);
     runAutosaveCaptureStep();
@@ -1819,6 +1823,24 @@ void ProjectManager::runAutosaveCaptureStep() {
     }
 
     const bool transportRunning = isTransportRunning && isTransportRunning();
+    // A chain of posted messages can starve native input and painting.
+    // Yield to the OS between reads, then check for gestures again. Never
+    // let a delayed callback advance a replacement capture.
+    const auto epoch = capture->epoch;
+    const auto resume = [epoch](int delay) {
+        juce::Timer::callAfterDelay(delay, [epoch] {
+            auto& project = getInstance();
+            if (project.autosaveCapture_ && project.autosaveCapture_->epoch == epoch)
+                project.runAutosaveCaptureStep();
+        });
+    };
+    if (!transportRunning) {
+        const auto wait = autosaveActivity.waitMs(juce::Time::currentTimeMillis());
+        if (wait > 0) {
+            resume(wait);
+            return;
+        }
+    }
     if (!transportRunning && capture->next < capture->steps.size()) {
         const auto started = juce::Time::getMillisecondCounterHiRes();
         // Moved out first: the step may run the message loop's queued control work.
@@ -1826,14 +1848,13 @@ void ProjectManager::runAutosaveCaptureStep() {
         step();
         const auto ms = juce::Time::getMillisecondCounterHiRes() - started;
         capture = autosaveCapture_.get();
-        if (capture == nullptr)
+        if (capture == nullptr || capture->epoch != epoch)
             return;
         capture->totalMs += ms;
         capture->longestMs = juce::jmax(capture->longestMs, ms);
-        if (capture->next < capture->steps.size()) {
-            juce::MessageManager::callAsync([] { getInstance().runAutosaveCaptureStep(); });
-            return;
-        }
+        // Yield after the final read as well, before serialising the model.
+        resume(32);
+        return;
     }
 
     const auto read = capture->next;

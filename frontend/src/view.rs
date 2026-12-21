@@ -7,6 +7,7 @@ pub(super) const KEY: i32 = 19;
 pub(super) const LANE: i32 = 105;
 pub(super) struct PageMarkup {
     pub html: String,
+    pub previews: Vec<std::sync::Arc<ruin::image::Image>>,
     pub targets: Vec<String>,
     pub controls: Vec<(String, String)>,
     pub dials: Vec<visuals::Dial>,
@@ -98,6 +99,7 @@ impl Workspace {
             targets: vec![],
             controls: vec![],
             dials: vec![],
+            previews: vec![],
         };
         let (w, h) = (self.w, self.h);
         if self.startup.is_object() {
@@ -1055,11 +1057,16 @@ impl Workspace {
             if right_bound > left_bound {
                 b.add("timeRange","nohit",(left_bound,96,right_bound-left_bound,bottom-96),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
             }
+            let track_rows: HashMap<_, _> = data
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (id(&t["id"]), i))
+                .collect();
             for c in rows(&self.model["clips"]) {
                 if c["view"] == "session" {
                     continue;
                 }
-                let Some(index) = data.iter().position(|t| t["id"] == c["trackId"]) else {
+                let Some(&index) = track_rows.get(&id(&c["trackId"])) else {
                     continue;
                 };
                 let y = GRID + (index as i32 - self.scroll) * TRACK + 3;
@@ -1114,6 +1121,7 @@ impl Workspace {
                     );
                 }
                 // Only the part of the source in the last peak snapshot is available mid-drag.
+                let mut preview = preview::Preview::new(l, r);
                 if c["type"] == "audio" {
                     let peaks = rows(&c["peaks"]);
                     let span = n(&c["lengthBeats"]) * self.zoom;
@@ -1130,13 +1138,7 @@ impl Workspace {
                         let idx = (position * peaks.len() as f64) as usize;
                         if let Some(v) = peaks.get(idx) {
                             let height = (n(v) * 31. / 255.) as i32;
-                            b.add(
-                                "",
-                                "nohit",
-                                (x, y + 37 - height / 2, stride.min(r - x), height.max(1)),
-                                "",
-                                "background:#18293b9e",
-                            );
+                            preview.bar(x, 15 - height / 2, stride, height.max(1), preview::WAVE);
                         }
                     }
                 }
@@ -1191,18 +1193,11 @@ impl Workspace {
                         if !occupied.insert((x, row)) {
                             continue;
                         }
-                        b.add(
-                            "",
-                            "nohit",
-                            (x, y + 22 + row, stop - x, 2),
-                            "",
-                            &format!(
-                                "background:#102538{:02x};border-radius:1px",
-                                80 + note["velocity"].as_i64().unwrap_or(88).clamp(0, 127)
-                            ),
-                        );
+                        let alpha = 80 + note["velocity"].as_i64().unwrap_or(88).clamp(0, 127);
+                        preview.bar(x, row, stop - x, 2, [16, 37, 56, alpha as u8]);
                     }
                 }
+                preview.attach(b, y + 22);
                 let width = (r - l - 1).max(2);
                 if self.agent_clip(k) {
                     b.rect("agentFrame nohit", (l, y, width, TRACK - 7));

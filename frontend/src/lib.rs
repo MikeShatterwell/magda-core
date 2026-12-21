@@ -36,6 +36,7 @@ mod parameters;
 mod pattern;
 mod plugins;
 mod preferences;
+mod preview;
 mod project;
 mod raster;
 mod recent;
@@ -1011,6 +1012,9 @@ impl Workspace {
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
                 self.doc = Document::from_html("workspace.html", &page.html);
+                for (index, image) in page.previews.into_iter().enumerate() {
+                    self.doc.set_image(&format!("clip{index}.png"), image);
+                }
                 if self.catalog.is_array() {
                     self.gallery.pictures.attach(&mut self.doc);
                 }

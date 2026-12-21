@@ -16,6 +16,12 @@ Agent and interactive saves capture the model on the message thread and compress
 
 A separate process writing the project file bypasses the live engine. A nonmodal disk notice offers Reload only for a clean session. Save As preserves both versions. The save path checks the last observed file size and modification time again before replacing an existing project. This is an optimistic check, with no automatic merge or exclusive file lock. Direct writes that preserve both metadata values may go undetected.
 
+### Timeline responsiveness
+
+Dense clips use a transparent in-memory Ruin image for the visible MIDI notes or waveform. Sparse clips keep individual rectangles. Hit testing, trimming, selection and undo still target the original clip.
+
+While stopped, automatic recovery reads hosted plug-ins one at a time. The desktop leaves 32 ms between reads to dispatch input and painting. Keyboard, drag and wheel input request a one-second quiet period before the next read. These pauses use at most six seconds of the existing autosave deferral budget. A running transport still uses the previously captured plug-in states. A plug-in read already underway cannot be interrupted. Manual saves still capture all plug-ins.
+
 ## Using the workspace
 
 - Click MAGDA or press Ctrl+K to search commands. Use arrows and Enter to choose. Escape cancels a gesture or closes an editor field.

@@ -23,6 +23,7 @@
 #include "MainWindow.hpp"
 #include "MonolithRecorder.hpp"
 #include "PluginThumbnails.hpp"
+#include "../../project/AutosaveActivity.hpp"
 #include "RuinAccessibility.hpp"
 #include "RuinAnalysis.hpp"
 #include "RuinClips.hpp"
@@ -1940,6 +1941,7 @@ class RuinHost final : public juce::Component,
         using K = juce::KeyPress;
         if (key == K::F4Key)
             return keyPressed(key, this);
+        autosaveActivity.noteInput(juce::Time::currentTimeMillis());
         auto msg = message("key");
         auto& obj = *msg.getDynamicObject();
         obj.setProperty("key", K(key.getKeyCode()).getTextDescription());
@@ -1958,6 +1960,8 @@ class RuinHost final : public juce::Component,
         return true;
     }
     void pointer(const char* kind, const juce::MouseEvent& e, float dx = 0, float dy = 0) {
+        if (std::string_view(kind) != "move" && std::string_view(kind) != "leave")
+            autosaveActivity.noteInput(juce::Time::currentTimeMillis());
         auto msg = message(kind);
         auto& obj = *msg.getDynamicObject();
         obj.setProperty("x", e.x);

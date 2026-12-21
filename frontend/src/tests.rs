@@ -1861,6 +1861,43 @@ fn retained_midi_survives_agent_updates_reorder_and_replacement() {
     assert_eq!(a.clip()["midiEvents"], json!([]));
 }
 #[test]
+fn dense_previews_keep_clip_hit_testing_and_follow_edits() {
+    let mut a = ui();
+    let mut model = example();
+    model["clips"][0]["notes"] = json!((0..512).map(|i|
+        json!({"note":48+i%17,"startBeat":i as f64/64., "lengthBeats":0.125, "velocity":97})
+    ).collect::<Vec<_>>());
+    model["revision"] = json!(8);
+    a.event(model.clone());
+    let (x, y) = center(&a, "clip12");
+    let page = a.page_markup();
+    assert!(!page.previews.is_empty());
+    assert!(page.previews[0].rgba(0).chunks_exact(4).any(|p| p[3] > 0));
+    let before = a.render().unwrap().to_vec();
+    model["revision"] = json!(9);
+    model["clips"][0]["notes"] = json!([]);
+    a.event(model);
+    assert!(a.render().unwrap() != before);
+    assert_eq!(gesture(&mut a, (x, y), 48, 0, 1)["op"], "clips.move");
+}
+
+#[test]
+fn dense_audio_preview_clips_to_the_visible_region() {
+    let a = ui();
+    let mut page = a.page_markup();
+    let mut bars = preview::Preview::new(100, 124);
+    for k in 0..30 {
+        bars.bar(96 + k, 0, 1, 31, [24, 41, 59, 158]);
+    }
+    bars.attach(&mut page, 0);
+    let image = page.previews.last().unwrap();
+    assert_eq!((image.width(), image.height()), (24, 32));
+    assert_eq!(image.rgba(0)[3], 158);
+    assert_eq!(image.rgba(0)[(31 * 24 - 1) * 4 + 3], 158);
+    assert_eq!(image.rgba(0)[31 * 24 * 4 + 3], 0);
+}
+
+#[test]
 fn retained_meter_and_transport_pixels_match_complete_frames() {
     let mut a = ui();
     let mut reference = ui();

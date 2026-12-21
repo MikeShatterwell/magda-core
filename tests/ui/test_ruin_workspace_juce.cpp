@@ -4,6 +4,7 @@
 #include "magda/daw/ui/layout/LayoutConfig.hpp"
 #include "magda/daw/ui/themes/RuinInput.hpp"
 #include "magda/daw/ui/themes/RuinPaint.hpp"
+#include "magda/daw/project/AutosaveActivity.hpp"
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
 #include "magda/daw/ui/windows/RuinClips.hpp"
 #include "magda/daw/ui/windows/RuinGain.hpp"
@@ -23,6 +24,22 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest("Timeline gestures yield to recovery within the existing autosave deadline");
+        {
+            magda::AutosaveActivity activity;
+            activity.beginCapture(1000, 60000);
+            expectEquals(activity.waitMs(1000), 0);
+            activity.noteInput(1050);
+            expectEquals(activity.waitMs(1100), 200);
+            expectEquals(activity.waitMs(2040), 10);
+            expectEquals(activity.waitMs(2050), 0);
+            activity.noteInput(6980);
+            expectEquals(activity.waitMs(7000), 0);
+            activity.beginCapture(7000, 45);
+            expectEquals(activity.waitMs(7000), 45);
+            activity.beginCapture(7010, -10);
+            expectEquals(activity.waitMs(7010), 0);
+        }
         beginTest("Slip clamps audio reads, wraps loops and leaves MIDI placement alone");
         {
             magda::ClipInfo clip;
