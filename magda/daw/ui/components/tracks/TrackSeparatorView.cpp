@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "TrackSeparatorView.hpp"
 
 #include "core/SelectionManager.hpp"
@@ -38,7 +39,7 @@ void TrackSeparatorView::paint(juce::Graphics& g) {
                            .translated(0.0f, static_cast<float>(textLength)));
         g.setFont(font);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-        g.drawText(track->name, 0, 0, textLength, getWidth(), juce::Justification::centred, true);
+        ruin::drawText(g, track->name, 0, 0, textLength, getWidth(), juce::Justification::centred, true);
     }
 }
 

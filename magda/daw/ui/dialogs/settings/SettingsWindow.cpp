@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "SettingsWindow.hpp"
 
 #include <algorithm>
@@ -60,22 +61,22 @@ class SidebarRow : public juce::Component {
         auto bounds = getLocalBounds().toFloat().reduced(6.0f, 1.0f);
         if (selected_) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-            g.fillRoundedRectangle(bounds, 4.0f);
+            ruin::fillRoundedRectangle(g, bounds, 4.0f);
         } else if (isMouseOver()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE).withAlpha(0.5f));
-            g.fillRoundedRectangle(bounds, 4.0f);
+            ruin::fillRoundedRectangle(g, bounds, 4.0f);
         }
         auto text = bounds.reduced(10.0f, 0.0f);
         if (count_ > 0) {
             g.setColour(ActiveTheme::getAccentColour());
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
-            g.drawText(juce::String(count_), text.removeFromRight(24.0f),
+            ruin::drawText(g, juce::String(count_), text.removeFromRight(24.0f),
                        juce::Justification::centredRight);
         }
         g.setColour(ActiveTheme::getColour(selected_ ? ActiveTheme::TEXT_PRIMARY
                                                      : ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getUIFont(13.0f));
-        g.drawText(title_, text, juce::Justification::centredLeft, true);
+        ruin::drawText(g, title_, text, juce::Justification::centredLeft, true);
     }
 
     void mouseEnter(const juce::MouseEvent&) override {
@@ -110,7 +111,7 @@ class SearchBox : public juce::TextEditor {
     void paint(juce::Graphics& g) override {
         const auto box = getLocalBounds().toFloat().reduced(0.5f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
-        g.fillRoundedRectangle(box, 6.0f);
+        ruin::fillRoundedRectangle(g, box, 6.0f);
         juce::TextEditor::paint(g);
     }
 
@@ -123,7 +124,7 @@ class SearchBox : public juce::TextEditor {
         if (isEmpty() && !focused) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
             g.setFont(FontManager::getInstance().getMonoFont(10.5f));
-            g.drawText(hint(), getLocalBounds().withTrimmedRight(10),
+            ruin::drawText(g, hint(), getLocalBounds().withTrimmedRight(10),
                        juce::Justification::centredRight, false);
         }
     }
@@ -281,7 +282,7 @@ class SettingsWindow::Panel : public juce::Component, private juce::Timer {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
         g.setColour(ActiveTheme::getBackgroundColour());
         g.fillRect(sidebarBounds_);
         g.setColour(ActiveTheme::getBorderColour());

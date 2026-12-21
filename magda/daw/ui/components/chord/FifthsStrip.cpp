@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "FifthsStrip.hpp"
 
 #include <cmath>
@@ -103,7 +104,7 @@ void FifthsStrip::paint(juce::Graphics& g) {
             if (segment == target)
                 fill = fill.interpolatedWith(highlight, 0.35f);
             g.setColour(fill);
-            g.fillRoundedRectangle(cell, 4.0f);
+            ruin::fillRoundedRectangle(g, cell, 4.0f);
             if (segment == target) {
                 g.setColour(highlight);
                 g.drawRoundedRectangle(cell.reduced(0.5f), 4.0f, 1.2f);
@@ -119,12 +120,12 @@ void FifthsStrip::paint(juce::Graphics& g) {
                 cell.getWidth(), nameSize * 1.25f + (degree.isNotEmpty() ? nameSize : 0.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
             g.setFont(fonts.getUIFontMedium(nameSize));
-            g.drawText(ChordWheel::labelFor(root, quality), text.removeFromTop(nameSize * 1.25f),
+            ruin::drawText(g, ChordWheel::labelFor(root, quality), text.removeFromTop(nameSize * 1.25f),
                        juce::Justification::centred, false);
             if (degree.isNotEmpty()) {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
                 g.setFont(fonts.getUIFont(nameSize * 0.75f));
-                g.drawText(degree, text, juce::Justification::centred, false);
+                ruin::drawText(g, degree, text, juce::Justification::centred, false);
             }
         }
     }

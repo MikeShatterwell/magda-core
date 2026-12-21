@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "modulation/LFOPhaseOverlay.hpp"
 
 #include <cmath>
@@ -30,7 +31,7 @@ bool LFOPhaseOverlay::hitTest(int /*x*/, int /*y*/) {
 
 void LFOPhaseOverlay::paint(juce::Graphics& g) {
     // Background (opaque)
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::CURVE_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::CURVE_BACKGROUND));
 
     if (!modInfo_ || getWidth() <= 0 || getHeight() <= 0)
         return;

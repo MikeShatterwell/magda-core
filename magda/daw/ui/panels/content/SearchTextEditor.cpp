@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "SearchTextEditor.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/FontManager.hpp"
+#include "../../themes/Ruin.hpp"
 
 namespace magda::daw::ui {
 
@@ -70,13 +72,20 @@ void SearchTextEditor::paintOverChildren(juce::Graphics& g) {
         const juce::String hint = "Ctrl F";
 #endif
         const float w = juce::GlyphArrangement::getStringWidth(font, hint) + 10.0f;
+        if (juce::GlyphArrangement::getStringWidth(getFont(), placeholder_) + w + 44.0f >
+            box.getWidth())
+            return;
         const auto badge =
             juce::Rectangle<float>(box.getRight() - w - 8.0f, box.getCentreY() - 8.0f, w, 16.0f);
+        if (ruin::face(g, badge.toNearestInt(), juce::Colours::transparentBlack,
+                       ActiveTheme::getBorderColour(), 3) &&
+            ruin::label(g, badge.toNearestInt(), hint, dim, 10.f, false, true))
+            return;
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(badge, 3.0f, 1.0f);
         g.setColour(dim);
         g.setFont(font);
-        g.drawText(hint, badge, juce::Justification::centred, false);
+        ruin::drawText(g, hint, badge, juce::Justification::centred, false);
     }
 }
 

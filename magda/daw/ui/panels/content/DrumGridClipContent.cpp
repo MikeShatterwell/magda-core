@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "DrumGridClipContent.hpp"
 #include "NoteReview.hpp"
 #include "PatternOps.hpp"
@@ -504,7 +505,7 @@ class DrumGridClipGrid : public juce::Component,
         auto bounds = getLocalBounds();
 
         // Background
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::MIDI_DRUM_ROW));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::MIDI_DRUM_ROW));
 
         if (!padRows_ || padRows_->empty())
             return;
@@ -616,7 +617,7 @@ class DrumGridClipGrid : public juce::Component,
                 int gh = rowHeight_ - 2;
 
                 g.setColour(ghost.colour.withAlpha(0.35f));
-                g.fillRoundedRectangle(static_cast<float>(gx), static_cast<float>(gy + 1),
+                ruin::fillRoundedRectangle(g, static_cast<float>(gx), static_cast<float>(gy + 1),
                                        static_cast<float>(gw), static_cast<float>(gh), 2.0f);
                 g.setColour(ghost.colour.withAlpha(0.6f));
                 g.drawRoundedRectangle(static_cast<float>(gx), static_cast<float>(gy + 1),
@@ -1345,7 +1346,7 @@ class DrumGridClipGrid : public juce::Component,
                         static_cast<float>(x), static_cast<float>(y + 1), static_cast<float>(w),
                         static_cast<float>(rowHeight_ - 2));
                     g.setColour(colour.withAlpha(0.22f));
-                    g.fillRoundedRectangle(rect, 2.0f);
+                    ruin::fillRoundedRectangle(g, rect, 2.0f);
                     g.setColour(colour.withAlpha(0.45f));
                     g.drawRoundedRectangle(rect, 2.0f, 1.0f);
                 }
@@ -1491,7 +1492,7 @@ class DrumGridClipGrid : public juce::Component,
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.35f));
         for (double beat : repeatStampBeats()) {
             const int x = beatToPixel(clipBeatToDisplayBeat(beat));
-            g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(y + 1),
+            ruin::fillRoundedRectangle(g, static_cast<float>(x), static_cast<float>(y + 1),
                                    static_cast<float>(width), static_cast<float>(height), 2.0f);
         }
     }
@@ -1775,7 +1776,7 @@ class DrumGridClipGrid : public juce::Component,
                 static_cast<float>(cell), static_cast<float>(cell));
             const float alpha = (*padRows_)[static_cast<size_t>(rowIndex)].muted ? 0.35f : 1.0f;
             g.setColour(colour.withAlpha(0.85f * alpha));
-            g.fillRoundedRectangle(rect, 2.0f);
+            ruin::fillRoundedRectangle(g, rect, 2.0f);
             g.setColour(colour.brighter(0.6f).withAlpha(alpha));
             g.drawRoundedRectangle(rect, 2.0f, 1.0f);
         }
@@ -1929,7 +1930,7 @@ class DrumGridRowLabels : public juce::Component {
     // name; group headers read KICK / SNARE / HATS / PERC and collapse on click.
     void paint(juce::Graphics& g) override {
         auto bounds = getLocalBounds();
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::MIDI_DRUM_LABEL));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::MIDI_DRUM_LABEL));
 
         if (!padRows_ || padRows_->empty())
             return;
@@ -1954,7 +1955,7 @@ class DrumGridRowLabels : public juce::Component {
                 g.fillRect(rowArea);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                 g.setFont(fonts.getUIFontBold(9.0f).withExtraKerningFactor(0.15f));
-                g.drawText(padRow.name, rowArea.withTrimmedLeft(10),
+                ruin::drawText(g, padRow.name, rowArea.withTrimmedLeft(10),
                            juce::Justification::centredLeft, false);
                 const bool collapsed = isGroupCollapsed && isGroupCollapsed(padRow.group);
                 drawDisclosure(g, rowArea.withLeft(rowArea.getRight() - 18), !collapsed,
@@ -1994,18 +1995,18 @@ class DrumGridRowLabels : public juce::Component {
                 g.drawRoundedRectangle(muteBox.toFloat().reduced(0.5f), 2.5f, 1.0f);
                 if (padRow.muted) {
                     g.setColour(amber.withAlpha(0.25f));
-                    g.fillRoundedRectangle(muteBox.toFloat().reduced(1.0f), 2.0f);
+                    ruin::fillRoundedRectangle(g, muteBox.toFloat().reduced(1.0f), 2.0f);
                     g.setColour(amber);
                 }
                 g.setFont(fonts.getUIFontBold(8.0f));
-                g.drawText("M", muteBox, juce::Justification::centred, false);
+                ruin::drawText(g, "M", muteBox, juce::Justification::centred, false);
             }
             g.setFont(noteFont);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM).withAlpha(dim));
             const auto noteName =
                 juce::MidiMessage::getMidiNoteName(padRow.noteNumber, true, true, 3);
             const int noteWidth = 26;
-            g.drawText(noteName, right.removeFromRight(noteWidth),
+            ruin::drawText(g, noteName, right.removeFromRight(noteWidth),
                        juce::Justification::centredRight, false);
 
             if (rowHeight_ >= 10) {
@@ -2014,7 +2015,7 @@ class DrumGridRowLabels : public juce::Component {
                 g.setColour((padRow.hasChain ? ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY)
                                              : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY))
                                 .withAlpha(dim));
-                g.drawText(padRow.name, nameArea, juce::Justification::centredLeft, true);
+                ruin::drawText(g, padRow.name, nameArea, juce::Justification::centredLeft, true);
                 if (padRow.muted) {
                     const int textWidth = juce::jmin(
                         nameArea.getWidth(),
@@ -2657,7 +2658,7 @@ void DrumGridClipContent::onGridResolutionChanged() {
 // ============================================================================
 
 void DrumGridClipContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 
     if (getWidth() <= 0 || getHeight() <= 0)
         return;
@@ -2671,7 +2672,7 @@ void DrumGridClipContent::paint(juce::Graphics& g) {
     if (showChordLane_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
         g.setFont(FontManager::getInstance().getUIFontBold(9.0f).withExtraKerningFactor(0.15f));
-        g.drawText("CHORDS", SIDEBAR_WIDTH + 10, 0, leftColumns - 10, CHORD_LANE_HEIGHT,
+        ruin::drawText(g, "CHORDS", SIDEBAR_WIDTH + 10, 0, leftColumns - 10, CHORD_LANE_HEIGHT,
                    juce::Justification::centredLeft);
         drawChordLane(g, {gridLeftX(), 0, getWidth() - gridLeftX(), CHORD_LANE_HEIGHT});
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -2706,13 +2707,13 @@ void DrumGridClipContent::drawChordLane(juce::Graphics& g, juce::Rectangle<int> 
                              playheadTimelineBeat_ < chord.startBeat + chord.lengthBeats;
         g.setColour(ActiveTheme::getColour(current ? ActiveTheme::MIDI_CHORD_BLOCK_CURRENT
                                                    : ActiveTheme::MIDI_CHORD_BLOCK));
-        g.fillRoundedRectangle(block.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, block.toFloat(), 3.0f);
         g.setColour(
             ActiveTheme::getColour(ActiveTheme::MIDI_NOTE).withAlpha(current ? 1.0f : 0.7f));
         g.fillRect(block.withWidth(2));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(FontManager::getInstance().getUIFontMedium(11.0f));
-        g.drawText(notation.format(chord.name), block.withTrimmedLeft(7),
+        ruin::drawText(g, notation.format(chord.name), block.withTrimmedLeft(7),
                    juce::Justification::centredLeft, true);
     }
     g.restoreState();

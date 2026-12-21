@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "slot/DeviceSlotContentPainter.hpp"
 
 #include "core/StringTable.hpp"
@@ -60,7 +61,7 @@ bool paintLoadState(juce::Graphics& g, juce::Rectangle<int> contentArea,
     if (loadState == magda::DeviceLoadState::Unavailable) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::STATUS_WARNING));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawFittedText(tr("devices.unavailable").replace("{0}", state.deviceName),
+        ruin::drawFittedText(g, tr("devices.unavailable").replace("{0}", state.deviceName),
                          contentArea.reduced(8), juce::Justification::centred, 4);
         return true;
     }
@@ -68,14 +69,14 @@ bool paintLoadState(juce::Graphics& g, juce::Rectangle<int> contentArea,
     if (loadState == magda::DeviceLoadState::Loading) {
         g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.6f));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText("Loading...", contentArea, juce::Justification::centred);
+        ruin::drawText(g, "Loading...", contentArea, juce::Justification::centred);
         return true;
     }
 
     if (loadState == magda::DeviceLoadState::Failed) {
         g.setColour(juce::Colours::red.withAlpha(0.7f));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText("Failed to load", contentArea, juce::Justification::centred);
+        ruin::drawText(g, "Failed to load", contentArea, juce::Justification::centred);
         return true;
     }
 

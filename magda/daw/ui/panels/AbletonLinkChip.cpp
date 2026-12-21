@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "AbletonLinkChip.hpp"
 
 #include <cmath>
@@ -79,7 +80,7 @@ void AbletonLinkChip::paintButton(juce::Graphics& g, bool highlighted, bool down
 
     g.setColour(on_ ? accent.withAlpha(0.14f)
                     : ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL));
-    g.fillRoundedRectangle(bounds, kCornerRadius);
+    ruin::fillRoundedRectangle(g, bounds, kCornerRadius);
     auto border =
         on_ ? accent.withAlpha(0.5f) : ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER);
     if (highlighted || down)

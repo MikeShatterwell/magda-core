@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "MainView.hpp"
 
 #include <BinaryData.h>
@@ -1069,7 +1070,7 @@ juce::Rectangle<int> MainView::trackAreaBounds(const ArrangementLayout& layout) 
 }
 
 void MainView::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
     // Draw top border for visual separation from transport above
     g.setColour(ActiveTheme::getBorderColour());
@@ -2669,7 +2670,7 @@ void MainView::SelectionOverlayComponent::drawRecordingRegion(juce::Graphics& g)
             auto clipColour = juce::Colour(projectDefaults.colourForIndex(
                 static_cast<int>(ClipManager::getInstance().getArrangementClipCount())));
             g.setColour(clipColour.darker(0.3f));
-            g.fillRoundedRectangle(startX, drawY, endX - startX, drawHeight, 3.0f);
+            ruin::fillRoundedRectangle(g, startX, drawY, endX - startX, drawHeight, 3.0f);
 
             // Red recording border
             g.setColour(juce::Colours::red);
@@ -2785,7 +2786,7 @@ void MainView::MasterHeaderPanel::setupControls() {
 void MainView::MasterHeaderPanel::paint(juce::Graphics& g) {
     // The track headers' selected body.
     const bool selected = SelectionManager::getInstance().isTrackSelected(MASTER_TRACK_ID);
-    g.fillAll(ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
+    ruin::fillAll(g, ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_ICON_HOVER_BG
                                               : ActiveTheme::PANEL_BACKGROUND));
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRect(getLocalBounds(), 1);
@@ -2955,7 +2956,7 @@ MainView::MasterOutputPanel::~MasterOutputPanel() {
 void MainView::MasterOutputPanel::paint(juce::Graphics& g) {
     // The track headers' selected I/O column (paintIOColumn).
     const auto base = ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND);
-    g.fillAll(
+    ruin::fillAll(g,
         SelectionManager::getInstance().isTrackSelected(MASTER_TRACK_ID)
             ? base.interpolatedWith(ActiveTheme::getColour(ActiveTheme::DEVICE_ICON_HOVER_BG), 0.3f)
             : base);
@@ -3005,7 +3006,7 @@ MainView::MasterContentPanel::MasterContentPanel() = default;
 
 void MainView::MasterContentPanel::paint(juce::Graphics& g) {
     // Background matching track content area
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
 
     // Border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -3014,7 +3015,7 @@ void MainView::MasterContentPanel::paint(juce::Graphics& g) {
     // Draw a subtle indicator that this is the master output area
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.3f));
     g.setFont(FontManager::getInstance().getUIFont(11.0f));
-    g.drawText(tr("common.master_output"), getLocalBounds(), juce::Justification::centred);
+    ruin::drawText(g, tr("common.master_output"), getLocalBounds(), juce::Justification::centred);
 }
 
 // ===== TrackManagerListener — aux track management =====
@@ -3251,7 +3252,7 @@ void MainView::AuxHeadersPanel::rebuildAuxRows() {
 
 void MainView::AuxHeadersPanel::paint(juce::Graphics& g) {
     // Slightly different background to distinguish from regular tracks
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.1f));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE).darker(0.1f));
 
     // The track headers' selected body.
     auto& selection = SelectionManager::getInstance();
@@ -3275,7 +3276,7 @@ void MainView::AuxHeadersPanel::paint(juce::Graphics& g) {
                           (folded() ? "   " + names.joinIntoString(", ") : juce::String());
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText(text, getLocalBounds().removeFromTop(bar).reduced(8, 0),
+        ruin::drawText(g, text, getLocalBounds().removeFromTop(bar).reduced(8, 0),
                    juce::Justification::centredLeft, true);
     }
 }
@@ -3388,7 +3389,7 @@ void MainView::AuxHeadersPanel::updateMetering(AudioEngine* engine) {
 
 void MainView::AuxContentPanel::paint(juce::Graphics& g) {
     // Background matching track content but slightly different to distinguish aux
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND).darker(0.05f));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND).darker(0.05f));
 
     // Border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));

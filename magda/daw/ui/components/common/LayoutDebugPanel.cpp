@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "LayoutDebugPanel.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -31,7 +32,7 @@ LayoutDebugPanel::LayoutDebugPanel() {
 void LayoutDebugPanel::paint(juce::Graphics& g) {
     // Semi-transparent dark background
     g.setColour(juce::Colour(0xE0101015));
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 8.0f);
+    ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 8.0f);
 
     // Border
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
@@ -40,7 +41,7 @@ void LayoutDebugPanel::paint(juce::Graphics& g) {
     // Title
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
     g.setFont(13.0f);
-    g.drawText("Layout Debug (F11)", 10, 5, getWidth() - 20, 20, juce::Justification::centred);
+    ruin::drawText(g, "Layout Debug (F11)", 10, 5, getWidth() - 20, 20, juce::Justification::centred);
 }
 
 void LayoutDebugPanel::resized() {

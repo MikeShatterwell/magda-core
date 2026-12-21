@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "PostFxPanelContent.hpp"
 
 #include <map>
@@ -40,7 +41,7 @@ class PostFxPanelContent::Container : public juce::Component, public juce::DragA
                               owner_.dropInsertIndex_ == static_cast<int>(owner_.slots_.size());
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY)
                         .withAlpha(appendHi ? 0.18f : 0.06f));
-        g.fillRoundedRectangle(appendZone.reduced(6, 10).toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, appendZone.reduced(6, 10).toFloat(), 4.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY)
                         .withAlpha(appendHi ? 0.75f : 0.24f));
         g.drawRoundedRectangle(appendZone.reduced(6, 10).toFloat(), 4.0f, 1.0f);
@@ -57,7 +58,7 @@ class PostFxPanelContent::Container : public juce::Component, public juce::DragA
             g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.5f));
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
             for (int i = 0; i < text.length(); ++i) {
-                g.drawText(juce::String::charToString(text[i]),
+                ruin::drawText(g, juce::String::charToString(text[i]),
                            juce::Rectangle<int>(appendZone.getX(), y + i * lineH,
                                                 appendZone.getWidth(), lineH),
                            juce::Justification::centred);
@@ -70,7 +71,7 @@ class PostFxPanelContent::Container : public juce::Component, public juce::DragA
             hintArea.setRight(appendZone.getX());
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(12.0f));
-            g.drawText("Drop effects here to process after the FX chain", hintArea,
+            ruin::drawText(g, "Drop effects here to process after the FX chain", hintArea,
                        juce::Justification::centred);
         }
 
@@ -161,9 +162,9 @@ class PostFxPanelContent::FaderSideTag : public juce::Component, public juce::To
                              : ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(9.5f));
         const int lineH = getHeight() / 2;
-        g.drawText(isPostFader() ? "POST" : "PRE", juce::Rectangle<int>(0, 0, getWidth(), lineH),
+        ruin::drawText(g, isPostFader() ? "POST" : "PRE", juce::Rectangle<int>(0, 0, getWidth(), lineH),
                    juce::Justification::centred);
-        g.drawText("FADER", juce::Rectangle<int>(0, lineH, getWidth(), getHeight() - lineH),
+        ruin::drawText(g, "FADER", juce::Rectangle<int>(0, lineH, getWidth(), getHeight() - lineH),
                    juce::Justification::centred);
     }
 
@@ -447,7 +448,7 @@ void PostFxPanelContent::layoutSlots() {
 void PostFxPanelContent::paint(juce::Graphics& g) {
     // No header bar; the "POST-FX" watermark runs vertically down the add strip
     // (drawn by the container).
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 }
 
 void PostFxPanelContent::showAddDeviceMenu() {

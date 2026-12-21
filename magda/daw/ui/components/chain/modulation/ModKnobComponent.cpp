@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "ui/components/automation/AutomationMenu.hpp"
 #include "modulation/ModKnobComponent.hpp"
 
@@ -205,7 +206,7 @@ void ModKnobComponent::paint(juce::Graphics& g) {
     g.setColour(inLinkMode ? accent.withAlpha(0.15f)
                            : ActiveTheme::getColour(selected_ ? ActiveTheme::DEVICE_ROW_SELECTED
                                                               : ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(bounds, 5.0f);
+    ruin::fillRoundedRectangle(g, bounds, 5.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
     if (selected_) {
@@ -218,25 +219,25 @@ void ModKnobComponent::paint(juce::Graphics& g) {
         const auto top = getLocalBounds().reduced(CARD_PADDING, 6).removeFromTop(NAME_LABEL_HEIGHT);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
         g.setFont(fonts.getMonoFont(9.0f).withExtraKerningFactor(0.06f));
-        g.drawText(typeTag(), top, juce::Justification::centredRight, false);
+        ruin::drawText(g, typeTag(), top, juce::Justification::centredRight, false);
     }
 
     const auto bottom = bottomRow();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_VALUE_TEXT));
     g.setFont(fonts.getMonoFont(10.5f));
     const auto count = linkButton_->getBounds().translated(-linkButton_->getWidth() - 2, 0);
-    g.drawText(timingText(), bottom.withRight(count.getX() - 2), juce::Justification::centredLeft,
+    ruin::drawText(g, timingText(), bottom.withRight(count.getX() - 2), juce::Justification::centredLeft,
                true);
     if (currentMod_.isLinked()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(fonts.getMonoFont(10.0f));
-        g.drawText(juce::String(static_cast<int>(currentMod_.links.size())), count,
+        ruin::drawText(g, juce::String(static_cast<int>(currentMod_.links.size())), count,
                    juce::Justification::centredRight, false);
     }
 
     if (!currentMod_.enabled) {
         g.setColour(juce::Colours::black.withAlpha(0.5f));
-        g.fillRoundedRectangle(bounds, 5.0f);
+        ruin::fillRoundedRectangle(g, bounds, 5.0f);
     }
 }
 

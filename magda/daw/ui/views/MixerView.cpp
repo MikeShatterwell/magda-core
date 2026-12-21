@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
+#include "../themes/RuinControls.hpp"
 #include "ui/components/automation/AutomationMenu.hpp"
 #include "MixerView.hpp"
 
@@ -95,7 +97,7 @@ class AddSendButton : public juce::Button {
         else if (isHighlighted)
             fill = fill.brighter(0.1f);
         g.setColour(fill.withMultipliedAlpha(opacity));
-        g.fillRoundedRectangle(box, 4.0f);
+        ruin::fillRoundedRectangle(g, box, 4.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withMultipliedAlpha(opacity));
         g.drawRoundedRectangle(box, 4.0f, 1.0f);
 
@@ -105,9 +107,9 @@ class AddSendButton : public juce::Button {
         g.setColour(
             ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withMultipliedAlpha(opacity));
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("Add Send", bounds.reduced(6, 0), juce::Justification::centredLeft);
+        ruin::drawText(g, "Add Send", bounds.reduced(6, 0), juce::Justification::centredLeft);
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText("+", plusRect, juce::Justification::centred);
+        ruin::drawText(g, "+", plusRect, juce::Justification::centred);
     }
 };
 
@@ -198,7 +200,7 @@ class StripDropLine : public juce::Component {
         setInterceptsMouseClicks(false, false);
     }
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
     }
 };
 
@@ -379,7 +381,7 @@ class MixerView::ChannelStrip::DbScale : public juce::Component {
 
             float textHeight = metrics.labelTextHeight;
             float textY = y - textHeight / 2.0f;
-            g.drawText(labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
+            ruin::drawText(g, labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
                        static_cast<int>(labelWidth), static_cast<int>(textHeight),
                        juce::Justification::centredLeft, false);
         }
@@ -1235,9 +1237,7 @@ void MixerView::ChannelStrip::paint(juce::Graphics& g) {
     const auto panel = ActiveTheme::getPanelBackgroundColour();
     const auto identity = coloured ? swatch : ActiveTheme::getAccentColour();
     const auto face = panel.interpolatedWith(identity, selected ? 0.19f : 0.035f);
-    g.setGradientFill(juce::ColourGradient(face.brighter(0.055f),0.f,0.f,face.darker(0.08f),
-                                           0.f,static_cast<float>(getHeight()),false));
-    g.fillRect(ownBounds);
+    ruin::surface(g, ownBounds, ruin::Surface::rail, face);
     if (selected) {
         g.setColour(identity);
         g.fillRect(ownBounds.getX(),0,2,ownBounds.getHeight());
@@ -2443,7 +2443,7 @@ void MixerView::masterChannelChanged() {
 
 void MixerView::paint(juce::Graphics& g) {
     MAGDA_MONITOR_SCOPE("UIFrame");
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
     // Left border (visible when side panel is collapsed)
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));

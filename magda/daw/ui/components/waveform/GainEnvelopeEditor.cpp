@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "GainEnvelopeEditor.hpp"
 
 #include <algorithm>
@@ -394,7 +395,7 @@ void GainEnvelopeEditor::paintLevelGuides(juce::Graphics& g, int left, int right
                                     : juce::String(static_cast<int>(db));
         g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.8f));
         const auto labelY = y < 14.0f ? juce::roundToInt(y) + 1 : juce::roundToInt(y) - 12;
-        g.drawText(label, left + 4, labelY, 28, 11, juce::Justification::centredLeft, false);
+        ruin::drawText(g, label, left + 4, labelY, 28, 11, juce::Justification::centredLeft, false);
     }
 }
 

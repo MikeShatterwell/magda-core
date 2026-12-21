@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "InspectorContainer.hpp"
 
 #include <utility>
@@ -94,7 +95,7 @@ void InspectorContainer::onDeactivated() {
 }
 
 void InspectorContainer::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 }
 
 void InspectorContainer::resized() {

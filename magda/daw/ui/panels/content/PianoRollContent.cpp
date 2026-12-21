@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "PianoRollContent.hpp"
 
 #include <algorithm>
@@ -940,7 +941,7 @@ void PianoRollContent::onGridResolutionChanged() {
 // ============================================================================
 
 void PianoRollContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 
     if (getWidth() <= 0 || getHeight() <= 0)
         return;
@@ -959,7 +960,7 @@ void PianoRollContent::paint(juce::Graphics& g) {
         if (!chordFocusMode()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
             g.setFont(FontManager::getInstance().getUIFontBold(9.0f).withExtraKerningFactor(0.15f));
-            g.drawText("CHORDS", header.withTrimmedLeft(10), juce::Justification::centredLeft);
+            ruin::drawText(g, "CHORDS", header.withTrimmedLeft(10), juce::Justification::centredLeft);
         }
         drawChordRow(g, chordArea);
 
@@ -1825,9 +1826,9 @@ void PianoRollContent::drawSpineChordBlock(juce::Graphics& g, juce::Rectangle<in
     g.setColour(previewing ? spine.withAlpha(0.25f)
                            : ActiveTheme::getColour(lit ? ActiveTheme::MIDI_CHORD_BLOCK_CURRENT
                                                         : ActiveTheme::MIDI_CHORD_BLOCK));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
     g.setColour(spine);
-    g.fillRoundedRectangle(bounds.withWidth(juce::jmin(4.0f, bounds.getWidth())), 2.0f);
+    ruin::fillRoundedRectangle(g, bounds.withWidth(juce::jmin(4.0f, bounds.getWidth())), 2.0f);
     if (block.getWidth() < 28)
         return;
 
@@ -1849,7 +1850,7 @@ void PianoRollContent::drawSpineChordBlock(juce::Graphics& g, juce::Rectangle<in
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
     g.setFont(fonts.getUIFontMedium(nameSize));
-    g.drawText(magda::music::NotationSettings::getInstance().format(annotation.chordName),
+    ruin::drawText(g, magda::music::NotationSettings::getInstance().format(annotation.chordName),
                stack.removeFromTop(nameHeight), juce::Justification::centredLeft, true);
     if (!detail)
         return;
@@ -1861,7 +1862,7 @@ void PianoRollContent::drawSpineChordBlock(juce::Graphics& g, juce::Rectangle<in
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         const int width =
             juce::roundToInt(std::ceil(juce::GlyphArrangement::getStringWidth(font, degree))) + 2;
-        g.drawText(degree, row.removeFromLeft(width), juce::Justification::centredLeft, false);
+        ruin::drawText(g, degree, row.removeFromLeft(width), juce::Justification::centredLeft, false);
         row.removeFromLeft(8);
     }
     g.setColour(spine.withAlpha(0.9f));
@@ -1907,7 +1908,7 @@ void PianoRollContent::drawChordRow(juce::Graphics& g, juce::Rectangle<int> area
         const juce::String hint = chordFocusMode()
                                       ? "Click the lane to add a chord"
                                       : "No chords - press the scan button to detect from notes";
-        g.drawText(hint, area.reduced(8, 0), juce::Justification::centredLeft, true);
+        ruin::drawText(g, hint, area.reduced(8, 0), juce::Justification::centredLeft, true);
         return;
     }
 
@@ -1994,7 +1995,7 @@ void PianoRollContent::drawChordRow(juce::Graphics& g, juce::Rectangle<int> area
                                                        ? ActiveTheme::MIDI_CHORD_BLOCK_CURRENT
                                                        : ActiveTheme::MIDI_CHORD_BLOCK));
             }
-            g.fillRoundedRectangle(blockBounds.toFloat(), 3.0f);
+            ruin::fillRoundedRectangle(g, blockBounds.toFloat(), 3.0f);
             g.setColour(
                 ActiveTheme::getColour(ActiveTheme::MIDI_NOTE).withAlpha(current ? 1.0f : 0.7f));
             g.fillRect(blockBounds.withWidth(2));
@@ -2009,7 +2010,7 @@ void PianoRollContent::drawChordRow(juce::Graphics& g, juce::Rectangle<int> area
                                              static_cast<float>(blockBounds.getHeight() - 6));
                 const auto spineColour = previewing ? fillColour : chordTrackColour;
                 g.setColour(spineColour.withAlpha(previewing || selected ? 1.0f : 0.85f));
-                g.fillRoundedRectangle(spine, 1.5f);
+                ruin::fillRoundedRectangle(g, spine, 1.5f);
             }
 
             // Chord name(s) in the active notation (C / solfège / both).
@@ -2019,19 +2020,19 @@ void PianoRollContent::drawChordRow(juce::Graphics& g, juce::Rectangle<int> area
                 if (isChordTrackLane) {
                     // Chord track's own chord: left, with spine.
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                    g.drawText(notation.format(annotation.chordName),
+                    ruin::drawText(g, notation.format(annotation.chordName),
                                blockBounds.withTrimmedLeft(12).withTrimmedRight(4),
                                juce::Justification::centredLeft, true);
                 } else {
                     // MIDI track chord: always right, no decoration.
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                    g.drawText(notation.format(annotation.chordName),
+                    ruin::drawText(g, notation.format(annotation.chordName),
                                blockBounds.withTrimmedLeft(8).withTrimmedRight(8),
                                juce::Justification::centredRight, true);
                     // Intended chord-track chord (overlay only): left, with spine.
                     if (comparing) {
                         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                        g.drawText(notation.format(intendedName),
+                        ruin::drawText(g, notation.format(intendedName),
                                    blockBounds.withTrimmedLeft(12).withTrimmedRight(4),
                                    juce::Justification::centredLeft, true);
                     }
@@ -2048,8 +2049,8 @@ void PianoRollContent::drawChordRow(juce::Graphics& g, juce::Rectangle<int> area
             constexpr int handleW = 3;
             auto lh = blockBounds.withWidth(handleW).reduced(0, 3);
             auto rh = lh.withX(blockBounds.getRight() - handleW);
-            g.fillRoundedRectangle(lh.toFloat(), 1.5f);
-            g.fillRoundedRectangle(rh.toFloat(), 1.5f);
+            ruin::fillRoundedRectangle(g, lh.toFloat(), 1.5f);
+            ruin::fillRoundedRectangle(g, rh.toFloat(), 1.5f);
         }
     }
 
@@ -2088,18 +2089,18 @@ void PianoRollContent::drawChordRow(juce::Graphics& g, juce::Rectangle<int> area
 
             // Faint reference card + chord-track spine.
             g.setColour(chordTrackColour.withAlpha(0.10f));
-            g.fillRoundedRectangle(blockBounds.toFloat(), 4.0f);
+            ruin::fillRoundedRectangle(g, blockBounds.toFloat(), 4.0f);
             if (blockBounds.getWidth() > 8) {
                 juce::Rectangle<float> spine(static_cast<float>(blockBounds.getX() + 3),
                                              static_cast<float>(blockBounds.getY() + 3), 3.0f,
                                              static_cast<float>(blockBounds.getHeight() - 6));
                 g.setColour(chordTrackColour.withAlpha(0.85f));
-                g.fillRoundedRectangle(spine, 1.5f);
+                ruin::fillRoundedRectangle(g, spine, 1.5f);
             }
             if (blockBounds.getWidth() > 14) {
                 g.setFont(FontManager::getInstance().getUIFontMedium(13.0f));
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                g.drawText(notation.format(mc.name),
+                ruin::drawText(g, notation.format(mc.name),
                            blockBounds.withTrimmedLeft(12).withTrimmedRight(4),
                            juce::Justification::centredLeft, true);
                 g.setFont(FontManager::getInstance().getUIFont(11.0f));
@@ -2250,7 +2251,7 @@ void PianoRollContent::drawVelocityHeader(juce::Graphics& g, juce::Rectangle<int
     auto labelArea = area.removeFromLeft(KEYBOARD_WIDTH);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     g.setFont(magda::FontManager::getInstance().getUIFont(11.0f));
-    g.drawText("Velocity", labelArea.reduced(4, 0), juce::Justification::centredLeft, true);
+    ruin::drawText(g, "Velocity", labelArea.reduced(4, 0), juce::Justification::centredLeft, true);
 }
 
 void PianoRollContent::updateVelocityLane() {

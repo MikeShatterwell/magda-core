@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../../../themes/RuinPaint.hpp"
 #include "ClipLabelsSection.hpp"
 
 #include <algorithm>
@@ -73,7 +74,7 @@ class ClipLabelsSection::Row : public juce::Component {
 
     void paint(juce::Graphics& g) override {
         g.setColour(colour_);
-        g.fillRoundedRectangle(chipBounds().toFloat(), 2.0f);
+        ruin::fillRoundedRectangle(g, chipBounds().toFloat(), 2.0f);
     }
 
     void resized() override {

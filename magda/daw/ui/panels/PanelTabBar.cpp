@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "PanelTabBar.hpp"
 
 #include "../themes/ActiveTheme.hpp"
@@ -56,7 +57,7 @@ PanelTabBar::PanelTabBar(PanelLocation location) : location_(location) {
 
 void PanelTabBar::paint(juce::Graphics& g) {
     // Draw background
-    g.fillAll(ActiveTheme::getPanelBackgroundColour().darker(0.1f));
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour().darker(0.1f));
 
     // Draw top border
     g.setColour(ActiveTheme::getBorderColour());

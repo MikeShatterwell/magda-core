@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -420,7 +421,7 @@ class TextSlider : public juce::Component,
                 ActiveTheme::getColour(ActiveTheme::TEXT_SLIDER_THUMB));
         } else if (meterPeakL_ > 0.001f || meterPeakR_ > 0.001f) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-            g.fillRoundedRectangle(bounds.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, bounds.toFloat(), 2.0f);
             g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
             g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 2.0f, 1.0f);
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MasterChannelStrip.hpp"
 
 #include <cmath>
@@ -215,7 +216,7 @@ class MasterChannelStrip::DbScale : public juce::Component {
 
             float textHeight = metrics.labelTextHeight;
             float textY = y - textHeight / 2.0f;
-            g.drawText(labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
+            ruin::drawText(g, labelText, static_cast<int>(labelLeftPad), static_cast<int>(textY),
                        static_cast<int>(labelWidth), static_cast<int>(textHeight),
                        juce::Justification::centredLeft, false);
         }
@@ -519,7 +520,7 @@ void MasterChannelStrip::trackPropertyChanged(int trackId) {
 }
 
 void MasterChannelStrip::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     // Draw border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));

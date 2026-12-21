@@ -58,6 +58,7 @@
 #include "ui/themes/MainLookAndFeel.hpp"
 #include "ui/themes/UserTheme.hpp"
 #include "ui/windows/MainWindow.hpp"
+#include "ui/windows/RuinHost.hpp"
 #include "ui/windows/SamuraiPanel.hpp"
 #include "version.hpp"
 #if JUCE_WINDOWS
@@ -136,6 +137,7 @@ class MagdaDAWApplication : public JUCEApplication {
     // change, but we only want to auto-load the active script once.
     bool scriptAutoLoaded_ = false;
     std::unique_ptr<magda::MainWindow> mainWindow_;
+    std::unique_ptr<magda::RuinHost> ruinHost_;
     std::unique_ptr<magda::MainLookAndFeel> lookAndFeel_;
     std::unique_ptr<magda::SplashScreen> splashScreen_;
     // False for a second launch the single-instance gate turns away before
@@ -560,7 +562,7 @@ class MagdaDAWApplication : public JUCEApplication {
         // Open project file if passed on command line (e.g. double-click .mgd in file manager)
         auto cmdLine = getCommandLineParameters();
         if (!untitledRecoverySucceeded && cmdLine.isNotEmpty()) {
-            auto filePath = cmdLine.unquoted().trim();
+            auto filePath = cmdLine.trim().unquoted();
             juce::File projectFile(filePath);
             if (projectFile.existsAsFile() && projectFile.hasFileExtension("mgd")) {
                 juce::Logger::writeToLog("Opening project from command line: " + filePath);
@@ -568,6 +570,10 @@ class MagdaDAWApplication : public JUCEApplication {
             }
         }
 
+#if JUCE_WINDOWS && JUCE_64BIT
+        if (juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {}) != "0")
+            ruinHost_ = std::make_unique<magda::RuinHost>(*mainWindow_, *daw_engine_, remoteApi_->service());
+#endif
         if (isSamurai(cmdLine))
             juce::MessageManager::callAsync([] { magda::SamuraiPanel::show(); });
         juce::Logger::writeToLog("=== MAGDA is ready! ===");
@@ -626,6 +632,7 @@ class MagdaDAWApplication : public JUCEApplication {
         // sockets whose threads are calling into the dispatcher, and its model
         // bridge is attached to managers that are about to shut down.
         DBG("[0] Remote API shutdown...");
+        ruinHost_.reset();
         remoteApi_.reset();
 
         // Same argument for OSC: its receive thread is posting parameter
@@ -718,7 +725,7 @@ class MagdaDAWApplication : public JUCEApplication {
         if (isSamurai(commandLine))
             magda::SamuraiPanel::show();
 
-        auto filePath = commandLine.unquoted().trim();
+        auto filePath = commandLine.trim().unquoted();
         juce::File projectFile(filePath);
         if (projectFile.existsAsFile() && projectFile.hasFileExtension("mgd"))
             mainWindow_->openProjectFile(projectFile);

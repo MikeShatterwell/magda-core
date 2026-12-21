@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "ui/components/automation/AutomationMenu.hpp"
 #include "modulation/MacroKnobComponent.hpp"
 
@@ -245,7 +246,7 @@ void MacroKnobComponent::paint(juce::Graphics& g) {
     g.setColour(inLinkMode ? accent.withAlpha(0.15f)
                            : ActiveTheme::getColour(selected_ ? ActiveTheme::DEVICE_ROW_SELECTED
                                                               : ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(bounds, 5.0f);
+    ruin::fillRoundedRectangle(g, bounds, 5.0f);
     g.setColour(ActiveTheme::getColour(selected_ ? ActiveTheme::DEVICE_ROW_SELECTED_BORDER
                                                  : ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
@@ -285,13 +286,13 @@ void MacroKnobComponent::paint(juce::Graphics& g) {
     if (!linked) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
         g.setFont(fonts.getMonoFont(10.5f));
-        g.drawText(juce::String::fromUTF8("\xe2\x80\x93"), valueArea(),
+        ruin::drawText(g, juce::String::fromUTF8("\xe2\x80\x93"), valueArea(),
                    juce::Justification::centred, false);
     }
     if (linked) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(fonts.getMonoFont(10.0f));
-        g.drawText(juce::String(static_cast<int>(currentMacro_.links.size())),
+        ruin::drawText(g, juce::String(static_cast<int>(currentMacro_.links.size())),
                    linkButton_->getBounds().translated(-linkButton_->getWidth() - 2, 0),
                    juce::Justification::centredRight, false);
     }

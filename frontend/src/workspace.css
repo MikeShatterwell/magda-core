@@ -1,0 +1,36 @@
+/* MAGDA desktop. All dimensions passed from the editor are logical pixels. */
+body { width:100vw; height:100vh; overflow:hidden; margin:0; background:#10141b; color:#d9e0ee; font:13px Inter; }
+div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.box { position:absolute; display:flex; align-items:center; }
+.bar { background:#171d27; border-bottom:1px solid #2c3440; }
+.brand { color:#8de7cc; font-size:17px; font-weight:800; letter-spacing:2px; }
+.title { font-weight:650; font-size:14px; }
+.muted { color:#8d9bad; font-size:11px; }
+.cap { color:#94a4bc; font-size:10px; font-weight:650; letter-spacing:1.4px; }
+.control,.tab,.hot,.danger,.switch,.lit { justify-content:center; border-radius:5px; font-weight:600; font-size:12px; }
+.control,.switch { background:#283141; }
+.tab { color:#afbbcb; }
+.hot { background:#84e1c4; color:#102923; }
+.danger { background:#ff8293; color:#41151d; }
+.lit { color:#a1f4db; background:#254940; }
+.control:hover,.switch:hover,.tab:hover,.item:hover { background:#37475e; color:white; }
+.hot:hover,.lit:hover { background:#acf4de; color:#14382d; }
+.control:active,.hot:active,.switch:active { background:#d7fced; color:#10141b; }
+.row,.odd,.sel { border-bottom:1px solid #303847; }
+.row { background:#181f2a; }
+.odd { background:#141a24; }
+.sel { background:#213738; }
+.item { background:#1f2734; border-radius:5px; padding:0 10px; }
+.grid { background:#303a49; pointer-events:none; }
+.tick { color:#9cabbf; font-size:11px; padding-left:5px; border-left:1px solid #384457; pointer-events:none; }
+.clip,.note { color:#12212d; border-radius:4px; font-size:11px; font-weight:700; padding:0 6px; border:1px solid #00000028; }
+.clip { align-items:flex-start; padding-top:4px; }
+.note { padding:0; border-radius:2px; }
+.chosen { border:2px solid white; }
+.clip:hover,.note:hover { border:1px solid #fff; }
+.dot { border-radius:50%; background:#8de7cc; }
+.nohit { pointer-events:none; }
+#cursor { position:absolute; background:#f8c779; pointer-events:none; }
+#counter { color:#9be8d0; font-weight:650; font-size:15px; }
+#status { color:#e5c085; font-size:12px; }
+#ghost { position:absolute; pointer-events:none; border-radius:4px; border:1px solid white; background:#c5fff044; }

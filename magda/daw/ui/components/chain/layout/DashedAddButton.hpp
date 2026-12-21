@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -48,7 +49,7 @@ class DashedAddButton : public juce::Button {
         drawPlus(g, area.removeFromLeft(10).toFloat().getCentre());
         area.removeFromLeft(10);
         g.setFont(FontManager::getInstance().getUIFont(11.5f));
-        g.drawText(label, area, juce::Justification::centredLeft, false);
+        ruin::drawText(g, label, area, juce::Justification::centredLeft, false);
     }
 
   private:

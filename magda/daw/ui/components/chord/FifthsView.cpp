@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "FifthsView.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -80,7 +81,7 @@ void FifthsView::paint(juce::Graphics& g) {
         return;
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
     g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-    g.drawText("Select a chord on the chord track, or play one",
+    ruin::drawText(g, "Select a chord on the chord track, or play one",
                getLocalBounds().withTrimmedTop(16).withHeight(20), juce::Justification::centredLeft,
                true);
 }

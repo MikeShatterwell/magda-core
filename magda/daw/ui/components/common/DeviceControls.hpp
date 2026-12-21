@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ui/components/common/TextSlider.hpp"
@@ -25,7 +26,7 @@ constexpr float kRadius = 4.0f;
 /** @brief The rounded well a value or a choice sits in. */
 inline void paintField(juce::Graphics& g, juce::Rectangle<float> area, float alpha = 1.0f) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD).withMultipliedAlpha(alpha));
-    g.fillRoundedRectangle(area, kRadius);
+    ruin::fillRoundedRectangle(g, area, kRadius);
     g.setColour(
         ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER).withMultipliedAlpha(alpha));
     g.drawRoundedRectangle(area.reduced(0.5f), kRadius, 1.0f);
@@ -34,7 +35,7 @@ inline void paintField(juce::Graphics& g, juce::Rectangle<float> area, float alp
 /** @brief The background a plot or a live display draws on. */
 inline void paintGraph(juce::Graphics& g, juce::Rectangle<float> area) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(area, kRadius);
+    ruin::fillRoundedRectangle(g, area, kRadius);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(area.reduced(0.5f), kRadius, 1.0f);
 }
@@ -96,7 +97,7 @@ class DeviceControlLookAndFeel : public SmallComboBoxLookAndFeel {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_VALUE_TEXT)
                         .withMultipliedAlpha(label.isEnabled() ? 1.0f : 0.5f));
         g.setFont(getLabelFont(label));
-        g.drawFittedText(label.getText(),
+        ruin::drawFittedText(g, label.getText(),
                          label.getBorderSize().subtractedFrom(label.getLocalBounds()),
                          label.getJustificationType(), 1, label.getMinimumHorizontalScale());
     }
@@ -109,7 +110,7 @@ class DeviceControlLookAndFeel : public SmallComboBoxLookAndFeel {
         if (button.getToggleState()) {
             g.setColour(
                 ActiveTheme::getColour(ActiveTheme::DEVICE_LINE2).withMultipliedAlpha(alpha));
-            g.fillRoundedRectangle(bounds, device_controls::kRadius);
+            ruin::fillRoundedRectangle(g, bounds, device_controls::kRadius);
         } else {
             device_controls::paintField(g, bounds, alpha);
         }
@@ -129,7 +130,7 @@ class DeviceControlLookAndFeel : public SmallComboBoxLookAndFeel {
         g.setColour(ActiveTheme::getColour(lit ? ActiveTheme::DEVICE_TEXT : ActiveTheme::DEVICE_DIM)
                         .withMultipliedAlpha(button.isEnabled() ? 1.0f : 0.4f));
         g.setFont(device_controls::labelFont());
-        g.drawFittedText(button.getButtonText().toUpperCase(),
+        ruin::drawFittedText(g, button.getButtonText().toUpperCase(),
                          button.getLocalBounds().reduced(3, 0), juce::Justification::centred, 1,
                          1.0f);
     }

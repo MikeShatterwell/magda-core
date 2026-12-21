@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinInput.hpp"
+#include "../../themes/RuinPaint.hpp"
 #include "PianoRollKeyboard.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -100,7 +102,7 @@ void PianoRollKeyboard::paint(juce::Graphics& g) {
                 g.setColour(accidentalKey.withAlpha(0.75f));
                 g.setFont(FontManager::getInstance().getUIFont(
                     juce::jmin(9.0f, static_cast<float>(noteHeight_) - 1.0f)));
-                g.drawText(juce::MidiMessage::getMidiNoteName(note, true, true, 4),
+                ruin::drawText(g, juce::MidiMessage::getMidiNoteName(note, true, true, 4),
                            keyArea.withTrimmedRight(4), juce::Justification::centredRight, false);
             }
         }
@@ -109,7 +111,7 @@ void PianoRollKeyboard::paint(juce::Graphics& g) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_PLAYHEAD));
             g.setFont(FontManager::getInstance().getUIFontBold(
                 juce::jmin(10.0f, static_cast<float>(noteHeight_) - 1.0f)));
-            g.drawText(juce::MidiMessage::getMidiNoteName(note, true, true, 4),
+            ruin::drawText(g, juce::MidiMessage::getMidiNoteName(note, true, true, 4),
                        keyArea.withTrimmedRight(4), juce::Justification::centredRight, false);
         }
 
@@ -206,7 +208,7 @@ juce::String PianoRollKeyboard::getNoteName(int noteNumber) {
 
 int PianoRollKeyboard::yToNoteNumber(int y) const {
     int adjustedY = y + scrollOffsetY_;
-    int row = juce::jlimit(0, rowCount() - 1, adjustedY / noteHeight_);
+    const int row = ruin::pitchRow(adjustedY, noteHeight_, rowCount());
     return juce::jlimit(minNote_, maxNote_, noteForRow(row));
 }
 

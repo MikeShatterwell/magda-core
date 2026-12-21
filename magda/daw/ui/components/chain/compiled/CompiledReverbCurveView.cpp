@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledReverbCurveView.hpp"
 
 #include <algorithm>
@@ -117,7 +118,7 @@ void CompiledReverbCurveView::resampleFromDevice() {
 void CompiledReverbCurveView::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
 
     plotArea_ = bounds.reduced(kPlotPadX, kPlotPadY);
     if (plotArea_.getWidth() < 8.0f || plotArea_.getHeight() < 8.0f)
@@ -200,13 +201,13 @@ void CompiledReverbCurveView::paint(juce::Graphics& g) {
     // Engine label, top-right.
     g.setFont(FontManager::getInstance().getMonoFont(10.0f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.55f));
-    g.drawFittedText(engineLabelFor(engine_),
+    ruin::drawFittedText(g, engineLabelFor(engine_),
                      juce::Rectangle<int>(static_cast<int>(plotArea_.getRight()) - 60,
                                           static_cast<int>(plotArea_.getY()) + 2, 56, 14),
                      juce::Justification::right, 1);
 
     // Decay readout, top-left.
-    g.drawFittedText(juce::String(t60Low, t60Low >= 10.0f ? 1 : 2) + " s",
+    ruin::drawFittedText(g, juce::String(t60Low, t60Low >= 10.0f ? 1 : 2) + " s",
                      juce::Rectangle<int>(static_cast<int>(plotArea_.getX()) + 4,
                                           static_cast<int>(plotArea_.getY()) + 2, 60, 14),
                      juce::Justification::left, 1);

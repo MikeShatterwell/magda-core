@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ActiveTheme.hpp"
@@ -160,7 +161,7 @@ inline std::unique_ptr<juce::Drawable> icon(Glyph glyph, bool toggle = false) {
     return image;
 }
 
-class MenuStyle final : public juce::LookAndFeel_V4, private juce::DeletedAtShutdown {
+class MenuStyle final : public ::magda::ruin::Controls, private juce::DeletedAtShutdown {
     inline static MenuStyle* instance = nullptr;
 
   public:
@@ -184,6 +185,8 @@ class MenuStyle final : public juce::LookAndFeel_V4, private juce::DeletedAtShut
         height = separator ? 7 : 32;
     }
     void drawPopupMenuBackground(juce::Graphics& g, int w, int h) override {
+        if (ruin::available())
+            return Controls::drawPopupMenuBackground(g, w, h);
         g.fillAll(ActiveTheme::getPanelBackgroundColour());
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRect(0, 0, w, h);
@@ -198,6 +201,9 @@ class MenuStyle final : public juce::LookAndFeel_V4, private juce::DeletedAtShut
                            bool enabled, bool highlighted, bool ticked, bool submenu,
                            const juce::String& text, const juce::String& shortcut,
                            const juce::Drawable* image, const juce::Colour* colour) override {
+        if (ruin::menu(g, area, separator, enabled, highlighted, ticked, submenu, text, shortcut,
+                       image, colour))
+            return;
         auto fg = colour ? *colour : ActiveTheme::getTextColour();
         auto accent = ActiveTheme::getAccentColour();
         if (separator) {

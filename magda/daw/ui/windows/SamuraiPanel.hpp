@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../themes/RuinPaint.hpp"
+#include "../themes/RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "MainWindow.hpp"
@@ -35,11 +37,15 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                      C c, bool bold = false, int align = juce::Justification::centredLeft) {
         g.setColour(c);
         g.setFont(juce::Font(juce::FontOptions(juce::jmin(h*.96f,size*(size>20?1.f:widgetScale)), bold ? juce::Font::bold : juce::Font::plain)));
-        g.drawFittedText(s,x,y,w,h,align,1,.65f);
+        ruin::drawFittedText(g, s,x,y,w,h,align,1,.65f);
     }
     static void metal(juce::Graphics& g,juce::Rectangle<float> r,C a,C b,float corner=5.f) {
+        if (ruin::draw(g, r.toNearestInt(), "metal", {},
+                "background:linear-gradient(to bottom," + ruin::colour(a) + "," +
+                ruin::colour(b) + ");border-radius:" + Str(corner) + "px"))
+            return;
         g.setGradientFill(juce::ColourGradient(a,0,r.getY(),b,0,r.getBottom(),false));
-        g.fillRoundedRectangle(r,corner);
+        ruin::fillRoundedRectangle(g, r,corner);
     }
     static void well(juce::Graphics& g,float x,float y,float w,float h) {
         juce::Rectangle<float> r(x,y,w,h);
@@ -57,7 +63,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         g.setColour(on?c:C(0xff354047));g.fillEllipse(x-3.4f,y-3.4f,6.8f,6.8f);
         g.setColour(on?C(0xccffffff):C(0x44ffffff));g.fillEllipse(x-1.8f,y-2.4f,3,2);
     }
-    struct Hardware : juce::LookAndFeel_V4 {
+    struct Hardware : ::magda::ruin::Controls {
         void drawComboBox(juce::Graphics& g,int w,int h,bool down,int,int,int,int,juce::ComboBox&) override {
             well(g,0,0,float(w),float(h));
             g.setColour(down?C(0xffffbb6a):C(0xff9badac));
@@ -68,6 +74,8 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             l.setBounds(9,0,b.getWidth()-30,b.getHeight());l.setFont(getComboBoxFont(b));
         }
         void drawRotarySlider(juce::Graphics& g,int x,int y,int w,int h,float position,float start,float end,juce::Slider&) override {
+            if (ruin::dial(g, {x,y,w,h}, position, start, end, C(0xffffb456), C(0xff303744)))
+                return;
             float cx=x+w*.5f,cy=y+h*.5f,r=juce::jmin(w,h)*.5f-3.f;
             auto ring=[&](float rad,C top,C bottom,float dy=0.f) {
                 g.setGradientFill(juce::ColourGradient(top,cx-5,cy-r,bottom,cx+5,cy+r,false));
@@ -154,14 +162,14 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
 
             if(style==tab){
                 if(lit||over){
-                    g.setColour(tint.withAlpha(lit?.12f:.06f));g.fillRoundedRectangle(a,6);
+                    g.setColour(tint.withAlpha(lit?.12f:.06f));ruin::fillRoundedRectangle(g, a,6);
                 }
-                if(lit){g.setColour(tint);g.fillRoundedRectangle(10.f,a.getBottom()-2,getWidth()-20.f,2.5f,1);}
+                if(lit){g.setColour(tint);ruin::fillRoundedRectangle(g, 10.f,a.getBottom()-2,getWidth()-20.f,2.5f,1);}
                 ink=lit?tint:over?C(0xffffffff):C(0xffb7c1cb);
             }else if(isSwitch(getName())){
                 if(lit||over||style==pill){
                     g.setColour((lit?tint:C(0xff98afc3)).withAlpha(down?.26f:lit?.19f:over?.14f:.06f));
-                    g.fillRoundedRectangle(a,style==pill?a.getHeight()/2:5);
+                    ruin::fillRoundedRectangle(g, a,style==pill?a.getHeight()/2:5);
                 }
                 ink=lit?tint:over?C(0xffffffff):ink;
             }else{
@@ -289,7 +297,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         void paint(juce::Graphics& g) override {
             auto tint=accent(owner.expanded+1);
             C muted(0xffa6b4c9), paper(0xfff1f4fc);
-            g.fillAll(C(0xff141a24));
+            ruin::fillAll(g, C(0xff141a24));
             text(g,"INSTRUMENT",12,0,130,20,11,muted,true);
             text(g,"ISOLATED AUDIO",180,0,146,20,11,muted,true);
             text(g,"HEAT   /   DRAG BOTH ENDS",left,0,220,20,11,muted,true);
@@ -321,7 +329,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                     bool warn=dropped(role,owner.sectionTarget);
                     auto ink=warn?C(0xffff887e):role=="Other"?accent(4):role=="Transition"?accent(2):C(0xffb3caff);
                     auto box=chip(i);
-                    g.setColour(ink.withAlpha(.15f));g.fillRoundedRectangle(box.toFloat(),4);
+                    g.setColour(ink.withAlpha(.15f));ruin::fillRoundedRectangle(g, box.toFloat(),4);
                     if(bool(row["roleSet"])){
                         g.setColour(ink.withAlpha(.55f));g.drawRoundedRectangle(box.toFloat().reduced(.5f),4,1);
                     }
@@ -329,7 +337,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                     float py=float(box.getY());
                     if(pin=="keep"){
                         g.setColour(accent(2));g.drawRoundedRectangle(88.f,py+2,6,8,3,1.5f);
-                        g.fillRoundedRectangle(86.f,py+6,10,7,1.5f);
+                        ruin::fillRoundedRectangle(g, 86.f,py+6,10,7,1.5f);
                     }else if(pin=="once"){
                         g.setColour(accent(4));g.fillEllipse(84.f,py+.5f,14,14);
                         text(g,"1",84,box.getY(),14,15,12,C(0xff141a24),true,juce::Justification::centred);
@@ -541,7 +549,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                 auto ink=blockColour(b);
                 bool on=i==now,hot=i==hoverBlock || (hoverSection.isNotEmpty() && b.name==hoverSection);
                 g.setColour(ink.withAlpha(on?1.f:hot?.66f:b.approved?.48f:.26f));
-                g.fillRoundedRectangle(b.x,mapTop+17.f,b.w,17,3);
+                ruin::fillRoundedRectangle(g, b.x,mapTop+17.f,b.w,17,3);
                 if(b.approved && !on){g.setColour(ink);g.fillRect(b.x+2,mapTop+31.5f,b.w-4,1.5f);}
                 if(on){g.setColour(C(0xffedf4ff));g.drawRoundedRectangle(b.x-1,mapTop+16.f,b.w+2,19,3.5f,1.4f);}
                 int shown=b.chosen?b.chosen:b.bars;
@@ -877,7 +885,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             auto mint=accent(2),gold=C(0xffffbd75),dim=C(0xff95a8be);
             int x=int(n.x),y=int(n.y),done=incoming["waves"].size();
             float phase=float(juce::Time::getMillisecondCounter()%1600)/1600.f;
-            g.setColour(C(0xf3192434));g.fillRoundedRectangle(n.x,n.y,247,n.height(),10);
+            g.setColour(C(0xf3192434));ruin::fillRoundedRectangle(g, n.x,n.y,247,n.height(),10);
             juce::Path border,dashes;
             border.addRoundedRectangle(n.x,n.y,247,n.height(),10);
             const float dash[]={6,4};
@@ -887,12 +895,12 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             int left=int(incoming["left"]);
             float fraction=juce::jlimit(0.f,1.f,float(incoming["fraction"]));
             text(g,Str(juce::roundToInt(100*fraction))+"%"+(left>=0?"   "+clock(left):Str()),x+150,y+3,82,29,14,dim,true,juce::Justification::centredRight);
-            g.setColour(C(0xff34485d));g.fillRoundedRectangle(n.x+13,n.y+33,221,3,1);
-            if(fraction>0){g.setColour(mint);g.fillRoundedRectangle(n.x+13,n.y+33,221.f*fraction,3,1);}
+            g.setColour(C(0xff34485d));ruin::fillRoundedRectangle(g, n.x+13,n.y+33,221,3,1);
+            if(fraction>0){g.setColour(mint);ruin::fillRoundedRectangle(g, n.x+13,n.y+33,221.f*fraction,3,1);}
             for(int i=0;i<n.count;++i){
                 int cy=y+62+38*i;
                 auto ink=i<done?mint:i==done?gold:dim;
-                g.setColour(ink.withAlpha(i==done?.14f:.065f));g.fillRoundedRectangle(n.x+10,cy-16.f,227,32,5);
+                g.setColour(ink.withAlpha(i==done?.14f:.065f));ruin::fillRoundedRectangle(g, n.x+10,cy-16.f,227,32,5);
                 text(g,Str::charToString('A'+i),x+17,cy-14,20,28,15,ink,true);
                 text(g,incoming["depths"][i].toString()+"%",x+37,cy-14,43,28,13,ink,true);
                 auto wave=i<done?incoming["waves"][i]:juce::var();
@@ -904,7 +912,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                 }else{
                     for(int k=0;k<19;++k){
                         float light=i==done?juce::jmax(0.f,1.f-std::abs(k-26*phase+4)/5.f):0.f;
-                        g.setColour(ink.withAlpha(.28f+.7f*light));g.fillRoundedRectangle(x+80.f+4*k,cy-1.f-5*light,2,2+10*light,1);
+                        g.setColour(ink.withAlpha(.28f+.7f*light));ruin::fillRoundedRectangle(g, x+80.f+4*k,cy-1.f-5*light,2,2+10*light,1);
                     }
                 }
                 text(g,i<done?"Ready":i==done?"Rendering":"Queued",x+161,cy-14,69,28,12,ink,true,juce::Justification::centred);
@@ -914,7 +922,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             auto job=incoming["pending"][n.queued-1];
             auto ink=C(0xff95a8be);
             int x=int(n.x),y=int(n.y);
-            g.setColour(C(0xb0141d2a));g.fillRoundedRectangle(n.x,n.y,247,n.height(),10);
+            g.setColour(C(0xb0141d2a));ruin::fillRoundedRectangle(g, n.x,n.y,247,n.height(),10);
             juce::Path frame,dashes;
             frame.addRoundedRectangle(n.x,n.y,247,n.height(),10);
             const float dash[]={4.f,6.f};
@@ -924,10 +932,10 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             text(g,"QUEUED "+Str(n.queued),x+150,y+3,84,29,12,ink.withAlpha(.8f),true,juce::Justification::centredRight);
             for(int i=0;i<n.count;++i){
                 int cy=y+62+38*i;
-                g.setColour(ink.withAlpha(.06f));g.fillRoundedRectangle(n.x+10,cy-16.f,227,32,5);
+                g.setColour(ink.withAlpha(.06f));ruin::fillRoundedRectangle(g, n.x+10,cy-16.f,227,32,5);
                 text(g,Str::charToString('A'+i),x+17,cy-14,20,28,15,ink.withAlpha(.7f),true);
                 text(g,job["depths"][i].toString()+"%",x+37,cy-14,43,28,13,ink.withAlpha(.7f),true);
-                for(int k=0;k<19;++k){g.setColour(ink.withAlpha(.22f));g.fillRoundedRectangle(x+80.f+4*k,cy-1.f,2,2,1);}
+                for(int k=0;k<19;++k){g.setColour(ink.withAlpha(.22f));ruin::fillRoundedRectangle(g, x+80.f+4*k,cy-1.f,2,2,1);}
             }
         }
         Str freshNote()const{
@@ -1028,7 +1036,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                         if(n.queued){drawQueued(g,n);continue;}
                         if(live){drawIncoming(g,n);continue;}
                         auto ink=accent(2);
-                        g.setColour(C(0xea153735));g.fillRoundedRectangle(n.x,n.y,247,n.height(),10);
+                        g.setColour(C(0xea153735));ruin::fillRoundedRectangle(g, n.x,n.y,247,n.height(),10);
                         juce::Path frame,dashes;
                         frame.addRoundedRectangle(n.x,n.y,247,n.height(),10);
                         const float dash[]={7.f,5.f};
@@ -1038,7 +1046,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                         text(g,"GHOST",x+178,y+6,60,30,12,ink,true);
                         for(int i=0;i<n.count;++i){
                             int cy=y+62+i*38;
-                            g.setColour(ink.withAlpha(.11f));g.fillRoundedRectangle(n.x+10,cy-16.f,227,32,5);
+                            g.setColour(ink.withAlpha(.11f));ruin::fillRoundedRectangle(g, n.x+10,cy-16.f,227,32,5);
                             text(g,n.saved?"V":Str::charToString('A'+i),x+20,cy-14,28,28,16,ink,true);
                             if(n.saved)text(g,"Snapshot of "+primary(),x+46,cy-14,185,28,14,white,true);
                             else for(int k=0;k<19;++k){
@@ -1050,23 +1058,23 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                     bool current=n.saved ? panel.active()==-5 && picked==n.id : panel.round==n.id;
                     C color=n.saved?accent(2):current?accent(panel.sourceTake.getSelectedId()):muted;
                     float h=n.height();
-                    g.setColour(C(0x4f020711));g.fillRoundedRectangle(n.x+2,n.y+5,247,h,10);
+                    g.setColour(C(0x4f020711));ruin::fillRoundedRectangle(g, n.x+2,n.y+5,247,h,10);
                     metal(g,{n.x,n.y,247,h},current?C(0xff303e51):C(0xff212e40),C(0xff101925),10);
                     if(n.fresh && !current){
                         g.setColour(accent(2).withAlpha(.16f));g.drawRoundedRectangle(n.x-2,n.y-2,251,h+4,12,4);
                         g.setColour(accent(2));g.drawRoundedRectangle(n.x,n.y,247,h,10,1.6f);
-                        g.fillRoundedRectangle(n.x+14,n.y-9,42,17,8.5f);
+                        ruin::fillRoundedRectangle(g, n.x+14,n.y-9,42,17,8.5f);
                         text(g,"NEW",x+14,y-9,42,17,11,C(0xff0b191d),true,juce::Justification::centred);
                     }else{g.setColour(current?color:C(0xff405169));g.drawRoundedRectangle(n.x,n.y,247,h,10,current?2.2f:1.f);}
                     auto part=n.saved?color:sectionColour(n.section.isEmpty()?Str("Low"):n.section);
                     if(!n.saved){
                         // The section this round writes for, in the minimap's colours.
-                        g.setColour(part);g.fillRoundedRectangle(n.x+4,n.y+12,3.5f,h-24,1.5f);
+                        g.setColour(part);ruin::fillRoundedRectangle(g, n.x+4,n.y+12,3.5f,h-24,1.5f);
                         if(n.root){
                             auto tag="ROOT  /  "+roleWord(roleOf(n.section));
                             int w=juce::roundToInt(juce::GlyphArrangement::getStringWidth(juce::Font(juce::FontOptions(11.f,juce::Font::bold)),tag))+20;
                             float px=n.x+(n.fresh && !current?62.f:14.f);
-                            g.setColour(C(0xff101822));g.fillRoundedRectangle(px,n.y-9,float(w),17,8.5f);
+                            g.setColour(C(0xff101822));ruin::fillRoundedRectangle(g, px,n.y-9,float(w),17,8.5f);
                             g.setColour(part);g.drawRoundedRectangle(px,n.y-9,float(w),17,8.5f,1.2f);
                             text(g,tag,int(px),y-9,w,17,11,part,true,juce::Justification::centred);
                         }
@@ -1078,7 +1086,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                         auto col=accent(n.saved?n.port+1:i+1);
                         bool hover=hoverNode==n.id && hoverRow==i;
                         bool on=current && (n.saved || panel.active()==i+1);
-                        g.setColour(on?col.withAlpha(.21f):hover?C(0xff2b394a):C(0xff111927));g.fillRoundedRectangle(float(x+10),cy-16.f,227,32,5);
+                        g.setColour(on?col.withAlpha(.21f):hover?C(0xff2b394a):C(0xff111927));ruin::fillRoundedRectangle(g, float(x+10),cy-16.f,227,32,5);
                         if(hover && !hoverZone && !n.saved){
                             g.setColour(col);
                             if(on && panel.playing()){g.fillRect(x+19,cy-6,4,12);g.fillRect(x+26,cy-6,4,12);}
@@ -1102,15 +1110,15 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                         if(n.custom[i])editMark(g,x+116.f,cy-15.f);
                         auto hot=hover && hoverZone==3;
                         g.setColour(hot?accent(4):C(0xff40352d));
-                        g.fillRoundedRectangle(x+129.f,cy-12.f,30,24,5);
+                        ruin::fillRoundedRectangle(g, x+129.f,cy-12.f,30,24,5);
                         g.setColour(hot?C(0xff131923):C(0xffffc37e));
-                        for(int j=0;j<3;++j)g.fillRoundedRectangle(x+135.f+7*j,cy+2.f-5*j,4,5.f+5*j,1);
+                        for(int j=0;j<3;++j)ruin::fillRoundedRectangle(g, x+135.f+7*j,cy+2.f-5*j,4,5.f+5*j,1);
                         if(!n.saved){
                             bool pinned=refs.contains(n.id+":"+Str::charToString('A'+i));
                             switchGlyph(g,x+167.f,cy-11.f,pinned,hover && hoverZone==1?white:accent(2),.95f);
                             text(g,"Ref",x+163,cy,33,13,11,pinned?accent(2):white,true,juce::Justification::centred);
                         }
-                        g.setColour(hover && hoverZone==2?C(0xff53728d):C(0xff34455a));g.fillRoundedRectangle(x+200.f,cy-11.f,33,22,4);
+                        g.setColour(hover && hoverZone==2?C(0xff53728d):C(0xff34455a));ruin::fillRoundedRectangle(g, x+200.f,cy-11.f,33,22,4);
                         g.setColour(white);
                         for(int j=0;j<3;++j)g.fillEllipse(x+209.f+6*j,cy-1.5f,3.f,3.f);
                         if(on && panel.meters[3]>0) {
@@ -1128,7 +1136,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             text(g,"Find current",532,3,110,35,14,accent(2),true);
             text(g,Str(int(zoom*100))+"%",650,3,70,35,14,muted);
             for(int i=0;i<3;++i) {
-                g.setColour(C(0xff2b3648));g.fillRoundedRectangle(float(731+58*i),6,50,29,5);
+                g.setColour(C(0xff2b3648));ruin::fillRoundedRectangle(g, float(731+58*i),6,50,29,5);
                 text(g,i==0?"-":i==1?"+":"Fit",731+i*58,6,50,29,16,white,true,juce::Justification::centred);
             }
             metal(g,{0,357,912,75},C(0xff202a36),C(0xff151c26),4);
@@ -1146,7 +1154,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             if(hoverNode.isNotEmpty() && hoverZone==1){
                 auto ref=hoverNode+":"+Str::charToString('A'+hoverRow);
                 auto msg=refs.contains(ref)?Str("-  Unpin R")+ref:refs.size()>=4?Str("4 pins full"):Str("+  Pin R")+ref;
-                g.setColour(C(0xff253f49));g.fillRoundedRectangle(644,359,142,24,5);
+                g.setColour(C(0xff253f49));ruin::fillRoundedRectangle(g, 644,359,142,24,5);
                 text(g,msg,651,358,130,26,14,accent(2),true);
             }
             if(refs.size())text(g,"Clear pins",800,357,105,28,14,white,true);
@@ -1574,7 +1582,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             for(int i=0;i<roles.size();++i){
                 auto pool=poolFor(current(),band,i);
                 int y=86+i*28;
-                if(row==i){g.setColour(C(0xff493825));g.fillRoundedRectangle(10,float(y),139,26,3);}
+                if(row==i){g.setColour(C(0xff493825));ruin::fillRoundedRectangle(g, 10,float(y),139,26,3);}
                 text(g,roles[i],17,y,100,26,14,!available(i)?C(0xff667274):i==row?gold:white,true);
                 if(pool.size())text(g,Str(pool.size()),120,y,28,26,14,mint,true);
             }
@@ -1583,25 +1591,25 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             for(int k=first;k<juce::jmin(first+6,members.size());++k){
                 int y=86+37*(k-first);
                 bool selected=k==member.getSelectedItemIndex();
-                g.setColour(selected?C(0xff28423f):C(0xff1c2931));g.fillRoundedRectangle(155,float(y),741,33,4);
+                g.setColour(selected?C(0xff28423f):C(0xff1c2931));ruin::fillRoundedRectangle(g, 155,float(y),741,33,4);
                 if(selected){g.setColour(mint);g.drawRoundedRectangle(155,float(y),741,33,4,1);}
                 text(g,k?"ALT "+Str(k):Str("PRIMARY"),164,y,75,33,13,k?muted:gold,true);
                 text(g,label(members[k]),243,y,252,33,14,white,true);
                 text(g,Str(100.*odds(members[k])/total,1)+"%",501,y,65,33,14,mint,true);
                 auto action=[&](int x,int w,Str title,C col){
-                    g.setColour(col.withAlpha(.115f));g.fillRoundedRectangle(float(x),float(y+3),float(w),27,4);
+                    g.setColour(col.withAlpha(.115f));ruin::fillRoundedRectangle(g, float(x),float(y+3),float(w),27,4);
                     text(g,title,x,y,w,33,13,col,true,juce::Justification::centred);
                 };
                 bool listening=panel.active()==-6 && int(panel.meters[1580])==panel.ids.indexOf(members[k])+1 && int(panel.meters[1581])==row+1;
                 action(569,62,listening && panel.meters[6]>0?"Solo *":"Solo",mint);
                 action(636,73,listening && panel.meters[6]==0?"In mix *":"In mix",white);
-                if(listening){g.setColour(gold);g.fillRoundedRectangle(155.f,y+3.f,4,27,2);}
+                if(listening){g.setColour(gold);ruin::fillRoundedRectangle(g, 155.f,y+3.f,4,27,2);}
                 if(k)action(714,88,"Promote",gold);
                 action(807,86,"Remove",C(0xffff988b));
             }
         }
         void paint(juce::Graphics& g)override {
-            g.fillAll(C(0xff1c2124));
+            ruin::fillAll(g, C(0xff1c2124));
             well(g,1,1,910,429);
             text(g,"CANON",231,8,87,40,21,gold,true);
 
@@ -1622,7 +1630,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                     auto pool=poolFor(current(),j,i);
                     bool chosen=i==row && j==band,filled=pool.size()>0;
                     g.setColour(chosen?C(0xff493825):filled?C(0xff183933):ok?C(0xff202c30):C(0xff11191d));
-                    g.fillRoundedRectangle(float(x),float(y),243,26,3);
+                    ruin::fillRoundedRectangle(g, float(x),float(y),243,26,3);
                     if(chosen){g.setColour(gold);g.drawRoundedRectangle(x+.5f,y+.5f,242,25,3,1);}
                     if(chosen && !panel.busy){
                         int op=-1;
@@ -1630,7 +1638,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                         if(op>=0){
                             auto id=op==4?members[member.getSelectedItemIndex()]:panel.ids[panel.variation.getSelectedItemIndex()];
                             auto ink=op==4?C(0xffff988b):mint;
-                            g.setColour(ink.withAlpha(.16f));g.fillRoundedRectangle(float(x),float(y),243,26,3);
+                            g.setColour(ink.withAlpha(.16f));ruin::fillRoundedRectangle(g, float(x),float(y),243,26,3);
                             text(g,(op==4?Str("-  Remove  "):op==3?Str("Primary  "):members.contains(id)?Str("Already here  "):Str("+  Add  "))+label(id),x+7,y,230,26,13,ink,true);
                             continue;
                         }
@@ -1817,7 +1825,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             text(g,value,554,y,76,19,13,j?mint:blue,true,juce::Justification::centredRight);
             for(int i=0;i<39;++i){
                 bool lit=j?(i>=19+juce::jmin(0.f,19*balance)&&i<=19+juce::jmax(0.f,19*balance)):i<39*side;
-                g.setColour(lit?(j?mint:blue):C(0xff2b3646));g.fillRoundedRectangle(436.f+i*5,y+23.f,3,10,1);
+                g.setColour(lit?(j?mint:blue):C(0xff2b3646));ruin::fillRoundedRectangle(g, 436.f+i*5,y+23.f,3,10,1);
             }
         }
     }
@@ -1844,25 +1852,25 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         float step=365.f/bars;
         for(int i=0;i<bars;++i){
             float left=37.f+i*step;
-            g.setColour(C(0xff223541));g.fillRoundedRectangle(left,122,step-3,26,3);
+            g.setColour(C(0xff223541));ruin::fillRoundedRectangle(g, left,122,step-3,26,3);
             float depth=juce::jlimit(0.f,1.f,elapsed-i);
             if(depth>0){
                 g.setGradientFill(juce::ColourGradient(mint.withAlpha(.24f),left,148,mint,left+step,122,false));
-                g.fillRoundedRectangle(left,122,(step-3)*depth,26,3);
+                ruin::fillRoundedRectangle(g, left,122,(step-3)*depth,26,3);
             }
             g.setColour(C(0x64101a23));
             for(int q=1;q<4;++q)g.drawVerticalLine(int(left+q*step/4),124,146);
         }
         float playhead=37+365*juce::jlimit(0.f,1.f,elapsed/bars);
-        g.setColour(gold);g.fillRoundedRectangle(playhead,119,2,32,1);
+        g.setColour(gold);ruin::fillRoundedRectangle(g, playhead,119,2,32,1);
         if(meters[1588]>0){
             float length=juce::jmin(365.f,365*meters[1588]/(bar>0?bar*bars:4.f));
             g.setGradientFill(juce::ColourGradient(iris,37,0,iris.withAlpha(.1f),37+length,0,false));
-            g.fillRoundedRectangle(37,152,length,4,2);
+            ruin::fillRoundedRectangle(g, 37,152,length,4,2);
         }
         text(g,run?lab.info["now"].toString():lab.selected,37,161,160,22,14,mint,true);
         text(g,run?"NEXT   /   "+lab.info["next"].toString():Str("Waiting for playback"),180,161,222,22,13,dim,true,juce::Justification::centredRight);
-        g.setColour(C(0xff192535));g.fillRoundedRectangle(427,119,200,61,5);
+        g.setColour(C(0xff192535));ruin::fillRoundedRectangle(g, 427,119,200,61,5);
         for(float t:{30.f,65.f}){
             g.setColour(gold.withAlpha(.26f));g.drawHorizontalLine(int(175-t*.5f),432,622);
         }
@@ -2171,7 +2179,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             float h=juce::jmax(1.5f,meters[10+j]*75.f);
             float x=38.f+3.1f*j;
             g.setGradientFill(juce::ColourGradient(hue,x,91,hue.withAlpha(.37f),x,168,false));
-            g.fillRoundedRectangle(x,166-h,2.35f,h,1.f);
+            ruin::fillRoundedRectangle(g, x,166-h,2.35f,h,1.f);
             if(heldPeaks[j]>.04f){g.setColour(accent(4));g.fillRect(x,165-75*heldPeaks[j],2.35f,1.3f);}
         }
         }
@@ -2222,8 +2230,8 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             int left=int(tree.incoming["left"]),queued=int(tree.incoming["queued"]);
             text(g,"RENDERING   "+Str(juce::roundToInt(100*fraction))+"%",929,12,133,18,12,C(0xffffbd75),true,juce::Justification::centred);
             text(g,(left>=0?Tree::clock(left)+" left":Tree::clock(int(tree.incoming["elapsed"]))+" so far")+(queued?"   +"+Str(queued)+" queued":Str()),929,28,133,16,11,muted,true,juce::Justification::centred);
-            g.setColour(C(0xff34485d));g.fillRoundedRectangle(939.f,47.f,113.f,2.f,1);
-            g.setColour(accent(2));g.fillRoundedRectangle(939.f,47.f,113.f*fraction,2.f,1);
+            g.setColour(C(0xff34485d));ruin::fillRoundedRectangle(g, 939.f,47.f,113.f,2.f,1);
+            g.setColour(accent(2));ruin::fillRoundedRectangle(g, 939.f,47.f,113.f*fraction,2.f,1);
         }
         else if(!studioHeat.isVisible())text(g,tempoText,929,12,133,39,13,paper,true,juce::Justification::centred);
         else text(g,Str(int(heat.getValue()))+"%",929,12,42,39,13,accent(2),true);
@@ -2237,8 +2245,8 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         text(g,Str(meters[2],2)+" s",714,94,111,39,28,C(0xffa5f2d0),true);
         text(g,"/  "+Str(meters[3],2)+" s",824,99,104,30,15,muted);
         if(active() && meters[3]>0){
-            g.setColour(C(0xff33404e));g.fillRoundedRectangle(715.f,131.f,209.f,2.f,1);
-            g.setColour(hue);g.fillRoundedRectangle(715.f,131.f,209.f*juce::jlimit(0.f,1.f,meters[2]/meters[3]),2.f,1);
+            g.setColour(C(0xff33404e));ruin::fillRoundedRectangle(g, 715.f,131.f,209.f,2.f,1);
+            g.setColour(hue);ruin::fillRoundedRectangle(g, 715.f,131.f,209.f*juce::jlimit(0.f,1.f,meters[2]/meters[3]),2.f,1);
         }
         if(page==1)drawMix(g);
     }
@@ -2700,7 +2708,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
                         });
                 };
             }
-            void paint(juce::Graphics& g) override {g.fillAll(juce::Colour(0xff0c1016));}
+            void paint(juce::Graphics& g) override {ruin::fillAll(g, juce::Colour(0xff0c1016));}
             void resized() override {
                 if(getWidth()<1||getHeight()<1)return;
                 float scale=juce::jmin(float(getWidth())/panel.getWidth(),float(getHeight())/panel.getHeight());

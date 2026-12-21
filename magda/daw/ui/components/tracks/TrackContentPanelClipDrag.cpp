@@ -4,6 +4,7 @@
 // TrackContentPanel — Multi-clip drag, time selection clip handling, and clip ghost methods.
 // Split from TrackContentPanel.cpp for file-size compliance.
 
+#include "../../themes/RuinPaint.hpp"
 #include <algorithm>
 #include <limits>
 #include <ranges>
@@ -1163,7 +1164,7 @@ void TrackContentPanel::paintClipGhosts(juce::Graphics& g) {
     for (const auto& ghost : clipGhosts_) {
         // Draw ghost clip with semi-transparent fill
         g.setColour(ghost.colour.withAlpha(0.3f));
-        g.fillRoundedRectangle(ghost.bounds.toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, ghost.bounds.toFloat(), 4.0f);
         paintGhostContent(g, ghost.clipId, ghost.bounds, ghost.contentOffsetSeconds, getTempo(),
                           currentZoom);
 

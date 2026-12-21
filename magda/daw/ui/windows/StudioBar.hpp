@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "../themes/RuinPaint.hpp"
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include "../themes/ControlState.hpp"
 #include "../themes/FontManager.hpp"
 #include "../themes/StudioIcons.hpp"
+#include "../themes/Ruin.hpp"
 #include "CommandIDs.hpp"
 #include "core/ChainWalk.hpp"
 #include "core/TrackManager.hpp"
@@ -70,21 +72,23 @@ class StudioFinder final : public juce::Component,
             return;
         auto& entry = commands[matches[row]];
         if (selected)
-            g.fillAll(ActiveTheme::getAccentColour().withAlpha(0.19f));
+            ruin::fillAll(g, ActiveTheme::getAccentColour().withAlpha(0.19f));
         auto area = juce::Rectangle<int>(w, h).reduced(10, 0);
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(12));
         if (entry.jump) {
             g.setColour(entry.colour);
-            g.fillRoundedRectangle(area.removeFromLeft(5).reduced(0, 5).toFloat(), 2);
+            ruin::fillRoundedRectangle(g, area.removeFromLeft(5).reduced(0, 5).toFloat(), 2);
             area.removeFromLeft(4);
             g.setColour(ActiveTheme::getSecondaryTextColour());
         }
-        g.drawText(entry.category, area.removeFromLeft(84), juce::Justification::centredLeft);
-        g.drawText(entry.shortcut, area.removeFromRight(115), juce::Justification::centredRight);
+        if (ruin::command(g, area, entry.category, entry.title, entry.shortcut))
+            return;
+        ruin::drawText(g, entry.category, area.removeFromLeft(84), juce::Justification::centredLeft);
+        ruin::drawText(g, entry.shortcut, area.removeFromRight(115), juce::Justification::centredRight);
         g.setColour(ActiveTheme::getTextColour());
         g.setFont(FontManager::getInstance().getUIFont(14));
-        g.drawText(entry.title, area, juce::Justification::centredLeft);
+        ruin::drawText(g, entry.title, area, juce::Justification::centredLeft);
     }
     void selectedRowsChanged(int) override {
         repaint();
@@ -264,21 +268,21 @@ class StudioFinder final : public juce::Component,
         list.setBounds(area);
     }
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getPanelBackgroundColour());
+        ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
         auto footer = getLocalBounds().reduced(12, 6).removeFromBottom(32);
         g.setColour(ActiveTheme::getBorderColour());
         g.fillRect(footer.removeFromTop(1));
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(12));
-        g.drawText("Enter to run    Esc to close", footer.removeFromRight(150),
+        ruin::drawText(g, "Enter to run    Esc to close", footer.removeFromRight(150),
                    juce::Justification::centredRight);
         const auto row = list.getSelectedRow();
         if (juce::isPositiveAndBelow(row, getNumRows()))
-            g.drawText(commands[matches[row]].description, footer,
+            ruin::drawText(g, commands[matches[row]].description, footer,
                        juce::Justification::centredLeft);
         if (matches.empty()) {
             g.setColour(ActiveTheme::getSecondaryTextColour());
-            g.drawText("No matching commands", list.getBounds(), juce::Justification::centred);
+            ruin::drawText(g, "No matching commands", list.getBounds(), juce::Justification::centred);
         }
     }
 };
@@ -321,21 +325,20 @@ class StudioBar final : public juce::Component,
             const bool action = role == Role::action || role == Role::menu;
             const bool iconOnly = getWidth() < 40;
             auto box = getLocalBounds().toFloat().reduced(2, 2);
-            if (action) {
-                g.setColour(fg.withAlpha(!isEnabled() ? .025f
-                                         : down       ? .16f
-                                         : hover      ? .11f
-                                                      : .055f));
-                g.fillRoundedRectangle(box, 5);
-                g.setColour(fg.withAlpha(isEnabled() ? .17f : .07f));
+            const auto fill = action ? fg.withAlpha(!isEnabled() ? .025f : down ? .16f : hover ? .11f : .055f)
+                                     : accent.withAlpha(down ? .32f : active ? .21f : hover ? .09f : 0.f);
+            const auto edge = action ? fg.withAlpha(isEnabled() ? .17f : .07f)
+                                     : accent.withAlpha(active ? .35f : 0.f);
+            if ((action || active || hover || down) &&
+                !ruin::face(g, box.toNearestInt(), fill, edge, 5)) {
+                g.setColour(fill);
+                ruin::fillRoundedRectangle(g, box, 5);
+                g.setColour(edge);
                 g.drawRoundedRectangle(box.reduced(.5f), 5, 1);
-            } else if (active || hover || down) {
-                g.setColour(accent.withAlpha(down ? .32f : active ? .21f : .09f));
-                g.fillRoundedRectangle(box, 5);
             }
             if (role == Role::view && active) {
                 g.setColour(accent);
-                g.fillRoundedRectangle(8.f, float(getHeight() - 4), float(getWidth() - 16), 2.f,
+                ruin::fillRoundedRectangle(g, 8.f, float(getHeight() - 4), float(getWidth() - 16), 2.f,
                                        1.f);
             }
             auto text = getLocalBounds();
@@ -356,7 +359,7 @@ class StudioBar final : public juce::Component,
                     const auto c = slot.getCentre().toFloat();
                     g.setColour(fg.withAlpha(hover ? 1.f : .8f));
                     g.drawRoundedRectangle(c.x - 3, c.y - 7, 6, 10, 3, 1.6f);
-                    g.fillRoundedRectangle(c.x - 5.5f, c.y - 2, 11, 8, 1.8f);
+                    ruin::fillRoundedRectangle(g, c.x - 5.5f, c.y - 2, 11, 8, 1.8f);
                 } else {
                     drawStateSwitch(g, slot.toFloat().withSizeKeepingCentre(20, 11), active,
                                     isEnabled());
@@ -386,8 +389,11 @@ class StudioBar final : public juce::Component,
             g.setFont(font);
             if (!wide)
                 text.translate(0, -2);
-            g.drawText(getButtonText(), text,
-                       wide ? juce::Justification::centredLeft : juce::Justification::centred);
+            if (!ruin::label(g, text, getButtonText(),
+                             fg.withMultipliedAlpha(locked ? .68f : isEnabled() ? 1.f : .42f),
+                             wide ? 12.f : 11.f, true, !wide))
+                ruin::drawText(g, getButtonText(), text,
+                           wide ? juce::Justification::centredLeft : juce::Justification::centred);
         }
     };
     juce::ApplicationCommandManager& manager;
@@ -696,9 +702,9 @@ class StudioBar final : public juce::Component,
         history.setBounds(area.getWidth() > 155 ? area.reduced(15, 0) : juce::Rectangle<int>{});
     }
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getPanelBackgroundColour());
+        ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
         g.setColour(ActiveTheme::getTextColour().withAlpha(.06f));
-        g.fillRoundedRectangle(arrange.getBounds().getUnion(master.getBounds()).toFloat(), 6);
+        ruin::fillRoundedRectangle(g, arrange.getBounds().getUnion(master.getBounds()).toFloat(), 6);
         g.setColour(ActiveTheme::getBorderColour());
         g.fillRect(0, getHeight() - 1, getWidth(), 1);
         if (scopeTitle.isNotEmpty()) {
@@ -709,10 +715,10 @@ class StudioBar final : public juce::Component,
             strip.reduce(12, 0);
             g.setFont(juce::FontOptions(12.0f, juce::Font::bold));
             g.setColour(accent);
-            g.drawText(scopeTitle, strip.removeFromLeft(juce::jmin(185, strip.getWidth()/3)),
+            ruin::drawText(g, scopeTitle, strip.removeFromLeft(juce::jmin(185, strip.getWidth()/3)),
                        juce::Justification::centredLeft, true);
             g.setColour(ActiveTheme::getTextColour());
-            g.drawText(scopeDetail, strip, juce::Justification::centredLeft, true);
+            ruin::drawText(g, scopeDetail, strip, juce::Justification::centredLeft, true);
         }
         g.fillRect(master.getRight() + 7, master.getBounds().getCentreY() - 11, 1, 22);
         if (browser.getWidth() > 0)

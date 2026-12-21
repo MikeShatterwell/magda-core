@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "RackComponent.hpp"
 
 #include <BinaryData.h>
@@ -565,7 +566,7 @@ void RackComponent::paintContent(juce::Graphics& g, juce::Rectangle<int> /*conte
             const bool active = view == chainView_;
             g.setColour(ActiveTheme::getColour(active ? ActiveTheme::DEVICE_VALUE_TEXT
                                                       : ActiveTheme::DEVICE_DIM2));
-            g.drawText(name, area, juce::Justification::centred, false);
+            ruin::drawText(g, name, area, juce::Justification::centred, false);
             if (active) {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE));
                 g.fillRect(area.withTop(area.getBottom() - 2));

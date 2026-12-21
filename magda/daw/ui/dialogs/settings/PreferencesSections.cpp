@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_extra/juce_gui_extra.h>
 
 #include <algorithm>
@@ -955,7 +956,7 @@ class AppearancePage : public juce::Component {
             const auto area = swatchBounds_[i].toFloat();
             if (i < palette_.size()) {
                 g.setColour(juce::Colour(palette_[i].colour));
-                g.fillRoundedRectangle(area.reduced(2.0f), 4.0f);
+                ::magda::ruin::fillRoundedRectangle(g, area.reduced(2.0f), 4.0f);
                 if (static_cast<int>(i) == selected_) {
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
                     g.drawRoundedRectangle(area.reduced(0.75f), 5.0f, 1.5f);
@@ -971,13 +972,13 @@ class AppearancePage : public juce::Component {
                 g.fillPath(dashed);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
                 g.setFont(FontManager::getInstance().getUIFont(16.0f));
-                g.drawText("+", area, juce::Justification::centred);
+                ::magda::ruin::drawText(g, "+", area, juce::Justification::centred);
             }
         }
 
         if (selectedEntry() != nullptr && !selectedSwatchBounds_.isEmpty()) {
             g.setColour(juce::Colour(selectedEntry()->colour));
-            g.fillRoundedRectangle(selectedSwatchBounds_.toFloat(), 4.0f);
+            ::magda::ruin::fillRoundedRectangle(g, selectedSwatchBounds_.toFloat(), 4.0f);
         }
     }
 
@@ -1733,7 +1734,7 @@ class PatternField : public juce::Component {
     void paint(juce::Graphics& g) override {
         const auto box = getLocalBounds().toFloat().reduced(0.5f);
         g.setColour(ActiveTheme::getBackgroundColour());
-        g.fillRoundedRectangle(box, 5.0f);
+        ::magda::ruin::fillRoundedRectangle(g, box, 5.0f);
         g.setColour(hasKeyboardFocus(false) ? ActiveTheme::getAccentColour()
                                             : ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(box, 5.0f, hasKeyboardFocus(false) ? 1.5f : 1.0f);
@@ -1751,16 +1752,16 @@ class PatternField : public juce::Component {
                 const auto chip = juce::Rectangle<float>(x, 0.0f, w + 16.0f, h)
                                       .withSizeKeepingCentre(w + 16.0f, h - 12.0f);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-                g.fillRoundedRectangle(chip, 4.0f);
+                ::magda::ruin::fillRoundedRectangle(g, chip, 4.0f);
                 g.setColour(ActiveTheme::getBorderColour().brighter(0.2f));
                 g.drawRoundedRectangle(chip.reduced(0.5f), 4.0f, 1.0f);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                g.drawText(segment.text, chip, juce::Justification::centred, false);
+                ::magda::ruin::drawText(g, segment.text, chip, juce::Justification::centred, false);
                 chips_.push_back({i, chip});
                 x += chip.getWidth() + 3.0f;
             } else {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                g.drawText(segment.text, juce::Rectangle<float>(x, 0.0f, w + 2.0f, h),
+                ::magda::ruin::drawText(g, segment.text, juce::Rectangle<float>(x, 0.0f, w + 2.0f, h),
                            juce::Justification::centredLeft, false);
                 x += w + 3.0f;
             }
@@ -1865,7 +1866,7 @@ class InsertChip : public juce::Component {
         g.fillPath(dashed);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getMonoFont(12.0f));
-        g.drawText("+ " + token_, getLocalBounds(), juce::Justification::centred, false);
+        ::magda::ruin::drawText(g, "+ " + token_, getLocalBounds(), juce::Justification::centred, false);
     }
 
     void mouseEnter(const juce::MouseEvent&) override {
@@ -2408,7 +2409,7 @@ class PathsPage : public juce::Component {
             g.setFont(titleFont);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
             const int titleW = juce::GlyphArrangement::getStringWidthInt(titleFont, title) + 10;
-            g.drawText(title, top.removeFromLeft(titleW),
+            ::magda::ruin::drawText(g, title, top.removeFromLeft(titleW),
                        twoLines ? juce::Justification::bottomLeft
                                 : juce::Justification::centredLeft,
                        true);
@@ -2417,7 +2418,7 @@ class PathsPage : public juce::Component {
                 g.setFont(small);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                 const int noteW = juce::GlyphArrangement::getStringWidthInt(small, note) + 10;
-                g.drawText(note, top.removeFromLeft(noteW), juce::Justification::bottomLeft, true);
+                ::magda::ruin::drawText(g, note, top.removeFromLeft(noteW), juce::Justification::bottomLeft, true);
             }
             if (restart) {
                 const auto badgeText = tr("preferences.paths.restart_to_apply");
@@ -2429,18 +2430,18 @@ class PathsPage : public juce::Component {
                                        .toFloat();
                 const auto amber = ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION);
                 g.setColour(amber.withAlpha(0.12f));
-                g.fillRoundedRectangle(badge, 3.0f);
+                ::magda::ruin::fillRoundedRectangle(g, badge, 3.0f);
                 g.setColour(amber);
                 g.drawRoundedRectangle(badge.reduced(0.5f), 3.0f, 1.0f);
                 g.setFont(small);
-                g.drawText(badgeText, badge, juce::Justification::centred, false);
+                ::magda::ruin::drawText(g, badgeText, badge, juce::Justification::centred, false);
             }
             if (!twoLines)
                 continue;
             if (r.kind == Row::Kind::Index) {
                 g.setFont(small);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-                g.drawText(note, text.withTrimmedBottom(4), juce::Justification::topLeft, true);
+                ::magda::ruin::drawText(g, note, text.withTrimmedBottom(4), juce::Justification::topLeft, true);
                 continue;
             }
             const auto mono = FontManager::getInstance().getMonoFont(12.0f);
@@ -2450,11 +2451,11 @@ class PathsPage : public juce::Component {
             const int pathW = juce::jmin(
                 text.getWidth() - 70, juce::GlyphArrangement::getStringWidthInt(mono, shown) + 10);
             auto line = text.withTrimmedBottom(4);
-            g.drawText(shown, line.removeFromLeft(pathW), juce::Justification::topLeft, true);
+            ::magda::ruin::drawText(g, shown, line.removeFromLeft(pathW), juce::Justification::topLeft, true);
             if (state.isNotEmpty()) {
                 g.setFont(small);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-                g.drawText(state, line, juce::Justification::topLeft, true);
+                ::magda::ruin::drawText(g, state, line, juce::Justification::topLeft, true);
             }
         }
     }
@@ -3043,43 +3044,43 @@ class ShortcutsPage {
                     const bool open = !collapsed_.contains(row.category);
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                     g.setFont(FontManager::getInstance().getUIFont(10.0f));
-                    g.drawText(open ? juce::String(juce::CharPointer_UTF8("\xe2\x96\xbe"))
+                    ::magda::ruin::drawText(g, open ? juce::String(juce::CharPointer_UTF8("\xe2\x96\xbe"))
                                     : juce::String(juce::CharPointer_UTF8("\xe2\x96\xb8")),
                                r.removeFromLeft(18), juce::Justification::centred);
                     g.setFont(FontManager::getInstance().getUIFontMedium(13.0f));
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
                     const int w =
                         juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), row.category);
-                    g.drawText(row.category, r.removeFromLeft(w + 8),
+                    ::magda::ruin::drawText(g, row.category, r.removeFromLeft(w + 8),
                                juce::Justification::centredLeft);
                     g.setFont(FontManager::getInstance().getUIFont(11.0f));
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-                    g.drawText(juce::String(row.count), r, juce::Justification::centredLeft);
+                    ::magda::ruin::drawText(g, juce::String(row.count), r, juce::Justification::centredLeft);
                     continue;
                 }
 
                 g.setFont(font);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                g.drawText(commands_.getNameOfCommand(row.command), r.withTrimmedLeft(18),
+                ::magda::ruin::drawText(g, commands_.getNameOfCommand(row.command), r.withTrimmedLeft(18),
                            juce::Justification::centredLeft, true);
 
                 auto right = r.reduced(0, 6);
                 if (recording_ == row.command) {
                     cancelArea_ = right.removeFromRight(20);
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-                    g.drawText(juce::String(juce::CharPointer_UTF8("\xc3\x97")), cancelArea_,
+                    ::magda::ruin::drawText(g, juce::String(juce::CharPointer_UTF8("\xc3\x97")), cancelArea_,
                                juce::Justification::centred);
                     right.removeFromRight(6);
                     const auto prompt = tr("preferences.shortcuts.recording");
                     const int w = juce::GlyphArrangement::getStringWidthInt(capFont, prompt) + 20;
                     const auto box = right.removeFromRight(w).toFloat();
                     g.setColour(ActiveTheme::getAccentColour().withAlpha(0.12f));
-                    g.fillRoundedRectangle(box, 4.0f);
+                    ::magda::ruin::fillRoundedRectangle(g, box, 4.0f);
                     g.setColour(ActiveTheme::getAccentColour());
                     g.drawRoundedRectangle(box.reduced(0.5f), 4.0f, 1.0f);
                     g.setFont(capFont);
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-                    g.drawText(prompt, box, juce::Justification::centred);
+                    ::magda::ruin::drawText(g, prompt, box, juce::Justification::centred);
                     continue;
                 }
 
@@ -3090,7 +3091,7 @@ class ShortcutsPage {
                     const auto area = right.removeFromRight(w);
                     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-                    g.drawText(text, area, juce::Justification::centredRight);
+                    ::magda::ruin::drawText(g, text, area, juce::Justification::centredRight);
                     caps_.push_back({row.command, -1, area});
                     continue;
                 }
@@ -3107,19 +3108,19 @@ class ShortcutsPage {
                                             ? ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION)
                                             : ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY);
                     g.setColour(ActiveTheme::getBackgroundColour());
-                    g.fillRoundedRectangle(cap.toFloat(), 4.0f);
+                    ::magda::ruin::fillRoundedRectangle(g, cap.toFloat(), 4.0f);
                     g.setColour(other != 0 ? colour
                                            : ActiveTheme::getBorderColour().brighter(0.2f));
                     g.drawRoundedRectangle(cap.toFloat().reduced(0.5f), 4.0f, 1.0f);
                     g.setColour(colour);
                     g.setFont(capFont);
-                    g.drawText(text, cap, juce::Justification::centred);
+                    ::magda::ruin::drawText(g, text, cap, juce::Justification::centred);
                     caps_.push_back({row.command, k, cap});
                 }
                 if (conflict.isNotEmpty()) {
                     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION));
                     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-                    g.drawText(tr("preferences.shortcuts.also_used_by").replace("{0}", conflict),
+                    ::magda::ruin::drawText(g, tr("preferences.shortcuts.also_used_by").replace("{0}", conflict),
                                right.removeFromRight(260), juce::Justification::centredRight, true);
                 }
             }
@@ -3435,7 +3436,7 @@ class ShortcutsPage {
                                     "preferences.gestures.sensitivity",
                                     "preferences.gestures.invert"};
             for (size_t i = 0; i < 4; ++i)
-                g.drawText(tr(titles[i]).toUpperCase(), columns[i],
+                ::magda::ruin::drawText(g, tr(titles[i]).toUpperCase(), columns[i],
                            i == 2 ? juce::Justification::centredRight
                                   : juce::Justification::centredLeft,
                            false);
@@ -4136,12 +4137,12 @@ class ShortcutsPage {
                 g.fillRect(r.removeFromBottom(1));
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                 g.setFont(FontManager::getInstance().getUIFont(10.0f));
-                g.drawText(collapsed ? juce::String(juce::CharPointer_UTF8("\xe2\x96\xb8"))
+                ::magda::ruin::drawText(g, collapsed ? juce::String(juce::CharPointer_UTF8("\xe2\x96\xb8"))
                                      : juce::String(juce::CharPointer_UTF8("\xe2\x96\xbe")),
                            r.removeFromLeft(18), juce::Justification::centred);
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
                 g.setFont(FontManager::getInstance().getUIFontMedium(13.0f));
-                g.drawText(title, r, juce::Justification::centredLeft, true);
+                ::magda::ruin::drawText(g, title, r, juce::Justification::centredLeft, true);
             }
             void mouseUp(const juce::MouseEvent&) override {
                 collapsed = !collapsed;

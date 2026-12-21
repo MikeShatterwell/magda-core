@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "DeviceSlotComponent.hpp"
 
 #include <BinaryData.h>
@@ -1991,7 +1992,7 @@ void DeviceSlotComponent::paintOverChildren(juce::Graphics& g) {
         const auto bounds = getLocalBounds().toFloat().reduced(1.0f);
         const auto colour = ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE);
         g.setColour(colour.withAlpha(0.08f));
-        g.fillRoundedRectangle(bounds, 4.0f);
+        ruin::fillRoundedRectangle(g, bounds, 4.0f);
         g.setColour(colour);
         g.drawRoundedRectangle(bounds, 4.0f, 2.0f);
     }
@@ -2010,7 +2011,7 @@ void DeviceSlotComponent::paintOverChildren(juce::Graphics& g) {
         const auto colour = ActiveTheme::getColour(ActiveTheme::STATUS_DANGER);
         auto bounds = getLocalBounds().toFloat().reduced(1.0f);
         g.setColour(colour.withAlpha(0.10f));
-        g.fillRoundedRectangle(bounds, 4.0f);
+        ruin::fillRoundedRectangle(g, bounds, 4.0f);
         g.setColour(colour.withAlpha(0.9f));
         g.drawRoundedRectangle(bounds, 4.0f, 2.0f);
 
@@ -2027,10 +2028,10 @@ void DeviceSlotComponent::paintOverChildren(juce::Graphics& g) {
             badgeArea = {6, juce::jmax(2, getHeaderHeight() + 4), badgeW, badgeH};
         }
         g.setColour(colour.withAlpha(0.92f));
-        g.fillRoundedRectangle(badgeArea.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, badgeArea.toFloat(), 3.0f);
         g.setColour(juce::Colours::white);
         g.setFont(FontManager::getInstance().getUIFontBold(10.0f));
-        g.drawText(badge, badgeArea, juce::Justification::centred);
+        ruin::drawText(g, badge, badgeArea, juce::Justification::centred);
         return;
     }
 
@@ -2053,7 +2054,7 @@ void DeviceSlotComponent::paintOverChildren(juce::Graphics& g) {
                                           : ActiveTheme::getColour(ActiveTheme::ACCENT_INFO);
     auto r = meterArea.toFloat().expanded(1.0f);
     g.setColour(colour.withAlpha(0.16f));
-    g.fillRoundedRectangle(r, 2.0f);
+    ruin::fillRoundedRectangle(g, r, 2.0f);
     g.setColour(colour.withAlpha(0.95f));
     g.drawRoundedRectangle(r, 2.0f, 1.5f);
 }

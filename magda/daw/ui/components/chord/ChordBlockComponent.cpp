@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ChordBlockComponent.hpp"
 
 #include <utility>
@@ -26,7 +27,7 @@ void ChordBlockComponent::paint(juce::Graphics& g) {
                       : isMouseOver() ? ActiveTheme::DEVICE_ROW_HOVER
                                       : ActiveTheme::DEVICE_FIELD;
     g.setColour(ActiveTheme::getColour(fill));
-    g.fillRoundedRectangle(bounds, 5.0f);
+    ruin::fillRoundedRectangle(g, bounds, 5.0f);
     g.setColour(ActiveTheme::getColour(highlighted_ ? ActiveTheme::DEVICE_ROW_SELECTED_BORDER
                                                     : ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
@@ -49,17 +50,17 @@ void ChordBlockComponent::paint(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
     g.setFont(fonts.getUIFontMedium(nameSize));
     if (degree_.isEmpty()) {
-        g.drawText(name, text, juce::Justification::centredLeft, true);
+        ruin::drawText(g, name, text, juce::Justification::centredLeft, true);
         return;
     }
     const int nameHeight = juce::roundToInt(nameSize * 1.35f);
     const int degreeHeight = tall ? 14 : 11;
     auto stack = text.withSizeKeepingCentre(text.getWidth(), nameHeight + degreeHeight);
-    g.drawText(name, stack.removeFromTop(nameHeight), juce::Justification::centredLeft, true);
+    ruin::drawText(g, name, stack.removeFromTop(nameHeight), juce::Justification::centredLeft, true);
     g.setColour(
         ActiveTheme::getColour(highlighted_ ? ActiveTheme::DEVICE_BLUE : ActiveTheme::DEVICE_DIM));
     g.setFont(fonts.getMonoFont(tall ? 10.5f : 9.0f));
-    g.drawText(degree_, stack, juce::Justification::centredLeft, true);
+    ruin::drawText(g, degree_, stack, juce::Justification::centredLeft, true);
 }
 
 void ChordBlockComponent::mouseDown(const juce::MouseEvent& /*e*/) {

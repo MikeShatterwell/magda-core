@@ -316,7 +316,7 @@ class ClipComponent : public juce::Component,
     void commitGainDrag();
 
     // Interaction helpers
-    static bool isOnLeftEdge(int x);
+    bool isOnLeftEdge(int x) const;
     bool isOnRightEdge(int x) const;
     bool isOnFadeInHandle(int x, int y) const;
     bool isOnFadeOutHandle(int x, int y) const;

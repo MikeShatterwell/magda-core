@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ChordClipContent.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -544,7 +545,7 @@ void ChordClipContent::paintChordGhost(juce::Graphics& g, double startBeat, doub
     const juce::Rectangle<int> ghost(x1 + 1, chordRowTop() + 2, x2 - x1 - 2, chordRowHeight() - 4);
     const auto accent = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY);
     g.setColour(accent.withAlpha(0.22f));
-    g.fillRoundedRectangle(ghost.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, ghost.toFloat(), 4.0f);
     g.setColour(accent.withAlpha(0.7f));
     g.drawRoundedRectangle(ghost.toFloat().reduced(0.5f), 4.0f, 1.2f);
 
@@ -1074,7 +1075,7 @@ void ChordClipContent::paintNextChordSlot(juce::Graphics& g) {
     const auto area = slotArea->toFloat().reduced(0.5f);
     if (wheelDragPoint_.has_value() && slotArea->contains(*wheelDragPoint_)) {
         g.setColour(accent.withAlpha(0.2f));
-        g.fillRoundedRectangle(area, 4.0f);
+        ruin::fillRoundedRectangle(g, area, 4.0f);
     }
     juce::Path outline;
     outline.addRoundedRectangle(area, 4.0f);
@@ -1116,10 +1117,10 @@ void ChordClipContent::paintWheelDragLabel(juce::Graphics& g) {
     const int width = juce::GlyphArrangement::getStringWidthInt(font, wheelDragLabel_) + 16;
     const auto label = juce::Rectangle<int>(width, 22).withCentre(*wheelDragPoint_).toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-    g.fillRoundedRectangle(label, 4.0f);
+    ruin::fillRoundedRectangle(g, label, 4.0f);
     g.setColour(juce::Colours::white);
     g.setFont(font);
-    g.drawText(wheelDragLabel_, label, juce::Justification::centred, false);
+    ruin::drawText(g, wheelDragLabel_, label, juce::Justification::centred, false);
 }
 
 bool ChordClipContent::isInterestedInFileDrag(const juce::StringArray& files) {

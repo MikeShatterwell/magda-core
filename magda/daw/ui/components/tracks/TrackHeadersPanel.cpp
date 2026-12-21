@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ui/components/automation/AutomationMenu.hpp"
 #include "TrackHeadersPanel.hpp"
+#include "ui/themes/Ruin.hpp"
 #include "api/live_edits.hpp"
 #include "TrackRowHeight.hpp"
 
@@ -272,7 +274,7 @@ class AutomationDisclosure final : public juce::TextButton {
         const auto ink =
             open || hover ? ActiveTheme::getAccentColour() : ActiveTheme::getTextColour();
         g.setColour(ink.withAlpha(down ? 0.3f : hover || open ? 0.18f : 0.08f));
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), 3.f);
+        ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 3.f);
         g.setColour(ink);
         auto area = getLocalBounds();
         const float y = area.getCentreY();
@@ -291,7 +293,8 @@ class AutomationDisclosure final : public juce::TextButton {
                 label = "Auto " + label;
         }
         g.setFont(FontManager::getInstance().getUIFont(11.f));
-        g.drawText(label, area, juce::Justification::centred);
+        if (!ruin::label(g, area, label, ink, 10.f, false, true))
+            g.drawText(label, area, juce::Justification::centred);
     }
 };
 
@@ -300,7 +303,7 @@ class TrackSourceButton final : public juce::TextButton {
         auto area = getLocalBounds().toFloat().reduced(0.5f);
         auto ink = hover ? ActiveTheme::getAccentColour() : ActiveTheme::getTextColour();
         g.setColour(ink.withAlpha(down ? 0.3f : hover ? 0.18f : 0.09f));
-        g.fillRoundedRectangle(area, 3.f);
+        ruin::fillRoundedRectangle(g, area, 3.f);
         g.setColour(ink);
         const auto x = area.getCentreX(), y = area.getCentreY();
         if (getButtonText() == "Keys") {
@@ -314,7 +317,7 @@ class TrackSourceButton final : public juce::TextButton {
             for (int i = 0; i < 7; ++i)
                 g.drawVerticalLine(juce::roundToInt(x) - 6 + 2 * i, y - peaks[i], y + peaks[i]);
         } else {
-            g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred);
+            ruin::drawText(g, getButtonText(), getLocalBounds(), juce::Justification::centred);
         }
     }
 };
@@ -338,7 +341,7 @@ class TrackNameLabel : public juce::Label {
         if (shadow_ && !isBeingEdited()) {
             g.setColour(juce::Colours::black.withAlpha(0.3f));
             g.setFont(getFont());
-            g.drawFittedText(getText(),
+            ruin::drawFittedText(g, getText(),
                              getBorderSize().subtractedFrom(getLocalBounds()).translated(0, 1),
                              getJustificationType(), 1, getMinimumHorizontalScale());
         }
@@ -1319,7 +1322,7 @@ void TrackHeadersPanel::paintDisabledHeaders(juce::Graphics& g) {
         g.setColour(ActiveTheme::getColour(missing ? ActiveTheme::STATUS_WARNING
                                                    : ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText(missing ? header.unavailable : tr("tracks.disabled"), band.reduced(6, 0),
+        ruin::drawText(g, missing ? header.unavailable : tr("tracks.disabled"), band.reduced(6, 0),
                    juce::Justification::centredLeft, true);
     }
 }
@@ -1371,7 +1374,7 @@ void TrackHeadersPanel::paintOverChildren(juce::Graphics& g) {
 }
 
 void TrackHeadersPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     // Draw border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -1453,11 +1456,11 @@ void TrackHeadersPanel::paint(juce::Graphics& g) {
             if (isNewTrackDropTarget) {
                 auto badge = textArea.removeFromLeft(26).withSizeKeepingCentre(20, 20);
                 g.setColour(juce::Colours::deepskyblue.withAlpha(0.18f));
-                g.fillRoundedRectangle(badge.toFloat(), 4.0f);
+                ruin::fillRoundedRectangle(g, badge.toFloat(), 4.0f);
                 g.setColour(juce::Colours::deepskyblue.withAlpha(0.95f));
                 g.drawRoundedRectangle(badge.toFloat(), 4.0f, 1.5f);
                 g.setFont(juce::Font(juce::FontOptions(17.0f).withStyle("Bold")));
-                g.drawFittedText("+", badge, juce::Justification::centred, 1);
+                ruin::drawFittedText(g, "+", badge, juce::Justification::centred, 1);
                 textArea.removeFromLeft(6);
             }
 
@@ -1467,13 +1470,13 @@ void TrackHeadersPanel::paint(juce::Graphics& g) {
                 i < ghostHeaderDetailLabels_.size() ? ghostHeaderDetailLabels_[i] : juce::String();
             if (detail.isNotEmpty()) {
                 auto titleArea = textArea.removeFromTop(22);
-                g.drawFittedText(ghostHeaderLabels_[i], titleArea, juce::Justification::centredLeft,
+                ruin::drawFittedText(g, ghostHeaderLabels_[i], titleArea, juce::Justification::centredLeft,
                                  1);
                 g.setColour(juce::Colours::white.withAlpha(0.7f));
                 g.setFont(juce::Font(juce::FontOptions(11.0f)));
-                g.drawFittedText(detail, textArea, juce::Justification::centredLeft, 1);
+                ruin::drawFittedText(g, detail, textArea, juce::Justification::centredLeft, 1);
             } else {
-                g.drawFittedText(ghostHeaderLabels_[i], textArea, juce::Justification::centredLeft,
+                ruin::drawFittedText(g, ghostHeaderLabels_[i], textArea, juce::Justification::centredLeft,
                                  1);
             }
         }
@@ -1514,11 +1517,11 @@ void TrackHeadersPanel::paint(juce::Graphics& g) {
             auto pill = area.reduced(10, 8).removeFromTop(20);
             pill.setLeft(juce::jmax(pill.getX(), pill.getRight() - 78));
             g.setColour(juce::Colours::yellow.withAlpha(0.16f));
-            g.fillRoundedRectangle(pill.toFloat(), 4.0f);
+            ruin::fillRoundedRectangle(g, pill.toFloat(), 4.0f);
             g.setColour(juce::Colours::yellow.withAlpha(0.85f));
             g.drawRoundedRectangle(pill.toFloat(), 4.0f, 1.0f);
             g.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
-            g.drawFittedText(juce::ModifierKeys::getCurrentModifiersRealtime().isAltDown()
+            ruin::drawFittedText(g, juce::ModifierKeys::getCurrentModifiersRealtime().isAltDown()
                                  ? "COPY HERE"
                                  : "MOVE HERE",
                              pill.reduced(5, 1), juce::Justification::centred, 1);
@@ -2387,10 +2390,10 @@ void TrackHeadersPanel::paintTrackHeader(juce::Graphics& g, const TrackHeader& h
             const auto caption = lane->isGroup() ? juce::String(int(lane->childIds.size())) + " lanes"
                                : bus && bus->isGroup() ? bus->name : juce::String("Group");
             g.setColour(ink.withAlpha(0.17f));
-            g.fillRoundedRectangle(badge.toFloat(), 4.f);
+            ruin::fillRoundedRectangle(g, badge.toFloat(), 4.f);
             g.setColour(ink);
             g.setFont(FontManager::getInstance().getUIFont(11.f));
-            g.drawText(caption, badge.reduced(3, 0).withTrimmedRight(lane->isGroup() ? 0 : 10),
+            ruin::drawText(g, caption, badge.reduced(3, 0).withTrimmedRight(lane->isGroup() ? 0 : 10),
                        juce::Justification::centred, true);
             if (!lane->isGroup()) {
                 const float x = float(badge.getRight() - 8);
@@ -2416,7 +2419,7 @@ void TrackHeadersPanel::paintTrackHeader(juce::Graphics& g, const TrackHeader& h
         }
         g.setFont(FontManager::getInstance().getUIFont(12.f));
         g.setColour(ActiveTheme::getSecondaryTextColour());
-        g.drawText(detail, bgArea.reduced(16, 0).withTrimmedRight(14).withTrimmedTop(54).withHeight(19),
+        ruin::drawText(g, detail, bgArea.reduced(16, 0).withTrimmedRight(14).withTrimmedTop(54).withHeight(19),
                    juce::Justification::centredLeft, true);
     }
 
@@ -2594,10 +2597,10 @@ void paintIOFlowTag(juce::Graphics& g, juce::Rectangle<int> slot, bool input) {
                                                      : ActiveTheme::ACCENT_PRIMARY);
     const auto chip = slot.toFloat().reduced(0.0f, 2.0f);
     g.setColour(colour.withAlpha(0.16f));
-    g.fillRoundedRectangle(chip, 3.0f);
+    ruin::fillRoundedRectangle(g, chip, 3.0f);
     g.setColour(colour);
     g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
-    g.drawText(input ? "IN" : "OUT", chip.withTrimmedRight(9.0f).toNearestInt(),
+    ruin::drawText(g, input ? "IN" : "OUT", chip.withTrimmedRight(9.0f).toNearestInt(),
                juce::Justification::centred, false);
     juce::Path arrow;
     const float cx = chip.getRight() - 6.0f;

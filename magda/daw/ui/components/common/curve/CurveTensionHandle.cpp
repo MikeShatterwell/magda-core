@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "CurveTensionHandle.hpp"
 
 #include "magda/daw/ui/themes/ActiveTheme.hpp"
@@ -27,7 +28,7 @@ void CurveTensionHandle::paint(juce::Graphics& g) {
         // Square to signal a hard-corner segment (minimal rounding so it reads
         // clearly as a square, not a circle).
         constexpr float corner = 0.5f;
-        g.fillRoundedRectangle(bounds, corner);
+        ruin::fillRoundedRectangle(g, bounds, corner);
         g.setColour(strokeColour);
         g.drawRoundedRectangle(bounds, corner, lineW);
     } else {

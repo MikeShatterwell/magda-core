@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ui/components/common/TimeBendEditor.hpp"
 
 #include <algorithm>
@@ -344,7 +345,7 @@ class TimeBendEditor::DynamicsView : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::CURVE_BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::CURVE_BACKGROUND));
         const auto accent = ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY);
         const auto faint = ActiveTheme::getSecondaryTextColour();
         const auto* dynamics = shown();
@@ -361,7 +362,7 @@ class TimeBendEditor::DynamicsView : public juce::Component {
         if (dynamics == nullptr) {
             g.setColour(faint);
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText("Draw to add dynamics", field(), juce::Justification::centred);
+            ruin::drawText(g, "Draw to add dynamics", field(), juce::Justification::centred);
         }
         if (playhead_ >= 0.0f) {
             const auto area = field();
@@ -769,7 +770,7 @@ void TimeBendEditor::syncControls() {
 }
 
 void TimeBendEditor::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE));
 }
 
 bool TimeBendEditor::modeInSecondRow() const {

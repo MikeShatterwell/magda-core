@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/PolySynthUI.hpp"
 
 #include <algorithm>
@@ -720,13 +721,13 @@ void PolySynthUI::lookAndFeelChanged() {
 }
 
 void PolySynthUI::paint(juce::Graphics& g) {
-    g.fillAll(colour(ActiveTheme::DEVICE_BG));
+    ruin::fillAll(g, colour(ActiveTheme::DEVICE_BG));
 
     for (const auto& panel : {oscPanel_, filterPanel_, envelopePanel_}) {
         if (panel.isEmpty())
             continue;
         g.setColour(colour(ActiveTheme::DEVICE_PANEL));
-        g.fillRoundedRectangle(panel.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, panel.toFloat(), 6.0f);
         g.setColour(colour(ActiveTheme::DEVICE_LINE));
         g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 6.0f, 1.0f);
     }
@@ -751,7 +752,7 @@ void PolySynthUI::paint(juce::Graphics& g) {
         field(voicesTile_, 1.0f);
         g.setFont(voicesCaptionOnTop_ ? captionFont() : oneLineCaptionFont());
         g.setColour(colour(ActiveTheme::DEVICE_DIM));
-        g.drawText("Voices", voicesCaption_, juce::Justification::centredLeft, true);
+        ruin::drawText(g, "Voices", voicesCaption_, juce::Justification::centredLeft, true);
     }
 
     // Oscillator rows: the wave tile with its enable dot, and the reset checkbox, under their
@@ -761,7 +762,7 @@ void PolySynthUI::paint(juce::Graphics& g) {
         g.setColour(colour(ActiveTheme::DEVICE_DIM));
         static constexpr const char* kHeads[] = {"LVL", "CRS", "FINE", "RST"};
         for (size_t col = 0; col < oscColumnHeads_.size(); ++col)
-            g.drawText(kHeads[col], oscColumnHeads_[col], juce::Justification::centredLeft, false);
+            ruin::drawText(g, kHeads[col], oscColumnHeads_[col], juce::Justification::centredLeft, false);
     }
     for (int osc = 0; osc < kNumOscillators && showsOsc(); ++osc) {
         const auto i = static_cast<size_t>(osc);
@@ -774,7 +775,7 @@ void PolySynthUI::paint(juce::Graphics& g) {
             resetTiles_[i].reduced(7, 0).withWidth(12).withSizeKeepingCentre(12, 12).toFloat();
         if (oscReset_[i]) {
             g.setColour(colour(ActiveTheme::DEVICE_BLUE).withMultipliedAlpha(alpha));
-            g.fillRoundedRectangle(box, 2.0f);
+            ruin::fillRoundedRectangle(g, box, 2.0f);
         }
         g.setColour(
             colour(ActiveTheme::DEVICE_FIELD_BORDER).brighter(0.3f).withMultipliedAlpha(alpha));
@@ -787,7 +788,7 @@ void PolySynthUI::paint(juce::Graphics& g) {
     const auto tab = [&](juce::Rectangle<int> area, const juce::String& title, bool selected,
                          bool withDot) {
         g.setColour(colour(selected ? ActiveTheme::DEVICE_TITLE : ActiveTheme::DEVICE_DIM));
-        g.drawText(title, withDot ? area.withTrimmedLeft(kDot + 6) : area,
+        ruin::drawText(g, title, withDot ? area.withTrimmedLeft(kDot + 6) : area,
                    juce::Justification::centredLeft, false);
         if (selected) {
             g.setColour(colour(ActiveTheme::DEVICE_BLUE));
@@ -806,7 +807,7 @@ void PolySynthUI::paint(juce::Graphics& g) {
     g.setColour(colour(ActiveTheme::DEVICE_DIM)
                     .withMultipliedAlpha(
                         filterEnabled_[static_cast<size_t>(selectedFilter_)] ? 1.0f : 0.4f));
-    g.drawText("POLES", polesCaption_, juce::Justification::centred, false);
+    ruin::drawText(g, "POLES", polesCaption_, juce::Justification::centred, false);
 }
 
 }  // namespace magda::daw::ui

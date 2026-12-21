@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "../themes/RuinPaint.hpp"
 #include "../themes/ActiveTheme.hpp"
+#include "../themes/Ruin.hpp"
 #include "api/live_edits.hpp"
 #include "core/AutomationManager.hpp"
 #include "core/ClipManager.hpp"
@@ -158,7 +160,7 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
     }
     void paint(juce::Graphics& g) override {
         const auto accent = juce::Colour(edits.mode == Mode::running ? 0xff52d5ba : 0xffffbc64);
-        g.fillAll(accent.withAlpha(.09f));
+        ruin::fillAll(g, accent.withAlpha(.09f));
         auto area = getLocalBounds().withRight(pause.getX() - 8).reduced(12, 0);
         g.setColour(accent);
         g.fillEllipse(area.removeFromLeft(8).withSizeKeepingCentre(8, 8).toFloat());
@@ -168,11 +170,13 @@ class LiveEditStrip final : public juce::Component, private juce::Timer {
                            : edits.mode == Mode::stopped ? "EDITS STOPPED"
                            : edits.mode == Mode::paused  ? "EDITS PAUSED"
                                                          : "LIVE EDITS";
-        g.drawText(state, area.removeFromLeft(edits.blocked() ? 148 : 112),
-                   juce::Justification::centredLeft);
+        const auto badge = area.removeFromLeft(edits.blocked() ? 148 : 112);
+        if (!ruin::label(g, badge, state, accent, 12.f, true))
+            g.drawText(state, badge, juce::Justification::centredLeft);
         g.setColour(ActiveTheme::getTextColour());
         g.setFont(juce::FontOptions(13.f));
-        g.drawText(edits.activity, area, juce::Justification::centredLeft, true);
+        if (!ruin::label(g, area, edits.activity, ActiveTheme::getTextColour(), 12.f))
+            g.drawText(edits.activity, area, juce::Justification::centredLeft, true);
     }
 };
 }  // namespace magda

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "modulation/ModsPanelComponent.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -30,7 +31,7 @@ void AddModButton::paint(juce::Graphics& g) {
     g.setColour(
         ActiveTheme::getColour(hovered ? ActiveTheme::DEVICE_DIM : ActiveTheme::DEVICE_DIM2));
     g.setFont(FontManager::getInstance().getUIFont(10.5f));
-    g.drawText("+ Add mod", getLocalBounds().reduced(4, 4), juce::Justification::centred);
+    ruin::drawText(g, "+ Add mod", getLocalBounds().reduced(4, 4), juce::Justification::centred);
 }
 
 void AddModButton::mouseDown(const juce::MouseEvent& /*e*/) {

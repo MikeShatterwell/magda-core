@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/SamplerZoneRow.hpp"
 
 #include "layout/DeviceShellPainter.hpp"
@@ -123,7 +124,7 @@ void SamplerZoneRow::paint(juce::Graphics& g) {
                         : hovered_ ? ActiveTheme::DEVICE_LINE
                                    : ActiveTheme::DEVICE_FIELD_BORDER;
     g.setColour(ActiveTheme::getColour(fill));
-    g.fillRoundedRectangle(bounds, 5.0f);
+    ruin::fillRoundedRectangle(g, bounds, 5.0f);
     g.setColour(ActiveTheme::getColour(border));
     g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
     if (selected_) {
@@ -143,7 +144,7 @@ void SamplerZoneRow::paint(juce::Graphics& g) {
         ActiveTheme::getColour(named ? ActiveTheme::DEVICE_VALUE_TEXT : ActiveTheme::DEVICE_DIM2));
     g.setFont(named ? FontManager::getInstance().getUIFontMedium(11.5f)
                     : FontManager::getInstance().getUIFont(11.5f).italicised());
-    g.drawText(named ? file : "Zone " + juce::String(index_ + 1), name,
+    ruin::drawText(g, named ? file : "Zone " + juce::String(index_ + 1), name,
                juce::Justification::centredLeft, true);
 
     if (view_ == View::Mix)

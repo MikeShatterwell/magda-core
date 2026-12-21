@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "ProjectSettingsDialog.hpp"
 
 #include "../../core/StringTable.hpp"
@@ -254,7 +255,7 @@ void ProjectSettingsDialog::applySettings() {
 }
 
 void ProjectSettingsDialog::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 }
 
 void ProjectSettingsDialog::lookAndFeelChanged() {

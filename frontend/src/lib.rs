@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! In-process desktop frontend. Only JSON messages and a borrowed BGRA frame
+//! cross the ABI. All calls are serialized by the native window's UI thread.
+use ruin::{Button, Damage, Document, Input, Pointer, User, Viewport, dom::NodeId};
+use serde_json::{Value as V, json};
+use std::{
+    collections::HashMap,
+    ffi::{CStr, CString, c_char},
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+mod input;
+#[cfg(test)]
+mod tests;
+mod view;
+
+fn rows(v: &V) -> &[V] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn s(v: &V) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn n(v: &V) -> f64 {
+    v.as_f64().unwrap_or_default()
+}
+fn id(v: &V) -> i64 {
+    v.as_i64().unwrap_or(-1)
+}
+fn find(v: &V, k: i64) -> &V {
+    rows(v)
+        .iter()
+        .find(|x| id(&x["id"]) == k)
+        .unwrap_or(&V::Null)
+}
+fn yes(v: &V) -> bool {
+    v.as_bool().unwrap_or_default()
+}
+fn esc(t: &str) -> String {
+    t.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+fn op(name: &str, args: V) -> V {
+    json!({"op":name,"args":args})
+}
+fn cmd(code: i32) -> V {
+    op("workspace.command", json!({"id":code}))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Arrange,
+    Session,
+    Mix,
+    Notes,
+    Automation,
+    Devices,
+    Project,
+    Steps,
+}
+use Page::*;
+const ROUTES: [(&str, &str); 5] = [
+    ("audioInputEndpointId", "Audio in"),
+    ("audioOutputEndpointId", "Audio out"),
+    ("midiInputEndpointId", "MIDI in"),
+    ("midiOutputEndpointId", "MIDI out"),
+    ("send", "Add send"),
+];
+const PAGES: [(Page, &str); 8] = [
+    (Arrange, "Arrange"),
+    (Session, "Session"),
+    (Mix, "Mixer"),
+    (Notes, "Piano roll"),
+    (Automation, "Automation"),
+    (Devices, "Devices"),
+    (Project, "Project"),
+    (Steps, "Steps"),
+];
+#[derive(Clone)]
+struct Press {
+    target: String,
+    x: f64,
+    y: f64,
+    revision: i64,
+    edge: i8,
+    clicks: i64,
+    alt: bool,
+}
+pub struct Workspace {
+    doc: Document,
+    targets: HashMap<NodeId, String>,
+    w: i32,
+    h: i32,
+    model: V,
+    transport: V,
+    meters: V,
+    page: Page,
+    track: i64,
+    clip: i64,
+    note: i64,
+    expression: usize,
+    cc: i64,
+    start: f64,
+    zoom: f64,
+    step: f64,
+    top: i32,
+    scroll: i32,
+    side_scroll: i32,
+    press: Option<Press>,
+    status: String,
+    query: String,
+    editing: Option<String>,
+    route: V,
+    route_field: usize,
+    route_scroll: usize,
+    context: Option<(i32, i32)>,
+    menu: V,
+    choice: usize,
+    catalog: V,
+    params: V,
+    device: V,
+    rebuild: bool,
+    dirty: bool,
+    renderer: ruin::paint::cpu::Renderer,
+    damage: Damage,
+    frame: Vec<u8>,
+    result: CString,
+}
+impl Workspace {
+    fn new() -> Self {
+        Self {
+            doc: Document::new(),
+            targets: HashMap::new(),
+            w: 0,
+            h: 0,
+            model: V::Null,
+            transport: V::Null,
+            meters: V::Null,
+            page: Arrange,
+            track: -1,
+            clip: -1,
+            note: -1,
+            expression: 0,
+            cc: 1,
+            start: 0.,
+            zoom: 24.,
+            step: 0.25,
+            top: 75,
+            scroll: 0,
+            side_scroll: 0,
+            press: None,
+            status: String::new(),
+            query: String::new(),
+            editing: None,
+            route: V::Null,
+            route_field: 0,
+            route_scroll: 0,
+            context: None,
+            menu: V::Null,
+            choice: 0,
+            catalog: V::Null,
+            params: V::Null,
+            device: V::Null,
+            rebuild: true,
+            dirty: true,
+            renderer: ruin::paint::cpu::Renderer::new(),
+            damage: Damage::Full,
+            frame: vec![],
+            result: CString::default(),
+        }
+    }
+    fn clip(&self) -> &V {
+        find(&self.model["clips"], self.clip)
+    }
+    fn track(&self) -> &V {
+        find(&self.model["tracks"], self.track)
+    }
+    fn bar(&self) -> f64 {
+        let p = &self.model["project"];
+        (n(&p["timeSignatureNumerator"]).max(1.) * 4. / n(&p["timeSignatureDenominator"]).max(1.))
+            .max(0.125)
+    }
+    fn expression_height(&self) -> i32 {
+        if self.page == Notes && self.h >= 460 {
+            125
+        } else {
+            0
+        }
+    }
+    fn expression_event(&self, event: &V) -> bool {
+        match self.expression {
+            0 => event["type"] == "note",
+            1 => event["type"] == "controlChange" && event["controller"] == self.cc,
+            2 => event["type"] == "pitchBend",
+            _ => event["type"] == "channelPressure",
+        }
+    }
+    fn origin(&self) -> f64 {
+        if self.page == Notes {
+            n(&self.clip()["startBeat"])
+        } else {
+            0.
+        }
+    }
+    fn left(&self) -> i32 {
+        if self.page == Notes { 78 } else { 210 }
+    }
+    fn side(&self) -> i32 {
+        if self.w >= 1060 && self.page == Arrange {
+            238
+        } else {
+            0
+        }
+    }
+    fn end(&self) -> i32 {
+        self.w - self.side()
+    }
+    fn beat(&self, x: f64) -> f64 {
+        (self.start + (x - self.left() as f64) / self.zoom).max(0.)
+    }
+    fn at(&self, b: f64) -> f64 {
+        self.left() as f64 + (b - self.start) * self.zoom
+    }
+    fn snap(&self, b: f64) -> f64 {
+        (b / self.step).round() * self.step
+    }
+    fn target(&self, x: f64, y: f64) -> String {
+        let mut node = self.doc.hit_test(x as f32, y as f32);
+        while let Some(k) = node {
+            if let Some(t) = self.targets.get(&k) {
+                return t.clone();
+            }
+            node = self.doc.tree().get(k).and_then(|v| v.parent());
+        }
+        String::new()
+    }
+    fn snapshot(&mut self, data: V) {
+        let changed = self.model["project"]["path"] != data["project"]["path"]
+            || self.model["project"]["open"] != data["project"]["open"];
+        if changed {
+            self.switch(Arrange);
+            self.zoom = 24.;
+            if self.w > 0 {
+                let end = rows(&data["clips"])
+                    .iter()
+                    .filter(|c| c["view"] != "session")
+                    .map(|c| n(&c["startBeat"]) + n(&c["lengthBeats"]))
+                    .fold(1., f64::max);
+                self.zoom = ((self.end() - self.left() - 12) as f64 / end).clamp(2., 24.);
+            }
+            self.track = -1;
+            self.clip = -1;
+            self.press = None;
+            self.device = V::Null;
+            self.params = V::Null;
+            self.status.clear();
+        }
+        if self
+            .press
+            .as_ref()
+            .is_some_and(|p| p.revision != id(&data["revision"]))
+        {
+            self.press = None;
+            self.status = "Project changed. Gesture cancelled.".into();
+        }
+        if self.model["revision"] != data["revision"] {
+            self.context = None;
+            self.route = V::Null;
+        }
+        if self.model["revision"] != data["revision"] && self.editing.is_some() {
+            self.editing = None;
+            self.status = "Project changed. Reopen the field to continue.".into();
+        }
+        self.model = data;
+        let sel = &self.model["selection"];
+        let cid = id(&sel["clipId"]);
+        if cid < 0 && id(&sel["trackId"]) >= 0 && id(&sel["trackId"]) != self.track {
+            self.clip = -1;
+            self.note = -1;
+        }
+        if cid >= 0 && cid != self.clip && !find(&self.model["clips"], cid).is_null() {
+            self.note = -1;
+            self.clip = cid;
+        }
+        if self.clip().is_null() {
+            self.clip = -1;
+            self.note = -1;
+        }
+        let tid = id(&sel["trackId"]);
+        if tid >= 0 {
+            self.track = tid;
+        }
+        if self.clip >= 0 {
+            self.track = id(&self.clip()["trackId"]);
+        }
+        if self.track().is_null() {
+            self.track = rows(&self.model["tracks"])
+                .first()
+                .map_or(-1, |t| id(&t["id"]));
+        }
+        if !rows(&self.model["devices"])
+            .iter()
+            .any(|d| d["devicePath"] == self.device && id(&d["trackId"]) == self.track)
+        {
+            self.params = V::Null;
+            self.device = V::Null;
+        }
+        self.rebuild = true;
+    }
+    fn event(&mut self, mut data: V) -> V {
+        let mut response = V::Null;
+        match s(&data["kind"]) {
+            "size" => {
+                self.w = id(&data["width"]) as i32;
+                self.h = id(&data["height"]) as i32;
+                self.rebuild = true;
+                self.press = None;
+            }
+            "snapshot" | "tick" => {
+                let snapshot = data["kind"] == "snapshot";
+                let change = ["playing", "recording", "loopEnabled"]
+                    .iter()
+                    .any(|k| data["transport"][*k] != self.transport[*k]);
+                let moved = self.transport["positionBeats"] != data["transport"]["positionBeats"];
+                self.transport = data["transport"].take();
+                self.meters = data["meters"].take();
+                if snapshot {
+                    self.snapshot(data);
+                }
+                if change {
+                    self.rebuild = true;
+                }
+                if !self.rebuild && !moved && self.page != Mix {
+                    return V::Null;
+                }
+            }
+            "paste" if self.editing.is_some() => {
+                let room = 256usize.saturating_sub(self.query.chars().count());
+                self.query.extend(
+                    s(&data["text"])
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(room),
+                );
+                self.rebuild = true;
+                self.choice = 0;
+            }
+            "routing" => {
+                if data["current"].is_object() {
+                    self.route = data;
+                    self.route_field = 0;
+                    self.route_scroll = 0;
+                } else {
+                    self.status = "Routing is unavailable for this track.".into();
+                }
+                self.rebuild = true;
+            }
+            "menu" => {
+                self.menu = data["entries"].take();
+                self.choice = 0;
+                self.editing = Some("Commands".into());
+                self.query.clear();
+                self.rebuild = true;
+            }
+            "reply" => {
+                if let Some(e) = data["error"].as_str() {
+                    self.status = e.into();
+                } else {
+                    match s(&data["op"]) {
+                        "devices.setParameter" => {
+                            if let Some(parameters) = self.params.as_array_mut()
+                                && let Some(item) = parameters
+                                    .iter_mut()
+                                    .find(|v| v["index"] == data["value"]["index"])
+                            {
+                                *item = data["value"].take();
+                            }
+                        }
+                        "devices.catalog" => self.catalog = data["value"].take(),
+                        "devices.listParameters" => self.params = data["value"].take(),
+                        "clips.createMidi" | "clips.duplicate" | "clips.loadSample" => {
+                            self.clip = id(&data["value"]["id"])
+                        }
+                        "tracks.create" => self.track = id(&data["value"]["id"]),
+                        _ => {}
+                    }
+                }
+                self.rebuild = true;
+            }
+            _ => response = self.interact(&data),
+        }
+        if self.w > 0 && self.h > 0 {
+            let viewport = Viewport {
+                width: self.w as f32,
+                height: self.h as f32,
+                auto_height: false,
+            };
+            if self.rebuild {
+                let page = self.page_markup();
+                self.doc = Document::from_html("workspace.html", &page.html);
+                self.targets = page
+                    .targets
+                    .into_iter()
+                    .filter_map(|name| self.doc.element_by_id(&name).map(|k| (k, name)))
+                    .collect();
+                self.rebuild = false;
+                self.dirty = true;
+            }
+            self.live();
+            let damage = self.doc.update(viewport);
+            if damage != Damage::None {
+                self.damage = if self.dirty { Damage::Full } else { damage };
+                self.dirty = true;
+            }
+            if self.dirty {
+                response["paint"] = json!(true);
+            }
+        }
+        if response["op"].is_string() {
+            response["revision"] = self.model["revision"].clone();
+        }
+        response
+    }
+    fn render(&mut self) -> Option<&[u8]> {
+        if self.dirty {
+            let (frame, engine) = self.doc.current_with_engine()?;
+            self.renderer.set_backdrop(ruin::style::values::Color::rgba(
+                16. / 255.,
+                20. / 255.,
+                27. / 255.,
+                1.,
+            ));
+            let ranges = match &self.damage {
+                Damage::Paint(p) => Some(p.as_slice()),
+                _ => None,
+            };
+            let img = self.renderer.render(&frame.display_list, engine, ranges);
+            if img.width != self.w as u32 || img.height != self.h as u32 {
+                return None;
+            }
+            self.frame.clone_from(&img.pixels);
+            for p in self.frame.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+
+            self.dirty = false;
+        }
+        Some(&self.frame)
+    }
+}
+
+// A null return means failure. Never let an unwind cross a native stack frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn magda_ui_create(version: i32) -> *mut Workspace {
+    if version != 1 {
+        return std::ptr::null_mut();
+    }
+    catch_unwind(|| Box::into_raw(Box::new(Workspace::new()))).unwrap_or_default()
+}
+/// # Safety
+/// State must be a live handle returned by create, exclusively held until return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn magda_ui_destroy(state: *mut Workspace) {
+    if !state.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(state) })));
+    }
+}
+/// # Safety
+/// State is exclusive and input is NUL-terminated UTF-8. Copy the result before the next call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn magda_ui_event(
+    state: *mut Workspace,
+    input: *const c_char,
+) -> *const c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        if input.is_null() {
+            return None;
+        }
+        let ui = unsafe { state.as_mut() }?;
+        let reply =
+            ui.event(serde_json::from_slice(unsafe { CStr::from_ptr(input) }.to_bytes()).ok()?);
+        ui.result = if reply.is_null() {
+            CString::default()
+        } else {
+            CString::new(reply.to_string()).ok()?
+        };
+        Some(ui.result.as_ptr())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+/// # Safety
+/// Borrow the opaque BGRA pixels only until the next call on this exclusive handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn magda_ui_pixels(state: *mut Workspace, w: i32, h: i32) -> *const u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let ui = unsafe { state.as_mut() }?;
+        if w <= 0 || h <= 0 || w != ui.w || h != ui.h {
+            return None;
+        }
+        let frame = ui.render()?;
+        (frame.len() == w as usize * h as usize * 4).then_some(frame.as_ptr())
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}

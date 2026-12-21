@@ -4,6 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "panels/content/PluginGalleryView.hpp"
+#include "themes/Ruin.hpp"
 
 class PluginGalleryTest final : public juce::UnitTest {
   public:
@@ -12,6 +13,41 @@ class PluginGalleryTest final : public juce::UnitTest {
     void runTest() override {
         using namespace magda::daw::ui;
         using Section = PluginGalleryView::Section;
+        namespace r = magda::ruin;
+        beginTest("Ruin runtime, text safety and alpha conversion");
+        expectEquals(r::escape("A <B> & C"), juce::String("A &lt;B&gt; &amp; C"));
+        expectEquals(r::colour(juce::Colour(0x80402010)), juce::String("#40201080"));
+        const auto mode = juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {});
+        if (mode == "1" || mode == "0")
+            expect(r::available() == (mode == "1"), "Unexpected Ruin runtime state");
+        if (r::available()) {
+            for (int width : {156, 253, 400, 640}) {
+                std::array<juce::Rectangle<int>, 4> filters{};
+                expect(r::browserFilters({8, 8, width, 26}, filters));
+                expect(filters[1].getWidth() >= 2 * filters[0].getWidth());
+                expectEquals(filters[3].getRight(), width + 7);
+            }
+            juce::Image img(juce::Image::ARGB, 320, 96, true, juce::SoftwareImageType{});
+            juce::Graphics graphics(img);
+            expect(r::face(graphics, {0, 0, 320, 24}, juce::Colour(0x80e06020),
+                           juce::Colours::transparentBlack, 4));
+            const auto pixel = img.getPixelAt(100, 12);
+            expect(std::abs(int(pixel.getAlpha()) - 128) <= 1);
+            expect(std::abs(int(pixel.getRed()) - 224) <= 2);
+            expect(std::abs(int(pixel.getBlue()) - 32) <= 2);
+            expect(r::row(graphics, {0, 24, 320, 24}, "A <B> & C", "VST3", true, "Lead"));
+            expect(r::command(graphics, {0, 48, 320, 24}, "View", "Mixer", "Ctrl+M"));
+            expect(r::label(graphics, {0, 72, 320, 24}, "Mixer", juce::Colours::white, 13, true));
+            expect(!r::label(graphics, {0, 72, 320, 24}, juce::String::charToString(0x65e5),
+                             juce::Colours::white, 13));
+            for (int top : {24, 48, 72}) {
+                int ink = 0;
+                for (int y = top; y < top + 24; ++y)
+                    for (int x = 0; x < 160; ++x)
+                        ink += img.getPixelAt(x, y).getAlpha() > 25 ? 1 : 0;
+                expect(ink > 20, "Expected visible Ruin text");
+            }
+        }
 
         const auto external = [](const char* name, const char* maker, bool instrument) {
             PluginBrowserInfo info;
@@ -81,6 +117,13 @@ class PluginGalleryTest final : public juce::UnitTest {
             juce::Graphics g(image);
             view.paintEntireComponent(g, false);
             expect(image.getPixelAt(width / 2, 260).getAlpha() > 0);
+            const auto output = juce::SystemStats::getEnvironmentVariable("MAGDA_STUDIO_SNAPSHOTS", {});
+            if (output.isNotEmpty()) {
+                juce::FileOutputStream stream(juce::File(output).getChildFile(
+                    "gallery-" + juce::String(width) + ".png"));
+                expect(stream.setPosition(0) && stream.truncate().wasOk());
+                expect(juce::PNGImageFormat().writeImageToStream(image, stream));
+            }
         }
     }
 };

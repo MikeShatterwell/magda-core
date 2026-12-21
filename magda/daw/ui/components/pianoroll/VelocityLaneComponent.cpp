@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "VelocityLaneComponent.hpp"
 
 #include <algorithm>
@@ -297,7 +298,7 @@ void VelocityLaneComponent::paint(juce::Graphics& g) {
         auto drawLabel = [&](int pct) {
             int value = 127 * pct / 100;
             int y = margin + usableHeight - (pct * usableHeight / 100);
-            g.drawText(juce::String(value), labelMargin, clampLabelY(y), labelWidth, labelH,
+            ruin::drawText(g, juce::String(value), labelMargin, clampLabelY(y), labelWidth, labelH,
                        juce::Justification::centredLeft, false);
         };
 

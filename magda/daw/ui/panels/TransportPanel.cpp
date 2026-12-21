@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "../themes/StudioIcons.hpp"
+#include "../themes/Ruin.hpp"
 #include "../themes/ControlState.hpp"
 #include "TransportPanel.hpp"
 
@@ -273,15 +275,18 @@ void TransportPanel::paintOverChildren(juce::Graphics& g) {
 
     g.setColour(textColour);
     g.setFont(FontManager::getInstance().getUIFontBold(6.0f));
-    g.drawText(letter, labelArea, juce::Justification::centred);
+    ruin::drawText(g, letter, labelArea, juce::Justification::centred);
 }
 
 void TransportPanel::paintFrame(juce::Graphics& g, juce::Rectangle<int> area) const {
     if (area.isEmpty())
         return;
+    if (ruin::face(g, area, ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL),
+                   ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER), 4))
+        return;
     const auto bounds = area.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 }
@@ -310,7 +315,7 @@ void TransportPanel::paintMemory(juce::Graphics& g) const {
     auto& fonts = FontManager::getInstance();
     g.setFont(fonts.getUIFont(transport::kMemoryCaptionFontSize));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-    g.drawText(transport::kMemoryCaption, l.memoryCaption, juce::Justification::centredLeft, false);
+    ruin::drawText(g, transport::kMemoryCaption, l.memoryCaption, juce::Justification::centredLeft, false);
 
     // One bar per pitch, over -48..0 dB; the pass KEEP would take is drawn bright.
     constexpr int kBarPitch = 3;
@@ -367,7 +372,7 @@ void TransportPanel::paintMemory(juce::Graphics& g) const {
     auto timeArea = l.memoryTime;
     g.setFont(timeFont);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-    g.drawText(held,
+    ruin::drawText(g, held,
                timeArea.removeFromLeft(juce::GlyphArrangement::getStringWidthInt(timeFont, held)),
                juce::Justification::centredLeft, false);
     g.setColour(dim);
@@ -380,7 +385,7 @@ void TransportPanel::paintMemory(juce::Graphics& g) const {
                   "%"
             : juce::String("--");
     if (filled.isNotEmpty())
-        g.drawText(" / " + filled, timeArea, juce::Justification::centredLeft, false);
+        ruin::drawText(g, " / " + filled, timeArea, juce::Justification::centredLeft, false);
 }
 
 // The SEL / LOOP captions and the arrow from each start to its end.
@@ -390,10 +395,10 @@ void TransportPanel::paintRanges(juce::Graphics& g) const {
         return;
     g.setFont(FontManager::getInstance().getUIFontBold(transport::kRangeCaptionFontSize));
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.7f));
-    g.drawText(transport::kSelectionCaption, l.selectionCaption, juce::Justification::centredLeft,
+    ruin::drawText(g, transport::kSelectionCaption, l.selectionCaption, juce::Justification::centredLeft,
                false);
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE).withAlpha(0.7f));
-    g.drawText(transport::kLoopCaption, l.loopCaption, juce::Justification::centredLeft, false);
+    ruin::drawText(g, transport::kLoopCaption, l.loopCaption, juce::Justification::centredLeft, false);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_TEXT_DIM));
     for (const auto& [start, end] :
@@ -447,7 +452,7 @@ void TransportPanel::paintCpuDeadline(juce::Graphics& g, juce::Rectangle<float> 
 }
 
 void TransportPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRANSPORT_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRANSPORT_BACKGROUND));
     const auto& l = layout_;
     for (const auto& frame : {l.punchFrame, l.tempoFrame, l.cursorFrame, l.selectionFrame,
                               l.loopFrame, l.gridFrame, l.memoryFrame})
@@ -456,7 +461,7 @@ void TransportPanel::paint(juce::Graphics& g) {
     if (!l.clock.isEmpty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         g.setFont(FontManager::getInstance().getMonoFont(transport::kClockFontSize));
-        g.drawText(clockText_, l.clock, juce::Justification::centredLeft, false);
+        ruin::drawText(g, clockText_, l.clock, juce::Justification::centredLeft, false);
     }
 
     paintRanges(g);
@@ -470,7 +475,7 @@ void TransportPanel::paint(juce::Graphics& g) {
         g.setFont(FontManager::getInstance().getUIFont(11.5f));
         auto caption = [&](juce::Rectangle<int> control, const char* text) {
             if (!control.isEmpty())
-                g.drawText(text, control.getX(), row - 2, control.getWidth(), getHeight() - row,
+                ruin::drawText(g, text, control.getX(), row - 2, control.getWidth(), getHeight() - row,
                            juce::Justification::centred, false);
         };
         caption(l.home.getUnion(l.next), "Navigate");

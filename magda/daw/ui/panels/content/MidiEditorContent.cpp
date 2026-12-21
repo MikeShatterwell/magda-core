@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MidiEditorContent.hpp"
 #include "PatternOps.hpp"
 
@@ -149,7 +150,7 @@ VerticalZoomStrip::VerticalZoomStrip(int minValue, int maxValue)
 
 void VerticalZoomStrip::paint(juce::Graphics& g) {
     auto bounds = getLocalBounds();
-    g.fillAll(magda::ActiveTheme::getColour(magda::ActiveTheme::BACKGROUND_ALT));
+    ruin::fillAll(g, magda::ActiveTheme::getColour(magda::ActiveTheme::BACKGROUND_ALT));
 
     g.setColour(magda::ActiveTheme::getColour(magda::ActiveTheme::SEPARATOR));
     g.drawVerticalLine(bounds.getX(), 0.0f, static_cast<float>(bounds.getBottom()));

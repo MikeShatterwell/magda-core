@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "TabbedPanel.hpp"
 
 #include <BinaryData.h>
@@ -79,7 +80,7 @@ void TabbedPanel::paint(juce::Graphics& g) {
 
 void TabbedPanel::paintBackground(juce::Graphics& g) {
     auto bg = ActiveTheme::getPanelBackgroundColour();
-    g.fillAll(bg);
+    ruin::fillAll(g, bg);
 
     // Subtle gradient on collapsed side panels for depth
     if (collapsed_ && (location_ == PanelLocation::Left || location_ == PanelLocation::Right)) {

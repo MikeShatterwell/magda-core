@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "TrackContentPanel.hpp"
 
 #include "../../interaction/ClipPaint.hpp"
@@ -467,7 +468,7 @@ void TrackContentPanel::rebuildGroupExtentCache() {
 }
 
 void TrackContentPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
 
     // Rebuild group extent cache if dirty (at most once per paint)
     if (groupExtentCacheDirty_)
@@ -534,7 +535,7 @@ void TrackContentPanel::paintOverChildren(juce::Graphics& g) {
                 const juce::Rectangle<float> box = juce::Rectangle<int>(
                     x, area.getY() + 2, juce::jmax(1, end - x), area.getHeight() - 4).toFloat();
                 g.setColour(colour.withAlpha(0.42f));
-                g.fillRoundedRectangle(box, 3.0f);
+                ruin::fillRoundedRectangle(g, box, 3.0f);
                 g.setColour(colour.brighter().withAlpha(0.95f));
                 g.drawRoundedRectangle(box, 3.0f, 1.0f);
             }
@@ -594,7 +595,7 @@ void TrackContentPanel::paintOverChildren(juce::Graphics& g) {
                 const auto name = fileDropGhosts_[static_cast<size_t>(i)].name;
                 g.setColour(tint.brighter(0.3f));
                 g.setFont(juce::Font(juce::FontOptions(12.0f).withStyle("Bold")));
-                g.drawFittedText(name, clipRect.reduced(6, 4), juce::Justification::centredLeft, 1);
+                ruin::drawFittedText(g, name, clipRect.reduced(6, 4), juce::Justification::centredLeft, 1);
 
                 // Insertion marker (left edge of the clip).
                 g.setColour(tint.withAlpha(0.9f));
@@ -879,7 +880,7 @@ void TrackContentPanel::paintTrackLane(juce::Graphics& g, const TrackLane& /*lan
                 // border above (#2026).
                 // Subtle filled background
                 g.setColour(juce::Colours::white.withAlpha(0.06f));
-                g.fillRoundedRectangle(extentArea.toFloat(), 3.0f);
+                ruin::fillRoundedRectangle(g, extentArea.toFloat(), 3.0f);
 
                 // Outline
                 g.setColour(juce::Colours::white.withAlpha(0.15f));
@@ -938,7 +939,7 @@ void TrackContentPanel::paintRecordingPreviews(juce::Graphics& g) {
 
         // Background fill, in the tint and ink the finished clip will have
         g.setColour(deriveClipTint(baseColour));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
         const auto ink = deriveTrackAccent(baseColour);
 
         // Note area (below header)
@@ -1007,7 +1008,7 @@ void TrackContentPanel::paintRecordingPreviews(juce::Graphics& g) {
                 float noteWidth = juce::jmax(2.0f, static_cast<float>(visibleLength / beatRange) *
                                                        noteArea.getWidth());
 
-                g.fillRoundedRectangle(noteX, noteY, noteWidth, noteHeight, 1.0f);
+                ruin::fillRoundedRectangle(g, noteX, noteY, noteWidth, noteHeight, 1.0f);
             }
         }
 
@@ -1024,12 +1025,12 @@ void TrackContentPanel::paintRecordingPreviews(juce::Graphics& g) {
             g.setGradientFill(deriveTrackHeadGradient(baseColour, 0.0f, headerFill));
         else
             g.setColour(deriveTrackSwatch(baseColour));
-        g.fillRoundedRectangle(headerFill, CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, headerFill, CORNER_RADIUS);
 
         if (bounds.getWidth() > 40) {
             g.setColour((fullBar ? trackHeadNameColour() : juce::Colours::white).withAlpha(0.92f));
             g.setFont(10.0f);
-            g.drawText("Recording...", headerArea.reduced(4, 0), juce::Justification::centredLeft,
+            ruin::drawText(g, "Recording...", headerArea.reduced(4, 0), juce::Justification::centredLeft,
                        true);
         }
     }
@@ -2194,7 +2195,7 @@ void TrackContentPanel::paintClipDrawPreview(juce::Graphics& g) {
 
     const auto colour = juce::Colour(projectDefaults.colourForIndex(drawingClipTrackIndex_));
     g.setColour(colour.withAlpha(0.28f));
-    g.fillRoundedRectangle(rect.toFloat(), 3.0f);
+    ruin::fillRoundedRectangle(g, rect.toFloat(), 3.0f);
     g.setColour(colour.brighter(0.25f).withAlpha(0.9f));
     g.drawRoundedRectangle(rect.toFloat(), 3.0f, 1.0f);
 }

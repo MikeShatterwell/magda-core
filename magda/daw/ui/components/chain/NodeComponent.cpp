@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "NodeComponent.hpp"
 
 #include <BinaryData.h>
@@ -64,22 +65,22 @@ juce::Image createChainNodeDragImage(const juce::String& label, int itemCount) {
     const auto bg = ActiveTheme::getColour(ActiveTheme::SURFACE).withAlpha(0.92f);
 
     g.setColour(bg);
-    g.fillRoundedRectangle(bounds, 6.0f);
+    ruin::fillRoundedRectangle(g, bounds, 6.0f);
     g.setColour(accent.withAlpha(0.95f));
     g.drawRoundedRectangle(bounds, 6.0f, 1.5f);
-    g.fillRoundedRectangle(bounds.removeFromLeft(5.0f), 3.0f);
+    ruin::fillRoundedRectangle(g, bounds.removeFromLeft(5.0f), 3.0f);
 
     auto textArea = image.getBounds().reduced(12, 6);
     textArea.removeFromLeft(6);
     g.setColour(juce::Colours::white.withAlpha(0.95f));
     g.setFont(FontManager::getInstance().getUIFont(12.0f).boldened());
-    g.drawFittedText(label.isNotEmpty() ? label : "Chain Item", textArea.removeFromTop(17),
+    ruin::drawFittedText(g, label.isNotEmpty() ? label : "Chain Item", textArea.removeFromTop(17),
                      juce::Justification::centredLeft, 1);
 
     const auto detail = itemCount == 1 ? "1 item" : juce::String(itemCount) + " items";
     g.setColour(juce::Colours::white.withAlpha(0.68f));
     g.setFont(FontManager::getInstance().getUIFont(10.0f));
-    g.drawFittedText(detail, textArea, juce::Justification::centredLeft, 1);
+    ruin::drawFittedText(g, detail, textArea, juce::Justification::centredLeft, 1);
 
     return image;
 }
@@ -389,7 +390,7 @@ void NodeComponent::paint(juce::Graphics& g) {
         // === COLLAPSED MAIN STRIP (remaining bounds) ===
         // Background
         g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND).brighter(0.03f));
-        g.fillRoundedRectangle(bounds.toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), 4.0f);
 
         // Border
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -408,7 +409,7 @@ void NodeComponent::paint(juce::Graphics& g) {
             static_cast<int>(center.x - collapsedTextArea_.getHeight() / 2.0f),
             static_cast<int>(center.y - collapsedTextArea_.getWidth() / 2.0f),
             collapsedTextArea_.getHeight(), collapsedTextArea_.getWidth());
-        g.drawText(getCollapsedName(), textBounds, juce::Justification::centred);
+        ruin::drawText(g, getCollapsedName(), textBounds, juce::Justification::centred);
         g.restoreState();
 
         // Dim/selection drawn in paintOverChildren
@@ -518,7 +519,7 @@ void NodeComponent::paintOverChildren(juce::Graphics& g) {
     // everything including side panels)
     if (!bypassButton_->getToggleState() || frozen_ || chainDisabled_) {  // Toggle OFF = bypassed
         g.setColour(juce::Colours::black.withAlpha(0.3f));
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 4.0f);
     }
 
     // Controller-binding indicator dots, drawn next to the node name. Two
@@ -995,7 +996,7 @@ void NodeComponent::setBypassButtonVisible(bool visible) {
 void NodeComponent::paintNodeFrame(juce::Graphics& g, juce::Rectangle<int> bounds,
                                    int headerHeight) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND).brighter(0.03f));
-    g.fillRoundedRectangle(bounds.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, bounds.toFloat(), 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRoundedRectangle(bounds.toFloat(), 4.0f, 1.0f);
     if (headerHeight > 0) {
@@ -1054,13 +1055,13 @@ void NodeComponent::paintModPanel(juce::Graphics& g, juce::Rectangle<int> panelA
     if (modsPanel_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION));
         g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
-        g.drawText("MODS", panelArea.removeFromTop(16), juce::Justification::centred);
+        ruin::drawText(g, "MODS", panelArea.removeFromTop(16), juce::Justification::centred);
         return;
     }
     // Default: draw labeled placeholder (vertical side panel)
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION));
     g.setFont(FontManager::getInstance().getUIFont(8.0f));
-    g.drawText("MOD", panelArea.removeFromTop(16), juce::Justification::centred);
+    ruin::drawText(g, "MOD", panelArea.removeFromTop(16), juce::Justification::centred);
 }
 
 void NodeComponent::paintExtraLeftPanel(juce::Graphics& /*g*/, juce::Rectangle<int> /*panelArea*/) {
@@ -1072,13 +1073,13 @@ void NodeComponent::paintParamPanel(juce::Graphics& g, juce::Rectangle<int> pane
     if (macroPanel_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION));
         g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
-        g.drawText("MACROS", panelArea.removeFromTop(16), juce::Justification::centred);
+        ruin::drawText(g, "MACROS", panelArea.removeFromTop(16), juce::Justification::centred);
         return;
     }
     // Default: draw labeled placeholder (vertical side panel)
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION));
     g.setFont(FontManager::getInstance().getUIFont(8.0f));
-    g.drawText("PRM", panelArea.removeFromTop(16), juce::Justification::centred);
+    ruin::drawText(g, "PRM", panelArea.removeFromTop(16), juce::Justification::centred);
 }
 
 void NodeComponent::paintGainPanel(juce::Graphics& g, juce::Rectangle<int> panelArea) {
@@ -1087,7 +1088,7 @@ void NodeComponent::paintGainPanel(juce::Graphics& g, juce::Rectangle<int> panel
 
     // Meter background
     g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
-    g.fillRoundedRectangle(meterArea.toFloat(), 2.0f);
+    ruin::fillRoundedRectangle(g, meterArea.toFloat(), 2.0f);
 
     // Mock meter fill (would be driven by actual audio level)
     float meterLevel = 0.6f;
@@ -1197,7 +1198,7 @@ void NodeComponent::paintAIPanel(juce::Graphics& g, juce::Rectangle<int> panelAr
     content.removeFromLeft(3);
     g.setColour(accent);
     g.setFont(font);
-    g.drawText("AI", content, juce::Justification::centredLeft);
+    ruin::drawText(g, "AI", content, juce::Justification::centredLeft);
 }
 
 void NodeComponent::resizedAIPanel(juce::Rectangle<int> panelArea) {
@@ -1213,7 +1214,7 @@ void NodeComponent::paintExtraRightPanel(juce::Graphics& g, juce::Rectangle<int>
     if (macroEditorVisible_ && macroEditorPanel_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION).darker(0.2f));
         g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
-        g.drawText("MACRO EDIT", panelArea.removeFromTop(16), juce::Justification::centred);
+        ruin::drawText(g, "MACRO EDIT", panelArea.removeFromTop(16), juce::Justification::centred);
     }
 }
 

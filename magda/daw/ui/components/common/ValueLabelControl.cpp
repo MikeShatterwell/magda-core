@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ValueLabelControl.hpp"
 
 #include <cmath>
@@ -263,7 +264,7 @@ void ValueLabelControl::paint(juce::Graphics& g) {
     if (drawBackground_) {
         g.setColour(customBackgroundColour_.value_or(ActiveTheme::getColour(ActiveTheme::SURFACE))
                         .withMultipliedAlpha(alpha));
-        g.fillRoundedRectangle(bounds, 2.0f);
+        ruin::fillRoundedRectangle(g, bounds, 2.0f);
     }
 
     if (showFillIndicator_) {
@@ -288,7 +289,7 @@ void ValueLabelControl::paint(juce::Graphics& g) {
             const double norm = fillProportion();
             if (norm > 0.0) {
                 auto fillH = static_cast<float>(bounds.getHeight() * norm);
-                g.fillRoundedRectangle(bounds.getX(), bounds.getBottom() - fillH, bounds.getWidth(),
+                ruin::fillRoundedRectangle(g, bounds.getX(), bounds.getBottom() - fillH, bounds.getWidth(),
                                        fillH, 2.0f);
             }
         } else {
@@ -297,7 +298,7 @@ void ValueLabelControl::paint(juce::Graphics& g) {
             if (normalizedValue > 0.0) {
                 auto fillBounds =
                     bounds.withWidth(static_cast<float>(bounds.getWidth() * normalizedValue));
-                g.fillRoundedRectangle(fillBounds, 2.0f);
+                ruin::fillRoundedRectangle(g, fillBounds, 2.0f);
                 if (showFillMarker_) {
                     g.setColour(fillBase.brighter(0.8f).withMultipliedAlpha(alpha));
                     g.fillRect(juce::jmax(bounds.getX(), fillBounds.getRight() - 2.0f),
@@ -320,7 +321,7 @@ void ValueLabelControl::paint(juce::Graphics& g) {
         // whenever the control is bound to active automation, independent of the
         // base style — so it shows even on borderless / transparent labels.
         g.setColour(tintColour.withAlpha(0.18f * alpha));
-        g.fillRoundedRectangle(bounds, 2.0f);
+        ruin::fillRoundedRectangle(g, bounds, 2.0f);
         g.setColour(tintColour.withMultipliedAlpha(alpha));
         g.drawRoundedRectangle(bounds.reduced(0.5f), 2.0f, 1.5f);
     } else if (drawBorder_) {
@@ -352,7 +353,7 @@ void ValueLabelControl::paint(juce::Graphics& g) {
             auto area = bounds.reduced(6.0f, 0.0f);
             const float unitW = juce::GlyphArrangement::getStringWidth(font_, unitText_);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM).withMultipliedAlpha(alpha));
-            g.drawText(unitText_, area.removeFromRight(unitW + 1.0f),
+            ruin::drawText(g, unitText_, area.removeFromRight(unitW + 1.0f),
                        juce::Justification::centredRight, false);
             area.removeFromRight(4.0f);
             drawLocalizedText(g, text, area, juce::Justification::centredRight, textColour, false);

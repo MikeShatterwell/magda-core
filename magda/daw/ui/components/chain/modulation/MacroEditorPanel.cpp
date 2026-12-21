@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "modulation/MacroEditorPanel.hpp"
 
 #include <utility>
@@ -41,31 +42,31 @@ void MacroLinkMatrixContent::paint(juce::Graphics& g) {
         // Delete button (x) on right - 14px
         auto deleteBounds = remaining.removeFromRight(14);
         g.setColour(ActiveTheme::getSecondaryTextColour());
-        g.drawText("x", deleteBounds, juce::Justification::centred);
+        ruin::drawText(g, "x", deleteBounds, juce::Justification::centred);
         remaining.removeFromRight(2);
 
         // Bipolar toggle - 16px
         auto bipolarBounds = remaining.removeFromRight(16);
         g.setColour(link.bipolar ? ActiveTheme::getColour(ActiveTheme::ACCENT_ATTENTION)
                                  : ActiveTheme::getSecondaryTextColour());
-        g.drawText(link.bipolar ? "Bi" : "Un", bipolarBounds, juce::Justification::centred);
+        ruin::drawText(g, link.bipolar ? "Bi" : "Un", bipolarBounds, juce::Justification::centred);
         remaining.removeFromRight(2);
 
         // Amount - 28px
         auto amountBounds = remaining.removeFromRight(28);
         int percent = static_cast<int>(link.amount * 100.0f);
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(juce::String(percent) + "%", amountBounds, juce::Justification::centredRight);
+        ruin::drawText(g, juce::String(percent) + "%", amountBounds, juce::Justification::centredRight);
         remaining.removeFromRight(2);
 
         // Param name takes remaining space
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(link.paramName, remaining, juce::Justification::centredLeft, true);
+        ruin::drawText(g, link.paramName, remaining, juce::Justification::centredLeft, true);
     }
 
     if (links_.empty()) {
         g.setColour(ActiveTheme::getSecondaryTextColour());
-        g.drawText("No links", getLocalBounds(), juce::Justification::centred);
+        ruin::drawText(g, "No links", getLocalBounds(), juce::Justification::centred);
     }
 }
 
@@ -238,12 +239,12 @@ void MacroEditorPanel::paint(juce::Graphics& g) {
     // "Value" label
     g.setColour(ActiveTheme::getSecondaryTextColour());
     g.setFont(FontManager::getInstance().getUIFont(8.0f));
-    g.drawText("Value", bounds.removeFromTop(12), juce::Justification::centredLeft);
+    ruin::drawText(g, "Value", bounds.removeFromTop(12), juce::Justification::centredLeft);
     bounds.removeFromTop(20);  // Skip value slider
     bounds.removeFromTop(8);
 
     // "Links" section header
-    g.drawText("Links", bounds.removeFromTop(12), juce::Justification::centredLeft);
+    ruin::drawText(g, "Links", bounds.removeFromTop(12), juce::Justification::centredLeft);
 }
 
 void MacroEditorPanel::resized() {

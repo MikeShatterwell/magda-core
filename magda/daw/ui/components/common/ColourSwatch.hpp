@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
@@ -45,7 +46,7 @@ class ColourSwatch : public juce::Component {
             // The real picked colour, as full-bar heads end in. Spines, borders and
             // notes draw the levelled deriveTrackSwatch() version.
             g.setColour(colour_);
-            g.fillRoundedRectangle(bounds, 3.0f);
+            ruin::fillRoundedRectangle(g, bounds, 3.0f);
             g.setColour(colour_.brighter(0.3f));
             g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
         } else {

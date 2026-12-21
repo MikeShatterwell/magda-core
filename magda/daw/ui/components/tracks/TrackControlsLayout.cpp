@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinControls.hpp"
 #include "TrackControlsLayout.hpp"
 
 #include <BinaryData.h>
@@ -68,6 +70,21 @@ void layoutButtonRow(juce::Rectangle<int> row, const MixControls& c, const Metri
 }
 
 void layoutSingleRow(juce::Rectangle<int> row, const MixControls& c, const Metrics& m) {
+    if (c.gain && fitsOneRow(row.getWidth(), c, m) && ruin::available()) {
+        std::vector<int> widths{-1};
+        if (c.pan) widths.push_back(m.cellW);
+        widths.insert(widths.end(), c.buttons.size(), m.buttonW);
+        if (c.trailing) widths.push_back(m.cellW);
+        std::vector<ruin::Rect> cells(widths.size());
+        if (ruin::flow(row, ruin::Axis::row, widths, cells, m.gap)) {
+            size_t i = 0;
+            placeCell(c.gain, cells[i++], 0);
+            if (c.pan) placeCell(c.pan, cells[i++], c.panCellH);
+            for (auto* button : c.buttons) placeCell(button, cells[i++], m.buttonH);
+            if (c.trailing) placeCell(c.trailing, cells[i], m.buttonH);
+            return;
+        }
+    }
     if (c.gain) {
         const int gainW = std::max(m.minGainW, row.getWidth() - fixedClusterWidth(c, m));
         c.gain->setBounds(row.removeFromLeft(gainW));
@@ -141,7 +158,7 @@ void paintIOColumnLabel(juce::Graphics& g, juce::Rectangle<int> area, bool midi)
     area.removeFromLeft(4);
     g.setColour(dim);
     g.setFont(FontManager::getInstance().getMonoFont(9.5f).withExtraKerningFactor(0.1f));
-    g.drawText(midi ? "MIDI" : "AUDIO", area, juce::Justification::centredLeft, false);
+    ruin::drawText(g, midi ? "MIDI" : "AUDIO", area, juce::Justification::centredLeft, false);
 }
 
 void applyRoutingIconImage(juce::Component* component, const char* svgData, int svgSize) {

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinInput.hpp"
 #include "NoteComponent.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -47,7 +49,7 @@ void NoteComponent::paint(juce::Graphics& g) {
     if (ghost_) {
         // Ghost note: slightly dimmed fill with subtle border
         g.setColour(colour_.withAlpha(0.35f));
-        g.fillRoundedRectangle(bounds, CORNER_RADIUS);
+        ::magda::ruin::fillRoundedRectangle(g, bounds, CORNER_RADIUS);
         g.setColour(colour_.withAlpha(0.5f));
         g.drawRoundedRectangle(bounds.reduced(0.5f), CORNER_RADIUS, 1.0f);
         return;
@@ -65,9 +67,8 @@ void NoteComponent::paint(juce::Graphics& g) {
     auto noteColour = outOfScale ? ActiveTheme::getColour(ActiveTheme::MIDI_MUTE) : colour_;
     auto baseColour = isSelected_ ? noteColour.brighter(0.5f) : noteColour;
     auto fillColour = baseColour.darker(0.6f * (1.0f - velocityRatio));
-    g.setColour(fillColour);
-    g.fillRoundedRectangle(bounds, CORNER_RADIUS);
-    daw::ui::skeuo::shadeRaised(g, bounds, CORNER_RADIUS, 0.9f);
+    ruin::surface(g, bounds.toNearestInt(), ruin::Surface::note, fillColour,
+                  juce::Colours::transparentBlack, juce::roundToInt(CORNER_RADIUS));
     if (outOfScale) {
         g.saveState();
         g.reduceClipRegion(bounds.toNearestInt());
@@ -97,19 +98,21 @@ void NoteComponent::paint(juce::Graphics& g) {
         labelBounds.getHeight() >= labelFont.getHeight()) {
         g.setFont(labelFont);
         g.setColour(getContrastingNoteLabelColour(fillColour));
-        g.drawText(noteName, labelBounds, juce::Justification::centredLeft, false);
+        if (!ruin::label(g, labelBounds.toNearestInt(), noteName, getContrastingNoteLabelColour(fillColour), 8.f))
+            g.drawText(noteName, labelBounds, juce::Justification::centredLeft, false);
     }
 
     // Resize handle highlights
     if (hoverLeftEdge_ || hoverRightEdge_) {
+        const auto trim = ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH);
         auto handleColour = ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.4f);
         if (hoverLeftEdge_) {
             g.setColour(handleColour);
-            g.fillRect(0, 0, RESIZE_HANDLE_WIDTH, getHeight());
+            g.fillRect(0, 0, trim.left, getHeight());
         }
         if (hoverRightEdge_) {
             g.setColour(handleColour);
-            g.fillRect(getWidth() - RESIZE_HANDLE_WIDTH, 0, RESIZE_HANDLE_WIDTH, getHeight());
+            g.fillRect(getWidth() - trim.right, 0, trim.right, getHeight());
         }
     }
 }
@@ -122,12 +125,13 @@ void NoteComponent::paintDrumHit(juce::Graphics& g, juce::Rectangle<float> bound
                                            : blue.withMultipliedSaturation(0.7f).darker(0.9f);
     if (isSelected_)
         fill = ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT);
-    g.setColour(fill);
-    g.fillRoundedRectangle(bounds, CORNER_RADIUS);
+    ruin::surface(g, bounds.toNearestInt(), ruin::Surface::note, fill,
+                  juce::Colours::transparentBlack, juce::roundToInt(CORNER_RADIUS));
     if (hoverLeftEdge_ || hoverRightEdge_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.4f));
-        g.fillRect(hoverLeftEdge_ ? 0 : getWidth() - RESIZE_HANDLE_WIDTH, 0, RESIZE_HANDLE_WIDTH,
-                   getHeight());
+        const auto trim = ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH);
+        g.fillRect(hoverLeftEdge_ ? 0 : getWidth() - trim.right, 0,
+                   hoverLeftEdge_ ? trim.left : trim.right, getHeight());
     }
 }
 
@@ -532,12 +536,12 @@ void NoteComponent::timerCallback() {
     }
 }
 
-bool NoteComponent::isOnLeftEdge(int x) {
-    return x < RESIZE_HANDLE_WIDTH;
+bool NoteComponent::isOnLeftEdge(int x) const {
+    return ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH).at(x) == ruin::Part::start;
 }
 
 bool NoteComponent::isOnRightEdge(int x) const {
-    return x > getWidth() - RESIZE_HANDLE_WIDTH;
+    return ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH).at(x) == ruin::Part::end;
 }
 
 bool NoteComponent::handleToolClick(const juce::MouseEvent& e) {

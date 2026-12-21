@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "EditorRail.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -44,7 +45,7 @@ void EditorRail::setButtons(std::vector<std::vector<SvgButton*>> topGroups,
 }
 
 void EditorRail::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::MIDI_RAIL));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::MIDI_RAIL));
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.fillRect(getWidth() - 1, 0, 1, getHeight());
 }

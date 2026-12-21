@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "SongNavigatorPanel.hpp"
 
 #include "../../../core/ClipInfo.hpp"
@@ -110,7 +111,7 @@ juce::Rectangle<float> SongNavigatorPanel::getViewportBox() const {
 // ===== Painting =====
 
 void SongNavigatorPanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRACK_BACKGROUND));
 
     auto bounds = getLocalBounds();
 
@@ -150,7 +151,7 @@ void SongNavigatorPanel::paint(juce::Graphics& g) {
             g.drawVerticalLine(x, static_cast<float>(kRulerHeight),
                                static_cast<float>(getHeight()));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.7f));
-            g.drawText(juce::String(barNumber), x + 2, 0, 40, kRulerHeight,
+            ruin::drawText(g, juce::String(barNumber), x + 2, 0, 40, kRulerHeight,
                        juce::Justification::centredLeft);
         };
 

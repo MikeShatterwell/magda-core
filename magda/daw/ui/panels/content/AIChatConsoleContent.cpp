@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "../../themes/StudioIcons.hpp"
 #include "AIChatConsoleContent.hpp"
 #include "ProjectEditPreview.hpp"
@@ -546,32 +547,32 @@ class AIChatConsoleContent::AutocompletePopup : public juce::Component, public j
             const auto& entry = *filtered_[static_cast<size_t>(rowNumber)];
             g.setColour(ActiveTheme::getAccentColour());
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-            g.drawText("@" + entry.alias, 6, 0, width / 2, height,
+            ruin::drawText(g, "@" + entry.alias, 6, 0, width / 2, height,
                        juce::Justification::centredLeft);
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText(entry.pluginName, width / 2, 0, width / 2 - 6, height,
+            ruin::drawText(g, entry.pluginName, width / 2, 0, width / 2 - 6, height,
                        juce::Justification::centredRight);
         } else if (mode_ == Mode::SlashCommand) {
             const auto& cmd = *filteredCommands_[static_cast<size_t>(rowNumber)];
             g.setColour(ActiveTheme::getAccentColour());
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-            g.drawText("/" + cmd.name, 6, 0, width / 3, height, juce::Justification::centredLeft);
+            ruin::drawText(g, "/" + cmd.name, 6, 0, width / 3, height, juce::Justification::centredLeft);
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText(cmd.description, width / 3, 0, width * 2 / 3 - 6, height,
+            ruin::drawText(g, cmd.description, width / 3, 0, width * 2 / 3 - 6, height,
                        juce::Justification::centredLeft);
         } else {
             const auto& entry = *filteredParams_[static_cast<size_t>(rowNumber)];
             g.setColour(ActiveTheme::getAccentColour());
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-            g.drawText("@" + entry.pluginAlias + "." + entry.paramAlias, 6, 0, width / 2, height,
+            ruin::drawText(g, "@" + entry.pluginAlias + "." + entry.paramAlias, 6, 0, width / 2, height,
                        juce::Justification::centredLeft);
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
             const auto& displayName =
                 entry.paramName.isNotEmpty() ? entry.paramName : juce::String("parameter");
-            g.drawText(displayName, width / 2, 0, width / 2 - 6, height,
+            ruin::drawText(g, displayName, width / 2, 0, width / 2 - 6, height,
                        juce::Justification::centredRight);
         }
     }
@@ -649,7 +650,7 @@ class AIChatConsoleContent::MidiContextPopup : public juce::Component, private j
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE));
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRect(getLocalBounds(), 1);
     }
@@ -689,12 +690,12 @@ class AIChatConsoleContent::MidiContextPopup : public juce::Component, private j
         const auto& row = rows_[static_cast<std::size_t>(rowNumber)];
 
         if (rowIsSelected)
-            g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER));
+            ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER));
 
         if (row.kind == Row::Kind::Empty) {
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-            g.drawText(row.label, 8, 0, width - 16, height, juce::Justification::centredLeft);
+            ruin::drawText(g, row.label, 8, 0, width - 16, height, juce::Justification::centredLeft);
             return;
         }
 
@@ -737,14 +738,14 @@ class AIChatConsoleContent::MidiContextPopup : public juce::Component, private j
         g.setFont(row.kind == Row::Kind::Track
                       ? FontManager::getInstance().getMonoFont(11.0f).boldened()
                       : FontManager::getInstance().getMonoFont(11.0f));
-        g.drawText(row.label, textX, 0, width - textX - textRightPadding, height,
+        ruin::drawText(g, row.label, textX, 0, width - textX - textRightPadding, height,
                    juce::Justification::centredLeft, true);
 
         if (row.detail.isNotEmpty()) {
             g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.65f));
             g.setFont(FontManager::getInstance().getMonoFont(9.5f));
             const int detailWidth = 82;
-            g.drawText(row.detail, width - detailWidth - 8, 0, detailWidth, height,
+            ruin::drawText(g, row.detail, width - detailWidth - 8, 0, detailWidth, height,
                        juce::Justification::centredRight);
         }
     }
@@ -2036,7 +2037,7 @@ void AIChatConsoleContent::appendToChat(const juce::String& text) {
 }
 
 void AIChatConsoleContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
     // Header: brand, model chip.
     g.setColour(ActiveTheme::getPanelBackgroundColour());
@@ -2057,12 +2058,12 @@ void AIChatConsoleContent::paint(juce::Graphics& g) {
     g.setFont(
         FontManager::getInstance().getMonoFont(12.0f).boldened().withExtraKerningFactor(0.1f));
     if (showWordmark_)
-        g.drawText("MAGDA", brand, juce::Justification::centredLeft, false);
+        ruin::drawText(g, "MAGDA", brand, juce::Justification::centredLeft, false);
 
     if (!modelChipBounds_.isEmpty()) {
         const auto chip = modelChipBounds_.toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(chip, 5.0f);
+        ruin::fillRoundedRectangle(g, chip, 5.0f);
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(chip.reduced(0.5f), 5.0f, 1.0f);
         g.setColour(ActiveTheme::getColour(processing_ ? ActiveTheme::STATUS_SUCCESS
@@ -2078,14 +2079,14 @@ void AIChatConsoleContent::paint(juce::Graphics& g) {
     // Composer: the prompt field; its controls sit in the row below.
     const auto composer = composerBounds_.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::BUTTON_NORMAL));
-    g.fillRoundedRectangle(composer, 6.0f);
+    ruin::fillRoundedRectangle(g, composer, 6.0f);
     g.setColour(ActiveTheme::getBorderColour());
     g.drawRoundedRectangle(composer.reduced(0.5f), 6.0f, 1.0f);
 
     if (!contextChipBounds_.isEmpty()) {
         const auto chip = contextChipBounds_.toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(chip, 5.0f);
+        ruin::fillRoundedRectangle(g, chip, 5.0f);
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(chip.reduced(0.5f), 5.0f, 1.0f);
     }
@@ -2097,7 +2098,7 @@ void AIChatConsoleContent::paint(juce::Graphics& g) {
         if (!contextEnabled_)
             colour = colour.withAlpha(0.3f);
         g.setColour(colour);
-        g.fillRoundedRectangle(contextIconBounds_.toFloat().withSizeKeepingCentre(10.0f, 10.0f),
+        ruin::fillRoundedRectangle(g, contextIconBounds_.toFloat().withSizeKeepingCentre(10.0f, 10.0f),
                                2.0f);
     }
 
@@ -2151,10 +2152,10 @@ void AIChatConsoleContent::paintKeyHints(juce::Graphics& g) const {
         g.drawRoundedRectangle(keyBox.reduced(0.5f), 3.0f, 1.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
         g.setFont(keyFont);
-        g.drawText(key, keyBox, juce::Justification::centred, false);
+        ruin::drawText(g, key, keyBox, juce::Justification::centred, false);
         g.setFont(font);
         slot.removeFromLeft(kKeyGap);
-        g.drawText(label, slot, juce::Justification::centredLeft, false);
+        ruin::drawText(g, label, slot, juce::Justification::centredLeft, false);
     }
 }
 
@@ -2753,7 +2754,7 @@ void AIChatConsoleContent::ContextLabel::paint(juce::Graphics& g) {
     const auto caretArea = area.removeFromRight(14).toFloat();
     g.setFont(getFont());
     g.setColour(textColour);
-    g.drawText(getText(), area, juce::Justification::centredLeft, true);
+    ruin::drawText(g, getText(), area, juce::Justification::centredLeft, true);
 
     const auto c = caretArea.getCentre();
     juce::Path caret;

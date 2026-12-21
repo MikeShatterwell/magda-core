@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "PresetSelector.hpp"
 
 #include <BinaryData.h>
@@ -31,7 +32,7 @@ class PresetSelector::Box : public juce::Button {
         const auto bounds = getLocalBounds().toFloat();
         g.setColour(ActiveTheme::getColour(highlighted || down ? ActiveTheme::DEVICE_ICON_HOVER_BG
                                                                : ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(bounds, kBoxRadius);
+        ruin::fillRoundedRectangle(g, bounds, kBoxRadius);
         if (getToggleState()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::PRESET_INDIGO));
             g.drawRoundedRectangle(bounds.reduced(0.5f), kBoxRadius, 1.0f);
@@ -42,7 +43,7 @@ class PresetSelector::Box : public juce::Button {
         if (area.getWidth() >= kMinTextWidth) {
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
-            g.drawText(getButtonText(), area, juce::Justification::centredLeft, true);
+            ruin::drawText(g, getButtonText(), area, juce::Justification::centredLeft, true);
         }
 
         constexpr float halfSize = 2.5f;

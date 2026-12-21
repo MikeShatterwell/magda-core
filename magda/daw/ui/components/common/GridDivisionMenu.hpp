@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include "../../themes/StudioIcons.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -103,7 +104,7 @@ class GridDivisionButton final : public juce::Button {
         if (highlighted)
             background = background.brighter(0.08f);
         g.setColour(background);
-        g.fillRoundedRectangle(bounds, 3.0f);
+        ruin::fillRoundedRectangle(g, bounds, 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
         g.drawRoundedRectangle(bounds, 3.0f, 1.0f);
 
@@ -127,15 +128,15 @@ class GridDivisionButton final : public juce::Button {
                 juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), denominatorText)));
             int x = area.getCentreX() - (numWidth + slashWidth + denWidth) / 2;
             g.setColour(numberColour);
-            g.drawText(numeratorText, x, area.getY(), numWidth, area.getHeight(),
+            ruin::drawText(g, numeratorText, x, area.getY(), numWidth, area.getHeight(),
                        juce::Justification::centred, false);
             x += numWidth;
             g.setColour(slashColour);
-            g.drawText("/", x, area.getY(), slashWidth, area.getHeight(),
+            ruin::drawText(g, "/", x, area.getY(), slashWidth, area.getHeight(),
                        juce::Justification::centred, false);
             x += slashWidth;
             g.setColour(numberColour);
-            g.drawText(denominatorText, x, area.getY(), denWidth, area.getHeight(),
+            ruin::drawText(g, denominatorText, x, area.getY(), denWidth, area.getHeight(),
                        juce::Justification::centred, false);
         };
 
@@ -146,9 +147,9 @@ class GridDivisionButton final : public juce::Button {
             auto bottom = top.removeFromBottom(top.getHeight() / 2);
             g.setColour(
                 ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION).withMultipliedAlpha(alpha));
-            g.drawText(numeratorText, top, juce::Justification::centred, false);
+            ruin::drawText(g, numeratorText, top, juce::Justification::centred, false);
             g.setColour(ActiveTheme::getSecondaryTextColour().withMultipliedAlpha(alpha));
-            g.drawText(denominatorText, bottom, juce::Justification::centred, false);
+            ruin::drawText(g, denominatorText, bottom, juce::Justification::centred, false);
         }
     }
 
@@ -209,7 +210,7 @@ class GridDivisionCustomEditor final : public juce::Component {
 
     void paint(juce::Graphics& g) override {
         g.setColour(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
-        g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 4.0f);
     }
 
   private:

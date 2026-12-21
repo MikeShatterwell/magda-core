@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ActiveTheme.hpp"
@@ -15,9 +16,9 @@ namespace magda::daw::ui {
 /**
  * @brief LookAndFeel for dialog windows — dark colour scheme, Inter font everywhere
  */
-class DialogLookAndFeel : public juce::LookAndFeel_V4 {
+class DialogLookAndFeel : public ::magda::ruin::Controls {
   public:
-    DialogLookAndFeel() : juce::LookAndFeel_V4(getDarkColourScheme()) {
+    DialogLookAndFeel() : Controls(getDarkColourScheme()) {
         ActiveTheme::applyToLookAndFeel(*this);
     }
     ~DialogLookAndFeel() override = default;
@@ -36,6 +37,8 @@ class DialogLookAndFeel : public juce::LookAndFeel_V4 {
         else if (shouldDrawButtonAsHighlighted)
             baseColour = baseColour.brighter(0.1f);
 
+        if (ruin::face(g, button.getLocalBounds(), baseColour, ActiveTheme::getBorderColour(), 3))
+            return;
         g.setColour(baseColour);
         g.fillRoundedRectangle(bounds, cornerRadius);
 
@@ -93,6 +96,8 @@ class DialogLookAndFeel : public juce::LookAndFeel_V4 {
     void drawComboBox(juce::Graphics& g, int width, int height, bool /*isButtonDown*/,
                       int /*buttonX*/, int /*buttonY*/, int /*buttonW*/, int /*buttonH*/,
                       juce::ComboBox& box) override {
+        if (ruin::available())
+            return Controls::drawComboBox(g, width, height, box.isPopupActive(), 0, 0, 0, 0, box);
         auto bounds = juce::Rectangle<int>(0, 0, width, height).toFloat();
         float cornerRadius = 2.0f;
 
@@ -137,6 +142,9 @@ class DialogLookAndFeel : public juce::LookAndFeel_V4 {
                            bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
                            const juce::String& text, const juce::String& shortcutKeyText,
                            const juce::Drawable* icon, const juce::Colour* textColour) override {
+        if (ruin::menu(g, area, isSeparator, isActive, isHighlighted, isTicked, hasSubMenu,
+                       text, shortcutKeyText, icon, textColour))
+            return;
         if (isSeparator) {
             auto separatorArea = area.reduced(5, 0).withHeight(1);
             g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -164,6 +172,8 @@ class DialogLookAndFeel : public juce::LookAndFeel_V4 {
     }
 
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override {
+        if (ruin::available())
+            return Controls::drawPopupMenuBackground(g, width, height);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
         g.fillRect(0, 0, width, height);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));

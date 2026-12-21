@@ -779,7 +779,7 @@
             setVisible(false);
         }
         void paint(juce::Graphics& g)override{
-            g.fillAll(C(0xb0040910));
+            ::magda::ruin::fillAll(g, C(0xb0040910));
             metal(g,{300,77,630,530},C(0xff283847),C(0xff111c27),15);
             auto mint=accent(2),paper=C(0xfff4f5ec),dim=C(0xffbccedc);
             text(g,"New session",332,93,550,41,27,paper,true);

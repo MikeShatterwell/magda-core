@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "../../themes/StudioIcons.hpp"
 #include "MediaExplorerContent.hpp"
 
@@ -183,7 +184,7 @@ class MediaExplorerContent::ThumbnailComponent : public juce::Component,
             if (indexingActive_) {
                 bounds.removeFromRight(48);
             }
-            g.drawFittedText(indexingStatus_, bounds.reduced(8), juce::Justification::centred, 3);
+            ruin::drawFittedText(g, indexingStatus_, bounds.reduced(8), juce::Justification::centred, 3);
             return;
         }
 
@@ -212,12 +213,12 @@ class MediaExplorerContent::ThumbnailComponent : public juce::Component,
             } else {
                 g.setColour(ActiveTheme::getSecondaryTextColour());
                 g.setFont(FontManager::getInstance().getUIFont(11.0f));
-                g.drawText("Loading waveform...", bounds, juce::Justification::centred);
+                ruin::drawText(g, "Loading waveform...", bounds, juce::Justification::centred);
             }
         } else {
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
-            g.drawText("No file selected", bounds, juce::Justification::centred);
+            ruin::drawText(g, "No file selected", bounds, juce::Justification::centred);
         }
     }
 
@@ -394,7 +395,7 @@ class MediaExplorerContent::SidebarComponent : public juce::Component {
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::SURFACE));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::SURFACE));
 
         // Right border
         g.setColour(ActiveTheme::getBorderColour());
@@ -633,7 +634,7 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
     }
 
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
         if (results_.isEmpty()) {
             bool done = false;
             {
@@ -642,7 +643,7 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
             }
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(12.0f));
-            g.drawText(done ? "No matches" : "Searching...", getLocalBounds(),
+            ruin::drawText(g, done ? "No matches" : "Searching...", getLocalBounds(),
                        juce::Justification::centred);
         }
     }
@@ -700,7 +701,7 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
         const int nameWidth =
             juce::jmin(bounds.getWidth(),
                        juce::roundToInt(glyphs.getBoundingBox(0, -1, false).getWidth()) + 4);
-        g.drawText(FileBrowserLookAndFeel::fitName(name, nameFont, nameWidth),
+        ruin::drawText(g, FileBrowserLookAndFeel::fitName(name, nameFont, nameWidth),
                    bounds.removeFromLeft(nameWidth), juce::Justification::centredLeft, false);
 
         const auto relativeDir = file.getParentDirectory().getRelativePathFrom(displayRoot_);
@@ -708,7 +709,7 @@ class MediaExplorerContent::SearchResultsComponent : public juce::Component,
             bounds.removeFromLeft(8);
             g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.7f));
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
-            g.drawText(relativeDir, bounds, juce::Justification::centredLeft);
+            ruin::drawText(g, relativeDir, bounds, juce::Justification::centredLeft);
         }
     }
 
@@ -1936,12 +1937,12 @@ void MediaExplorerContent::lookAndFeelChanged() {
 }
 
 void MediaExplorerContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 
     if (!filterGroupBounds_.isEmpty()) {
         const auto group = filterGroupBounds_.toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(group, 6.0f);
+        ruin::fillRoundedRectangle(g, group, 6.0f);
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(group.reduced(0.5f), 6.0f, 1.0f);
         for (auto* btn :
@@ -2751,16 +2752,16 @@ void MediaExplorerContent::mouseDrag(const juce::MouseEvent& e) {
         {
             juce::Graphics g(dragImg);
             g.setColour(juce::Colours::black.withAlpha(0.78f));
-            g.fillRoundedRectangle(0.0f, 0.0f, static_cast<float>(width),
+            ruin::fillRoundedRectangle(g, 0.0f, 0.0f, static_cast<float>(width),
                                    static_cast<float>(height), 4.0f);
             g.setColour(juce::Colours::white);
             g.setFont(13.0f);
             for (int i = 0; i < maxRows; ++i) {
-                g.drawText(juce::File(paths[i]).getFileName(), 8, 3 + i * rowH, width - 16, rowH,
+                ruin::drawText(g, juce::File(paths[i]).getFileName(), 8, 3 + i * rowH, width - 16, rowH,
                            juce::Justification::centredLeft, true);
             }
             if (hasMore) {
-                g.drawText("+" + juce::String(paths.size() - maxRows) + " more", 8,
+                ruin::drawText(g, "+" + juce::String(paths.size() - maxRows) + " more", 8,
                            3 + maxRows * rowH, width - 16, rowH, juce::Justification::centredLeft,
                            true);
             }

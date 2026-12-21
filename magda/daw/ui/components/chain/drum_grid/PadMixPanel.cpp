@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "drum_grid/PadMixPanel.hpp"
 
 #include <cmath>
@@ -161,26 +162,26 @@ void PadMixPanel::paint(juce::Graphics& g) {
     if (nameEditor_ == nullptr) {
         g.setColour(colour(ActiveTheme::DEVICE_VALUE_TEXT));
         g.setFont(fonts.getUIFontMedium(12.0f));
-        g.drawText(pad_.name.isNotEmpty() ? pad_.name : juce::String("empty"), nameTextArea(),
+        ruin::drawText(g, pad_.name.isNotEmpty() ? pad_.name : juce::String("empty"), nameTextArea(),
                    juce::Justification::centredLeft, true);
     }
     g.setColour(colour(ActiveTheme::DEVICE_DIM2));
     g.setFont(fonts.getMonoFont(11.0f));
-    g.drawText(pad_.note, noteArea_, juce::Justification::centredLeft, false);
+    ruin::drawText(g, pad_.note, noteArea_, juce::Justification::centredLeft, false);
 
     if (!mixable_)
         return;
 
     g.setColour(colour(ActiveTheme::DEVICE_DIM2));
     g.setFont(fonts.getUIFont(10.5f));
-    g.drawText("Gain", gainCaption_, juce::Justification::centredLeft, false);
-    g.drawText("Pan", panCaption_, juce::Justification::centredLeft, false);
-    g.drawText("Root", rootCaption_, juce::Justification::centredRight, false);
+    ruin::drawText(g, "Gain", gainCaption_, juce::Justification::centredLeft, false);
+    ruin::drawText(g, "Pan", panCaption_, juce::Justification::centredLeft, false);
+    ruin::drawText(g, "Root", rootCaption_, juce::Justification::centredRight, false);
 
     // The root is a field like the faders' wells, its note drawn by the label over it.
     const auto well = rootLabel_.getBounds().toFloat();
     g.setColour(colour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(well, 4.0f);
+    ruin::fillRoundedRectangle(g, well, 4.0f);
     g.setColour(colour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(well.reduced(0.5f), 4.0f, 1.0f);
 

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cmath>
@@ -252,7 +253,7 @@ class ClipSlotButton : public juce::TextButton {
         }
 
         g.setColour(fill);
-        g.fillRoundedRectangle(bounds, kCornerRadius);
+        ruin::fillRoundedRectangle(g, bounds, kCornerRadius);
         g.setColour(border);
         g.drawRoundedRectangle(bounds, kCornerRadius, 1.0f);
 
@@ -285,7 +286,7 @@ class ClipSlotButton : public juce::TextButton {
 
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
             g.setFont(FontManager::getInstance().getUIFontMedium(12.0f));
-            g.drawText(getButtonText(), nameArea.toNearestInt(), juce::Justification::centredLeft,
+            ruin::drawText(g, getButtonText(), nameArea.toNearestInt(), juce::Justification::centredLeft,
                        true);
 
             if (playing && clipLength > 0.0 && sessionPlayheadPos >= 0.0)
@@ -296,14 +297,14 @@ class ClipSlotButton : public juce::TextButton {
                 clip != nullptr && !clip->enabled) {
                 // Disabled clip (#1736): dim the whole slot, mirroring the arrangement overlay.
                 g.setColour(juce::Colours::black.withAlpha(0.55f));
-                g.fillRoundedRectangle(bounds, kCornerRadius);
+                ruin::fillRoundedRectangle(g, bounds, kCornerRadius);
             }
         } else if (recording) {
             g.setColour(red);
             g.fillEllipse(juce::Rectangle<float>(10.0f, 10.0f).withCentre(glyphCentre));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
             g.setFont(FontManager::getInstance().getUIFontMedium(12.0f));
-            g.drawText("Recording", nameArea.toNearestInt(), juce::Justification::centredLeft,
+            ruin::drawText(g, "Recording", nameArea.toNearestInt(), juce::Justification::centredLeft,
                        true);
         } else if (trackIsRecordArmed) {
             // A queued recording lights the ring and blinks it on the beat.
@@ -320,7 +321,7 @@ class ClipSlotButton : public juce::TextButton {
         paintSelection(g, bounds);
         if (isDropTarget) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.5f));
-            g.fillRoundedRectangle(bounds, kCornerRadius);
+            ruin::fillRoundedRectangle(g, bounds, kCornerRadius);
         }
     }
 
@@ -330,7 +331,7 @@ class ClipSlotButton : public juce::TextButton {
             return;
         const auto blue = ActiveTheme::getColour(ActiveTheme::SESSION_SELECTION);
         g.setColour(blue.withAlpha(0.08f));
-        g.fillRoundedRectangle(bounds, session_paint::kCornerRadius);
+        ruin::fillRoundedRectangle(g, bounds, session_paint::kCornerRadius);
         g.setColour(blue);
         g.drawRoundedRectangle(bounds, session_paint::kCornerRadius, 1.0f);
     }
@@ -384,7 +385,7 @@ class SceneButton : public juce::TextButton {
         if (shouldDrawButtonAsHighlighted)
             fill = fill.brighter(0.08f);
         g.setColour(fill);
-        g.fillRoundedRectangle(bounds, kCornerRadius);
+        ruin::fillRoundedRectangle(g, bounds, kCornerRadius);
         g.setColour(ActiveTheme::getColour(isSelected ? ActiveTheme::SESSION_SELECTION
                                            : hasAnyPlaying
                                                ? ActiveTheme::SESSION_SCENE_PLAYING_BORDER
@@ -393,7 +394,7 @@ class SceneButton : public juce::TextButton {
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_LABEL));
         g.setFont(FontManager::getInstance().getMonoFont(10.0f));
-        g.drawText(juce::String(sceneNumber),
+        ruin::drawText(g, juce::String(sceneNumber),
                    juce::Rectangle<float>(kGlyphX, 0.0f, 14.0f, bounds.getHeight()),
                    juce::Justification::centredLeft, false);
 
@@ -410,7 +411,7 @@ class SceneButton : public juce::TextButton {
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(FontManager::getInstance().getUIFontMedium(12.0f));
-        g.drawText(getButtonText(),
+        ruin::drawText(g, getButtonText(),
                    bounds.withTrimmedLeft(static_cast<float>(LAUNCH_ZONE_WIDTH) + 4.0f)
                        .withTrimmedRight(8.0f)
                        .toNearestInt(),
@@ -552,7 +553,7 @@ class TrackHeaderButton : public juce::TextButton {
                                   : ActiveTheme::getColour(ActiveTheme::SURFACE);
             if (shouldDrawButtonAsHighlighted)
                 fill = fill.brighter(0.06f);
-            g.fillAll(fill);
+            ruin::fillAll(g, fill);
         }
 
         auto content = getLocalBounds().reduced(8, 0);
@@ -589,7 +590,7 @@ class TrackHeaderButton : public juce::TextButton {
         g.setColour(filled ? trackHeadNameColour()
                            : ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
         g.setFont(FontManager::getInstance().getHeadingFont(14.0f));
-        g.drawText(getButtonText(), content, juce::Justification::centredLeft, true);
+        ruin::drawText(g, getButtonText(), content, juce::Justification::centredLeft, true);
     }
 
   private:
@@ -621,7 +622,7 @@ class SessionStopButton : public juce::Button {
         if (shouldDrawButtonAsHighlighted)
             fill = fill.brighter(0.08f);
         g.setColour(fill);
-        g.fillRoundedRectangle(bounds, kCornerRadius);
+        ruin::fillRoundedRectangle(g, bounds, kCornerRadius);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_CONTROL_BORDER));
         g.drawRoundedRectangle(bounds, kCornerRadius, 1.0f);
 
@@ -642,7 +643,7 @@ class SessionStopButton : public juce::Button {
         fillSquare(g, {left + kSquare * 0.5f, bounds.getCentreY()}, kSquare);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SESSION_STOP_IDLE));
         g.setFont(font);
-        g.drawText(label_,
+        ruin::drawText(g, label_,
                    juce::Rectangle<float>(left + kSquare + 8.0f, bounds.getY(), textWidth + 2.0f,
                                           bounds.getHeight()),
                    juce::Justification::centredLeft, false);

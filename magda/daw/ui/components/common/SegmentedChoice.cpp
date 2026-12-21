@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinInput.hpp"
+#include "../../themes/RuinPaint.hpp"
 #include "SegmentedChoice.hpp"
 
 #include <algorithm>
@@ -219,8 +221,23 @@ bool SegmentedChoice::allHaveIcons(const juce::StringArray& options) {
                        [](const juce::String& option) { return iconFor(option).has_value(); });
 }
 
+namespace {
+std::vector<int> segmentWeights(const juce::StringArray& options, bool icons) {
+    std::vector<int> weights;
+    for (const auto& option : options)
+        weights.push_back(-juce::jmax(1,juce::roundToInt(optionWidth(option,icons))));
+    return weights;
+}
+} // namespace
+
 juce::Rectangle<float> SegmentedChoice::segmentBounds(int index) const {
     auto area = getLocalBounds().toFloat().reduced(kInset);
+    if (ruin::available() && juce::isPositiveAndBelow(index,options_.size())) {
+        auto weights = segmentWeights(options_,allHaveIcons(options_));
+        std::vector<ruin::Rect> cells(weights.size());
+        if (ruin::flow(area.toNearestInt(),ruin::Axis::row,weights,cells))
+            return cells[static_cast<size_t>(index)].toFloat();
+    }
     const auto scale =
         area.getWidth() / juce::jmax(1.0f, static_cast<float>(getPreferredWidth()) - 2.0f * kInset);
     for (int i = 0; i < options_.size(); ++i) {
@@ -235,7 +252,7 @@ juce::Rectangle<float> SegmentedChoice::segmentBounds(int index) const {
 void SegmentedChoice::paint(juce::Graphics& g) {
     const auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 4.0f, 1.0f);
 
@@ -245,7 +262,7 @@ void SegmentedChoice::paint(juce::Graphics& g) {
         const bool lit = toggle_ ? selected_ == 1 : i == selected_;
         if (lit) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_LINE2));
-            g.fillRoundedRectangle(segment, 3.0f);
+            ruin::fillRoundedRectangle(g, segment, 3.0f);
         }
         g.setColour(
             ActiveTheme::getColour(lit ? ActiveTheme::DEVICE_TEXT : ActiveTheme::DEVICE_DIM));
@@ -256,7 +273,7 @@ void SegmentedChoice::paint(juce::Graphics& g) {
             g.strokePath(*icon, juce::PathStrokeType(1.4f, juce::PathStrokeType::curved,
                                                      juce::PathStrokeType::rounded));
         } else {
-            g.drawText(options_[i].toUpperCase(), segment, juce::Justification::centred, false);
+            ruin::drawText(g, options_[i].toUpperCase(), segment, juce::Justification::centred, false);
         }
     }
 }
@@ -269,8 +286,11 @@ void SegmentedChoice::mouseDown(const juce::MouseEvent& e) {
             onChange(selected_);
         return;
     }
+    const auto weights = segmentWeights(options_, allHaveIcons(options_));
+    const int target = ruin::hit(getLocalBounds().reduced(juce::roundToInt(kInset)),
+                                 ruin::Axis::row, weights, e.getPosition());
     for (int i = 0; i < options_.size(); ++i) {
-        if (segmentBounds(i).contains(e.position) && i != selected_) {
+        if ((target >= 0 ? target == i : segmentBounds(i).contains(e.position)) && i != selected_) {
             setSelectedIndex(i);
             if (onChange)
                 onChange(i);

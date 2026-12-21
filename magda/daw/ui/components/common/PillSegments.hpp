@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
@@ -51,7 +52,7 @@ class PillSegments : public juce::Component, public juce::SettableTooltipClient 
     void paint(juce::Graphics& g) override {
         const auto r = getLocalBounds().toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(r, 5.0f);
+        ruin::fillRoundedRectangle(g, r, 5.0f);
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(r.reduced(0.5f), 5.0f, 1.0f);
 
@@ -70,7 +71,7 @@ class PillSegments : public juce::Component, public juce::SettableTooltipClient 
             g.setColour(!enabled_[i]     ? ActiveTheme::getColour(ActiveTheme::TEXT_DIM)
                         : i == selected_ ? ActiveTheme::getAccentColour()
                                          : ActiveTheme::getSecondaryTextColour());
-            g.drawText(options_[i], seg, juce::Justification::centred, false);
+            ruin::drawText(g, options_[i], seg, juce::Justification::centred, false);
         }
     }
 

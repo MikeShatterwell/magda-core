@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinInput.hpp"
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinControls.hpp"
 #include "PianoRollGridComponent.hpp"
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -215,7 +218,7 @@ void PianoRollGridComponent::paint(juce::Graphics& g) {
         int gh = noteHeight_ - 2;
 
         g.setColour(ghost.colour.withAlpha(0.35f));
-        g.fillRoundedRectangle(static_cast<float>(gx), static_cast<float>(gy + 1),
+        ruin::fillRoundedRectangle(g, static_cast<float>(gx), static_cast<float>(gy + 1),
                                static_cast<float>(gw), static_cast<float>(gh), 2.0f);
         g.setColour(ghost.colour.withAlpha(0.6f));
         g.drawRoundedRectangle(static_cast<float>(gx), static_cast<float>(gy + 1),
@@ -275,12 +278,12 @@ void PianoRollGridComponent::paint(juce::Graphics& g) {
             g.setColour(colour.withAlpha(0.10f));
             g.fillRect(0, y, getWidth(), noteHeight_);
             g.setColour(colour.withAlpha(0.28f));
-            g.fillRoundedRectangle(rect.toFloat(), 2.f);
+            ruin::fillRoundedRectangle(g, rect.toFloat(), 2.f);
             g.setColour(colour.brighter());
             g.drawRoundedRectangle(rect.toFloat(), 2.f, 1.f);
             if (w >= 34 && noteHeight_ >= 13) {
                 g.setFont(juce::Font(juce::FontOptions(11.f)).boldened());
-                g.drawText(juce::MidiMessage::getMidiNoteName(n.noteNumber, true, true, 3),
+                ruin::drawText(g, juce::MidiMessage::getMidiNoteName(n.noteNumber, true, true, 3),
                            rect.reduced(4, 0), juce::Justification::centredLeft);
             }
         }
@@ -295,7 +298,7 @@ void PianoRollGridComponent::paint(juce::Graphics& g) {
             const auto w = juce::jmax(2, juce::roundToInt(n.lengthBeats * pixelsPerBeat_) - 1);
             auto rect = juce::Rectangle<int>(x, y + 1, w, noteHeight_ - 2).toFloat();
             g.setColour(colour.withAlpha(0.66f));
-            g.fillRoundedRectangle(rect, 2.f);
+            ruin::fillRoundedRectangle(g, rect, 2.f);
             g.setColour(colour.brighter());
             g.drawRoundedRectangle(rect, 2.f, 1.f);
         }
@@ -321,7 +324,7 @@ void PianoRollGridComponent::paint(juce::Graphics& g) {
             const auto colour = getColourForClip(drawingNoteClipId_);
 
             g.setColour(colour.withAlpha(0.35f));
-            g.fillRoundedRectangle(static_cast<float>(x), static_cast<float>(y + 1),
+            ruin::fillRoundedRectangle(g, static_cast<float>(x), static_cast<float>(y + 1),
                                    static_cast<float>(w), static_cast<float>(h), 2.0f);
             g.setColour(colour.withAlpha(0.8f));
             g.drawRoundedRectangle(static_cast<float>(x), static_cast<float>(y + 1),
@@ -413,7 +416,7 @@ void PianoRollGridComponent::paintOverlayNoteSet(juce::Graphics& g) {
             juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y + 1),
                                    static_cast<float>(w), static_cast<float>(noteHeight_ - 2));
         g.setColour(overlayNotesColour_.withAlpha(0.22f));
-        g.fillRoundedRectangle(rect, 2.0f);
+        ruin::fillRoundedRectangle(g, rect, 2.0f);
         g.setColour(overlayNotesColour_.withAlpha(0.5f));
         g.drawRoundedRectangle(rect, 2.0f, 1.0f);
     }
@@ -479,7 +482,7 @@ void PianoRollGridComponent::paintOverlayNotes(juce::Graphics& g) {
                     static_cast<float>(x), static_cast<float>(y + 1), static_cast<float>(w),
                     static_cast<float>(noteHeight_ - 2));
                 g.setColour(colour.withAlpha(0.22f));
-                g.fillRoundedRectangle(rect, 2.0f);
+                ruin::fillRoundedRectangle(g, rect, 2.0f);
                 g.setColour(colour.withAlpha(0.45f));
                 g.drawRoundedRectangle(rect, 2.0f, 1.0f);
             }
@@ -488,8 +491,8 @@ void PianoRollGridComponent::paintOverlayNotes(juce::Graphics& g) {
 }
 
 void PianoRollGridComponent::paintGrid(juce::Graphics& g, juce::Rectangle<int> area) {
-    g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_ROW_OUT));
-    g.fillRect(area);
+    ruin::surface(g, area.getIntersection(g.getClipBounds()), ruin::Surface::panel,
+                  ActiveTheme::getColour(ActiveTheme::MIDI_ROW_OUT));
 
     // Use the full timeline length for drawing grid lines
     double lengthBeats = timelineLengthBeats_;
@@ -511,13 +514,13 @@ void PianoRollGridComponent::paintGrid(juce::Graphics& g, juce::Rectangle<int> a
         const int note = noteForRow(row);
         const bool lifted = key.valid() ? key.contains(note) : !isBlackKey(note);
         if (key.isRoot(note)) {
-            g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_ROW_ROOT));
-            g.fillRect(gridArea.getX(), y, gridArea.getWidth(), noteHeight_);
+            ruin::surface(g, gridArea.withY(y).withHeight(noteHeight_).getIntersection(g.getClipBounds()),
+                          ruin::Surface::panel, ActiveTheme::getColour(ActiveTheme::MIDI_ROW_ROOT));
             g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_PLAYHEAD).withAlpha(0.35f));
             g.fillRect(gridArea.getX(), y + noteHeight_ - 1, gridArea.getWidth(), 1);
         } else if (lifted) {
-            g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_ROW_IN));
-            g.fillRect(gridArea.getX(), y, gridArea.getWidth(), noteHeight_);
+            ruin::surface(g, gridArea.withY(y).withHeight(noteHeight_).getIntersection(g.getClipBounds()),
+                          ruin::Surface::panel, ActiveTheme::getColour(ActiveTheme::MIDI_ROW_IN));
         }
     }
 
@@ -654,7 +657,7 @@ void PianoRollGridComponent::paintBentNotes(juce::Graphics& g) {
                 juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y + 1),
                                        static_cast<float>(w), static_cast<float>(noteHeight_ - 2));
             g.setColour(colour.withAlpha(0.85f * alpha));
-            g.fillRoundedRectangle(rect, 2.0f);
+            ruin::fillRoundedRectangle(g, rect, 2.0f);
             g.setColour(colour.brighter(0.6f).withAlpha(alpha));
             g.drawRoundedRectangle(rect, 2.0f, 1.0f);
         }
@@ -1783,7 +1786,7 @@ int PianoRollGridComponent::noteNumberToY(int noteNumber) const {
 }
 
 int PianoRollGridComponent::yToNoteNumber(int y) const {
-    int row = juce::jlimit(0, foldRowCount() - 1, y / noteHeight_);
+    const int row = ruin::pitchRow(y, noteHeight_, foldRowCount());
     return juce::jlimit(MIN_NOTE, MAX_NOTE, noteForRow(row));
 }
 
@@ -3739,12 +3742,12 @@ void PianoRollGridComponent::paintExpressionPointLabel(juce::Graphics& g, const 
     juce::Rectangle<float> bubble(x, y, w, h);
     g.setColour(ActiveTheme::getColour(ActiveTheme::PIANO_ROLL_TOOLTIP_BACKGROUND)
                     .withAlpha(0xEE / 255.0f));
-    g.fillRoundedRectangle(bubble, 3.0f);
+    ruin::fillRoundedRectangle(g, bubble, 3.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::PIANO_ROLL_GRID_SUBDIVISION));
     g.drawRoundedRectangle(bubble, 3.0f, 1.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT));
     g.setFont(font);
-    g.drawText(text, bubble, juce::Justification::centred, false);
+    ruin::drawText(g, text, bubble, juce::Justification::centred, false);
 }
 
 void PianoRollGridComponent::paintPitchExpression(juce::Graphics& g) {

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
+#include "../themes/RuinControls.hpp"
 #include "MainWindow.hpp"
 
 #include "AnalyzerWidgetWindow.hpp"
@@ -136,7 +138,7 @@ class MainWindow::MainComponent::LoadingOverlay : public juce::Component, privat
 
         // Box background with rounded corners
         g.setColour(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND).withAlpha(bgAlpha));
-        g.fillRoundedRectangle(notificationBounds.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, notificationBounds.toFloat(), 6.0f);
 
         // Box border
         g.setColour(juce::Colour(0xff4a90d9).withAlpha(bgAlpha));  // Blue accent
@@ -149,7 +151,7 @@ class MainWindow::MainComponent::LoadingOverlay : public juce::Component, privat
         // Message text
         g.setColour(juce::Colours::white.withAlpha(alpha_));
         g.setFont(12.0f);
-        g.drawFittedText(message_, notificationBounds.reduced(8, 4),
+        ruin::drawFittedText(g, message_, notificationBounds.reduced(8, 4),
                          juce::Justification::centredLeft, 2);
     }
 
@@ -1866,7 +1868,7 @@ juce::ApplicationCommandTarget* MainWindow::MainComponent::getNextCommandTarget(
 }
 
 void MainWindow::MainComponent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::surface(g, getLocalBounds(), ruin::Surface::panel, ActiveTheme::getBackgroundColour());
 }
 
 void MainWindow::MainComponent::resized() {
@@ -1910,8 +1912,23 @@ void MainWindow::MainComponent::resized() {
         toast_->toFront(false);
     }
 
-    layoutTransportArea(bounds);
-    layoutFooterArea(bounds);
+    // The chrome occupies fixed rows around the flexible editing workspace.
+    const int bar = getHeight() < 610 || editorFullscreen_ ? 0 : studioBar_->barHeight(getWidth());
+    const int captions = getHeight() >= 740 && !editorFullscreen_ ? 16 : 0;
+    const int capture = capturePanel && capturePanel->isVisible() ? CapturePanel::kHeight : 0;
+    const std::array<int,6> heights{bar, layout.transportHeight + TransportPanel::switchSpace + captions,
+        capture, layout.panelPadding, -1, layout.footerHeight};
+    std::array<ruin::Rect,6> chrome;
+    if (ruin::flow(bounds, ruin::Axis::column, heights, chrome)) {
+        studioBar_->setBounds(chrome[0]);
+        transportPanel->setBounds(chrome[1]);
+        if (capture) capturePanel->setBounds(chrome[2]);
+        bounds = chrome[4];
+        footerBar->setBounds(chrome[5]);
+    } else {
+        layoutTransportArea(bounds);
+        layoutFooterArea(bounds);
+    }
     layoutBottomPanel(bounds);
     layoutSidePanels(bounds);
     layoutContentArea(bounds);
@@ -1974,8 +1991,16 @@ void MainWindow::MainComponent::layoutBottomPanel(juce::Rectangle<int>& bounds) 
     const int maxAllowed = std::max(layout.minBottomPanelHeight, bounds.getHeight() - reserved);
     bottomPanelHeight = std::min(bottomPanelHeight, maxAllowed);
 
-    bottomPanel->setBounds(bounds.removeFromBottom(bottomPanelHeight));
-    bottomResizer->setBounds(bounds.removeFromBottom(layout.resizeHandleSize));
+    const std::array<int,3> heights{-1, layout.resizeHandleSize, bottomPanelHeight};
+    std::array<ruin::Rect,3> stack;
+    if (ruin::flow(bounds, ruin::Axis::column, heights, stack)) {
+        bottomPanel->setBounds(stack[2]);
+        bottomResizer->setBounds(stack[1]);
+        bounds = stack[0];
+    } else {
+        bottomPanel->setBounds(bounds.removeFromBottom(bottomPanelHeight));
+        bottomResizer->setBounds(bounds.removeFromBottom(layout.resizeHandleSize));
+    }
     bottomPanel->setCollapsed(false);
     bottomPanel->setVisible(true);
     bottomResizer->setVisible(true);
@@ -2098,12 +2123,17 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
     // Left panel
     if(detached_[0]){leftResizer->setVisible(false);detached_[0]->setVisible(leftPanelVisible&&!leftPanelCollapsed);}else if(leftPanelVisible){
         int effectiveWidth = leftPanelCollapsed ? layout.collapsedPanelSize : leftPanelWidth;
-        leftPanel->setBounds(bounds.removeFromLeft(effectiveWidth));
+        const int handle = leftPanelCollapsed ? 0 : layout.resizeHandleSize;
+        const std::array<int,3> widths{effectiveWidth, handle, -1};
+        std::array<ruin::Rect,3> columns;
+        const bool styled = ruin::flow(bounds, ruin::Axis::row, widths, columns);
+        leftPanel->setBounds(styled ? columns[0] : bounds.removeFromLeft(effectiveWidth));
+        if (styled) bounds = columns[2];
         leftPanel->setCollapsed(leftPanelCollapsed);
         leftPanel->setVisible(true);
 
         if (!leftPanelCollapsed) {
-            leftResizer->setBounds(bounds.removeFromLeft(layout.resizeHandleSize));
+            leftResizer->setBounds(styled ? columns[1] : bounds.removeFromLeft(layout.resizeHandleSize));
             leftResizer->setVisible(true);
         } else {
             leftResizer->setVisible(false);
@@ -2165,12 +2195,17 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
     if(detached_[1]){rightResizer->setVisible(false);detached_[1]->setVisible(rightPanelVisible&&!rightPanelCollapsed);return;}
     if(rightPanelVisible) {
         int effectiveWidth = rightPanelCollapsed ? layout.collapsedPanelSize : rightPanelWidth;
-        rightPanel->setBounds(bounds.removeFromRight(effectiveWidth));
+        const int handle = rightPanelCollapsed ? 0 : layout.resizeHandleSize;
+        const std::array<int,3> widths{-1, handle, effectiveWidth};
+        std::array<ruin::Rect,3> columns;
+        const bool styled = ruin::flow(bounds, ruin::Axis::row, widths, columns);
+        rightPanel->setBounds(styled ? columns[2] : bounds.removeFromRight(effectiveWidth));
+        if (styled) bounds = columns[0];
         rightPanel->setCollapsed(rightPanelCollapsed);
         rightPanel->setVisible(true);
 
         if (!rightPanelCollapsed) {
-            rightResizer->setBounds(bounds.removeFromRight(layout.resizeHandleSize));
+            rightResizer->setBounds(styled ? columns[1] : bounds.removeFromRight(layout.resizeHandleSize));
             rightResizer->setVisible(true);
         } else {
             rightResizer->setVisible(false);
@@ -2182,8 +2217,17 @@ void MainWindow::MainComponent::layoutSidePanels(juce::Rectangle<int>& bounds) {
 }
 
 void MainWindow::MainComponent::layoutContentArea(juce::Rectangle<int>& bounds) {
-    if (masterDesk_ && masterDesk_->isVisible())
-        masterDesk_->setBounds(bounds.removeFromTop(juce::jmin(230, juce::jmax(165, bounds.getHeight() / 2))));
+    if (masterDesk_ && masterDesk_->isVisible()) {
+        const int height = juce::jlimit(165, 230, bounds.getHeight()/2);
+        const std::array<int,2> heights{height, -1};
+        std::array<ruin::Rect,2> stack;
+        if (ruin::flow(bounds, ruin::Axis::column, heights, stack)) {
+            masterDesk_->setBounds(stack[0]);
+            bounds = stack[1];
+        } else {
+            masterDesk_->setBounds(bounds.removeFromTop(height));
+        }
+    }
     mainView->setBounds(bounds);
     sessionView->setBounds(bounds);
     mixerView->setBounds(bounds);

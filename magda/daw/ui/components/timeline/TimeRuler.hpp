@@ -260,9 +260,7 @@ class TimeRuler : public juce::Component, public juce::TooltipClient, private ju
     // Tick zone vs. lens. Leaving the ticks upward holds the tick zone for LENS_DELAY_MS,
     // cursor and clicks alike, so the lens shows only when the pointer stays up there (#3341).
     static constexpr int LENS_DELAY_MS = 250;
-    bool overTicks(int y) const {
-        return y >= getHeight() - tickHeightMajor();
-    }
+    bool overTicks(int y) const;
     bool onTicks(int y) const;
     /** @brief Put the playhead under the mouse, snapped unless Alt is held. */
     void scrubTo(const juce::MouseEvent& event);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "EditToolbar.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -26,7 +27,7 @@ void styleButton(SvgButton& button) {
 
 void paintWell(juce::Graphics& g, juce::Rectangle<int> well) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::MIDI_LANE));
-    g.fillRoundedRectangle(well.toFloat(), 7.0f);
+    ruin::fillRoundedRectangle(g, well.toFloat(), 7.0f);
 }
 
 void paintDivider(juce::Graphics& g, int x, int toolbarHeight) {

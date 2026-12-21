@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "PluginGalleryView.hpp"
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include "core/TrackManager.hpp"
 #include "ui/themes/ActiveTheme.hpp"
 #include "ui/themes/FontManager.hpp"
+#include "ui/themes/Ruin.hpp"
 #include "ui/themes/SmallComboBoxLookAndFeel.hpp"
 #include "ui/windows/PluginThumbnails.hpp"
 
@@ -139,7 +141,7 @@ void paintGeneratedArt(juce::Graphics& g, juce::Rectangle<float> art,
             for (int row = 1; row < 6; ++row)
                 for (int col = 0; col * step < art.getWidth() * 0.5f; ++col)
                     if (((seed >> ((row * 5 + col) % 31)) & 1u) != 0)
-                        g.fillRoundedRectangle(art.getRight() - step * (col + 1.2f),
+                        ruin::fillRoundedRectangle(g, art.getRight() - step * (col + 1.2f),
                                                art.getY() + step * row - 3.0f, step * 0.8f, 6.0f,
                                                2.0f);
             break;
@@ -177,7 +179,7 @@ void paintGeneratedArt(juce::Graphics& g, juce::Rectangle<float> art,
 
     g.setColour(juce::Colours::white.withAlpha(0.9f));
     g.setFont(FontManager::getInstance().getUIFontBold(h * 0.44f));
-    g.drawText(monogram(plugin.name), art.reduced(h * 0.14f, h * 0.08f),
+    ruin::drawText(g, monogram(plugin.name), art.reduced(h * 0.14f, h * 0.08f),
                juce::Justification::bottomLeft, false);
 }
 
@@ -251,7 +253,7 @@ class PluginGalleryView::Canvas final : public juce::Component, public juce::Too
         if (count == 0) {
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(14.0f));
-            g.drawFittedText(owner_.emptyMessage(), owner_.viewport_.getViewArea().reduced(30),
+            ruin::drawFittedText(g, owner_.emptyMessage(), owner_.viewport_.getViewArea().reduced(30),
                              juce::Justification::centred, 3);
             return;
         }
@@ -334,9 +336,12 @@ class PluginGalleryView::Canvas final : public juce::Component, public juce::Too
         const auto card = bounds.toFloat();
         auto& fonts = FontManager::getInstance();
 
-        g.setColour(ActiveTheme::getColour(hovered ? ActiveTheme::SURFACE_HOVER
-                                                   : ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(card, 8.0f);
+        const auto surface = ActiveTheme::getColour(hovered ? ActiveTheme::SURFACE_HOVER
+                                                           : ActiveTheme::SURFACE);
+        if (!ruin::face(g, bounds, surface, ActiveTheme::getBorderColour(), 8)) {
+            g.setColour(surface);
+            ruin::fillRoundedRectangle(g, card, 8.0f);
+        }
 
         const auto art = card.withHeight(static_cast<float>(artHeight()));
         {
@@ -375,15 +380,15 @@ class PluginGalleryView::Canvas final : public juce::Component, public juce::Too
         const juce::Rectangle<float> pill(art.getRight() - badgeWidth - 7.0f,
                                           art.getBottom() - 25.0f, badgeWidth, 17.0f);
         g.setColour(juce::Colours::black.withAlpha(0.62f));
-        g.fillRoundedRectangle(pill, 8.5f);
+        ruin::fillRoundedRectangle(g, pill, 8.5f);
         g.setColour(juce::Colours::white.withAlpha(0.9f));
         g.setFont(badgeFont);
-        g.drawText(badge, pill, juce::Justification::centred, false);
+        ruin::drawText(g, badge, pill, juce::Justification::centred, false);
 
         if (auto* icon = owner_.glyph(glyphFor(kindOf(plugin)))) {
             const juce::Rectangle<float> chip(art.getX() + 7.0f, art.getY() + 7.0f, 22.0f, 22.0f);
             g.setColour(ActiveTheme::getPanelBackgroundColour().withAlpha(0.82f));
-            g.fillRoundedRectangle(chip, 5.0f);
+            ruin::fillRoundedRectangle(g, chip, 5.0f);
             icon->drawWithin(g, chip.reduced(4.0f), juce::RectanglePlacement::centred, 1.0f);
         }
 
@@ -394,28 +399,31 @@ class PluginGalleryView::Canvas final : public juce::Component, public juce::Too
             g.setColour(plugin.isFavorite ? juce::Colours::gold
                                           : juce::Colours::white.withAlpha(0.8f));
             g.setFont(fonts.getUIFont(13.0f));
-            g.drawText(juce::String::charToString(plugin.isFavorite ? 0x2605 : 0x2606), star,
+            ruin::drawText(g, juce::String::charToString(plugin.isFavorite ? 0x2605 : 0x2606), star,
                        juce::Justification::centred, false);
         }
         if (!item.inProject() && hovered) {
             const auto add = addBounds(index).toFloat();
             g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-            g.fillRoundedRectangle(add, 12.0f);
+            ruin::fillRoundedRectangle(g, add, 12.0f);
             g.setColour(juce::Colours::black);
             g.setFont(fonts.getUIFontBold(11.5f));
-            g.drawText("+ Add", add, juce::Justification::centred, false);
+            ruin::drawText(g, "+ Add", add, juce::Justification::centred, false);
         }
 
         auto text = bounds.withTrimmedTop(artHeight()).reduced(9, 5);
-        g.setColour(ActiveTheme::getTextColour());
-        g.setFont(fonts.getUIFontBold(13.0f));
-        g.drawFittedText(plugin.name, text.removeFromTop(19), juce::Justification::centredLeft, 1,
-                         0.8f);
-        g.setColour(item.inProject() ? item.trackColour.brighter(0.4f)
-                                     : ActiveTheme::getSecondaryTextColour());
-        g.setFont(fonts.getUIFont(11.5f));
-        g.drawText(item.inProject() ? item.trackName : makerOf(plugin), text.removeFromTop(16),
-                   juce::Justification::centredLeft, true);
+        const auto maker = item.inProject() ? item.trackName : makerOf(plugin);
+        const auto ink = item.inProject() ? item.trackColour.brighter(0.4f)
+                                          : ActiveTheme::getSecondaryTextColour();
+        if (!ruin::pair(g, text, plugin.name, maker, ink)) {
+            g.setColour(ActiveTheme::getTextColour());
+            g.setFont(fonts.getUIFontBold(13.0f));
+            ruin::drawFittedText(g, plugin.name, text.removeFromTop(19), juce::Justification::centredLeft,
+                             1, 0.8f);
+            g.setColour(ink);
+            g.setFont(fonts.getUIFont(11.5f));
+            ruin::drawText(g, maker, text.removeFromTop(16), juce::Justification::centredLeft, true);
+        }
 
         if (selected || hovered) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY)
@@ -887,32 +895,34 @@ void PluginGalleryView::paintListBoxItem(int row, juce::Graphics& g, int width, 
     if (entry.section == Section::Header) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
         g.setFont(fonts.getUIFontBold(10.5f));
-        g.drawText(entry.label, area.reduced(6, 0), juce::Justification::bottomLeft, false);
+        ruin::drawText(g, entry.label, area.reduced(6, 0), juce::Justification::bottomLeft, false);
         return;
     }
     if (selected) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY).withAlpha(0.24f));
-        g.fillRoundedRectangle(area.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, area.toFloat(), 6.0f);
     }
     area = area.reduced(6, 0);
     const auto iconArea = area.removeFromLeft(18).toFloat().withSizeKeepingCentre(14.0f, 14.0f);
     if (entry.section == Section::Favorites) {
         g.setColour(juce::Colours::gold);
         g.setFont(fonts.getUIFont(13.0f));
-        g.drawText(juce::String::charToString(0x2605), iconArea.expanded(2.0f),
+        ruin::drawText(g, juce::String::charToString(0x2605), iconArea.expanded(2.0f),
                    juce::Justification::centred, false);
     } else if (auto* icon = glyph(glyphFor(entry.section))) {
         icon->drawWithin(g, iconArea, juce::RectanglePlacement::centred,
                          entry.section == Section::Maker ? 0.4f : 0.85f);
     }
     area.removeFromLeft(6);
+    if (ruin::row(g, area, entry.label, juce::String(entry.count), selected))
+        return;
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
     g.setFont(fonts.getUIFont(11.0f));
-    g.drawText(juce::String(entry.count), area.removeFromRight(34),
+    ruin::drawText(g, juce::String(entry.count), area.removeFromRight(34),
                juce::Justification::centredRight, false);
     g.setColour(selected ? ActiveTheme::getTextColour() : ActiveTheme::getSecondaryTextColour());
     g.setFont(selected ? fonts.getUIFontBold(12.5f) : fonts.getUIFont(12.5f));
-    g.drawText(entry.label, area, juce::Justification::centredLeft, true);
+    ruin::drawText(g, entry.label, area, juce::Justification::centredLeft, true);
 }
 
 void PluginGalleryView::selectedRowsChanged(int lastRowSelected) {
@@ -933,7 +943,7 @@ void PluginGalleryView::selectedRowsChanged(int lastRowSelected) {
 }
 
 void PluginGalleryView::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
     const auto panel = ActiveTheme::getPanelBackgroundColour();
     g.setColour(panel);
     g.fillRect(header_);
@@ -945,19 +955,22 @@ void PluginGalleryView::paint(juce::Graphics& g) {
     g.fillRect(railList_.getRight(), header_.getBottom(), 1, detail_.getY() - header_.getBottom());
 
     auto text = detailText_;
+    if (ruin::pair(g, text, detailTitle_, detailMeta_, ActiveTheme::getSecondaryTextColour()))
+        return;
     g.setColour(ActiveTheme::getTextColour());
     g.setFont(FontManager::getInstance().getUIFontBold(15.0f));
-    g.drawText(detailTitle_, text.removeFromTop(text.getHeight() / 2 + 2),
+    ruin::drawText(g, detailTitle_, text.removeFromTop(text.getHeight() / 2 + 2),
                juce::Justification::bottomLeft, true);
     g.setColour(ActiveTheme::getSecondaryTextColour());
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-    g.drawText(detailMeta_, text, juce::Justification::topLeft, true);
+    ruin::drawText(g, detailMeta_, text, juce::Justification::topLeft, true);
 }
 
 void PluginGalleryView::resized() {
     auto area = getLocalBounds();
     header_ = area.removeFromTop(kHeaderHeight);
-    detail_ = area.removeFromBottom(kDetailHeight);
+    const bool stacked = getWidth() < 460;
+    detail_ = area.removeFromBottom(stacked ? 96 : kDetailHeight);
 
     auto top = header_.reduced(12, 9);
     const bool roomy = top.getWidth() >= 560;
@@ -977,15 +990,19 @@ void PluginGalleryView::resized() {
         capture_.setBounds(top.removeFromRight(140).reduced(4, 3));
     search_.setBounds(top.withSizeKeepingCentre(top.getWidth(), SearchTextEditor::kHeight));
 
-    auto bottom = detail_.reduced(12, 13);
-    const int actionWidth = juce::jlimit(120, 230, bottom.getWidth() / 3);
+    auto bottom = detail_.reduced(12, stacked ? 8 : 13);
+    if (stacked)
+        detailText_ = bottom.removeFromTop(44);
+    const int actionWidth = stacked ? juce::jmax(0, bottom.getWidth() - 136)
+                                    : juce::jlimit(120, 230, bottom.getWidth() / 3);
     add_.setBounds(bottom.removeFromRight(actionWidth));
     bottom.removeFromRight(8);
-    addNew_.setBounds(bottom.removeFromRight(juce::jmin(96, bottom.getWidth() / 4)));
+    addNew_.setBounds(bottom.removeFromRight(stacked ? 84 : 96));
     bottom.removeFromRight(8);
     favorite_.setBounds(bottom.removeFromRight(36));
     bottom.removeFromRight(10);
-    detailText_ = detail_.reduced(14, 8).withRight(bottom.getRight());
+    if (!stacked)
+        detailText_ = detail_.reduced(14, 8).withRight(bottom.getRight());
 
     railList_.setVisible(rail);
     if (rail) {

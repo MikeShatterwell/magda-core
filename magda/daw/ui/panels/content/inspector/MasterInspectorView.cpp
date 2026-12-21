@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "MasterInspectorView.hpp"
 
 #include <algorithm>
@@ -232,14 +233,14 @@ void MasterInspectorView::timerCallback() {
 }
 
 void MasterInspectorView::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
     // Neutral swatch: the master has no track colour.
     const auto swatch = juce::Rectangle<float>(static_cast<float>(headerArea_.getX()),
                                                static_cast<float>(headerArea_.getY() + 2), 4.0f,
                                                static_cast<float>(headerArea_.getHeight() - 4));
     g.setColour(ActiveTheme::getTextColour().withAlpha(0.85f));
-    g.fillRoundedRectangle(swatch, 2.0f);
+    ruin::fillRoundedRectangle(g, swatch, 2.0f);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::SEPARATOR));
     for (const int y : separatorYs_)
@@ -251,9 +252,9 @@ void MasterInspectorView::paint(juce::Graphics& g) {
     if (!meterScaleArea_.isEmpty()) {
         g.setFont(mono);
         g.setColour(dim);
-        g.drawText(juce::String::fromUTF8("\xe2\x80\x93inf"), meterScaleArea_,
+        ruin::drawText(g, juce::String::fromUTF8("\xe2\x80\x93inf"), meterScaleArea_,
                    juce::Justification::centredLeft, false);
-        g.drawText("+6", meterScaleArea_, juce::Justification::centredRight, false);
+        ruin::drawText(g, "+6", meterScaleArea_, juce::Justification::centredRight, false);
     }
 
     if (!latencyTotalArea_.isEmpty()) {
@@ -300,7 +301,7 @@ void MasterInspectorView::paint(juce::Graphics& g) {
         if (contributors_.empty()) {
             g.setFont(FontManager::getInstance().getUIFont(12.0f));
             g.setColour(dim);
-            g.drawFittedText("No plugin latency on the master chain",
+            ruin::drawFittedText(g, "No plugin latency on the master chain",
                              contributorsArea_.reduced(8, 0), juce::Justification::centred, 2,
                              1.0f);
             return;
@@ -320,18 +321,18 @@ void MasterInspectorView::paint(juce::Graphics& g) {
             const int barWidth = juce::jmin(110, row.getWidth() / 5);
             auto bar = row.removeFromRight(barWidth).withSizeKeepingCentre(barWidth, 4);
             g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-            g.fillRoundedRectangle(bar.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, bar.toFloat(), 2.0f);
             g.setColour(i == 0 ? ActiveTheme::getColour(ActiveTheme::STATUS_WARNING)
                                : ActiveTheme::getSecondaryTextColour());
-            g.fillRoundedRectangle(
+            ruin::fillRoundedRectangle(g,
                 bar.toFloat().withWidth(static_cast<float>(bar.getWidth() * (c.ms / maxMs))), 2.0f);
             row.removeFromRight(10);
             g.setFont(mono);
             g.setColour(ActiveTheme::getTextColour());
-            g.drawText(juce::String(c.ms, 1) + " ms", row.removeFromRight(56),
+            ruin::drawText(g, juce::String(c.ms, 1) + " ms", row.removeFromRight(56),
                        juce::Justification::centredRight, false);
             g.setFont(FontManager::getInstance().getUIFont(12.5f));
-            g.drawText(c.name, row, juce::Justification::centredLeft, true);
+            ruin::drawText(g, c.name, row, juce::Justification::centredLeft, true);
         }
     }
 }

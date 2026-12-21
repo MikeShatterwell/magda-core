@@ -167,7 +167,7 @@ class NoteComponent : public juce::Component, private juce::Timer {
     void timerCallback() override;
 
     // Interaction helpers
-    static bool isOnLeftEdge(int x);
+    bool isOnLeftEdge(int x) const;
     bool isOnRightEdge(int x) const;
     void updateCursor();
 

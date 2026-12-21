@@ -59,6 +59,8 @@ class SettingsLookAndFeel : public DialogLookAndFeel {
                               : ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER);
         if (over)
             trackColour = trackColour.brighter(0.08f);
+        const auto cap = (on ? trackColour.contrasting() : ActiveTheme::getTextColour()).withAlpha(.95f * alpha);
+        if (!ruin::toggle(g, track.toNearestInt(), on, trackColour.withMultipliedAlpha(alpha), cap)) {
         g.setColour(trackColour.withMultipliedAlpha(alpha));
         g.fillRoundedRectangle(track, height * 0.5f);
 
@@ -67,6 +69,7 @@ class SettingsLookAndFeel : public DialogLookAndFeel {
         g.setColour((on ? trackColour.contrasting() : ActiveTheme::getTextColour()).withAlpha(.95f * alpha));
         g.fillEllipse(knobX, track.getY() + 2.0f, knob, knob);
 
+        }
         if (hasText) {
             auto textColour =
                 button.findColour(juce::ToggleButton::textColourId).withMultipliedAlpha(alpha);

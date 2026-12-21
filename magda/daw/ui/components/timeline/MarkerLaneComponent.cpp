@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MarkerLaneComponent.hpp"
 
 #include <algorithm>
@@ -44,7 +45,7 @@ void MarkerLaneComponent::setController(TimelineController* controller) {
 }
 
 void MarkerLaneComponent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TIMELINE_BACKGROUND));
 
     auto bounds = getLocalBounds();
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.65f));
@@ -82,7 +83,7 @@ void MarkerLaneComponent::paint(juce::Graphics& g) {
             if (selected || hovered)
                 labelColour = ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY);
             g.setColour(labelColour);
-            g.drawFittedText(marker.name, labelX, kLaneTopInset + 1, juce::jmin(96, labelW), 16,
+            ruin::drawFittedText(g, marker.name, labelX, kLaneTopInset + 1, juce::jmin(96, labelW), 16,
                              juce::Justification::centredLeft, 1);
         }
     }
@@ -117,7 +118,7 @@ void MarkerLaneComponent::paint(juce::Graphics& g) {
         if (labelW > 24) {
             g.setFont(FontManager::getInstance().getUIFont(11.0f).italicised());
             g.setColour(active->colour.withAlpha(0.5f));
-            g.drawFittedText(active->name, labelX, kLaneTopInset + 1, labelW, 16,
+            ruin::drawFittedText(g, active->name, labelX, kLaneTopInset + 1, labelW, 16,
                              juce::Justification::centredLeft, 1);
         }
     }

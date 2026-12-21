@@ -1,0 +1,69 @@
+# MAGDA desktop on Windows
+
+The packaged Windows x64 application opens the Rust workspace by default. [frontend](../frontend) links Ruin directly at revision `5423bc18f19992c1ce69d5bcfdc6d842a300a064`. [RuinHost](../magda/daw/ui/windows/RuinHost.hpp) provides the native window surface and forwards input, model snapshots, transport position, meter levels and decoded audio peaks. The Rust library owns the document, view state, drawing, hit testing, gestures, keyboard bindings and command search. It returns a borrowed opaque BGRA frame. The host copies it before calling Rust again. All calls run on the message thread. No listener, token or second MAGDA process is required.
+
+[Input](../frontend/src/input.rs) sends operations through MAGDA?s in-process service with the displayed project revision. A stale gesture is cancelled. File and application commands reuse the installed command handlers. The [stylesheet](../frontend/src/workspace.css) is compiled into the Rust library. [View code](../frontend/src/view.rs) generates a document on structural changes and updates the counter, playhead and meters in place during playback.
+
+## Using the workspace
+
+- Click MAGDA or press Ctrl+K to search commands. Use arrows and Enter to choose. Escape cancels a gesture or closes an editor field.
+- F1 opens Session, F2 Arrange, F3 Mixer, F6 Steps, F7 Piano roll, F8 the device catalogue and F10 the device chain. Space toggles playback. Click the tempo to enter BPM.
+- In Arrange, scroll tracks, Shift+scroll through time and Ctrl+scroll to zoom around the pointer. Drag the ruler to define the loop, then enable Loop. Double-click a lane for a MIDI clip. Drop an audio file to import it. Move clips across lanes, Alt+drag to copy, or drag an edge to trim. Right-click for clip and track actions. Drag gain and fade values vertically in the audio inspector.
+- Double-click a MIDI clip for the piano roll. Double-click an empty row for a note. Drag to move, trim at the edges or Shift+drag vertically for velocity. Steps toggles notes at the selected division. Choose Velocity, CC, Bend or Pressure below the piano roll. Click CC again to choose a controller number. Double-click for a new controller event, drag to edit or Alt+click to remove it.
+- Double-click an absolute automation lane to add a point or a clip-based lane to create a region. Drag a region or its edges to move or resize it. Double-click inside the region to add a local point. The preview draws step and linear segments and approximates curved segments with straight lines.
+- Mixer I/O lists available audio and MIDI destinations and sends. Drag a send level vertically, toggle the send, or switch it between pre-fader and post-fader. A route change closes the picker when MAGDA publishes its new revision.
+- Use F4 to switch to Classic and back without opening another session. Classic still supplies the full dock layout, advanced sidechain and editing tools, detailed instrument and effect panels, detached panels, custom keyboard mappings and accessibility support. Settings, export and recovery dialogs, the OST Maker panel and other secondary windows still use the original host components. The audio engine, VST scanning, hosting and vendor editors remain unchanged.
+
+If the Rust library is missing, rejects the host ABI, or fails to return a frame, the host retains or restores Classic. `MAGDA_RUIN=0` disables both integrations at launch. The native desktop and the Classic rendering adapter have separate dependencies.
+
+## Classic rendering adapter
+
+MAGDA uses [Ruin 0.185.1](https://github.com/Azazel-Labs/Ruin/tree/5423bc18f19992c1ce69d5bcfdc6d842a300a064) for its shared Windows desktop UI. The host loads the pinned C ABI dynamically. All MAGDA control styles derive from [ruin::Controls](../magda/daw/ui/themes/RuinControls.hpp). Edit the [shared stylesheet](../magda/daw/ui/themes/magda-ruin.css) for the workspace, surface, typography and menu rules. Palette values come from the active MAGDA theme.
+
+### Classic boundaries
+
+- The workspace uses flex rows and columns for the Studio Bar, transport, capture strip, footer, docks, splitters, master desk and track controls. The native component bounds follow the CSS rectangles. Detached windows and hidden panels stay under the existing workspace controller.
+- The arrangement and editor rulers use the same retained geometry for painting and hit testing. Loop, range, playhead and zoom actions still use the existing gesture and undo code. Clips, MIDI notes and automation clips share trim targets and preserve a move target for short events. The piano roll and keyboard use the same folded-row mapping. The channel rack excludes separators between beats.
+- [RuinPaint](../magda/daw/ui/themes/RuinPaint.hpp) applies CSS text and shape masks using the current brush. This keeps gradients and track colours intact in editors, mixer strips, devices, analyzers, browsers, settings, dialogs and the Samurai panel. It preserves native rendering for unsupported scripts, symbol fonts and multiline editing.
+- JUCE remains the native window, focus, accessibility, keyboard and pointer event host. MAGDA still draws custom geometry such as waveforms, paths, meters and playheads with native graphics. The audio engine, MIDI processing, VST scanner, plug-in hosting and vendor editor windows are outside the renderer.
+- All Ruin calls run on the message thread. A retained document handles raster cache misses and recycles after 1,024 renders. The pixel cache holds up to 32 MiB across 1,024 entries. A separate cache holds up to 32 layout documents without component pointers. A new theme colour, display scale or geometry selects a different cache entry. Large editor surfaces use small scalable tiles.
+
+## Build and stage
+
+Build the Windows x64 Release targets `magda_daw_app` and `magda_juce_tests`. The C++ build alone produces a Classic-capable executable. The staging script also builds `magda_frontend.dll` using the locked Cargo manifest, Rust 1.93.0 and MSVC. For the Classic adapter, build the pinned source with Rust 1.93.0 and the MSVC toolchain in a separate Ruin checkout.
+
+```powershell
+git checkout --detach 5423bc18f19992c1ce69d5bcfdc6d842a300a064
+cargo +1.93.0 build --locked --release -p ruin-capi --target-dir target
+```
+
+From the MAGDA repository, run `.\scripts\stage-ruin.ps1 -Runtime C:\path\to\Ruin\target\release\ruin_capi.dll`. In the MCPMusic workspace the script defaults to the same versioned DLL built by OST Maker's `build_ruin.py`. Pass `-Build` to override the default `build-release` directory.
+
+The script copies `magda_frontend.dll`, `ruin_capi_0_185_1.dll` and [magda-ruin.css](../magda/daw/ui/themes/magda-ruin.css) beside the Release application and test executable. Restage after editing the stylesheet. MAGDA loads it once per process. Missing files, incompatible ABI versions (expected 19) or missing functions leave JUCE rendering active. Set `MAGDA_RUIN=0` before starting MAGDA to disable Ruin explicitly.
+
+## Test
+
+From `frontend`, run `cargo +1.93.0 test --release --locked --lib` and `cargo +1.93.0 clippy --release --locked --all-targets -- -D warnings`. Set `MAGDA_RUST_SNAPSHOTS` to an existing absolute folder for example renders of every page. The Windows `Rust desktop` test loads the actual staged DLL and dispatches edits into a disposable model in the test process. It requires the DLL when `MAGDA_RUIN=1`.
+
+Run each mode in a fresh process. Setting `MAGDA_RUIN=1` makes the gallery test require a working renderer. Set `MAGDA_STUDIO_SNAPSHOTS` to an existing absolute directory for gallery and toolbar PNGs.
+
+```powershell
+$test = '.\build-release\tests\magda_juce_tests_artefacts\Release\magda_juce_tests.exe'
+foreach ($mode in '1', '0') {
+    $env:MAGDA_RUIN = $mode
+    foreach ($suite in 'Rust desktop', 'Ruin workspace', 'Time ruler clicks', 'Timeline Extreme Zoom Paint Tests',
+                       'Arrangement Row Alignment Tests', 'Arrangement Vertical Scroll Tests',
+                       'Plugin Gallery Tests', 'Studio Bar Tests', 'Runtime Theme Tests',
+                       'Transport Layout Fonts', 'Repaint invariance') {
+        & $test $suite
+        if ($LASTEXITCODE) { throw "$suite failed with MAGDA_RUIN=$mode" }
+    }
+}
+Remove-Item Env:MAGDA_RUIN
+```
+
+## Update an existing installation
+
+After testing, use `.\scripts\stage-ruin.ps1 -Package` with the same runtime and build options. This creates a local update under `build-release\ruin-update` and verifies its SHA-256 hashes against the staged files. The package records the current installed executable hash to prevent replacing a later build.
+
+Save and close MAGDA and let any renders finish. From a PowerShell session with write access to Program Files, run `.\build-release\ruin-update\install-ruin.ps1`. Add `-CheckOnly` to verify the files without installing. The installer refuses to run while MAGDA or its CLI is running. It backs up the previous files in the installation directory and swaps the executable last. It leaves projects, settings and profiles alone. Launch the installed MAGDA as usual.

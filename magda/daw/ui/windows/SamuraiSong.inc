@@ -185,7 +185,7 @@
                  92,6,620,34,14,grey,true);
             auto legend=[&](int x,C ink,Str s,bool dashed){
                 if(dashed){g.setColour(ink.withAlpha(.5f));g.drawRoundedRectangle(x+.5f,17.5f,13,11,2,1);}
-                else{g.setColour(ink);g.fillRoundedRectangle(float(x),17,14,12,2);}
+                else{g.setColour(ink);::magda::ruin::fillRoundedRectangle(g, float(x),17,14,12,2);}
                 text(g,s,x+19,10,70,26,12,grey,true);
             };
             legend(684,mint,"OWN",false);legend(742,gold,"BORROWED",true);legend(836,red,"NONE",true);
@@ -207,9 +207,9 @@
                 }
                 if(b.alt && (i==0 || !panel.tree.blocks[i-1].alt)){g.setColour(C(0xff5d6c80));g.fillRect(x-1.5f,48.f,1.f,60.f);}
                 juce::Rectangle<float> r{x,60,w,36};
-                if(mine){g.setColour(ink.withAlpha(b.name==now?1.f:.78f));g.fillRoundedRectangle(r,3);}
+                if(mine){g.setColour(ink.withAlpha(b.name==now?1.f:.78f));::magda::ruin::fillRoundedRectangle(g, r,3);}
                 else{
-                    g.setColour((n?ink:red).withAlpha(n?.16f:.07f));g.fillRoundedRectangle(r,3);
+                    g.setColour((n?ink:red).withAlpha(n?.16f:.07f));::magda::ruin::fillRoundedRectangle(g, r,3);
                     juce::Path frame,dashes;frame.addRoundedRectangle(r.reduced(.5f),3);
                     const float dash[]={3.f,3.f};
                     juce::PathStrokeType(1.f).createDashedStroke(dashes,frame,dash,2);
@@ -217,7 +217,7 @@
                 }
                 if(b.name==now){g.setColour(white);g.fillRect(x+w*progress()-1,56.f,2.f,44.f);}
                 if(b.name==next){g.setColour(gold);g.drawRoundedRectangle(r.expanded(1.5f),4,1.4f);}
-                if(b.name==selected){g.setColour(white);g.fillRoundedRectangle(x+2,99.f,w-4,2.f,1);}
+                if(b.name==selected){g.setColour(white);::magda::ruin::fillRoundedRectangle(g, x+2,99.f,w-4,2.f,1);}
                 if(w>=12)text(g,n?Str(n):Str("-"),int(x),60,int(w),36,12,mine?C(0xff101822):n?ink:red.withAlpha(.7f),true,juce::Justification::centred);
                 int k=pickIndex(s);
                 for(int d=0;d<juce::jmin(n,int(w/5));++d){
@@ -236,12 +236,12 @@
                 auto tone=on?mint:mine?ink:n?gold:red;
                 // Sheets behind the card: one per extra phrase, up to three.
                 for(int k=juce::jmin(mine?n-1:0,3);k>0;--k){
-                    g.setColour(C(0xff222d3b));g.fillRoundedRectangle(float(x+3*k),float(y-3*k),float(cardW),float(cardH),5);
+                    g.setColour(C(0xff222d3b));::magda::ruin::fillRoundedRectangle(g, float(x+3*k),float(y-3*k),float(cardW),float(cardH),5);
                     g.setColour(ink.withAlpha(.62f-.12f*k));g.drawRoundedRectangle(x+3*k+.5f,y-3*k+.5f,cardW-1.f,cardH-1.f,5,1);
                 }
-                g.setColour(C(name==selected?0xff26323f:0xff151d28));g.fillRoundedRectangle(float(x),float(y),cardW,cardH,5);
+                g.setColour(C(name==selected?0xff26323f:0xff151d28));::magda::ruin::fillRoundedRectangle(g, float(x),float(y),cardW,cardH,5);
                 g.setColour(tone.withAlpha(name==selected||on?.95f:.38f));g.drawRoundedRectangle(x+.5f,y+.5f,cardW-1,cardH-1,5,on?2.f:1.f);
-                g.setColour(ink);g.fillRoundedRectangle(x+6.f,y+7.f,3,13,1);
+                g.setColour(ink);::magda::ruin::fillRoundedRectangle(g, x+6.f,y+7.f,3,13,1);
                 text(g,name,x+13,y+1,70,22,14,white,true);
                 Str badge=!n?Str("none"):!mine?Str("borrows"):"x"+Str(n);
                 text(g,badge,x+70,y+1,cardW-76,22,11,n?(mine?mint:gold):red,true,juce::Justification::centredRight);
@@ -256,7 +256,7 @@
                         text(g,">",x+cardW-21,y+20,18,19,14,mint,true,juce::Justification::centred);
                     }
                 }else text(g,"Nothing yet",x+8,y+20,cardW-14,19,11,red.withAlpha(.8f),false,juce::Justification::centred);
-                if(on){g.setColour(mint);g.fillRoundedRectangle(x+4.f,y+cardH-4.f,(cardW-8)*progress(),2.5f,1);}
+                if(on){g.setColour(mint);::magda::ruin::fillRoundedRectangle(g, x+4.f,y+cardH-4.f,(cardW-8)*progress(),2.5f,1);}
             }
             // Phrase strip for the selected section.
             auto s=section(selected);
@@ -277,7 +277,7 @@
                 auto o=s["options"][i];
                 auto r=chip(k).toFloat();
                 bool on=playing(o),chosen=i==k0;
-                g.setColour(C(on?0xff1d3a36:chosen?0xff26323f:0xff151d28));g.fillRoundedRectangle(r,6);
+                g.setColour(C(on?0xff1d3a36:chosen?0xff26323f:0xff151d28));::magda::ruin::fillRoundedRectangle(g, r,6);
                 g.setColour((on?mint:chosen?white:grey).withAlpha(on||chosen?.9f:.3f));g.drawRoundedRectangle(r.reduced(.5f),6,on?2.f:1.f);
                 int x=int(r.getX()),y=int(r.getY());
                 int lx=x+8;
@@ -291,12 +291,12 @@
                     auto word=role.toString();
                     int w=juce::jmax(20,int(juce::GlyphArrangement::getStringWidth(juce::Font(juce::FontOptions(10.f,juce::Font::bold)),word))+6);
                     if(dx+w>x+chipW-4){text(g,"+",dx,y+22,10,14,10,grey,true);break;}
-                    g.setColour(ink.withAlpha(.2f));g.fillRoundedRectangle(float(dx),y+22.f,float(w),14,3);
+                    g.setColour(ink.withAlpha(.2f));::magda::ruin::fillRoundedRectangle(g, float(dx),y+22.f,float(w),14,3);
                     text(g,word,dx,y+22,w,14,10,ink,true,juce::Justification::centred);
                     dx+=w+2;
                 }
                 text(g,spot(o,s),x+8,y+38,chipW-12,17,11,o["made"].toString()==selected?mint:gold,false);
-                if(on){g.setColour(mint);g.fillRoundedRectangle(r.getX()+5,r.getBottom()-4,(r.getWidth()-10)*progress(),2.5f,1);}
+                if(on){g.setColour(mint);::magda::ruin::fillRoundedRectangle(g, r.getX()+5,r.getBottom()-4,(r.getWidth()-10)*progress(),2.5f,1);}
             }
             auto pr=placeChip().toFloat();
             juce::Path frame,dashes;frame.addRoundedRectangle(pr.reduced(.5f),6);

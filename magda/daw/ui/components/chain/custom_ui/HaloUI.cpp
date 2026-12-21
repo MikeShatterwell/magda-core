@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/HaloUI.hpp"
 
 #include <cmath>
@@ -53,10 +54,10 @@ void titleStrip(juce::Graphics& g, juce::Rectangle<int> area, const juce::String
                 const juce::String& subtitle) {
     g.setColour(kText);
     g.setFont(FontManager::getInstance().getUIFontBold(10.5f));
-    g.drawText(title, area.removeFromLeft(area.getWidth() / 2), juce::Justification::topLeft);
+    ruin::drawText(g, title, area.removeFromLeft(area.getWidth() / 2), juce::Justification::topLeft);
     g.setColour(kDim);
     g.setFont(FontManager::getInstance().getUIFont(9.5f));
-    g.drawText(subtitle, area, juce::Justification::topRight);
+    ruin::drawText(g, subtitle, area, juce::Justification::topRight);
 }
 }  // namespace
 
@@ -148,11 +149,11 @@ std::vector<LinkableTextSlider*> HaloUI::getLinkableSliders() {
 }
 
 void HaloUI::paint(juce::Graphics& g) {
-    g.fillAll(kBg);
+    ruin::fillAll(g, kBg);
 
     auto panel = [&](juce::Rectangle<int> r) {
         g.setColour(kPanel);
-        g.fillRoundedRectangle(r.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, r.toFloat(), 6.0f);
         g.setColour(kBorder);
         g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 6.0f, 1.0f);
     };
@@ -200,10 +201,10 @@ void HaloUI::paint(juce::Graphics& g) {
         }
         g.setColour(kDim);
         g.setFont(FontManager::getInstance().getUIFont(9.5f));
-        g.drawText("MODAL RESPONSE", modalVizArea_.reduced(12, 8), juce::Justification::topLeft);
-        g.drawText("fund.", b.withTop(b.getBottom()).withHeight(14).withWidth(60),
+        ruin::drawText(g, "MODAL RESPONSE", modalVizArea_.reduced(12, 8), juce::Justification::topLeft);
+        ruin::drawText(g, "fund.", b.withTop(b.getBottom()).withHeight(14).withWidth(60),
                    juce::Justification::topLeft);
-        g.drawText("partials ->", modalVizArea_.reduced(12, 8).removeFromBottom(14),
+        ruin::drawText(g, "partials ->", modalVizArea_.reduced(12, 8).removeFromBottom(14),
                    juce::Justification::bottomRight);
     }
 
@@ -213,34 +214,34 @@ void HaloUI::paint(juce::Graphics& g) {
         const bool sel = i == curModel_;
         const auto r = modelBtn_[static_cast<size_t>(i)].toFloat();
         g.setColour(sel ? kAccentFill : kPanel.brighter(0.06f));
-        g.fillRoundedRectangle(r, 4.0f);
+        ruin::fillRoundedRectangle(g, r, 4.0f);
         g.setColour(sel ? kAccent : kBorder);
         g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
         g.setColour(sel ? juce::Colours::white : kDim);
-        g.drawText(kModelNames[i], modelBtn_[static_cast<size_t>(i)], juce::Justification::centred);
+        ruin::drawText(g, kModelNames[i], modelBtn_[static_cast<size_t>(i)], juce::Justification::centred);
     }
 
     // Polyphony selector: 1 / 2 / 4 voices.
     g.setColour(kDim);
     g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
-    g.drawText("POLYPHONY", polyLabelRect_, juce::Justification::centredLeft);
+    ruin::drawText(g, "POLYPHONY", polyLabelRect_, juce::Justification::centredLeft);
     g.setColour(kAccent);
-    g.drawText(juce::String(1 << curPoly_) + (curPoly_ == 0 ? " VOICE" : " VOICES"), polyLabelRect_,
+    ruin::drawText(g, juce::String(1 << curPoly_) + (curPoly_ == 0 ? " VOICE" : " VOICES"), polyLabelRect_,
                juce::Justification::centredRight);
     for (int i = 0; i < kNumPoly; ++i) {
         const bool sel = i == curPoly_;
         auto btn = polyBtn_[static_cast<size_t>(i)];  // local copy; removeFromBottom mutates
         g.setColour(sel ? kAccentFill : kPanel.brighter(0.06f));
-        g.fillRoundedRectangle(btn.toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, btn.toFloat(), 4.0f);
         g.setColour(sel ? kAccent : kBorder);
         g.drawRoundedRectangle(btn.toFloat().reduced(0.5f), 4.0f, 1.0f);
         auto voicesRow = btn.removeFromBottom(13);  // btn is now just the number area
         g.setColour(sel ? juce::Colours::white : kDim);
         g.setFont(FontManager::getInstance().getUIFontBold(12.0f));
-        g.drawText(kPolyLabels[i], btn, juce::Justification::centred);
+        ruin::drawText(g, kPolyLabels[i], btn, juce::Justification::centred);
         g.setColour(sel ? juce::Colours::white.withAlpha(0.7f) : kDim);
         g.setFont(FontManager::getInstance().getUIFont(8.0f));
-        g.drawText(i == 0 ? "VOICE" : "VOICES", voicesRow, juce::Justification::centred);
+        ruin::drawText(g, i == 0 ? "VOICE" : "VOICES", voicesRow, juce::Justification::centred);
     }
 }
 

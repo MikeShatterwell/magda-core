@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/FaustMeterPanel.hpp"
 
 #include <cmath>
@@ -128,7 +129,7 @@ void MeterWidget::paint(juce::Graphics& g) {
 
     if (info_.style == magda::MeterStyle::Numerical) {
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(formattedValue(), readout, juce::Justification::centred, false);
+        ruin::drawText(g, formattedValue(), readout, juce::Justification::centred, false);
         return;
     }
 
@@ -164,7 +165,7 @@ void MeterWidget::paint(juce::Graphics& g) {
         // narrow enough to read as a level is too narrow to hold the text.
         auto textRow = track.removeFromBottom(juce::jmin(kVerticalValueHeight, track.getHeight()));
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(formattedValue(), textRow, juce::Justification::centred, false);
+        ruin::drawText(g, formattedValue(), textRow, juce::Justification::centred, false);
         track = track.withSizeKeepingCentre(juce::jmin(kVerticalBarWidth, track.getWidth()),
                                             juce::jmax(0, track.getHeight() - 2));
     }
@@ -173,7 +174,7 @@ void MeterWidget::paint(juce::Graphics& g) {
 
     const auto trackF = track.toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(trackF, 2.0f);
+    ruin::fillRoundedRectangle(g, trackF, 2.0f);
 
     // Vertical fills bottom-up, which is the only direction a level reads in.
     const auto fill =
@@ -184,7 +185,7 @@ void MeterWidget::paint(juce::Graphics& g) {
                                      trackF.getWidth() * (to - from), trackF.getHeight());
     if (juce::jmax(fill.getWidth(), fill.getHeight()) > 0.5f) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE).withAlpha(0.55f));
-        g.fillRoundedRectangle(fill, 2.0f);
+        ruin::fillRoundedRectangle(g, fill, 2.0f);
     }
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER).withAlpha(0.5f));
@@ -192,7 +193,7 @@ void MeterWidget::paint(juce::Graphics& g) {
 
     if (!info_.vertical) {
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(formattedValue(), readout.reduced(3, 0), juce::Justification::centredRight,
+        ruin::drawText(g, formattedValue(), readout.reduced(3, 0), juce::Justification::centredRight,
                    false);
     }
 }

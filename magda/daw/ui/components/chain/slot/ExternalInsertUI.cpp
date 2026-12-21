@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "ExternalInsertUI.hpp"
 
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -497,7 +498,7 @@ void ExternalInsertUI::paint(juce::Graphics& g) {
     status.removeFromLeft(6);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
     g.setFont(fonts.getUIFont(11.0f));
-    g.drawText(text, status, juce::Justification::centredLeft, true);
+    ruin::drawText(g, text, status, juce::Justification::centredLeft, true);
 }
 
 const CompiledPresentationSpec& getExternalInsertPresentation() {

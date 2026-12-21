@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinInput.hpp"
+#include "../../themes/RuinPaint.hpp"
 #include "ChannelRackContent.hpp"
 
 #include <algorithm>
@@ -88,7 +90,7 @@ class ChannelRackContent::PatternList : public juce::Component, public juce::Too
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
         if (owner_.patterns_.empty()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-            g.drawFittedText("No patterns yet. Click a step, or + New.",
+            ruin::drawFittedText(g, "No patterns yet. Click a step, or + New.",
                              getLocalBounds().reduced(8), juce::Justification::centredTop, 3);
             return;
         }
@@ -111,7 +113,7 @@ class ChannelRackContent::PatternList : public juce::Component, public juce::Too
                                                          : juce::String("MIDI pattern");
             g.setColour(ActiveTheme::getTextColour());
             g.setFont(FontManager::getInstance().getUIFont(13).boldened());
-            g.drawText(title, row.removeFromTop(18), juce::Justification::centredLeft);
+            ruin::drawText(g, title, row.removeFromTop(18), juce::Justification::centredLeft);
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(11.5f));
             auto detail =
@@ -121,9 +123,9 @@ class ChannelRackContent::PatternList : public juce::Component, public juce::Too
             if (const auto* clip = ClipManager::getInstance().getClip(pattern.clipId))
                 detail += "  /  Bar " + juce::String(1 + int(clip->placement.startBeat /
                                                              pattern_ops::projectBeatsPerBar()));
-            g.drawText(detail, row, juce::Justification::centredLeft);
+            ruin::drawText(g, detail, row, juce::Justification::centredLeft);
             if (pattern.instances > 1)
-                g.drawText("x" + juce::String(pattern.instances), count,
+                ruin::drawText(g, "x" + juce::String(pattern.instances), count,
                            juce::Justification::centred);
         }
     }
@@ -244,7 +246,7 @@ class ChannelRackContent::RackBody : public juce::Component, public juce::Toolti
         if (owner_.rows_.empty()) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
-            g.drawFittedText("Add an instrument track to sequence it here.",
+            ruin::drawFittedText(g, "Add an instrument track to sequence it here.",
                              getLocalBounds().reduced(12), juce::Justification::centredTop, 2);
             return;
         }
@@ -285,11 +287,11 @@ class ChannelRackContent::RackBody : public juce::Component, public juce::Toolti
                     on ? row.colour.interpolatedWith(text, 0.08f + 0.16f * velocity / 127.f) : off;
                 skeuo::fillInset(g, cell.expanded(1), juce::Colours::black.withAlpha(0.48f), 3);
                 g.setColour(face);
-                g.fillRoundedRectangle(cell, 2.5f);
+                ruin::fillRoundedRectangle(g, cell, 2.5f);
                 skeuo::shadeRaised(g, cell, 2.5f, on ? 0.8f : 0.55f);
                 if (on) {
                     g.setColour(face.contrasting(0.85f));
-                    g.fillRoundedRectangle(cell.getX() + 3, cell.getBottom() - 5,
+                    ruin::fillRoundedRectangle(g, cell.getX() + 3, cell.getBottom() - 5,
                                            (cell.getWidth() - 6) * velocity / 127.f, 2.f, 1.f);
                 }
                 if (owner_.velocityButton_.getToggleState()) {
@@ -317,7 +319,7 @@ class ChannelRackContent::RackBody : public juce::Component, public juce::Toolti
             auto name = juce::Rectangle<int>(left, y, kNameWidth, kRowHeight).reduced(0, 2);
             g.setColour(row.selected ? ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER)
                                      : ActiveTheme::getColour(ActiveTheme::SURFACE));
-            g.fillRoundedRectangle(name.toFloat(), 3.0f);
+            ruin::fillRoundedRectangle(g, name.toFloat(), 3.0f);
             skeuo::shadeRaised(g, name.toFloat(), 3.0f, 0.65f);
             g.setColour(row.colour);
             g.fillRect(name.removeFromLeft(4));
@@ -333,12 +335,12 @@ class ChannelRackContent::RackBody : public juce::Component, public juce::Toolti
             g.setFont(FontManager::getInstance().getUIFont(13.0f));
             if (row.muted)
                 g.setColour(text.withAlpha(0.48f));
-            g.drawText(row.name, name.reduced(6, 0), juce::Justification::centredLeft, true);
+            ruin::drawText(g, row.name, name.reduced(6, 0), juce::Justification::centredLeft, true);
 
             auto pitch = juce::Rectangle<int>(left + kNameWidth + 3, y, kPitchWidth, kRowHeight);
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
             g.setFont(FontManager::getInstance().getMonoFont(12.0f));
-            g.drawText(pitchName(row.pitch), pitch, juce::Justification::centred);
+            ruin::drawText(g, pitchName(row.pitch), pitch, juce::Justification::centred);
 
             if (rowHeight() > kRowHeight) {
                 g.setColour(ActiveTheme::getSecondaryTextColour());
@@ -348,7 +350,7 @@ class ChannelRackContent::RackBody : public juce::Component, public juce::Toolti
                                            !pending_.empty()
                                        ? "Velocity   " + juce::String(lastVelocity_)
                                        : juce::String("Velocity");
-                g.drawText(label, left + 10, y + kRowHeight, kStepsLeft - 16, 44,
+                ruin::drawText(g, label, left + 10, y + kRowHeight, kStepsLeft - 16, 44,
                            juce::Justification::centredLeft);
             }
             y += rowHeight();
@@ -566,12 +568,18 @@ class ChannelRackContent::RackBody : public juce::Component, public juce::Toolti
         if (x < owner_.rackViewport_->getViewPositionX() + kStepsLeft)
             return -1;
         const auto& row = owner_.rows_[static_cast<size_t>(dragRow_)];
-        for (int step = 0; step < static_cast<int>(row.steps.size()); ++step) {
-            const auto cell = stepBounds(0, step);
-            if (x >= cell.getX() && x < cell.getX() + kStepWidth)
-                return step;
-        }
-        return -1;
+        constexpr int beatWidth = kStepWidth * pattern_ops::kStepsPerBeat + 1;
+        const int offset = x - kStepsLeft;
+        const int local = offset % beatWidth;
+        // The one-pixel separator between beats is never a playable step.
+        if (offset < 0 || local == beatWidth - 1)
+            return -1;
+        std::array<int,pattern_ops::kStepsPerBeat> cells;
+        cells.fill(kStepWidth);
+        const int hit = ruin::hit({0,0,beatWidth-1,kRowHeight},ruin::Axis::row,cells,{local,1});
+        const int step = offset / beatWidth * pattern_ops::kStepsPerBeat +
+                         (hit < 0 ? local/kStepWidth : hit);
+        return step < static_cast<int>(row.steps.size()) ? step : -1;
     }
 
     int playingStep(const Row& row) const {
@@ -628,7 +636,7 @@ void ChannelRackContent::EditorTab::paintButton(juce::Graphics& g, bool hover, b
     const auto accent = ActiveTheme::getAccentColour();
     if (active || hover || down) {
         g.setColour(accent.withAlpha(active ? .26f : .12f));
-        g.fillRoundedRectangle(box.toFloat(), 4.f);
+        ruin::fillRoundedRectangle(g, box.toFloat(), 4.f);
         if (active) {
             g.setColour(accent);
             g.fillRect(5, getHeight() - 2, getWidth() - 10, 2);
@@ -639,7 +647,7 @@ void ChannelRackContent::EditorTab::paintButton(juce::Graphics& g, bool hover, b
                          juce::RectanglePlacement::centred, isEnabled() ? 1.f : .45f);
     g.setColour(ActiveTheme::getTextColour().withMultipliedAlpha(isEnabled() ? 1.f : .45f));
     g.setFont(FontManager::getInstance().getUIFont(12.5f).boldened());
-    g.drawText(getButtonText(), box, juce::Justification::centred);
+    ruin::drawText(g, getButtonText(), box, juce::Justification::centred);
 }
 
 ChannelRackContent::ChannelRackContent(EditorFactory createEditor)
@@ -1029,7 +1037,7 @@ void ChannelRackContent::refresh() {
 }
 
 void ChannelRackContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawVerticalLine(kListWidth, 0.0f, static_cast<float>(getHeight()));
 
@@ -1044,7 +1052,7 @@ void ChannelRackContent::paint(juce::Graphics& g) {
         auto name = clip->name;
         if (track && track->name != name)
             name = track->name + "  /  " + name;
-        g.drawText(name + "    " +
+        ruin::drawText(g, name + "    " +
                        juce::String(clip->placement.lengthBeats, 2)
                            .trimCharactersAtEnd("0")
                            .trimCharactersAtEnd(".") +
@@ -1052,11 +1060,11 @@ void ChannelRackContent::paint(juce::Graphics& g) {
                    info, juce::Justification::centredLeft);
     } else {
         const double bar = pattern_ops::projectBeatsPerBar();
-        g.drawText("Bar " + juce::String(1 + int(editBeat_ / bar)), info.removeFromLeft(64),
+        ruin::drawText(g, "Bar " + juce::String(1 + int(editBeat_ / bar)), info.removeFromLeft(64),
                    juce::Justification::centredLeft);
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(12));
-        g.drawText(velocityButton_.getToggleState() ? "Drag below hits to set velocity"
+        ruin::drawText(g, velocityButton_.getToggleState() ? "Drag below hits to set velocity"
                                                     : "Choose a pattern to edit notes or drums",
                    info, juce::Justification::centredLeft);
     }
@@ -1065,15 +1073,15 @@ void ChannelRackContent::paint(juce::Graphics& g) {
     g.fillRect(ruler);
     g.setColour(ActiveTheme::getSecondaryTextColour());
     g.setFont(FontManager::getInstance().getUIFont(12).boldened());
-    g.drawText("Patterns", ruler.removeFromLeft(kListWidth).reduced(8, 0),
+    ruin::drawText(g, "Patterns", ruler.removeFromLeft(kListWidth).reduced(8, 0),
                juce::Justification::centredLeft);
     if (editor_)
         return;
     g.reduceClipRegion(ruler);
     const int origin = rackViewport_->getX();
-    g.drawText("Channel", origin + 8, kToolbarHeight, kNameWidth - 8, kRulerHeight,
+    ruin::drawText(g, "Channel", origin + 8, kToolbarHeight, kNameWidth - 8, kRulerHeight,
                juce::Justification::centredLeft);
-    g.drawText("Pitch", origin + kNameWidth + 3, kToolbarHeight, kPitchWidth, kRulerHeight,
+    ruin::drawText(g, "Pitch", origin + kNameWidth + 3, kToolbarHeight, kPitchWidth, kRulerHeight,
                juce::Justification::centred);
     g.reduceClipRegion(ruler.withTrimmedLeft(kStepsLeft + 6));
     int steps = 0;
@@ -1086,7 +1094,7 @@ void ChannelRackContent::paint(juce::Graphics& g) {
         if (x + 4 * kStepWidth < kListWidth)
             continue;
         g.setColour(ActiveTheme::getSecondaryTextColour());
-        g.drawText(juce::String(1 + step / pattern_ops::kStepsPerBeat), x, kToolbarHeight, 30,
+        ruin::drawText(g, juce::String(1 + step / pattern_ops::kStepsPerBeat), x, kToolbarHeight, 30,
                    kRulerHeight, juce::Justification::centredLeft);
         g.setColour(ActiveTheme::getBorderColour());
         g.fillRect(x + 22, kToolbarHeight + kRulerHeight / 2, 4 * kStepWidth - 26, 1);

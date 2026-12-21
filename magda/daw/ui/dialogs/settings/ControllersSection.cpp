@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -53,7 +54,7 @@ juce::Rectangle<float> rowSwitchBounds(int width, int height) {
 void paintRowSwitch(juce::Graphics& g, juce::Rectangle<float> track, bool on) {
     g.setColour(on ? ActiveTheme::getAccentColour()
                    : ActiveTheme::getColour(ActiveTheme::SURFACE_HOVER));
-    g.fillRoundedRectangle(track, track.getHeight() * 0.5f);
+    ruin::fillRoundedRectangle(g, track, track.getHeight() * 0.5f);
     const float knob = track.getHeight() - 4.0f;
     g.setColour(juce::Colours::white.withAlpha(on ? 0.95f : 0.7f));
     g.fillEllipse(on ? track.getRight() - knob - 2.0f : track.getX() + 2.0f, track.getY() + 2.0f,
@@ -83,10 +84,10 @@ void paintEmptyState(juce::Graphics& g, juce::Rectangle<int> area, const juce::S
     auto text = area.withSizeKeepingCentre(juce::jmin(420, area.getWidth() - 40), 90);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
     g.setFont(FontManager::getInstance().getUIFontMedium(14.0f));
-    g.drawText(title, text.removeFromTop(26), juce::Justification::centred);
+    ruin::drawText(g, title, text.removeFromTop(26), juce::Justification::centred);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     g.setFont(FontManager::getInstance().getUIFont(12.5f));
-    g.drawFittedText(body, text, juce::Justification::centredTop, 4);
+    ruin::drawFittedText(g, body, text, juce::Justification::centredTop, 4);
 }
 
 juce::String displayNameForDevice(const juce::Array<juce::MidiDeviceInfo>& devices,
@@ -293,7 +294,7 @@ void ControllerProfilesPage::ControllerListModel::paintListBoxItem(int rowNumber
                              kProfilePortOutWidth, height);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-    g.drawText(portText, portArea, juce::Justification::centredRight, true);
+    ruin::drawText(g, portText, portArea, juce::Justification::centredRight, true);
 
     const float dot = 7.0f;
     g.setColour(active ? ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE)
@@ -306,14 +307,14 @@ void ControllerProfilesPage::ControllerListModel::paintListBoxItem(int rowNumber
     g.setColour(active ? ActiveTheme::getTextColour()
                        : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     g.setFont(FontManager::getInstance().getUIFont(13.0f));
-    g.drawText(name, textX, 5, textW, 20, juce::Justification::centredLeft, true);
+    ruin::drawText(g, name, textX, 5, textW, 20, juce::Justification::centredLeft, true);
 
     const auto status = !enabled    ? tr("controllers.disabled")
                         : connected ? tr("controllers.connected")
                                     : tr("controllers.not_connected");
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
     g.setFont(FontManager::getInstance().getUIFont(11.0f));
-    g.drawText(status, textX, 23, textW, 16, juce::Justification::centredLeft, true);
+    ruin::drawText(g, status, textX, 23, textW, 16, juce::Justification::centredLeft, true);
 }
 
 // -- Profiles page handlers ---------------------------------------------------
@@ -954,12 +955,12 @@ void LuaScriptsPage::ScriptListModel::paintListBoxItem(int rowNumber, juce::Grap
     g.setColour(isActive ? ActiveTheme::getTextColour()
                          : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     g.setFont(FontManager::getInstance().getUIFont(13.0f));
-    g.drawText(name, textX, 5, nameW, 20, juce::Justification::centredLeft, true);
+    ruin::drawText(g, name, textX, 5, nameW, 20, juce::Justification::centredLeft, true);
 
     if (isActive) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
         g.setFont(FontManager::getInstance().getUIFont(11.0f));
-        g.drawText(tr("controllers.scripts.active"), textX, 23, nameW, 16,
+        ruin::drawText(g, tr("controllers.scripts.active"), textX, 23, nameW, 16,
                    juce::Justification::centredLeft, true);
     }
 
@@ -976,16 +977,16 @@ void LuaScriptsPage::ScriptListModel::paintListBoxItem(int rowNumber, juce::Grap
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
     g.setFont(FontManager::getInstance().getUIFont(9.0f));
-    g.drawText(tr("controllers.port.port_out"), portOutX, 4, kScriptPortOutWidth, 12,
+    ruin::drawText(g, tr("controllers.port.port_out"), portOutX, 4, kScriptPortOutWidth, 12,
                juce::Justification::centredLeft, true);
-    g.drawText(tr("controllers.port.port_in"), portInX, 4, kScriptPortInWidth, 12,
+    ruin::drawText(g, tr("controllers.port.port_in"), portInX, 4, kScriptPortInWidth, 12,
                juce::Justification::centredLeft, true);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     g.setFont(FontManager::getInstance().getUIFont(11.0f));
-    g.drawText(portOutText, portOutX, 18, kScriptPortOutWidth, 18, juce::Justification::centredLeft,
+    ruin::drawText(g, portOutText, portOutX, 18, kScriptPortOutWidth, 18, juce::Justification::centredLeft,
                true);
-    g.drawText(portInText, portInX, 18, kScriptPortInWidth, 18, juce::Justification::centredLeft,
+    ruin::drawText(g, portInText, portInX, 18, kScriptPortInWidth, 18, juce::Justification::centredLeft,
                true);
 }
 

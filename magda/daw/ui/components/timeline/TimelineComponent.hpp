@@ -28,9 +28,9 @@ class TimelineComponent : public juce::Component, public juce::TooltipClient, pu
     juce::String getTooltip() override {
         const auto p = getMouseXYRelative();
         const auto rows = rulerRows();
-        if (p.y >= rows.rangeTop && p.y < rows.rangeBottom)
+        if (rows.target(p.y) == RulerRows::range)
             return "Drag to select time across all tracks. Drag a diamond to resize. Click to clear.";
-        if (p.y >= rows.loopTop && p.y < rows.loopBottom && loopInteraction_.getStartPosition() >= 0)
+        if (rows.target(p.y) == RulerRows::loop && loopInteraction_.getStartPosition() >= 0)
             return "Drag the loop or its ends. Double-click an enabled loop to fit it.";
         return "Drag to scrub. Hold Alt for free positioning. Right-click for markers and punch points.";
     }
@@ -269,6 +269,8 @@ class TimelineComponent : public juce::Component, public juce::TooltipClient, pu
         int rangeTop, rangeBottom;
         int playheadTop, playheadBottom;
         bool hasSeconds;
+        enum Band { sections, bars, seconds, loop, range, playhead };
+        Band target(int y) const;
     };
     RulerRows rulerRows() const;
 

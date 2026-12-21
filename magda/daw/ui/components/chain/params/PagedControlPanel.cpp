@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "params/PagedControlPanel.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -146,23 +147,23 @@ void PagedControlPanel::paint(juce::Graphics& g) {
     if (titleShown_) {
         g.setColour(getTitleColour());
         g.setFont(mono);
-        g.drawText(getPanelTitle(), header.reduced(12, 0), juce::Justification::centredLeft, false);
+        ruin::drawText(g, getPanelTitle(), header.reduced(12, 0), juce::Justification::centredLeft, false);
     }
 
     const int totalPages = getTotalPages();
     g.setFont(fonts.getMonoFont(11.0f));
     g.setColour(currentPage_ > 0 ? dim.brighter(0.4f) : dim.withAlpha(0.4f));
-    g.drawText(juce::String::fromUTF8("\xe2\x80\xb9"), prevBounds(), juce::Justification::centred);
+    ruin::drawText(g, juce::String::fromUTF8("\xe2\x80\xb9"), prevBounds(), juce::Justification::centred);
     g.setColour(currentPage_ < totalPages - 1 ? dim.brighter(0.4f) : dim.withAlpha(0.4f));
-    g.drawText(juce::String::fromUTF8("\xe2\x80\xba"), nextBounds(), juce::Justification::centred);
+    ruin::drawText(g, juce::String::fromUTF8("\xe2\x80\xba"), nextBounds(), juce::Justification::centred);
     g.setColour(dim);
     g.setFont(fonts.getMonoFont(10.0f));
-    g.drawText(juce::String(currentPage_ + 1) + "/" + juce::String(totalPages), pageBounds(),
+    ruin::drawText(g, juce::String(currentPage_ + 1) + "/" + juce::String(totalPages), pageBounds(),
                juce::Justification::centred);
     if (canAddPage_) {
         g.setColour(dim.brighter(0.4f));
         g.setFont(fonts.getMonoFont(13.0f));
-        g.drawText("+", addBounds(), juce::Justification::centred);
+        ruin::drawText(g, "+", addBounds(), juce::Justification::centred);
     }
     g.setColour(line);
     g.fillRect(header.withTop(header.getBottom() - 1));

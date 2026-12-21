@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "../../themes/StudioIcons.hpp"
+#include "../../themes/Ruin.hpp"
 #include "PluginBrowserContent.hpp"
 #include "core/AppPaths.hpp"
 #include "engine/PluginIsolation.hpp"
@@ -257,12 +259,12 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
         if (getNumSubItems() > 0) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText(isOpen() ? juce::String::fromUTF8("▼") : juce::String::fromUTF8("▶"),
+            ruin::drawText(g, isOpen() ? juce::String::fromUTF8("▼") : juce::String::fromUTF8("▶"),
                        bounds.removeFromLeft(16), juce::Justification::centred);
         } else if (plugin_.isFavorite) {
             g.setColour(juce::Colours::gold);
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText(juce::String::fromUTF8("★"), bounds.removeFromLeft(16),
+            ruin::drawText(g, juce::String::fromUTF8("★"), bounds.removeFromLeft(16),
                        juce::Justification::centred);
         } else {
             bounds.removeFromLeft(16);
@@ -288,6 +290,10 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
         bounds.removeFromLeft(2);
 
         // Format badge on the right (reserve space before drawing name)
+        if (ruin::row(g, bounds, plugin_.name,
+                      plugin_.parentId.isNotEmpty() ? juce::String("Preset") : plugin_.format,
+                      isSelected(), plugin_.alias))
+            return;
         auto formatBounds = bounds.removeFromRight(40);
 
         // Plugin name
@@ -299,7 +305,7 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
         auto nameWidth =
             static_cast<int>(std::ceil(glyphs.getBoundingBox(0, -1, false).getWidth()));
         // Squeeze a long name before truncating it; the alias only takes room the name leaves.
-        g.drawFittedText(plugin_.name, nameBounds, juce::Justification::centredLeft, 1, 0.8f);
+        ruin::drawFittedText(g, plugin_.name, nameBounds, juce::Justification::centredLeft, 1, 0.8f);
 
         // Alias after the name (dimmed)
         constexpr int kMinAliasWidth = 28;
@@ -307,11 +313,11 @@ class PluginBrowserContent::PluginTreeItem : public juce::TreeViewItem {
             auto aliasBounds = nameBounds.withLeft(nameBounds.getX() + nameWidth + 6);
             g.setColour(ActiveTheme::getSecondaryTextColour().withAlpha(0.5f));
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText("@" + plugin_.alias, aliasBounds, juce::Justification::centredLeft);
+            ruin::drawText(g, "@" + plugin_.alias, aliasBounds, juce::Justification::centredLeft);
         }
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(9.0f));
-        g.drawText(plugin_.parentId.isNotEmpty() ? juce::String("Preset") : plugin_.format,
+        ruin::drawText(g, plugin_.parentId.isNotEmpty() ? juce::String("Preset") : plugin_.format,
                    formatBounds, juce::Justification::centredRight);
     }
 
@@ -383,23 +389,25 @@ class PluginBrowserContent::CategoryTreeItem : public juce::TreeViewItem {
         g.setFont(FontManager::getInstance().getUIFont(12.0f));
         juce::String folderIcon =
             isOpen() ? juce::String::fromUTF8("▼ ") : juce::String::fromUTF8("▶ ");
-        g.drawText(folderIcon, bounds.removeFromLeft(20), juce::Justification::centred);
+        ruin::drawText(g, folderIcon, bounds.removeFromLeft(20), juce::Justification::centred);
 
         // Category icon if provided
         if (icon_.isNotEmpty()) {
-            g.drawText(icon_, bounds.removeFromLeft(20), juce::Justification::centred);
+            ruin::drawText(g, icon_, bounds.removeFromLeft(20), juce::Justification::centred);
         }
 
         // Category name
+        if (ruin::row(g, bounds, name_, juce::String(getNumSubItems()), true))
+            return;
         g.setColour(ActiveTheme::getTextColour());
         g.setFont(FontManager::getInstance().getUIFontBold(12.0f));
-        g.drawText(name_, bounds.reduced(4, 0), juce::Justification::centredLeft);
+        ruin::drawText(g, name_, bounds.reduced(4, 0), juce::Justification::centredLeft);
 
         // Item count
         auto countBounds = bounds.removeFromRight(40);
         g.setColour(ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("(" + juce::String(getNumSubItems()) + ")", countBounds,
+        ruin::drawText(g, "(" + juce::String(getNumSubItems()) + ")", countBounds,
                    juce::Justification::centredRight);
     }
 
@@ -674,7 +682,7 @@ bool PluginBrowserContent::keyPressed(const juce::KeyPress& key) {
 }
 
 void PluginBrowserContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 }
 
 void PluginBrowserContent::resized() {
@@ -685,11 +693,18 @@ void PluginBrowserContent::resized() {
     auto bounds = getLocalBounds().reduced(8);
 
     auto row = bounds.removeFromTop(26);
-    const int unit = row.getWidth() / 6;
-    all_.setBounds(row.removeFromLeft(unit).reduced(1, 0));
-    instruments_.setBounds(row.removeFromLeft(3 * unit).reduced(1, 0));
-    effects_.setBounds(row.removeFromLeft(unit).reduced(1, 0));
-    stars_.setBounds(row.reduced(1, 0));
+    std::array<juce::Rectangle<int>, 4> filters;
+    if (!ruin::browserFilters(row, filters)) {
+        const int unit = row.getWidth() / 6;
+        filters[0] = row.removeFromLeft(unit).reduced(1, 0);
+        filters[1] = row.removeFromLeft(3 * unit).reduced(1, 0);
+        filters[2] = row.removeFromLeft(unit).reduced(1, 0);
+        filters[3] = row.reduced(1, 0);
+    }
+    all_.setBounds(filters[0]);
+    instruments_.setBounds(filters[1]);
+    effects_.setBounds(filters[2]);
+    stars_.setBounds(filters[3]);
     bounds.removeFromTop(5);
     empty_.setBounds(bounds.withTrimmedTop(SearchTextEditor::kHeight));
     if (!viewModeSelector_.isVisible()) {

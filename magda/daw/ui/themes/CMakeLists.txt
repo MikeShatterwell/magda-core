@@ -1,5 +1,7 @@
 target_sources(magda_daw PRIVATE
     ActiveTheme.cpp
+    Ruin.cpp
+    RuinControls.cpp
     ThemeSerialization.cpp
     UserTheme.cpp
     ThemePrompt.cpp

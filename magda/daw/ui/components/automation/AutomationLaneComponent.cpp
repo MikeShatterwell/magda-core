@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AutomationLaneComponent.hpp"
 
 #include "AutomationLaneHeader.hpp"
@@ -51,7 +52,7 @@ void AutomationLaneComponent::paint(juce::Graphics& g) {
     juce::Colour bgColour = isSelected_
                                 ? ActiveTheme::getColour(ActiveTheme::AUTOMATION_LANE_SELECTED)
                                 : ActiveTheme::getColour(ActiveTheme::AUTOMATION_LANE_BACKGROUND);
-    g.fillAll(bgColour);
+    ruin::fillAll(g, bgColour);
 
     // Reserve the top handle strip first (top-handle hosts), so the header
     // background lines up with the one the header column paints.
@@ -67,7 +68,7 @@ void AutomationLaneComponent::paint(juce::Graphics& g) {
             route = route.getIntersection(getLocalArea(viewport, viewport->getLocalBounds()));
         g.setFont(FontManager::getInstance().getUIFont(12.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_TEXT));
-        g.drawText(automationDestination(*lane), route.reduced(10, 0),
+        ruin::drawText(g, automationDestination(*lane), route.reduced(10, 0),
                    juce::Justification::centredLeft);
     }
 
@@ -95,7 +96,7 @@ void AutomationLaneComponent::paint(juce::Graphics& g) {
         const auto rect = juce::Rectangle<int>(x0, contentY, juce::jmax(2, x1 - x0),
                                                juce::jmax(1, contentHeight));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.15f));
-        g.fillRoundedRectangle(rect.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, rect.toFloat(), 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.5f));
         g.drawRoundedRectangle(rect.toFloat().reduced(0.5f), 3.0f, 1.0f);
     }
@@ -128,7 +129,7 @@ void AutomationLaneComponent::paintOverChildren(juce::Graphics& g) {
         const auto rect =
             juce::Rectangle<int>(x0, contentY, juce::jmax(2, width), juce::jmax(1, contentHeight));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.15f));
-        g.fillRoundedRectangle(rect.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, rect.toFloat(), 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.5f));
         g.drawRoundedRectangle(rect.toFloat().reduced(0.5f), 3.0f, 1.0f);
     }
@@ -753,7 +754,7 @@ void AutomationLaneComponent::paintScaleLabelsFor(juce::Graphics& g, juce::Recta
         if (labelBounds.getBottom() > area.getBottom())
             labelBounds.setY(area.getBottom() - 10);
 
-        g.drawText(label, labelBounds, juce::Justification::centredRight);
+        ruin::drawText(g, label, labelBounds, juce::Justification::centredRight);
         g.drawHorizontalLine(y, static_cast<float>(area.getRight() - 4),
                              static_cast<float>(area.getRight() - 1));
     };
@@ -871,7 +872,7 @@ void AutomationLaneComponent::paintScaleLabelsFor(juce::Graphics& g, juce::Recta
                 label = numberText + suffix;
             }
 
-            g.drawText(label, labelBounds, juce::Justification::centredRight);
+            ruin::drawText(g, label, labelBounds, juce::Justification::centredRight);
             g.drawHorizontalLine(y, static_cast<float>(area.getRight() - 4),
                                  static_cast<float>(area.getRight() - 1));
         }

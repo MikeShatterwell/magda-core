@@ -127,9 +127,9 @@
                         Str tag=info["tags"][id].toString();
                         if(!tag.isEmpty()){
                             float gain=juce::jlimit(0.f,1.f,float(info["levels"][id])*.01f);
-                            g.setColour(C(0xff2d3947));g.fillRoundedRectangle(601.f,y+12.f,48,2,1);
-                            g.setColour(mint);g.fillRoundedRectangle(601.f,y+12.f,gain*48.f,2,1);
-                            g.setColour(mint.withAlpha(.09f*gain));g.fillRoundedRectangle(652.f,y-3.f,238,16,3);
+                            g.setColour(C(0xff2d3947));::magda::ruin::fillRoundedRectangle(g, 601.f,y+12.f,48,2,1);
+                            g.setColour(mint);::magda::ruin::fillRoundedRectangle(g, 601.f,y+12.f,gain*48.f,2,1);
+                            g.setColour(mint.withAlpha(.09f*gain));::magda::ruin::fillRoundedRectangle(g, 652.f,y-3.f,238,16,3);
                         }
                         text(g,tag.isEmpty()?Str("-"):info["levels"][id].toString()+"%",602,y-3,49,17,13,mint,true);
                         text(g,tag.isEmpty()?Str("Inactive"):tag,658,y-3,237,17,13,tag.isEmpty()?grey:white);
@@ -156,11 +156,11 @@
                 int x=12+63*(i%14),y=327+34*(i/14);
                 C ink=n==now?mint:n==next?gold:n==selected?accent(3):grey;
                 if(!ready(i) && n!=now)ink=ink.withAlpha(.42f);
-                g.setColour(ink.withAlpha(n==now?.36f:.12f));g.fillRoundedRectangle(float(x),float(y),60,29,3);
+                g.setColour(ink.withAlpha(n==now?.36f:.12f));::magda::ruin::fillRoundedRectangle(g, float(x),float(y),60,29,3);
                 if(n==now||n==next||n==selected){g.setColour(ink);g.drawRoundedRectangle(x+.5f,y+.5f,59,28,3,1);}
                 if(live && n==now && panel.meters[1584]>0){
                     g.setColour(mint.withAlpha(.9f));
-                    g.fillRoundedRectangle(float(x+3),float(y+25),54*juce::jlimit(0.f,1.f,panel.meters[1583]/panel.meters[1584]),2,1);
+                    ::magda::ruin::fillRoundedRectangle(g, float(x+3),float(y+25),54*juce::jlimit(0.f,1.f,panel.meters[1583]/panel.meters[1584]),2,1);
                 }
                 text(g,n,x,y,60,29,12,ink,true,juce::Justification::centred);
             }

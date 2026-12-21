@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledRingModCurveView.hpp"
 
 #include <algorithm>
@@ -225,7 +226,7 @@ void CompiledRingModCurveView::paint(juce::Graphics& g) {
                                     : juce::String(freqDisp, freqDisp >= 100.0f ? 0 : 1) + " Hz";
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.85f));
-            g.drawText(freqLabel,
+            ruin::drawText(g, freqLabel,
                        juce::Rectangle<float>(spectrumStrip.getX() + 4.0f, spectrumStrip.getY(),
                                               90.0f, spectrumStrip.getHeight())
                            .toNearestInt(),
@@ -233,7 +234,7 @@ void CompiledRingModCurveView::paint(juce::Graphics& g) {
 
             const char* shapeLabel = shape_ == 1 ? "TRI" : shape_ == 2 ? "SQR" : "SIN";
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.6f));
-            g.drawText(shapeLabel,
+            ruin::drawText(g, shapeLabel,
                        juce::Rectangle<float>(spectrumStrip.getRight() - 60.0f,
                                               spectrumStrip.getY(), 54.0f,
                                               spectrumStrip.getHeight())
@@ -243,7 +244,7 @@ void CompiledRingModCurveView::paint(juce::Graphics& g) {
             // Sidechain mode: the oscillator settings don't apply. Just say so.
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.85f));
-            g.drawText("CARRIER: SIDECHAIN", spectrumStrip.toNearestInt(),
+            ruin::drawText(g, "CARRIER: SIDECHAIN", spectrumStrip.toNearestInt(),
                        juce::Justification::centred);
         }
     }
@@ -261,7 +262,7 @@ void CompiledRingModCurveView::paint(juce::Graphics& g) {
         // Just show a centred label so the panel doesn't read as "broken".
         g.setFont(FontManager::getInstance().getMonoFont(13.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.55f));
-        g.drawText(juce::String::fromUTF8("CARRIER \xe2\x86\x90 SIDECHAIN INPUT"),
+        ruin::drawText(g, juce::String::fromUTF8("CARRIER \xe2\x86\x90 SIDECHAIN INPUT"),
                    plot.withSizeKeepingCentre(plot.getWidth(), 20.0f).toNearestInt(),
                    juce::Justification::centred);
         return;

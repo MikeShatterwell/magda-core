@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledLimiterCurveView.hpp"
 
 #include <cmath>
@@ -215,9 +216,9 @@ void CompiledLimiterCurveView::paint(juce::Graphics& g) {
 
     // Bar backgrounds.
     g.setColour(border.withAlpha(0.22f));
-    g.fillRoundedRectangle(inBar, 2.0f);
-    g.fillRoundedRectangle(outBar, 2.0f);
-    g.fillRoundedRectangle(grBar, 2.0f);
+    ruin::fillRoundedRectangle(g, inBar, 2.0f);
+    ruin::fillRoundedRectangle(g, outBar, 2.0f);
+    ruin::fillRoundedRectangle(g, grBar, 2.0f);
 
     // Bar grid lines every 12 dB.
     g.setColour(border.withAlpha(0.18f));
@@ -232,7 +233,7 @@ void CompiledLimiterCurveView::paint(juce::Graphics& g) {
         const juce::Rectangle<float> level(bar.getX(), yTop, bar.getWidth(),
                                            bar.getBottom() - yTop);
         g.setColour(fill.withAlpha(0.85f));
-        g.fillRoundedRectangle(level, 2.0f);
+        ruin::fillRoundedRectangle(g, level, 2.0f);
     };
     fillBar(inBar, smoothedInputPeakDb_, inColour);
     fillBar(outBar, smoothedOutputPeakDb_, accent);
@@ -252,33 +253,33 @@ void CompiledLimiterCurveView::paint(juce::Graphics& g) {
     const float gr01 = juce::jlimit(0.0f, 1.0f, smoothedGainReductionDb_ / 24.0f);
     const juce::Rectangle<float> grFill(grBar.getX(), grBar.getY(), grBar.getWidth(),
                                         grBar.getHeight() * gr01);
-    g.fillRoundedRectangle(grFill, 2.0f);
+    ruin::fillRoundedRectangle(g, grFill, 2.0f);
 
     // Labels (top strip).
     auto font = FontManager::getInstance().getUIFont(9.0f);
     g.setFont(font);
     g.setColour(text.withAlpha(0.85f));
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         "IN", inBar.withY(labelStrip.getY()).withHeight(labelStrip.getHeight()).toNearestInt(),
         juce::Justification::centred, 1);
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         "OUT", outBar.withY(labelStrip.getY()).withHeight(labelStrip.getHeight()).toNearestInt(),
         juce::Justification::centred, 1);
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         "GR", grBar.withY(labelStrip.getY()).withHeight(labelStrip.getHeight()).toNearestInt(),
         juce::Justification::centred, 1);
 
     // Bottom dB readouts.
     g.setColour(text.withAlpha(0.95f));
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         formatDb(smoothedInputPeakDb_),
         inBar.withY(readoutStrip.getY()).withHeight(readoutStrip.getHeight()).toNearestInt(),
         juce::Justification::centred, 1);
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         formatDb(smoothedOutputPeakDb_),
         outBar.withY(readoutStrip.getY()).withHeight(readoutStrip.getHeight()).toNearestInt(),
         juce::Justification::centred, 1);
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         "-" + juce::String(smoothedGainReductionDb_, 1),
         grBar.withY(readoutStrip.getY()).withHeight(readoutStrip.getHeight()).toNearestInt(),
         juce::Justification::centred, 1);
@@ -286,7 +287,7 @@ void CompiledLimiterCurveView::paint(juce::Graphics& g) {
     // Threshold readout, left of the GR bar so it never covers the bar's label.
     constexpr int kThresholdReadoutWidth = 80;
     g.setColour(grColour.withAlpha(0.9f));
-    g.drawFittedText(
+    ruin::drawFittedText(g,
         "THR " + juce::String(thresholdDb_, 1) + " dB",
         juce::Rectangle<int>(static_cast<int>(grBar.getX()) - 8 - kThresholdReadoutWidth,
                              static_cast<int>(labelStrip.getY()), kThresholdReadoutWidth,

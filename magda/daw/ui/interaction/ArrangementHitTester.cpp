@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinInput.hpp"
 #include "ArrangementHitTester.hpp"
 
 #include <algorithm>
@@ -218,8 +219,9 @@ juce::Rectangle<float> clipVolumeHandleBounds(const ClipSnapshot& s) {
 
 ClipHit clipHit(int x, int y, const ClipSnapshot& s) {
     ClipHit hit;
-    hit.onLeftEdge = x < ClipMetrics::RESIZE_HANDLE_WIDTH;
-    hit.onRightEdge = x > s.width - ClipMetrics::RESIZE_HANDLE_WIDTH;
+    const auto part = ruin::grips(s.width, ClipMetrics::RESIZE_HANDLE_WIDTH).at(x);
+    hit.onLeftEdge = part == ruin::Part::start;
+    hit.onRightEdge = part == ruin::Part::end;
 
     const bool onEdge = hit.onLeftEdge || hit.onRightEdge;
 

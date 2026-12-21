@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AudioClipPropertiesContent.hpp"
 
 #include <cmath>
@@ -592,12 +593,12 @@ void AudioClipPropertiesContent::updateFromClip() {
 }
 
 void AudioClipPropertiesContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 
     if (clipId_ == magda::INVALID_CLIP_ID && multiClipIds_.empty()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.5f));
         g.setFont(FontManager::getInstance().getUIFont(13.0f));
-        g.drawText("No audio clip selected", getLocalBounds(), juce::Justification::centred);
+        ruin::drawText(g, "No audio clip selected", getLocalBounds(), juce::Justification::centred);
         return;
     }
 

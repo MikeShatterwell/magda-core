@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinControls.hpp"
 #include "params/ParamHostComponent.hpp"
 
 #include <algorithm>
@@ -25,7 +26,7 @@ namespace magda::daw::ui {
  * Colours are looked up per paint rather than cached, so a live theme change
  * repaints correctly without needing lookAndFeelChanged plumbed through.
  */
-class ParamPageTabLookAndFeel final : public juce::LookAndFeel_V4 {
+class ParamPageTabLookAndFeel final : public ::magda::ruin::Controls {
   public:
     void drawTabButton(juce::TabBarButton& button, juce::Graphics& g, bool isMouseOver,
                        bool isMouseDown) override {

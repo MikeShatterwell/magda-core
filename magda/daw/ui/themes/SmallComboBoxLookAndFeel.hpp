@@ -3,17 +3,19 @@
 
 #pragma once
 
+#include "RuinControls.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "ActiveTheme.hpp"
 #include "FontManager.hpp"
+#include "Ruin.hpp"
 
 namespace magda::daw::ui {
 
 /**
  * @brief LookAndFeel for small combo boxes with compact font and chevron arrow
  */
-class SmallComboBoxLookAndFeel : public juce::LookAndFeel_V4 {
+class SmallComboBoxLookAndFeel : public ::magda::ruin::Controls {
   public:
     SmallComboBoxLookAndFeel() = default;
     ~SmallComboBoxLookAndFeel() override = default;
@@ -24,13 +26,14 @@ class SmallComboBoxLookAndFeel : public juce::LookAndFeel_V4 {
         auto bounds = juce::Rectangle<int>(0, 0, width, height).toFloat();
         float cornerRadius = 2.0f;
 
-        // Background
-        g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(bounds, cornerRadius);
-
-        // Border
-        g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
-        g.drawRoundedRectangle(bounds.reduced(0.5f), cornerRadius, 1.0f);
+        const auto fill = ActiveTheme::getColour(ActiveTheme::SURFACE);
+        const auto border = ActiveTheme::getBorderColour();
+        if (!ruin::face(g, bounds.toNearestInt(), fill, border, 2)) {
+            g.setColour(fill);
+            g.fillRoundedRectangle(bounds, cornerRadius);
+            g.setColour(border);
+            g.drawRoundedRectangle(bounds.reduced(0.5f), cornerRadius, 1.0f);
+        }
 
         // Draw chevron arrow on the right
         const float arrowHeight = 4.0f;
@@ -56,7 +59,7 @@ class SmallComboBoxLookAndFeel : public juce::LookAndFeel_V4 {
 
     void drawLabel(juce::Graphics& g, juce::Label& label) override {
         label.setColour(juce::Label::textColourId, ActiveTheme::getTextColour());
-        juce::LookAndFeel_V4::drawLabel(g, label);
+        Controls::drawLabel(g, label);
     }
 
     juce::Font getComboBoxFont(juce::ComboBox& /*box*/) override {
@@ -71,6 +74,9 @@ class SmallComboBoxLookAndFeel : public juce::LookAndFeel_V4 {
                            bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
                            const juce::String& text, const juce::String& shortcutKeyText,
                            const juce::Drawable* icon, const juce::Colour* textColour) override {
+        if (ruin::menu(g, area, isSeparator, isActive, isHighlighted, isTicked, hasSubMenu,
+                       text, shortcutKeyText, icon, textColour))
+            return;
         if (isSeparator) {
             auto separatorArea = area.reduced(5, 0).withHeight(1);
             g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -107,6 +113,8 @@ class SmallComboBoxLookAndFeel : public juce::LookAndFeel_V4 {
     }
 
     void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override {
+        if (ruin::available())
+            return Controls::drawPopupMenuBackground(g, width, height);
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
         g.fillRect(0, 0, width, height);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));

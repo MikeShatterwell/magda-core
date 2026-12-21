@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MidiDrawerComponent.hpp"
 
 #include <algorithm>
@@ -286,7 +287,7 @@ void MidiDrawerComponent::paint(juce::Graphics& g) {
         auto labelBounds = pbRangeLabel_->getBounds();
         g.setFont(FontManager::getInstance().getUIFont(9.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-        g.drawText("Range", 2, juce::jmax(0, labelBounds.getY() - 14), leftMargin_ - 4, 12,
+        ruin::drawText(g, "Range", 2, juce::jmax(0, labelBounds.getY() - 14), leftMargin_ - 4, 12,
                    juce::Justification::centred, false);
     }
 }
@@ -313,7 +314,7 @@ void MidiDrawerComponent::paintLaneHeaders(juce::Graphics& g) {
             const int top = juce::jmax(row.getY() + 4, RESIZE_HANDLE_HEIGHT + PICKER_HEIGHT);
             g.setFont(fonts.getUIFont(10.0f));
             g.setColour(textColour);
-            g.drawText(expressionLanes_[lane]->getLaneName(), 6, top, leftMargin_ - 12, 14,
+            ruin::drawText(g, expressionLanes_[lane]->getLaneName(), 6, top, leftMargin_ - 12, 14,
                        juce::Justification::centredLeft, true);
         }
     }
@@ -325,7 +326,7 @@ void MidiDrawerComponent::paintLaneHeaders(juce::Graphics& g) {
                 : velocityCaption_;
         g.setFont(fonts.getMonoFont(9.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText(caption, 4, getHeight() - 18, leftMargin_ - 8, 14, juce::Justification::centred,
+        ruin::drawText(g, caption, 4, getHeight() - 18, leftMargin_ - 8, 14, juce::Justification::centred,
                    true);
         return;
     }
@@ -339,7 +340,7 @@ void MidiDrawerComponent::paintLaneHeaders(juce::Graphics& g) {
 
         g.setFont(fonts.getUIFont(10.0f));
         g.setColour(textColour);
-        g.drawText(ccTabs_[static_cast<size_t>(lane)].name, 6, top, leftMargin_ - 26, 14,
+        ruin::drawText(g, ccTabs_[static_cast<size_t>(lane)].name, 6, top, leftMargin_ - 26, 14,
                    juce::Justification::centredLeft, true);
 
         g.setColour(textColour.withAlpha(0.6f));
@@ -352,7 +353,7 @@ void MidiDrawerComponent::paintLaneHeaders(juce::Graphics& g) {
     if (ccTabs_.empty()) {
         g.setFont(fonts.getUIFont(10.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText("No CC lanes", leftMargin_ + 8, RESIZE_HANDLE_HEIGHT,
+        ruin::drawText(g, "No CC lanes", leftMargin_ + 8, RESIZE_HANDLE_HEIGHT,
                    getWidth() - leftMargin_ - 16, getHeight() - RESIZE_HANDLE_HEIGHT,
                    juce::Justification::centredLeft, true);
     }
@@ -360,7 +361,7 @@ void MidiDrawerComponent::paintLaneHeaders(juce::Graphics& g) {
     // "+" button at the bottom of the header column
     g.setFont(fonts.getUIFont(14.0f));
     g.setColour(textColour);
-    g.drawText("+", 0, getHeight() - ADD_BUTTON_HEIGHT, leftMargin_, ADD_BUTTON_HEIGHT,
+    ruin::drawText(g, "+", 0, getHeight() - ADD_BUTTON_HEIGHT, leftMargin_, ADD_BUTTON_HEIGHT,
                juce::Justification::centred, false);
 }
 

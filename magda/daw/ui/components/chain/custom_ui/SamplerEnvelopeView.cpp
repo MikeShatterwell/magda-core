@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/SamplerEnvelopeView.hpp"
 
 #include <cmath>
@@ -144,7 +145,7 @@ void SamplerEnvelopeView::mouseMove(const juce::MouseEvent& e) {
 
 void SamplerEnvelopeView::paint(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 4.0f);
     const auto points = shape();
     if (!points.has_value())
         return;
@@ -164,7 +165,7 @@ void SamplerEnvelopeView::paint(juce::Graphics& g) {
         const auto amount = stages_.amount->getValue();
         g.setFont(FontManager::getInstance().getMonoFont(10.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-        g.drawText((amount > 0.0 ? "+" : "") + juce::String(static_cast<int>(amount)) + " st",
+        ruin::drawText(g, (amount > 0.0 ? "+" : "") + juce::String(static_cast<int>(amount)) + " st",
                    area.withHeight(14.0f).translated(0.0f, -10.0f),
                    juce::Justification::centredRight, false);
     }
@@ -196,7 +197,7 @@ void SamplerEnvelopeView::paint(juce::Graphics& g) {
     const char* names[] = {"A", "D", "S", "R"};
     const float labelY = inverted() ? area.getBottom() + 2.0f : points->start.y + 2.0f;
     for (int i = 0; i < 4; ++i)
-        g.drawText(names[i],
+        ruin::drawText(g, names[i],
                    juce::Rectangle<float>(edges[i], labelY, edges[i + 1] - edges[i], 14.0f),
                    juce::Justification::centred, false);
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../../themes/RuinPaint.hpp"
 #include "../../../../themes/ActiveTheme.hpp"
 #include "../ClipInspector.hpp"
 #include "ClipInspectorStyle.hpp"
@@ -27,7 +28,7 @@ void ClipInspector::trackDevicesChanged(magda::TrackId trackId) {
 }
 
 void ClipInspector::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getBackgroundColour());
 
     if (!clipNameValue_.isVisible())
         return;
@@ -36,7 +37,7 @@ void ClipInspector::paint(juce::Graphics& g) {
     if (nameFilled_) {
         const auto block = nameArea_.toFloat().expanded(6.0f, 3.0f);
         g.setGradientFill(magda::deriveTrackHeadGradient(nameColour_, 0.0f, block));
-        g.fillRoundedRectangle(block, 4.0f);
+        ruin::fillRoundedRectangle(g, block, 4.0f);
     }
 
     // Hairline under the header, where the scrolling sections begin.

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "AutomationPointInspector.hpp"
 
 #include <cmath>
@@ -94,7 +95,7 @@ void AutomationPointInspector::onDeactivated() {
 }
 
 void AutomationPointInspector::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getBackgroundColour());
 }
 
 const std::vector<magda::AutomationPoint>* AutomationPointInspector::sourcePoints() const {

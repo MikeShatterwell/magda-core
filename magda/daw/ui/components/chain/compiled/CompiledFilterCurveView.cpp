@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledFilterCurveView.hpp"
 
 #include <algorithm>
@@ -389,7 +390,7 @@ float CompiledFilterCurveView::responseDbAt(float frequencyHz) const {
 void CompiledFilterCurveView::paint(juce::Graphics& g) {
     const auto bounds = getLocalBounds();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(bounds.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, bounds.toFloat(), 4.0f);
 
     const auto plot = plotBounds();
     plotArea_ = plot;
@@ -412,7 +413,7 @@ void CompiledFilterCurveView::paint(juce::Graphics& g) {
         g.drawVerticalLine(static_cast<int>(std::round(x)), plot.getY(), plot.getBottom());
         if (line.label != nullptr) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
-            g.drawText(line.label, static_cast<int>(x) + 4, static_cast<int>(plot.getBottom()) - 14,
+            ruin::drawText(g, line.label, static_cast<int>(x) + 4, static_cast<int>(plot.getBottom()) - 14,
                        40, 12, juce::Justification::centredLeft);
         }
     }
@@ -503,7 +504,7 @@ void CompiledFilterCurveView::paint(juce::Graphics& g) {
                                 : juce::String(juce::roundToInt(cutoffHz_)) + " Hz";
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
     g.setFont(fonts.getMonoFont(11.0f));
-    g.drawText("CUTOFF " + cutoffText + juce::String(juce::CharPointer_UTF8(" \xc2\xb7 RES ")) +
+    ruin::drawText(g, "CUTOFF " + cutoffText + juce::String(juce::CharPointer_UTF8(" \xc2\xb7 RES ")) +
                    juce::String(resonance_ * 100.0f, 1) + "%",
                plot.withTrimmedTop(6.0f).withTrimmedRight(10.0f).withHeight(14.0f),
                juce::Justification::centredRight, false);

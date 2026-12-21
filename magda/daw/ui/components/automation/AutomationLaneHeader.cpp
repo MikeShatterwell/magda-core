@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AutomationLaneHeader.hpp"
 
 #include <algorithm>
@@ -53,7 +54,7 @@ class LaneHeaderButton : public juce::Button {
             bg = bg.brighter(0.1f);
 
         g.setColour(bg);
-        g.fillRoundedRectangle(bounds, corner);
+        ruin::fillRoundedRectangle(g, bounds, corner);
         g.setColour(bg.darker(0.15f));
         g.drawRoundedRectangle(bounds, corner, 1.0f);
 
@@ -129,7 +130,7 @@ class DeleteLaneButton : public LaneHeaderButton {
             bg = accent.interpolatedWith(surface, 0.78f);
 
         g.setColour(bg);
-        g.fillRoundedRectangle(bounds, corner);
+        ruin::fillRoundedRectangle(g, bounds, corner);
         g.setColour(bg.darker(0.15f));
         g.drawRoundedRectangle(bounds, corner, 1.0f);
 
@@ -173,7 +174,7 @@ class LaneModeButton : public LaneHeaderButton {
             bg = bg.brighter(0.1f);
 
         g.setColour(bg);
-        g.fillRoundedRectangle(bounds, corner);
+        ruin::fillRoundedRectangle(g, bounds, corner);
         g.setColour(bg.darker(0.15f));
         g.drawRoundedRectangle(bounds, corner, 1.0f);
         paintGlyph(g, accent.brighter(0.5f));
@@ -187,8 +188,8 @@ class LaneModeButton : public LaneHeaderButton {
         if (getToggleState()) {
             // Clip mode: two blocks on the lane.
             const float w = glyph.getWidth() * 0.44f;
-            g.fillRoundedRectangle(glyph.getX(), glyph.getY(), w, glyph.getHeight(), 1.5f);
-            g.fillRoundedRectangle(glyph.getRight() - w, glyph.getY(), w, glyph.getHeight(), 1.5f);
+            ruin::fillRoundedRectangle(g, glyph.getX(), glyph.getY(), w, glyph.getHeight(), 1.5f);
+            ruin::fillRoundedRectangle(g, glyph.getRight() - w, glyph.getY(), w, glyph.getHeight(), 1.5f);
         } else {
             // Curve mode: a free-drawn ramp.
             juce::Path curve;
@@ -238,7 +239,7 @@ juce::String automationDestination(const AutomationLaneInfo& lane) {
 class LaneTitleButton final : public juce::TextButton {
     void paintButton(juce::Graphics& g, bool hover, bool down) override {
         if (hover || down)
-            g.fillAll(ActiveTheme::getAccentColour().withAlpha(down ? 0.2f : 0.1f));
+            ruin::fillAll(g, ActiveTheme::getAccentColour().withAlpha(down ? 0.2f : 0.1f));
     }
 };
 
@@ -556,7 +557,7 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
     g.fillPath(path, juce::AffineTransform::translation(arrow.getX(), arrow.getY()));
     g.setColour(ActiveTheme::getColour(ActiveTheme::AUTOMATION_TEXT));
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-    g.drawText(lane.getDisplayName(), nameArea, juce::Justification::centredLeft);
+    ruin::drawText(g, lane.getDisplayName(), nameArea, juce::Justification::centredLeft);
     if (!lane.expanded)
         return;
 
@@ -599,7 +600,7 @@ void paintAutomationLaneHeader(juce::Graphics& g, const AutomationLaneInfo& lane
                 auto labelBounds = juce::Rectangle<int>(sideInsets.left + 2, labelTop,
                                                         contentRight - sideInsets.left - 10,
                                                         labelH);
-                g.drawText(label, labelBounds, juce::Justification::centredRight);
+                ruin::drawText(g, label, labelBounds, juce::Justification::centredRight);
             }
         }
     }

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
@@ -53,7 +54,7 @@ class MiniWaveformDisplay : public juce::Component, private juce::Timer {
 
         // A graph well with a faint quarter grid, as the device graphs have.
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-        g.fillRoundedRectangle(bounds, 3.0f);
+        ruin::fillRoundedRectangle(g, bounds, 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_GRID));
         for (int i = 1; i < 4; ++i)
             g.fillRect(juce::Rectangle<float>(bounds.getX() + width * static_cast<float>(i) / 4.0f,

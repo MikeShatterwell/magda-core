@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "../themes/StudioIcons.hpp"
 #include "ExportAudioDialog.hpp"
 
@@ -246,7 +247,7 @@ ExportAudioDialog::~ExportAudioDialog() {
 }
 
 void ExportAudioDialog::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 }
 
 void ExportAudioDialog::lookAndFeelChanged() {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MiniChainList.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -21,10 +22,10 @@ void MiniChainList::AddSlot::paint(juce::Graphics& g) {
     const bool over = isMouseOver();
     g.setColour(ActiveTheme::getColour(over ? ActiveTheme::SURFACE_HOVER : ActiveTheme::SURFACE)
                     .withAlpha(over ? 1.0f : 0.6f));
-    g.fillRoundedRectangle(bounds, 2.0f);
+    ruin::fillRoundedRectangle(g, bounds, 2.0f);
     g.setColour(ActiveTheme::getColour(over ? ActiveTheme::TEXT_PRIMARY : ActiveTheme::TEXT_DIM));
     g.setFont(FontManager::getInstance().getUIFont(10.0f));
-    g.drawText("+ effect", bounds, juce::Justification::centred, true);
+    ruin::drawText(g, "+ effect", bounds, juce::Justification::centred, true);
 }
 
 void MiniChainList::AddSlot::mouseUp(const juce::MouseEvent& event) {

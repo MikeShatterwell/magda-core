@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "NoteInspector.hpp"
 
 #include <algorithm>
@@ -200,7 +201,7 @@ void NoteInspector::onDeactivated() {
 }
 
 void NoteInspector::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getBackgroundColour());
 }
 
 void NoteInspector::resized() {

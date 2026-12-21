@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "ParameterConfigDialog.hpp"
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -607,7 +608,7 @@ ParameterConfigDialog::ParameterConfigDialog(juce::String pluginName)
 }
 
 void ParameterConfigDialog::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     if (detecting_ && !aiSpinnerBounds_.isEmpty()) {
         const auto spinner = aiSpinnerBounds_.toFloat();
@@ -719,7 +720,7 @@ void ParameterConfigDialog::paintCell(juce::Graphics& g, int rowNumber, int colu
     g.setFont(FontManager::getInstance().getUIFont(11.0f));
 
     if (columnId == ParamName) {
-        g.drawText(param.name, 8, 0, width - 16, height, juce::Justification::centredLeft);
+        ruin::drawText(g, param.name, 8, 0, width - 16, height, juce::Justification::centredLeft);
     }
     // Range column is handled by RangeCell component
 }

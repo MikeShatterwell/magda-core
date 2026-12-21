@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../themes/RuinPaint.hpp"
 #include "../components/tracks/TrackControlsPolicy.hpp"
 #include "../themes/ActiveTheme.hpp"
 #include "core/TrackCommands.hpp"
@@ -193,23 +194,23 @@ class RoutingGraph final : public juce::Component, private juce::Timer {
             }
     }
     void paint(juce::Graphics& g) override {
-        g.fillAll(ActiveTheme::getPanelBackgroundColour());
+        ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
         g.setFont(14.f);
         g.setColour(ActiveTheme::getTextColour());
-        g.drawText(status, 14, 4, 740, 26, juce::Justification::centredLeft);
+        ruin::drawText(g, status, 14, 4, 740, 26, juce::Justification::centredLeft);
         g.setColour(ActiveTheme::getSecondaryTextColour());
-        g.drawText("TRACK", 14, 34, 180, 24, juce::Justification::centredLeft);
-        g.drawText("Audio output    /    Orange sends", 245, 34, 280, 24,
+        ruin::drawText(g, "TRACK", 14, 34, 180, 24, juce::Justification::centredLeft);
+        ruin::drawText(g, "Audio output    /    Orange sends", 245, 34, 280, 24,
                    juce::Justification::centred);
-        g.drawText("DESTINATION", 527, 34, 220, 24, juce::Justification::centredLeft);
+        ruin::drawText(g, "DESTINATION", 527, 34, 220, 24, juce::Justification::centredLeft);
         auto drawNode = [&](const Node& n, bool active) {
             auto r = n.bounds;
             g.setColour(n.colour.withAlpha(active ? .46f : .13f));
-            g.fillRoundedRectangle(r.toFloat(), 5);
+            ruin::fillRoundedRectangle(g, r.toFloat(), 5);
             g.setColour(n.colour);
             g.fillRect(r.removeFromLeft(4));
             g.setColour(ActiveTheme::getTextColour());
-            g.drawText(n.name, r.reduced(9, 0), juce::Justification::centredLeft);
+            ruin::drawText(g, n.name, r.reduced(9, 0), juce::Justification::centredLeft);
         };
         for (auto& d : destinations)
             drawNode(d, false);
@@ -245,7 +246,7 @@ class RoutingGraph final : public juce::Component, private juce::Timer {
             }
             if (!matched) {
                 g.setColour(ActiveTheme::getTextColour());
-                g.drawText(s.key, 252, s.bounds.getY(), 254, 32, juce::Justification::centredLeft);
+                ruin::drawText(g, s.key, 252, s.bounds.getY(), 254, 32, juce::Justification::centredLeft);
             }
             if (active && dragging)
                 wire(pointer, false);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -134,7 +135,7 @@ void WaveformGridComponent::paintLabels(juce::Graphics& g, const magda::ClipInfo
         if (textArea.getWidth() > 12.0f) {
             g.setColour(ActiveTheme::getColour(emphasised ? ActiveTheme::TEXT_PRIMARY
                                                           : ActiveTheme::TEXT_SECONDARY));
-            g.drawFittedText(juce::String(label.name), textArea.toNearestInt(),
+            ruin::drawFittedText(g, juce::String(label.name), textArea.toNearestInt(),
                              juce::Justification::centredLeft, 1, 1.0f);
         }
     }

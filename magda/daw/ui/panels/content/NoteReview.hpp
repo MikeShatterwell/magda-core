@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../../themes/RuinPaint.hpp"
 #include "../../themes/ActiveTheme.hpp"
 #include "PerformanceTools.hpp"
 #include "core/ClipManager.hpp"
@@ -175,7 +176,7 @@ class NoteReview final : public juce::Component, private juce::Timer {
         auto area = getLocalBounds().reduced(15);
         g.setColour(ActiveTheme::getTextColour());
         g.setFont(16.f);
-        g.drawText(label, area.removeFromTop(26), juce::Justification::centredLeft);
+        ruin::drawText(g, label, area.removeFromTop(26), juce::Justification::centredLeft);
         area.removeFromBottom(42);
         for (auto* list : {&original, &proposal}) {
             auto box = area.removeFromTop(124);
@@ -183,12 +184,12 @@ class NoteReview final : public juce::Component, private juce::Timer {
             auto ink = alt ? ActiveTheme::getAccentColour() : ActiveTheme::getSecondaryTextColour();
             g.setColour(ink);
             g.setFont(13.f);
-            g.drawText(juce::String(alt ? (replace ? "B    Replacement" : "B    Additions")
+            ruin::drawText(g, juce::String(alt ? (replace ? "B    Replacement" : "B    Additions")
                                         : "A    Original") +
                            "    /    " + juce::String((int)list->size()) + " notes",
                        box.removeFromTop(24), juce::Justification::centredLeft);
             g.setColour(juce::Colours::black.withAlpha(.35f));
-            g.fillRoundedRectangle(box.toFloat(), 4);
+            ruin::fillRoundedRectangle(g, box.toFloat(), 4);
             auto x = [&](double t) {
                 return box.getX() + static_cast<float>((t - first) * box.getWidth() /
                                                        std::max(0.001, last - first));

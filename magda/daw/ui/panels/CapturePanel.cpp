@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "CapturePanel.hpp"
 
 #include <BinaryData.h>
@@ -379,14 +380,14 @@ void CapturePanel::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWh
 }
 
 void CapturePanel::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::TRANSPORT_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::TRANSPORT_BACKGROUND));
     auto& fonts = FontManager::getInstance();
     const auto dim = ActiveTheme::getColour(ActiveTheme::TRANSPORT_TEXT_DIM);
 
     auto side = getLocalBounds().reduced(8, 8).removeFromLeft(kSideWidth);
     g.setFont(fonts.getUIFont(10.0f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-    g.drawText("RECENT", side.removeFromTop(18), juce::Justification::centredLeft, false);
+    ruin::drawText(g, "RECENT", side.removeFromTop(18), juce::Justification::centredLeft, false);
     side.removeFromTop(4);
     g.setColour(dim);
     juce::String text = "Capture is off: click MEM to turn it on";
@@ -399,11 +400,11 @@ void CapturePanel::paint(juce::Graphics& g) {
         text = "Capture is off: drag to choose, click MEM to carry on";
     else if (meter_.enabled)
         text = "Drag to choose, double-click for what you just played";
-    g.drawFittedText(text, side, juce::Justification::topLeft, 4);
+    ruin::drawFittedText(g, text, side, juce::Justification::topLeft, 4);
 
     auto well = rulerArea().withBottom(scrollBarArea().getBottom()).expanded(4, 4);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL));
-    g.fillRoundedRectangle(well.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, well.toFloat(), 4.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TRANSPORT_WELL_BORDER));
     g.drawRoundedRectangle(well.toFloat().reduced(0.5f), 4.0f, 1.0f);
 
@@ -475,7 +476,7 @@ void CapturePanel::paintLanes(juce::Graphics& g) const {
     } else {
         g.setColour(dim);
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
-        g.drawText("No notes played on a MIDI device", midiLane, juce::Justification::centred,
+        ruin::drawText(g, "No notes played on a MIDI device", midiLane, juce::Justification::centred,
                    false);
     }
 

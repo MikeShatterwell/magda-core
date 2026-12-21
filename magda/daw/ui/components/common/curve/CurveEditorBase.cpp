@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "CurveEditorBase.hpp"
 
 #include <algorithm>
@@ -46,7 +47,7 @@ bool CurveEditorBase::isPointSelected(uint32_t pointId) const {
 
 void CurveEditorBase::paint(juce::Graphics& g) {
     // Background
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::CURVE_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::CURVE_BACKGROUND));
 
     // Grid
     paintGrid(g);
@@ -101,9 +102,9 @@ void CurveEditorBase::paintOverChildren(juce::Graphics& g) {
 
         auto tooltipRect = juce::Rectangle<int>(tx, ty, textW, textH);
         g.setColour(ActiveTheme::getColour(ActiveTheme::CURVE_TOOLTIP_BACKGROUND));
-        g.fillRoundedRectangle(tooltipRect.toFloat(), 3.0f);
+        ruin::fillRoundedRectangle(g, tooltipRect.toFloat(), 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::CURVE_TOOLTIP_TEXT));
-        g.drawText(label, tooltipRect, juce::Justification::centred, false);
+        ruin::drawText(g, label, tooltipRect, juce::Justification::centred, false);
         break;
     }
 }

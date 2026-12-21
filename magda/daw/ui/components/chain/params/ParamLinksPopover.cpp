@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "params/ParamLinksPopover.hpp"
 
 #include "core/TrackManager.hpp"
@@ -84,10 +85,10 @@ struct ParamLinksPopover::Row : juce::Component {
                                                            : ActiveTheme::ACCENT_ATTENTION);
         const auto box = getLocalBounds().removeFromLeft(46).reduced(0, 4).toFloat();
         g.setColour(colour.withAlpha(0.18f));
-        g.fillRoundedRectangle(box, 3.0f);
+        ruin::fillRoundedRectangle(g, box, 3.0f);
         g.setColour(colour);
         g.setFont(FontManager::getInstance().getMonoFont(9.5f));
-        g.drawText(chip, box, juce::Justification::centred, false);
+        ruin::drawText(g, chip, box, juce::Justification::centred, false);
     }
 
     void resized() override {
@@ -185,7 +186,7 @@ int ParamLinksPopover::getPreferredHeight() const {
 void ParamLinksPopover::paint(juce::Graphics& g) {
     const auto bounds = getLocalBounds().toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_PANEL));
-    g.fillRoundedRectangle(bounds, 6.0f);
+    ruin::fillRoundedRectangle(g, bounds, 6.0f);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FRAME_BORDER));
     g.drawRoundedRectangle(bounds.reduced(0.5f), 6.0f, 1.0f);
 
@@ -193,13 +194,13 @@ void ParamLinksPopover::paint(juce::Graphics& g) {
     auto& fonts = FontManager::getInstance();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
     g.setFont(fonts.getUIFontMedium(12.0f));
-    g.drawText(paramName_, area.removeFromTop(TITLE_HEIGHT), juce::Justification::centredLeft,
+    ruin::drawText(g, paramName_, area.removeFromTop(TITLE_HEIGHT), juce::Justification::centredLeft,
                true);
 
     // The range: where the links can take the parameter from its base, macros over modifiers.
     const auto track = area.removeFromTop(RANGE_HEIGHT).reduced(0, 4).toFloat();
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(track, 3.0f);
+    ruin::fillRoundedRectangle(g, track, 3.0f);
     const float base = juce::jlimit(0.0f, 1.0f, baseValue_());
     for (const bool macros : {true, false}) {
         float low = 0.0f;

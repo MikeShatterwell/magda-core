@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "ai/AIPanelComponent.hpp"
 
 #include <BinaryData.h>
@@ -384,7 +385,7 @@ void AIPanelComponent::lookAndFeelChanged() {
 }
 
 void AIPanelComponent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     // NodeComponent paints a border around the panel strip, but our fillAll
     // above wipes the left / right / bottom edges of it. Redraw the border
     // here so the panel has a consistent outline on all four sides.
@@ -420,7 +421,7 @@ void AIPanelComponent::paint(juce::Graphics& g) {
 
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.6f));
         g.setFont(FontManager::getInstance().getUIFont(9.0f));
-        g.drawText("designing...", busyIndicatorBounds_.withTrimmedLeft(16),
+        ruin::drawText(g, "designing...", busyIndicatorBounds_.withTrimmedLeft(16),
                    juce::Justification::centredLeft, false);
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MiniChainRow.hpp"
 
 #include <BinaryData.h>
@@ -358,7 +359,7 @@ void MiniChainRow::paint(juce::Graphics& g) {
     g.setFont(FontManager::getInstance().getUIFont(10.0f));
     g.setColour(bypassed_ ? ActiveTheme::getColour(ActiveTheme::TEXT_DIM)
                           : ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-    g.drawText(deviceName_, nameRect_.reduced(2, 0), juce::Justification::centredLeft, true);
+    ruin::drawText(g, deviceName_, nameRect_.reduced(2, 0), juce::Justification::centredLeft, true);
 
     // Chevron (down when expanded, right when collapsed).
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));

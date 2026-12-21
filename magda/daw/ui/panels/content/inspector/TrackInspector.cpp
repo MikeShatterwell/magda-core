@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "TrackInspector.hpp"
 
 #include <BinaryData.h>
@@ -79,10 +80,10 @@ class MidiChannelIcon final : public juce::DrawableButton {
                                .withPosition(static_cast<float>(getWidth()) - width,
                                              static_cast<float>(getHeight()) - 10.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY));
-        g.fillRoundedRectangle(badge, 3.0f);
+        ruin::fillRoundedRectangle(g, badge, 3.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
         g.setFont(font);
-        g.drawText(text, badge, juce::Justification::centred, false);
+        ruin::drawText(g, text, badge, juce::Justification::centred, false);
     }
 
   private:
@@ -731,7 +732,7 @@ void TrackInspector::onDeactivated() {
 }
 
 void TrackInspector::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
     // The name field, rounded like the button chips beside it.
     if (trackNameValue_.isVisible()) {
@@ -741,7 +742,7 @@ void TrackInspector::paint(juce::Graphics& g) {
             g.setGradientFill(magda::deriveTrackHeadGradient(nameTrackColour_, 0.0f, field));
         else
             g.setColour(nameFill_);
-        g.fillRoundedRectangle(field, radius);
+        ruin::fillRoundedRectangle(g, field, radius);
         g.setColour(nameOutline_);
         g.drawRoundedRectangle(field.reduced(0.5f), radius, 1.0f);
     }

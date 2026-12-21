@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/FMUI.hpp"
 
 #include <cmath>
@@ -633,13 +634,13 @@ void FMUI::lookAndFeelChanged() {
 }
 
 void FMUI::paint(juce::Graphics& g) {
-    g.fillAll(colour(ActiveTheme::DEVICE_BG));
+    ruin::fillAll(g, colour(ActiveTheme::DEVICE_BG));
 
     for (const auto& panel : {firstPanel_, matrixPanel_, filterPanel_}) {
         if (panel.isEmpty())
             continue;
         g.setColour(colour(ActiveTheme::DEVICE_PANEL));
-        g.fillRoundedRectangle(panel.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, panel.toFloat(), 6.0f);
         g.setColour(colour(ActiveTheme::DEVICE_LINE));
         g.drawRoundedRectangle(panel.toFloat().reduced(0.5f), 6.0f, 1.0f);
     }
@@ -665,7 +666,7 @@ void FMUI::paint(juce::Graphics& g) {
         field(voiceModeTile_, 1.0f);
         g.setFont(captionFont());
         g.setColour(colour(ActiveTheme::DEVICE_DIM));
-        g.drawText("Voice Mode", voiceModeTile_.reduced(9, 4).removeFromTop(kCaptionH),
+        ruin::drawText(g, "Voice Mode", voiceModeTile_.reduced(9, 4).removeFromTop(kCaptionH),
                    juce::Justification::centredLeft, true);
     }
 
@@ -680,7 +681,7 @@ void FMUI::paint(juce::Graphics& g) {
         const auto box = resetTiles_[i].toFloat().withSizeKeepingCentre(12.0f, 12.0f);
         if (opReset_[i]) {
             g.setColour(colour(ActiveTheme::DEVICE_BLUE).withMultipliedAlpha(alpha));
-            g.fillRoundedRectangle(box, 2.0f);
+            ruin::fillRoundedRectangle(g, box, 2.0f);
         }
         g.setColour(
             colour(ActiveTheme::DEVICE_FIELD_BORDER).brighter(0.3f).withMultipliedAlpha(alpha));
@@ -690,7 +691,7 @@ void FMUI::paint(juce::Graphics& g) {
     g.setFont(captionFont());
     g.setColour(colour(ActiveTheme::DEVICE_DIM));
     if (ops)
-        g.drawText("Filter", filterRowTile_.reduced(6, 0), juce::Justification::centredLeft, true);
+        ruin::drawText(g, "Filter", filterRowTile_.reduced(6, 0), juce::Justification::centredLeft, true);
 
     // The table's column names, and the matrix's node names with the filter in blue.
     g.setFont(titleFont());
@@ -698,7 +699,7 @@ void FMUI::paint(juce::Graphics& g) {
         static const juce::String kOpColumns[] = {"WAVE", "RATIO", "LEVEL", "RST"};
         g.setColour(colour(ActiveTheme::DEVICE_DIM));
         for (size_t col = 0; col < opColumnCaptions_.size(); ++col)
-            g.drawText(kOpColumns[col], opColumnCaptions_[col],
+            ruin::drawText(g, kOpColumns[col], opColumnCaptions_[col],
                        col == 3 ? juce::Justification::centred : juce::Justification::centredLeft,
                        false);
     }
@@ -707,9 +708,9 @@ void FMUI::paint(juce::Graphics& g) {
             const auto i = static_cast<size_t>(node);
             g.setColour(
                 colour(node < kNumOps ? ActiveTheme::DEVICE_TITLE : ActiveTheme::DEVICE_BLUE));
-            g.drawText(juce::String::fromUTF8("→") + nodeName(node), matrixColLabels_[i],
+            ruin::drawText(g, juce::String::fromUTF8("→") + nodeName(node), matrixColLabels_[i],
                        juce::Justification::centred, false);
-            g.drawText(nodeName(node), matrixRowLabels_[i], juce::Justification::centredLeft,
+            ruin::drawText(g, nodeName(node), matrixRowLabels_[i], juce::Justification::centredLeft,
                        false);
         }
     }
@@ -718,7 +719,7 @@ void FMUI::paint(juce::Graphics& g) {
     const auto tab = [&](juce::Rectangle<int> area, const juce::String& title, bool selected,
                          bool withDot) {
         g.setColour(colour(selected ? ActiveTheme::DEVICE_TITLE : ActiveTheme::DEVICE_DIM));
-        g.drawText(title, withDot ? area.withTrimmedLeft(kDot + 6) : area,
+        ruin::drawText(g, title, withDot ? area.withTrimmedLeft(kDot + 6) : area,
                    juce::Justification::centredLeft, false);
         if (selected) {
             g.setColour(colour(ActiveTheme::DEVICE_BLUE));
@@ -739,7 +740,7 @@ void FMUI::paint(juce::Graphics& g) {
         for (int op = 0; op < kNumOps; ++op)
             if (controls_[static_cast<size_t>(kFilterSendBase + op)].slider->getValue() > 0.0)
                 sends.add(juce::String(op + 1));
-        g.drawText("IN " + (sends.isEmpty() ? juce::String("-") : sends.joinIntoString(" ")),
+        ruin::drawText(g, "IN " + (sends.isEmpty() ? juce::String("-") : sends.joinIntoString(" ")),
                    sendsCaption_, juce::Justification::centredRight, false);
     }
 }

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinInput.hpp"
 #include "ClipComponent.hpp"
 
 #include <BinaryData.h>
@@ -543,7 +545,7 @@ void ClipComponent::paint(juce::Graphics& g) {
     // Marquee highlight overlay (during marquee drag)
     if (isMarqueeHighlighted_) {
         g.setColour(juce::Colours::white.withAlpha(0.2f));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
     }
 
     // Disabled (#1736): the clip is already drawn in grey; a hatch over the body says "off".
@@ -568,14 +570,14 @@ void ClipComponent::paint(juce::Graphics& g) {
     auto* trackInfo = TrackManager::getInstance().getTrack(clip->trackId);
     if (trackInfo && trackInfo->frozen) {
         g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
     }
 
     // Session mode overlay — dim arrangement clips when track is in Session mode
     if (trackInfo && trackInfo->playbackMode == TrackPlaybackMode::Session &&
         clip->view == ClipView::Arrangement) {
         g.setColour(juce::Colours::black.withAlpha(0.35f));
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+        ruin::fillRoundedRectangle(g, bounds.toFloat(), CORNER_RADIUS);
     }
 }
 
@@ -788,9 +790,8 @@ void ClipComponent::paintClipBody(juce::Graphics& g, juce::Rectangle<int> bounds
                                   juce::Colour bgColour,
                                   const std::vector<BeatRange>& showThrough) {
     if (showThrough.empty()) {
-        g.setColour(bgColour);
-        g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
-        daw::ui::skeuo::shadeRaised(g, bounds.toFloat(), CORNER_RADIUS, 0.55f);
+        ruin::surface(g, bounds, ruin::Surface::clip, bgColour, juce::Colours::transparentBlack,
+                      juce::roundToInt(CORNER_RADIUS));
         return;
     }
 
@@ -863,8 +864,8 @@ void ClipComponent::paintChordClip(juce::Graphics& g, const ClipInfo& clip,
     // than a solid pastel card. Selection makes the clip body read as the track
     // colour while keeping the black selected header separate.
     auto bgColour = deriveTrackSwatch(clip.colour, selected ? 0.24f : 0.16f);
-    g.setColour(bgColour);
-    g.fillRoundedRectangle(bounds.toFloat(), CORNER_RADIUS);
+    ruin::surface(g, bounds, ruin::Surface::clip, bgColour, juce::Colours::transparentBlack,
+                  juce::roundToInt(CORNER_RADIUS));
 
     auto blockArea = bounds.withTrimmedTop(headerHeight() + 2).withTrimmedBottom(2).reduced(2, 0);
     if (!clip.chordAnnotations.empty() && blockArea.getHeight() > 5 && blockArea.getWidth() > 2) {
@@ -901,14 +902,14 @@ void ClipComponent::paintChordClip(juce::Graphics& g, const ClipInfo& clip,
             g.setGradientFill(juce::ColourGradient(blockColour.withAlpha(0.42f), inner.getX(),
                                                    inner.getY(), blockColour.withAlpha(0.14f),
                                                    inner.getX(), inner.getBottom(), false));
-            g.fillRoundedRectangle(inner, 2.0f);
+            ruin::fillRoundedRectangle(g, inner, 2.0f);
             g.setColour(blockColour.withAlpha(0.85f));
             g.fillRect(inner.getX(), inner.getY(), 2.0f, inner.getHeight());  // accent spine
             g.setColour(juce::Colours::white.withAlpha(0.12f));
             g.drawRoundedRectangle(inner, 2.0f, 1.0f);  // subtle glass edge
             if (w > MIN_WIDTH_FOR_NAME) {
                 g.setColour(juce::Colours::white);
-                g.drawText(name, block.toNearestInt().reduced(4, 0),
+                ruin::drawText(g, name, block.toNearestInt().reduced(4, 0),
                            juce::Justification::centredLeft, true);
             }
         };
@@ -979,7 +980,7 @@ void paintStatusGlyph(juce::Graphics& g, juce::Rectangle<float> box, StatusGlyph
     switch (glyph) {
         case StatusGlyph::BeatMode:
             g.setFont(FontManager::getInstance().getUIFont(12.0f));
-            g.drawText(juce::CharPointer_UTF8("\xe2\x99\xa9"), box, juce::Justification::centred,
+            ruin::drawText(g, juce::CharPointer_UTF8("\xe2\x99\xa9"), box, juce::Justification::centred,
                        false);
             return;
         case StatusGlyph::Warp:
@@ -1069,10 +1070,10 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
         const auto chipArea = headerArea.removeFromLeft(HEADER_HEIGHT).reduced(2, 3);
         if (chipArea.intersects(g.getClipBounds())) {
             g.setColour(headerForeground.withAlpha(0.22f));
-            g.fillRoundedRectangle(chipArea.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, chipArea.toFloat(), 2.0f);
             g.setColour(headerForeground);
             g.setFont(FontManager::getInstance().getUIFont(9.5f).boldened());
-            g.drawText(ara->substring(0, 1).toUpperCase(), chipArea, juce::Justification::centred,
+            ruin::drawText(g, ara->substring(0, 1).toUpperCase(), chipArea, juce::Justification::centred,
                        false);
         }
     }
@@ -1084,11 +1085,11 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
         const auto chipArea = headerArea.removeFromLeft(HEADER_HEIGHT + 8).reduced(2, 3);
         if (chipArea.intersects(g.getClipBounds())) {
             g.setColour(juce::Colours::black.withAlpha(0.35f));
-            g.fillRoundedRectangle(chipArea.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, chipArea.toFloat(), 2.0f);
             g.setColour(headerForeground);
             g.drawRoundedRectangle(chipArea.toFloat().reduced(0.5f), 2.0f, 1.0f);
             g.setFont(FontManager::getInstance().getUIFont(9.5f).boldened());
-            g.drawText("+" + juce::String(static_cast<int>(hidden)), chipArea,
+            ruin::drawText(g, "+" + juce::String(static_cast<int>(hidden)), chipArea,
                        juce::Justification::centred, false);
         }
     }
@@ -1108,7 +1109,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             // On the colour end of the fade, white marks sit in a dark socket (#3307).
             const int width = markW * static_cast<int>(marks.size());
             g.setColour(headMarkSocket());
-            g.fillRoundedRectangle(
+            ruin::fillRoundedRectangle(g,
                 headerArea.withLeft(headerArea.getRight() - width).toFloat().reduced(0.0f, 2.0f),
                 3.0f);
         }
@@ -1122,7 +1123,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
         const auto count = juce::String(int(clip.midiNotes.size())) + " notes";
         g.setFont(FontManager::getInstance().getUIFont(11.5f));
         g.setColour(headerForeground.withMultipliedAlpha(.88f));
-        g.drawText(count, headerArea.removeFromRight(76).reduced(5, 0),
+        ruin::drawText(g, count, headerArea.removeFromRight(76).reduced(5, 0),
                    juce::Justification::centredRight);
     }
 
@@ -1142,7 +1143,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             if (compact) {
                 // A shadow keeps the name readable over the waveform.
                 g.setColour(deriveClipTint(colour).withAlpha(0.9f));
-                g.drawText(displayName, nameArea.translated(1, 1), juce::Justification::centredLeft,
+                ruin::drawText(g, displayName, nameArea.translated(1, 1), juce::Justification::centredLeft,
                            true);
             }
             if (!compact && fullBar) {
@@ -1150,7 +1151,7 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
                 const auto textWidth =
                     juce::GlyphArrangement::getStringWidthInt(g.getCurrentFont(), displayName);
                 g.setColour(headMarkSocket());
-                g.fillRoundedRectangle(
+                ruin::fillRoundedRectangle(g,
                     nameArea.withWidth(juce::jmin(nameArea.getWidth(), textWidth))
                         .expanded(3, 0)
                         .toFloat()
@@ -1160,7 +1161,9 @@ void ClipComponent::paintClipHeader(juce::Graphics& g, const ClipInfo& clip,
             } else {
                 g.setColour(headerForeground);
             }
-            g.drawText(displayName, nameArea, juce::Justification::centredLeft, true);
+            const auto nameInk = !compact && fullBar ? juce::Colours::white.withAlpha(.92f) : headerForeground;
+            if (ghosted || compact || !ruin::text(g, displayName, nameArea, juce::Justification::centredLeft, nameInk))
+                g.drawText(displayName, nameArea, juce::Justification::centredLeft, true);
         }
     }
 }
@@ -1169,14 +1172,15 @@ void ClipComponent::paintResizeHandles(juce::Graphics& g, juce::Rectangle<int> b
     auto handleColour = juce::Colours::white.withAlpha(0.5f);
 
     // Left handle
-    auto leftHandle = bounds.removeFromLeft(RESIZE_HANDLE_WIDTH);
+    const auto trim = ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH);
+    auto leftHandle = bounds.removeFromLeft(trim.left);
     if (hoverLeftEdge_) {
         g.setColour(handleColour);
         g.fillRect(leftHandle);
     }
 
     // Right handle
-    auto rightHandle = bounds.removeFromRight(RESIZE_HANDLE_WIDTH);
+    auto rightHandle = bounds.removeFromRight(trim.right);
     if (hoverRightEdge_) {
         g.setColour(handleColour);
         g.fillRect(rightHandle);
@@ -1408,10 +1412,10 @@ void ClipComponent::paintVolumeLine(juce::Graphics& g, const ClipInfo& clip,
                                            textHeight);
             if (waveformArea.contains(box) && !box.intersects(handle)) {
                 g.setColour(juce::Colours::black.withAlpha(.74f));
-                g.fillRoundedRectangle(box.expanded(2, 0).toFloat(), 3.f);
+                ruin::fillRoundedRectangle(g, box.expanded(2, 0).toFloat(), 3.f);
                 g.setColour(juce::Colours::white);
                 g.setFont(font);
-                g.drawText(dbText, box, juce::Justification::centredRight);
+                ruin::drawText(g, dbText, box, juce::Justification::centredRight);
                 break;
             }
         }
@@ -1452,9 +1456,9 @@ void ClipComponent::paintVolumeHandle(juce::Graphics& g) {
                           ? volumeDragAdjustsGain_
                           : mouseIsOver_ && juce::ModifierKeys::getCurrentModifiers().isShiftDown();
     g.setColour(juce::Colours::black.withAlpha(.74f));
-    g.fillRoundedRectangle(handle.expanded(1.f), 5.f);
+    ruin::fillRoundedRectangle(g, handle.expanded(1.f), 5.f);
     g.setColour(juce::Colours::white.withAlpha(active ? 1.f : .8f));
-    g.fillRoundedRectangle(handle, 4.f);
+    ruin::fillRoundedRectangle(g, handle, 4.f);
     g.setColour(juce::Colours::black.withAlpha(.8f));
     const auto centre = handle.getCentre();
     const float half = std::min(5.f, handle.getWidth() * .25f);
@@ -3377,12 +3381,12 @@ bool ClipComponent::isPartOfMultiSelection() const {
 // Helpers
 // ============================================================================
 
-bool ClipComponent::isOnLeftEdge(int x) {
-    return x < RESIZE_HANDLE_WIDTH;
+bool ClipComponent::isOnLeftEdge(int x) const {
+    return ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH).at(x) == ruin::Part::start;
 }
 
 bool ClipComponent::isOnRightEdge(int x) const {
-    return x > getWidth() - RESIZE_HANDLE_WIDTH;
+    return ruin::grips(getWidth(), RESIZE_HANDLE_WIDTH).at(x) == ruin::Part::end;
 }
 
 // The fade/volume handle geometry lives in the shared hit tester (#1721);

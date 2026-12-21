@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/SequencerFaceplate.hpp"
 
 #include <BinaryData.h>
@@ -21,7 +22,7 @@ juce::Colour colour(magda::ColourRole role) {
 
 void fillField(juce::Graphics& g, juce::Rectangle<float> cell) {
     g.setColour(colour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(cell, kCellRadius);
+    ruin::fillRoundedRectangle(g, cell, kCellRadius);
     g.setColour(colour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(cell.reduced(0.5f), kCellRadius, 1.0f);
 }
@@ -73,7 +74,7 @@ juce::Rectangle<float> cellBounds(juce::Rectangle<int> area, int step, int numSt
 void drawRowLabel(juce::Graphics& g, juce::Rectangle<int> gutter, const juce::String& text) {
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
     g.setColour(colour(ActiveTheme::DEVICE_DIM));
-    g.drawText(text, gutter.withTrimmedRight(8), juce::Justification::centredRight, true);
+    ruin::drawText(g, text, gutter.withTrimmedRight(8), juce::Justification::centredRight, true);
 }
 
 void drawRuler(juce::Graphics& g, juce::Rectangle<int> columns, int numSteps, int playStep) {
@@ -84,7 +85,7 @@ void drawRuler(juce::Graphics& g, juce::Rectangle<int> columns, int numSteps, in
             continue;
         const auto cell = cellBounds(columns, i, numSteps);
         g.setColour(colour(playing ? ActiveTheme::DEVICE_GREEN : ActiveTheme::DEVICE_DIM));
-        g.drawText(juce::String(i + 1), cell.withWidth(28.0f).toNearestInt(),
+        ruin::drawText(g, juce::String(i + 1), cell.withWidth(28.0f).toNearestInt(),
                    juce::Justification::centredLeft, false);
     }
 }
@@ -99,11 +100,11 @@ void drawToggleRow(juce::Graphics& g, juce::Rectangle<int> columns, int numSteps
             continue;
         }
         g.setColour(lit.withAlpha(0.16f));
-        g.fillRoundedRectangle(cell, kCellRadius);
+        ruin::fillRoundedRectangle(g, cell, kCellRadius);
         g.setColour(lit.withAlpha(0.4f));
         g.drawRoundedRectangle(cell.reduced(0.5f), kCellRadius, 1.0f);
         g.setColour(lit);
-        g.fillRoundedRectangle(cell.reduced(juce::jmin(7.0f, cell.getWidth() * 0.12f), 0.0f)
+        ruin::fillRoundedRectangle(g, cell.reduced(juce::jmin(7.0f, cell.getWidth() * 0.12f), 0.0f)
                                    .withSizeKeepingCentre(cell.getWidth() * 0.76f, 3.0f),
                                1.5f);
     }
@@ -115,7 +116,7 @@ void drawBarRow(juce::Graphics& g, juce::Rectangle<int> columns, int numSteps,
     for (int i = 0; i < numSteps; ++i) {
         const auto cell = cellBounds(columns, i, numSteps);
         g.setColour(colour(ActiveTheme::DEVICE_WELL));
-        g.fillRoundedRectangle(cell, kCellRadius);
+        ruin::fillRoundedRectangle(g, cell, kCellRadius);
         g.setColour(colour(ActiveTheme::DEVICE_FIELD_BORDER));
         g.drawRoundedRectangle(cell.reduced(0.5f), kCellRadius, 1.0f);
 
@@ -124,10 +125,10 @@ void drawBarRow(juce::Graphics& g, juce::Rectangle<int> columns, int numSteps,
         auto bar = inner.withTrimmedTop(inner.getHeight() * (1.0f - value));
         if (bar.getHeight() > 2.0f) {
             g.setColour(lit.withAlpha(0.32f));
-            g.fillRoundedRectangle(bar, 2.0f);
+            ruin::fillRoundedRectangle(g, bar, 2.0f);
         }
         g.setColour(lit);
-        g.fillRoundedRectangle(bar.withHeight(2.0f), 1.0f);
+        ruin::fillRoundedRectangle(g, bar.withHeight(2.0f), 1.0f);
     }
 }
 
@@ -142,7 +143,7 @@ void drawButtonPair(juce::Graphics& g, juce::Rectangle<int> box, Glyph top, bool
     if (box.isEmpty())
         return;
     g.setColour(colour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(box.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, box.toFloat(), 4.0f);
     g.setColour(colour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(box.toFloat().reduced(0.5f), 4.0f, 1.0f);
 
@@ -225,7 +226,7 @@ void drawNoteBar(juce::Graphics& g, juce::Rectangle<float> bar, int velocity, bo
         return;
     }
     g.setColour(green.withAlpha(0.45f + 0.55f * static_cast<float>(velocity) / 127.0f));
-    g.fillRoundedRectangle(bar, 2.5f);
+    ruin::fillRoundedRectangle(g, bar, 2.5f);
 }
 
 std::unique_ptr<magda::SvgButton> makeExpandButton() {
@@ -244,10 +245,10 @@ juce::Rectangle<int> expandButtonBounds(juce::Rectangle<int> ruler) {
 void drawNoteCell(juce::Graphics& g, juce::Rectangle<float> cell, const NoteCell& note) {
     const auto green = colour(ActiveTheme::DEVICE_GREEN);
     g.setColour(colour(ActiveTheme::DEVICE_FIELD));
-    g.fillRoundedRectangle(cell, kCellRadius);
+    ruin::fillRoundedRectangle(g, cell, kCellRadius);
     if (note.playing) {
         g.setColour(green.withAlpha(0.14f));
-        g.fillRoundedRectangle(cell, kCellRadius);
+        ruin::fillRoundedRectangle(g, cell, kCellRadius);
     }
 
     auto border = colour(ActiveTheme::DEVICE_FIELD_BORDER);
@@ -263,7 +264,7 @@ void drawNoteCell(juce::Graphics& g, juce::Rectangle<float> cell, const NoteCell
     g.drawRoundedRectangle(cell.reduced(thickness * 0.5f), kCellRadius, thickness);
 
     g.setColour(colour(note.sounds ? ActiveTheme::DEVICE_VALUE_TEXT : ActiveTheme::DEVICE_DIM2));
-    g.drawText(note.text, cell.toNearestInt(), juce::Justification::centred, false);
+    ruin::drawText(g, note.text, cell.toNearestInt(), juce::Justification::centred, false);
 }
 
 namespace {
@@ -311,7 +312,7 @@ void drawKeyboard(juce::Graphics& g, juce::Rectangle<float> area, int baseNote, 
         g.drawVerticalLine(juce::roundToInt(key.getRight()), key.getY(), key.getBottom());
         if (n % 12 == 0 || lit) {
             g.setColour(lit ? kWhiteKey : kBlackKey.withAlpha(0.6f));
-            g.drawText(noteName(note), key.reduced(3.0f, 3.0f).toNearestInt(),
+            ruin::drawText(g, noteName(note), key.reduced(3.0f, 3.0f).toNearestInt(),
                        juce::Justification::bottomLeft, false);
         }
         ++whiteIdx;
@@ -326,7 +327,7 @@ void drawKeyboard(juce::Graphics& g, juce::Rectangle<float> area, int baseNote, 
         const juce::Rectangle<float> key{area.getX() + whiteIdx * whiteW - blackW / 2.0f,
                                          area.getY(), blackW, blackH};
         g.setColour(isLit(baseNote + n) ? green : kBlackKey);
-        g.fillRoundedRectangle(key.withTrimmedTop(-3.0f), 3.0f);
+        ruin::fillRoundedRectangle(g, key.withTrimmedTop(-3.0f), 3.0f);
     }
 
     g.setColour(colour(ActiveTheme::DEVICE_FIELD_BORDER));
@@ -372,7 +373,7 @@ namespace {
 
 void drawOctaveButton(juce::Graphics& g, juce::Rectangle<int> area, bool enabled, bool plus) {
     g.setColour(colour(ActiveTheme::DEVICE_WELL));
-    g.fillRoundedRectangle(area.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, area.toFloat(), 4.0f);
     g.setColour(colour(ActiveTheme::DEVICE_FIELD_BORDER));
     g.drawRoundedRectangle(area.toFloat().reduced(0.5f), 4.0f, 1.0f);
     g.setColour(colour(enabled ? ActiveTheme::DEVICE_TEXT : ActiveTheme::DEVICE_ICON_INACTIVE));
@@ -413,7 +414,7 @@ void NotePicker::resized() {
 void NotePicker::paint(juce::Graphics& g) {
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
     g.setColour(colour(ActiveTheme::DEVICE_DIM));
-    g.drawText(noteName(baseNote_) + " - " + noteName(baseNote_ + kOctaves * 12 - 1), labelArea_,
+    ruin::drawText(g, noteName(baseNote_) + " - " + noteName(baseNote_ + kOctaves * 12 - 1), labelArea_,
                juce::Justification::centredLeft, false);
     drawOctaveButton(g, downArea_, baseNote_ > 0, false);
     drawOctaveButton(g, upArea_, baseNote_ + (kOctaves + 1) * 12 <= 128, true);
@@ -461,14 +462,14 @@ void DrumPicker::paint(juce::Graphics& g) {
         const bool lit = isLit_(drum.note);
         if (lit) {
             g.setColour(green.withAlpha(0.18f));
-            g.fillRoundedRectangle(chip, kCellRadius);
+            ruin::fillRoundedRectangle(g, chip, kCellRadius);
             g.setColour(green.withAlpha(0.6f));
             g.drawRoundedRectangle(chip.reduced(0.5f), kCellRadius, 1.0f);
         } else {
             fillField(g, chip);
         }
         g.setColour(colour(lit ? ActiveTheme::DEVICE_VALUE_TEXT : ActiveTheme::DEVICE_DIM));
-        g.drawText(drum.name, chip.reduced(6.0f, 0.0f).toNearestInt(), juce::Justification::centred,
+        ruin::drawText(g, drum.name, chip.reduced(6.0f, 0.0f).toNearestInt(), juce::Justification::centred,
                    true);
     }
 }
@@ -549,7 +550,7 @@ void SettingsStrip::paint(juce::Graphics& g) {
     g.setFont(FontManager::getInstance().getUIFont(11.5f));
     for (const auto& item : items_) {
         g.setColour(colour(ActiveTheme::DEVICE_DIM));
-        g.drawText(item.caption, item.captionBounds, juce::Justification::centredLeft, false);
+        ruin::drawText(g, item.caption, item.captionBounds, juce::Justification::centredLeft, false);
         if (dynamic_cast<LinkableTextSlider*>(item.control) != nullptr)
             fillField(g, item.control->getBounds().toFloat());
     }
@@ -578,7 +579,7 @@ void ValueMenuItem::resized() {
 void ValueMenuItem::paint(juce::Graphics& g) {
     g.setColour(findColour(juce::PopupMenu::textColourId));
     g.setFont(FontManager::getInstance().getUIFont(13.0f));
-    g.drawText(caption_, getLocalBounds().withTrimmedLeft(12), juce::Justification::centredLeft,
+    ruin::drawText(g, caption_, getLocalBounds().withTrimmedLeft(12), juce::Justification::centredLeft,
                false);
 }
 

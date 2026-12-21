@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MixerDebugPanel.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -53,7 +54,7 @@ MixerDebugPanel::MixerDebugPanel() {
 void MixerDebugPanel::paint(juce::Graphics& g) {
     // Semi-transparent dark background
     g.setColour(juce::Colour(0xE0101015));
-    g.fillRoundedRectangle(getLocalBounds().toFloat(), 8.0f);
+    ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), 8.0f);
 
     // Border
     g.setColour(ActiveTheme::getColour(ActiveTheme::ACCENT_MODULATION));
@@ -63,13 +64,13 @@ void MixerDebugPanel::paint(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY).withAlpha(0.5f));
     int handleWidth = 40;
     int handleX = (getWidth() - handleWidth) / 2;
-    g.fillRoundedRectangle(static_cast<float>(handleX), 3.0f, static_cast<float>(handleWidth), 3.0f,
+    ruin::fillRoundedRectangle(g, static_cast<float>(handleX), 3.0f, static_cast<float>(handleWidth), 3.0f,
                            1.5f);
 
     // Title
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
     g.setFont(13.0f);
-    g.drawText("Mixer Debug (F12)", 10, 12, getWidth() - 20, 20, juce::Justification::centred);
+    ruin::drawText(g, "Mixer Debug (F12)", 10, 12, getWidth() - 20, 20, juce::Justification::centred);
 }
 
 void MixerDebugPanel::resized() {

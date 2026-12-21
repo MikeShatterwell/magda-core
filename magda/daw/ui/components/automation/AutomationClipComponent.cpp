@@ -50,13 +50,9 @@ void AutomationClipComponent::paint(juce::Graphics& g) {
     // Translucent body: automation clips must read as a different species
     // from MIDI/audio clips at a glance — the lane shows through them.
     const float fillAlpha = isSelected_ ? 0.5f : (isHovered_ ? 0.42f : 0.35f);
-    g.setColour(bgColour.withAlpha(fillAlpha));
-    g.fillRoundedRectangle(bounds.toFloat(), 3.0f);
-
-    // Draw border (kept solid so the clip bounds stay crisp)
-    g.setColour(isSelected_ ? ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT)
-                            : bgColour.withAlpha(0.9f));
-    g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 3.0f, 1.0f);
+    ruin::surface(g, bounds, ruin::Surface::clip, bgColour.withAlpha(fillAlpha),
+                  isSelected_ ? ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT)
+                              : bgColour.withAlpha(.9f), 3);
 
     // Draw mini curve preview
     auto curveBounds = bounds.reduced(4);
@@ -81,13 +77,15 @@ void AutomationClipComponent::paint(juce::Graphics& g) {
     }
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT));
     g.setFont(FontManager::getInstance().getUIFont(10.0f));
-    g.drawText(clip->name, headerArea, juce::Justification::centredLeft, true);
+    if (!ruin::label(g, headerArea, clip->name, ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT), 9.f))
+        g.drawText(clip->name, headerArea, juce::Justification::centredLeft, true);
 
     // Resize handles visual indication when hovered
     if (isHovered_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0x44 / 255.0f));
-        g.fillRect(0, 0, RESIZE_EDGE_WIDTH, getHeight());
-        g.fillRect(getWidth() - RESIZE_EDGE_WIDTH, 0, RESIZE_EDGE_WIDTH, getHeight());
+        const auto trim = ruin::grips(getWidth(), RESIZE_EDGE_WIDTH, true);
+        g.fillRect(0, 0, trim.left, getHeight());
+        g.fillRect(getWidth() - trim.right, 0, trim.right, getHeight());
     }
 
     // Loop indicator. Positions computed per-line in double: accumulating a

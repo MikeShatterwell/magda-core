@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinControls.hpp"
 #include "CurvePointComponent.hpp"
 
 #include "CurveEditorBase.hpp"
@@ -50,11 +51,9 @@ void CurvePointComponent::paint(juce::Graphics& g) {
     const auto pointRect =
         juce::Rectangle<float>(centerX - radius, centerY - radius, pointSize, pointSize);
 
-    g.setColour(isHovered_ ? accent.brighter(0.25f) : accent);
-    if (isHardPoint)
-        g.fillRect(pointRect);
-    else
-        g.fillEllipse(pointRect);
+    ruin::surface(g, pointRect.toNearestInt(), ruin::Surface::selection,
+                  isHovered_ ? accent.brighter(.25f) : accent, juce::Colours::transparentBlack,
+                  isHardPoint ? 0 : juce::roundToInt(radius));
 
     if (isSelected_) {
         const auto rr = radius + 2.0f;

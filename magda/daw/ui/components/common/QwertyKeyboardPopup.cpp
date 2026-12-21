@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "QwertyKeyboardPopup.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -132,7 +133,7 @@ juce::Rectangle<float> QwertyKeyboardPopup::blackKeyBounds(const BlackKey& bk) c
 }
 
 void QwertyKeyboardPopup::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     // Outer border
     g.setColour(ActiveTheme::getBorderColour());
@@ -174,14 +175,14 @@ void QwertyKeyboardPopup::paint(juce::Graphics& g) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::QWERTY_WHITE_KEY_NOTE_TEXT));
         g.setFont(noteFont);
         auto noteLabelRect = rect.removeFromBottom(14.0f).reduced(2.0f, 2.0f);
-        g.drawText(formatNoteName(key.semitone, baseOctave + key.octaveOffset),
+        ruin::drawText(g, formatNoteName(key.semitone, baseOctave + key.octaveOffset),
                    noteLabelRect.toNearestInt(), juce::Justification::centred);
 
         // QWERTY letter near the middle-top of the key, scaled up for visibility.
         g.setFont(letterFont);
         g.setColour(ActiveTheme::getColour(ActiveTheme::INPUT_BACKGROUND));
         auto letterRect = rect;
-        g.drawText(juce::String::charToString(key.letter), letterRect.toNearestInt(),
+        ruin::drawText(g, juce::String::charToString(key.letter), letterRect.toNearestInt(),
                    juce::Justification::centred);
     }
 
@@ -200,13 +201,13 @@ void QwertyKeyboardPopup::paint(juce::Graphics& g) {
         g.setFont(noteFont);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.75f));
         auto noteLabelRect = rect.removeFromBottom(12.0f).reduced(2.0f, 1.0f);
-        g.drawText(sharpAccidental(bk.semitone), noteLabelRect.toNearestInt(),
+        ruin::drawText(g, sharpAccidental(bk.semitone), noteLabelRect.toNearestInt(),
                    juce::Justification::centred);
 
         // QWERTY letter
         g.setFont(letterFont);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT));
-        g.drawText(juce::String::charToString(bk.letter), rect.toNearestInt(),
+        ruin::drawText(g, juce::String::charToString(bk.letter), rect.toNearestInt(),
                    juce::Justification::centred);
     }
 }

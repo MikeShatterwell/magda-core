@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "PresetBrowserContent.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -21,13 +22,13 @@ PresetBrowserContent::PresetBrowserContent() {
 }
 
 void PresetBrowserContent::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getPanelBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getPanelBackgroundColour());
 
     // Placeholder content area
     auto contentArea = getLocalBounds().reduced(10).withTrimmedTop(70);
     g.setColour(ActiveTheme::getSecondaryTextColour());
     g.setFont(FontManager::getInstance().getUIFont(12.0f));
-    g.drawText("Preset browser will appear here", contentArea, juce::Justification::centredTop);
+    ruin::drawText(g, "Preset browser will appear here", contentArea, juce::Justification::centredTop);
 }
 
 void PresetBrowserContent::resized() {

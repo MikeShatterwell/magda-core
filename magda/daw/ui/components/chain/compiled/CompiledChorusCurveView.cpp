@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledChorusCurveView.hpp"
 
 #include <algorithm>
@@ -207,7 +208,7 @@ void CompiledChorusCurveView::paint(juce::Graphics& g) {
     const juce::String voiceLabel = juce::String(voices_) + (voices_ == 1 ? " VOICE" : " VOICES");
     g.setFont(FontManager::getInstance().getMonoFont(11.0f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.75f));
-    g.drawText(
+    ruin::drawText(g,
         voiceLabel,
         juce::Rectangle<float>(plot.getX() + 6.0f, plot.getY() + 4.0f, 80.0f, 14.0f).toNearestInt(),
         juce::Justification::centredLeft);
@@ -237,7 +238,7 @@ void CompiledChorusCurveView::paint(juce::Graphics& g) {
             rateHz_ >= 10.0f ? juce::String(rateHz_, 1) + " Hz" : juce::String(rateHz_, 2) + " Hz";
     }
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.6f));
-    g.drawText(
+    ruin::drawText(g,
         rateLabel,
         juce::Rectangle<float>(plot.getRight() - 80.0f - 6.0f, plot.getY() + 4.0f, 80.0f, 14.0f)
             .toNearestInt(),

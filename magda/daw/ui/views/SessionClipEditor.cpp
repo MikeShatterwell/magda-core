@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "SessionClipEditor.hpp"
 
 #include <cmath>
@@ -29,7 +30,7 @@ class SessionClipEditor::WaveformDisplay : public juce::Component {
         auto bounds = getLocalBounds();
 
         // Background
-        g.fillAll(ActiveTheme::getColour(ActiveTheme::BACKGROUND));
+        ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::BACKGROUND));
 
         // Border
         g.setColour(ActiveTheme::getBorderColour());
@@ -41,7 +42,7 @@ class SessionClipEditor::WaveformDisplay : public juce::Component {
             // No waveform to show
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(14.0f));
-            g.drawText("No audio source", bounds, juce::Justification::centred);
+            ruin::drawText(g, "No audio source", bounds, juce::Justification::centred);
             return;
         }
 
@@ -129,7 +130,7 @@ class SessionClipEditor::WaveformDisplay : public juce::Component {
 
                     // Draw "L" label
                     g.setFont(FontManager::getInstance().getUIFontBold(10.0f));
-                    g.drawText("L", loopStartX + 2, waveformBounds.getY(), 20, 20,
+                    ruin::drawText(g, "L", loopStartX + 2, waveformBounds.getY(), 20, 20,
                                juce::Justification::centredLeft);
                 }
             }
@@ -137,7 +138,7 @@ class SessionClipEditor::WaveformDisplay : public juce::Component {
             // Waveform loading
             g.setColour(ActiveTheme::getSecondaryTextColour());
             g.setFont(FontManager::getInstance().getUIFont(14.0f));
-            g.drawText("Loading waveform...", bounds, juce::Justification::centred);
+            ruin::drawText(g, "Loading waveform...", bounds, juce::Justification::centred);
         }
     }
 
@@ -261,7 +262,7 @@ void SessionClipEditor::setupFooter() {
 }
 
 void SessionClipEditor::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     // Draw header background
     auto headerBounds = getLocalBounds().removeFromTop(HEADER_HEIGHT);

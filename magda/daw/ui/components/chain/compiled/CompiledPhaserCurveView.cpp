@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledPhaserCurveView.hpp"
 
 #include <algorithm>
@@ -351,7 +352,7 @@ void CompiledPhaserCurveView::paint(juce::Graphics& g) {
         const int textH = 14;
         const float lx =
             juce::jlimit(plot.getX() + 2.0f, plot.getRight() - textW - 2.0f, x - textW * 0.5f);
-        g.drawText(text,
+        ruin::drawText(g, text,
                    juce::Rectangle<float>(lx, plot.getY() + 2.0f, textW, textH).toNearestInt(),
                    juce::Justification::centred);
     };

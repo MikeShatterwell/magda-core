@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "AudioSettingsPage.hpp"
 
 #include "../../../audio/AudioDriverUtils.hpp"
@@ -802,7 +803,7 @@ void AudioSettingsPage::paint(juce::Graphics& g) {
 
     const auto bar = statusBounds_.toFloat();
     g.setColour(ActiveTheme::getBackgroundColour());
-    g.fillRoundedRectangle(bar, 6.0f);
+    ruin::fillRoundedRectangle(g, bar, 6.0f);
     g.setColour(ActiveTheme::getBorderColour());
     g.drawRoundedRectangle(bar.reduced(0.5f), 6.0f, 1.0f);
     const bool open = audio_ != nullptr && audio_->status().deviceOpen;

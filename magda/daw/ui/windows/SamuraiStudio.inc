@@ -131,7 +131,7 @@
                     bool sw=bool(v["switch"]);
                     if(sw)col=key=="rose"?C(0xff603947):key=="blue"?C(0xff234e70):C(0xff26384a);
                     if(control && i==over)col=col.brighter(.21f);
-                    g.setColour(col);g.fillRoundedRectangle(b,juce::jmin(5.f,b.getWidth()*.2f,b.getHeight()*.2f));
+                    g.setColour(col);::magda::ruin::fillRoundedRectangle(g, b,juce::jmin(5.f,b.getWidth()*.2f,b.getHeight()*.2f));
                     if(!control)continue;
                     if(sw){
                         float scale=b.getWidth()<90?.68f:1.f;
@@ -140,7 +140,7 @@
                     }else if(key!="tab" && !v["operation"].toString().startsWith("Page ") && !v["operation"].toString().startsWith("Cell ")){
                         g.setColour(C(0x44ffffff));g.drawHorizontalLine(int(b.getY()+1),b.getX()+4,b.getRight()-4);
                         if(int(data["page"])==1 && b.getWidth()>35){
-                            g.setColour(impactInk(v["scope"].toString()));g.fillRoundedRectangle(b.getX()+1,b.getY()+3,3.f,b.getHeight()-6,1.f);
+                            g.setColour(impactInk(v["scope"].toString()));::magda::ruin::fillRoundedRectangle(g, b.getX()+1,b.getY()+3,3.f,b.getHeight()-6,1.f);
                         }
                     }
                     bool plain=sw||key=="button"||key=="tab";
@@ -156,7 +156,7 @@
                 auto size=float(int(v["size"]));
                 g.setColour(col);
                 g.setFont(juce::Font(juce::FontOptions(size,(control||kind=="title")?juce::Font::bold:juce::Font::plain)));
-                g.drawFittedText(label,r,control?juce::Justification::centred:juce::Justification::centredLeft,1,.76f);
+                ::magda::ruin::drawFittedText(g, label,r,control?juce::Justification::centred:juce::Justification::centredLeft,1,.76f);
             }
             if(over<0 || panel.busy || int(data["page"])!=1)return;
             auto cmd=items[over]["operation"].toString();
@@ -178,12 +178,12 @@
                 g.setColour(tint);g.drawRoundedRectangle(dst.toFloat().withHeight(136),5,2);
                 if(remove)g.drawLine(float(dst.getX()),float(dst.getY()+44),float(dst.getRight()),float(dst.getY()),3);
                 else {
-                    g.setColour(tone("well"));g.fillRoundedRectangle(dst.toFloat().reduced(2),4);
+                    g.setColour(tone("well"));::magda::ruin::fillRoundedRectangle(g, dst.toFloat().reduced(2),4);
                     text(g,(copy?Str("+ "):Str())+cell["label"].toString(),dst.getX()+2,dst.getY(),58,44,14,tint,true,juce::Justification::centred);
                 }
                 auto msg=(copy?Str("Repeat  "):remove?Str("Remove  "):Str("Move  "))+cell["label"].toString()+
                     (remove?Str("  /  cell "):Str("  /  to cell "))+Str(from+step+1);
-                g.setColour(tone("well"));g.fillRoundedRectangle(13,338,780,42,5);
+                g.setColour(tone("well"));::magda::ruin::fillRoundedRectangle(g, 13,338,780,42,5);
                 text(g,"PREVIEW     "+msg,24,338,750,42,16,tint,true);
                 return;
             }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "SvgButton.hpp"
 
 #include <juce_graphics/juce_graphics.h>
@@ -213,11 +214,11 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
                 // so the glyph (drawn padded on top) reads as a solid tile.
                 if (drawOn && fillsWhenOn()) {
                     g.setColour(activeBackground);
-                    g.fillRoundedRectangle(getLocalBounds().toFloat(), radius);
+                    ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), radius);
                     daw::ui::skeuo::shadeInset(g, getLocalBounds().toFloat(), radius);
                 } else if (hasNormalBackgroundColor) {
                     g.setColour(normalBackground);
-                    g.fillRoundedRectangle(getLocalBounds().toFloat(), radius);
+                    ruin::fillRoundedRectangle(g, getLocalBounds().toFloat(), radius);
                     daw::ui::skeuo::shadeRaised(g, getLocalBounds().toFloat(), radius);
                 }
                 themedIcon->drawWithin(g, getLocalBounds().toFloat().reduced(iconPadding),
@@ -240,7 +241,7 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
         // Fallback: draw button name as text
         g.setColour(normal);
         g.setFont(12.0f);
-        g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred);
+        ruin::drawText(g, getButtonText(), getLocalBounds(), juce::Justification::centred);
         return;
     }
 
@@ -278,18 +279,18 @@ void SvgButton::paintButton(juce::Graphics& g, bool shouldDrawButtonAsHighlighte
     auto bgBounds = getLocalBounds().toFloat().reduced(0.5f);
     if (isActive && fillsWhenOn()) {
         g.setColour(activeBackground);
-        g.fillRoundedRectangle(bgBounds, radius);
+        ruin::fillRoundedRectangle(g, bgBounds, radius);
         daw::ui::skeuo::shadeInset(g, bgBounds, radius);
     } else if (shouldDrawButtonAsDown) {
         g.setColour(iconColor.withAlpha(0.2f));
-        g.fillRoundedRectangle(bgBounds, radius);
+        ruin::fillRoundedRectangle(g, bgBounds, radius);
     } else if (shouldDrawButtonAsHighlighted) {
         g.setColour(hoverBackgroundRole_ ? ActiveTheme::getColour(*hoverBackgroundRole_)
                                          : iconColor.withAlpha(0.1f));
-        g.fillRoundedRectangle(bgBounds, radius);
+        ruin::fillRoundedRectangle(g, bgBounds, radius);
     } else if (hasNormalBackgroundColor) {
         g.setColour(normalBackground);
-        g.fillRoundedRectangle(bgBounds, radius);
+        ruin::fillRoundedRectangle(g, bgBounds, radius);
         daw::ui::skeuo::shadeRaised(g, bgBounds, radius);
     }
 
@@ -334,15 +335,15 @@ void SvgButton::paintGlyphText(juce::Graphics& g, bool drawOn, bool highlighted,
                          : juce::jlimit(2.0f, 8.0f, juce::jmin(getWidth(), getHeight()) * 0.15f);
     if (drawOn && fillsWhenOn()) {
         g.setColour(onBackground());
-        g.fillRoundedRectangle(bounds.reduced(0.5f), radius);
+        ruin::fillRoundedRectangle(g, bounds.reduced(0.5f), radius);
         daw::ui::skeuo::shadeInset(g, bounds.reduced(0.5f), radius);
     } else if (hasNormalBackgroundColor) {
         g.setColour(resolveThemeColour(normalBackgroundColor, normalBackgroundColorRole_));
-        g.fillRoundedRectangle(bounds.reduced(0.5f), radius);
+        ruin::fillRoundedRectangle(g, bounds.reduced(0.5f), radius);
         daw::ui::skeuo::shadeRaised(g, bounds.reduced(0.5f), radius);
     } else if (highlighted && hoverBackgroundRole_) {
         g.setColour(ActiveTheme::getColour(*hoverBackgroundRole_));
-        g.fillRoundedRectangle(bounds.reduced(0.5f), radius);
+        ruin::fillRoundedRectangle(g, bounds.reduced(0.5f), radius);
     }
     if (hasBorder) {
         g.setColour(drawOn && bordersWhenOn() ? onBorder()
@@ -359,7 +360,7 @@ void SvgButton::paintGlyphText(juce::Graphics& g, bool drawOn, bool highlighted,
                             : resolveThemeColour(r.inactive, r.inactiveRole);
     g.setColour(colour.withMultipliedAlpha(isEnabled() ? 1.0f : 0.25f));
     g.setFont(FontManager::getInstance().getUIFontBold(juce::jmin(12.0f, getHeight() * 0.7f)));
-    g.drawText(letterGlyph_, getLocalBounds(), juce::Justification::centred, false);
+    ruin::drawText(g, letterGlyph_, getLocalBounds(), juce::Justification::centred, false);
 }
 
 }  // namespace magda

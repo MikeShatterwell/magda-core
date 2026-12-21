@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MixerToggleRail.hpp"
 
 #include <BinaryData.h>
@@ -69,7 +70,7 @@ MixerToggleRail::MixerToggleRail() {
 }
 
 void MixerToggleRail::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
     g.setColour(ActiveTheme::getBorderColour());
     g.fillRect(getWidth() - 1, 0, 1, getHeight());
     if (!showsLabels())
@@ -81,12 +82,12 @@ void MixerToggleRail::paint(juce::Graphics& g) {
             ActiveTheme::getColour(action ? ActiveTheme::ACCENT_INFO : ActiveTheme::ACCENT_PRIMARY);
         if (button->isActive() || action) {
             g.setColour(accent.withAlpha(button->isActive() ? 0.15f : 0.07f));
-            g.fillRoundedRectangle(row.toFloat(), 3);
+            ruin::fillRoundedRectangle(g, row.toFloat(), 3);
         }
         g.setColour(button->isActive() || action ? ActiveTheme::getTextColour()
                                                  : ActiveTheme::getSecondaryTextColour());
         g.setFont(FontManager::getInstance().getUIFont(13));
-        g.drawText(label, row.withLeft(button->getRight() + 5), juce::Justification::centredLeft);
+        ruin::drawText(g, label, row.withLeft(button->getRight() + 5), juce::Justification::centredLeft);
     }
 }
 

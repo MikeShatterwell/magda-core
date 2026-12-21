@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <algorithm>
@@ -113,7 +114,7 @@ class CodeBox : public juce::Component {
     void paint(juce::Graphics& g) override {
         const auto box = getLocalBounds().toFloat().reduced(0.5f);
         g.setColour(ActiveTheme::getBackgroundColour());
-        g.fillRoundedRectangle(box, 6.0f);
+        ruin::fillRoundedRectangle(g, box, 6.0f);
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(box, 6.0f, 1.0f);
         g.fillRect(1, kHeaderHeight, getWidth() - 2, 1);
@@ -797,11 +798,11 @@ class ActivityList : public juce::Component {
             g.fillRect(row.removeFromBottom(1));
             g.setFont(FontManager::getInstance().getMonoFont(11.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-            g.drawText(juce::Time(entry.timestampMs).toString(false, true, true, true),
+            ruin::drawText(g, juce::Time(entry.timestampMs).toString(false, true, true, true),
                        row.removeFromLeft(80), juce::Justification::centredLeft);
             g.setFont(FontManager::getInstance().getUIFont(12.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY));
-            g.drawText(entry.client, row.removeFromLeft(juce::jmin(220, row.getWidth() / 3)),
+            ruin::drawText(g, entry.client, row.removeFromLeft(juce::jmin(220, row.getWidth() / 3)),
                        juce::Justification::centredLeft, true);
             auto what = entry.operation;
             if (entry.outcome != magda::remote::AuditOutcome::Ok)
@@ -809,7 +810,7 @@ class ActivityList : public juce::Component {
             if (entry.detail.isNotEmpty())
                 what << " (" << entry.detail << ")";
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-            g.drawText(what, row, juce::Justification::centredLeft, true);
+            ruin::drawText(g, what, row, juce::Justification::centredLeft, true);
             y += kRowHeight;
         }
     }
@@ -897,7 +898,7 @@ class RemoteClientsPage : public juce::Component, private juce::Timer {
                              .withTrimmedBottom(6);
         const auto& scopes = magda::remote::allScopeValues();
         for (std::size_t i = 0; i < scopes.size(); ++i)
-            g.drawText(magda::remote::scopeName(scopes[i]).toUpperCase(),
+            ruin::drawText(g, magda::remote::scopeName(scopes[i]).toUpperCase(),
                        ClientColumns::scope(row, i), juce::Justification::centredBottom, false);
     }
 

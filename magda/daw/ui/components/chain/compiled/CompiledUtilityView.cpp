@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledUtilityView.hpp"
 
 #include <cmath>
@@ -111,7 +112,7 @@ void CompiledUtilityView::paint(juce::Graphics& g) {
         return;
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(geometry_.field.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, geometry_.field.toFloat(), 4.0f);
 
     const auto plot = plotOf(geometry_.field);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_GRID));
@@ -125,9 +126,9 @@ void CompiledUtilityView::paint(juce::Graphics& g) {
     auto labels = geometry_.field.toFloat().reduced(8.0f, 4.0f).removeFromBottom(kLabelRowPx);
     g.setFont(FontManager::getInstance().getMonoFont(9.0f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM2));
-    g.drawText(swapped ? "R" : "L", labels, juce::Justification::centredLeft, false);
-    g.drawText("C", labels, juce::Justification::centred, false);
-    g.drawText(swapped ? "L" : "R", labels, juce::Justification::centredRight, false);
+    ruin::drawText(g, swapped ? "R" : "L", labels, juce::Justification::centredLeft, false);
+    ruin::drawText(g, "C", labels, juce::Justification::centred, false);
+    ruin::drawText(g, swapped ? "L" : "R", labels, juce::Justification::centredRight, false);
 
     const auto accent = ActiveTheme::getColour(ActiveTheme::ACCENT_POSITIVE);
     const auto range = bandRange();
@@ -140,7 +141,7 @@ void CompiledUtilityView::paint(juce::Graphics& g) {
     } else {
         const auto band = juce::Rectangle<float>(left, plot.getY(), right - left, plot.getHeight());
         g.setColour(accent.withAlpha(active ? 0.28f : 0.18f));
-        g.fillRoundedRectangle(band, 3.0f);
+        ruin::fillRoundedRectangle(g, band, 3.0f);
         g.setColour(accent.withAlpha(0.9f));
         g.drawRoundedRectangle(band, 3.0f, 1.2f);
     }

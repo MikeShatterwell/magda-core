@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
@@ -78,14 +79,14 @@ class CollapsibleSectionHeader : public juce::Component {
             FontManager::getInstance().getMonoFont(10.0f).withExtraKerningFactor(0.12f);
         g.setFont(font);
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-        g.drawText(text_, bounds, juce::Justification::centredLeft, false);
+        ruin::drawText(g, text_, bounds, juce::Justification::centredLeft, false);
 
         if (caption_.isNotEmpty()) {
             if (accessory_ != nullptr)
                 bounds.removeFromRight(accessoryWidth_ + 8);
             g.setFont(FontManager::getInstance().getMonoFont(10.0f));
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-            g.drawText(caption_, bounds, juce::Justification::centredRight, false);
+            ruin::drawText(g, caption_, bounds, juce::Justification::centredRight, false);
         }
     }
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "SpectrumAnalyzerUI.hpp"
 
 #include <BinaryData.h>
@@ -774,7 +775,7 @@ void SpectrumAnalyzerUI::paint(juce::Graphics& g) {
     const auto plot = plotArea();
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(plot, 4.0f);
+    ruin::fillRoundedRectangle(g, plot, 4.0f);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_GRID));
     for (float f : {100.0f, 1000.0f, 10000.0f})
@@ -789,7 +790,7 @@ void SpectrumAnalyzerUI::paint(juce::Graphics& g) {
         if (!compact_) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
             const float ly = (db >= kMaxDb - 0.01f) ? y + 1.0f : y - 11.0f;
-            g.drawText(juce::String(static_cast<int>(db)),
+            ruin::drawText(g, juce::String(static_cast<int>(db)),
                        juce::Rectangle<float>(plot.getX() + 2.0f, ly, 30.0f, 11.0f),
                        juce::Justification::topLeft);
         }
@@ -801,7 +802,7 @@ void SpectrumAnalyzerUI::paint(juce::Graphics& g) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         auto freqLabel = [&](float f, const juce::String& s) {
             const float x = freqToX(f, plot);
-            g.drawText(s, juce::Rectangle<float>(x - 18.0f, plot.getBottom() - 13.0f, 36.0f, 12.0f),
+            ruin::drawText(g, s, juce::Rectangle<float>(x - 18.0f, plot.getBottom() - 13.0f, 36.0f, 12.0f),
                        juce::Justification::centred);
         };
         freqLabel(100.0f, "100");
@@ -870,7 +871,7 @@ void SpectrumAnalyzerUI::paint(juce::Graphics& g) {
     if (frozen_) {
         g.setFont(FontManager::getInstance().getUIFontBold(11.f));
         g.setColour(ActiveTheme::getAccentColour());
-        g.drawText("HOLD", plot.toNearestInt().reduced(5), juce::Justification::topRight);
+        ruin::drawText(g, "HOLD", plot.toNearestInt().reduced(5), juce::Justification::topRight);
     }
 
     // Hover readout: a vertical cursor plus the frequency and spectrum level at it.
@@ -898,7 +899,7 @@ void SpectrumAnalyzerUI::paint(juce::Graphics& g) {
         g.fillRect(box);
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT));
-        g.drawText(txt, box, juce::Justification::centredLeft);
+        ruin::drawText(g, txt, box, juce::Justification::centredLeft);
     }
 
     if (overlayHosted() && showControls()) {
@@ -906,7 +907,7 @@ void SpectrumAnalyzerUI::paint(juce::Graphics& g) {
         const auto row = plot.reduced(2.0f).removeFromBottom(kControlRowH + 6.0f);
         g.setColour(
             ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG).withAlpha(0.9f * controlsAlpha_));
-        g.fillRoundedRectangle(row, 4.0f);
+        ruin::fillRoundedRectangle(g, row, 4.0f);
     }
 
     drawChevron();

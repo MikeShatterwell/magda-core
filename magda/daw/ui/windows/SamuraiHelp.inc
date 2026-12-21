@@ -21,7 +21,7 @@
     }
     static void switchGlyph(juce::Graphics& g,float x,float y,bool on,C ink,float scale=1.f){
         g.setColour(on?ink:C(0xff516173));
-        g.fillRoundedRectangle(x,y,24*scale,13*scale,6.5f*scale);
+        ::magda::ruin::fillRoundedRectangle(g, x,y,24*scale,13*scale,6.5f*scale);
         g.setColour(on?C(0xff102330):C(0xfff1f6fc));
         g.fillEllipse(x+(on?13:2)*scale,y+2*scale,9*scale,9*scale);
     }
@@ -227,12 +227,12 @@
         int y=helpPoint.y+134<getHeight()?helpPoint.y+20:helpPoint.y-121;
         juce::Rectangle<int> box(x,y,450,110);
         auto ink=impactInk(hovered.scope);
-        g.setColour(C(0x60000000));g.fillRoundedRectangle(box.translated(0,4).toFloat(),9);
-        g.setColour(C(0xff111c29));g.fillRoundedRectangle(box.toFloat(),9);
+        g.setColour(C(0x60000000));::magda::ruin::fillRoundedRectangle(g, box.translated(0,4).toFloat(),9);
+        g.setColour(C(0xff111c29));::magda::ruin::fillRoundedRectangle(g, box.toFloat(),9);
         g.setColour(ink.withAlpha(.75f));g.drawRoundedRectangle(box.toFloat(),9,1);
         text(g,hovered.scope.toUpperCase(),x+14,y+6,120,24,12,ink,true);
         text(g,hovered.title,x+136,y+6,186,24,14,C(0xfff4f7fb),true);
         text(g,hovered.kind,x+322,y+6,114,24,13,ink,true,juce::Justification::centredRight);
         g.setFont(juce::Font(juce::FontOptions(14.f)));g.setColour(C(0xffdeebf5));
-        g.drawFittedText(hovered.body,box.reduced(14,7).withTrimmedTop(25),juce::Justification::centredLeft,4,.95f);
+        ::magda::ruin::drawFittedText(g, hovered.body,box.reduced(14,7).withTrimmedTop(25),juce::Justification::centredLeft,4,.95f);
     }

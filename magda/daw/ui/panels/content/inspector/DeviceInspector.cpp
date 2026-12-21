@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "DeviceInspector.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -91,7 +92,7 @@ void DeviceInspector::macroValueChanged(magda::TrackId trackId, magda::ChainScop
 }
 
 void DeviceInspector::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getBackgroundColour());
     if (!selectedChainNode_.isValid())
         return;
 
@@ -104,12 +105,12 @@ void DeviceInspector::paint(juce::Graphics& g) {
     auto header = headerBounds_.reduced(kPad);
     g.setFont(kickerFont());
     g.setColour(dim);
-    g.drawText(kicker_.toUpperCase(), header.removeFromTop(kKickerHeight),
+    ruin::drawText(g, kicker_.toUpperCase(), header.removeFromTop(kKickerHeight),
                juce::Justification::centredLeft, true);
     header.removeFromTop(4);
     g.setFont(FontManager::getInstance().getUIFontBold(17.0f));
     g.setColour(ActiveTheme::getTextColour());
-    g.drawText(name_, header.removeFromTop(kNameHeight), juce::Justification::centredLeft, true);
+    ruin::drawText(g, name_, header.removeFromTop(kNameHeight), juce::Justification::centredLeft, true);
     g.setColour(border);
     g.drawHorizontalLine(headerBounds_.getBottom(), 0.0f, static_cast<float>(getWidth()));
 
@@ -127,12 +128,12 @@ void DeviceInspector::paint(juce::Graphics& g) {
             auto text = cell.reduced(kPad, 9);
             g.setFont(FontManager::getInstance().getUIFont(11.0f));
             g.setColour(ActiveTheme::getSecondaryTextColour());
-            g.drawText(facts_[i].label, text.removeFromTop(15), juce::Justification::centredLeft,
+            ruin::drawText(g, facts_[i].label, text.removeFromTop(15), juce::Justification::centredLeft,
                        true);
             g.setFont(facts_[i].mono ? FontManager::getInstance().getMonoFont(12.5f)
                                      : FontManager::getInstance().getUIFont(13.0f));
             g.setColour(ActiveTheme::getTextColour());
-            g.drawText(facts_[i].value, text, juce::Justification::centredLeft, true);
+            ruin::drawText(g, facts_[i].value, text, juce::Justification::centredLeft, true);
         }
         g.setColour(border);
         g.drawHorizontalLine(factsBounds_.getBottom(), 0.0f, static_cast<float>(getWidth()));
@@ -147,7 +148,7 @@ void DeviceInspector::paint(juce::Graphics& g) {
         // Same face and colour as the clip and track inspectors' section headings.
         g.setFont(kickerFont());
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-        g.drawText("ABOUT", aboutLabelBounds_, juce::Justification::centredLeft, false);
+        ruin::drawText(g, "ABOUT", aboutLabelBounds_, juce::Justification::centredLeft, false);
     }
 }
 

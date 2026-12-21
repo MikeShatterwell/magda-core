@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/CompiledCompressorCurveView.hpp"
 
 #include <algorithm>
@@ -325,23 +326,23 @@ void CompiledCompressorCurveView::paint(juce::Graphics& g) {
     auto& fonts = FontManager::getInstance();
     g.setFont(fonts.getMonoFont(10.0f));
     g.setColour(text);
-    g.drawFittedText("THR " + juce::String(thresholdDb_, 1), plotArea_.toNearestInt().reduced(6, 5),
+    ruin::drawFittedText(g, "THR " + juce::String(thresholdDb_, 1), plotArea_.toNearestInt().reduced(6, 5),
                      juce::Justification::topLeft, 1);
 
     // GR column: caption, amber bar falling from the top, reading underneath.
     auto column = meterArea.toNearestInt();
     g.setFont(fonts.getMonoFont(9.0f));
-    g.drawText("GR", column.removeFromTop(16), juce::Justification::centred, false);
+    ruin::drawText(g, "GR", column.removeFromTop(16), juce::Justification::centred, false);
     const auto reading = column.removeFromBottom(16);
     auto bar =
         column.toFloat().withSizeKeepingCentre(10.0f, static_cast<float>(column.getHeight()));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_SLIDER_TRACK));
-    g.fillRoundedRectangle(bar, 2.0f);
+    ruin::fillRoundedRectangle(g, bar, 2.0f);
     const float gr01 = juce::jlimit(0.0f, 1.0f, smoothedGainReductionDb_ / 24.0f);
     g.setColour(amber);
-    g.fillRoundedRectangle(bar.withHeight(bar.getHeight() * gr01), 2.0f);
+    ruin::fillRoundedRectangle(g, bar.withHeight(bar.getHeight() * gr01), 2.0f);
     g.setColour(text);
-    g.drawText(juce::String(smoothedGainReductionDb_, 1), reading, juce::Justification::centred,
+    ruin::drawText(g, juce::String(smoothedGainReductionDb_, 1), reading, juce::Justification::centred,
                false);
 }
 

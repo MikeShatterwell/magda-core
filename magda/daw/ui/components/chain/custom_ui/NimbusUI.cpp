@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/NimbusUI.hpp"
 
 #include <cmath>
@@ -56,10 +57,10 @@ void titleStrip(juce::Graphics& g, juce::Rectangle<int> area, const juce::String
                 const juce::String& subtitle) {
     g.setColour(kText);
     g.setFont(FontManager::getInstance().getUIFontBold(10.5f));
-    g.drawText(title, area.removeFromLeft(area.getWidth() / 2), juce::Justification::topLeft);
+    ruin::drawText(g, title, area.removeFromLeft(area.getWidth() / 2), juce::Justification::topLeft);
     g.setColour(kDim);
     g.setFont(FontManager::getInstance().getUIFont(9.5f));
-    g.drawText(subtitle, area, juce::Justification::topRight);
+    ruin::drawText(g, subtitle, area, juce::Justification::topRight);
 }
 }  // namespace
 
@@ -175,7 +176,7 @@ void NimbusUI::setTelemetrySource(std::shared_ptr<NimbusTelemetrySource> telemet
 void NimbusUI::paintBuffer(juce::Graphics& g) {
     auto b = bufferVizArea_;
     g.setColour(juce::Colour{0xff0a1416});
-    g.fillRoundedRectangle(b.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, b.toFloat(), 4.0f);
     g.setColour(kBorder);
     g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 4.0f, 1.0f);
 
@@ -232,18 +233,18 @@ void NimbusUI::paintBuffer(juce::Graphics& g) {
     auto ind = b.reduced(12, 8).removeFromTop(14);
     g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
     g.setColour(kDim);
-    g.drawText(juce::String(kModes[curMode_].name), ind, juce::Justification::topRight);
+    ruin::drawText(g, juce::String(kModes[curMode_].name), ind, juce::Justification::topRight);
     g.setColour(freeze_ ? kCyan : kDim.withAlpha(0.6f));
-    g.drawText(juce::String::fromUTF8("\xe2\x97\x8f ") + "FROZEN", ind.withTrimmedRight(74),
+    ruin::drawText(g, juce::String::fromUTF8("\xe2\x97\x8f ") + "FROZEN", ind.withTrimmedRight(74),
                juce::Justification::topRight);
 }
 
 void NimbusUI::paint(juce::Graphics& g) {
-    g.fillAll(kBg);
+    ruin::fillAll(g, kBg);
 
     auto panel = [&](juce::Rectangle<int> r) {
         g.setColour(kPanel);
-        g.fillRoundedRectangle(r.toFloat(), 6.0f);
+        ruin::fillRoundedRectangle(g, r.toFloat(), 6.0f);
         g.setColour(kBorder);
         g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 6.0f, 1.0f);
     };
@@ -267,7 +268,7 @@ void NimbusUI::paint(juce::Graphics& g) {
     {
         const auto r = freezeBtn_.toFloat();
         g.setColour(freeze_ ? kCyan.withAlpha(0.18f) : kPanel.brighter(0.05f));
-        g.fillRoundedRectangle(r, 6.0f);
+        ruin::fillRoundedRectangle(g, r, 6.0f);
         g.setColour(freeze_ ? kCyan : kBorder);
         g.drawRoundedRectangle(r.reduced(0.5f), 6.0f, freeze_ ? 1.5f : 1.0f);
         auto lr = freezeBtn_.reduced(16, 0);
@@ -280,25 +281,25 @@ void NimbusUI::paint(juce::Graphics& g) {
             g.drawEllipse(dot.reduced(1.0f), 1.5f);
         g.setColour(freeze_ ? kText : kDim);
         g.setFont(FontManager::getInstance().getUIFontBold(14.0f));
-        g.drawText("FREEZE", lr.withTrimmedLeft(26), juce::Justification::centredLeft);
+        ruin::drawText(g, "FREEZE", lr.withTrimmedLeft(26), juce::Justification::centredLeft);
         g.setColour(kDim);
         g.setFont(FontManager::getInstance().getUIFont(9.0f));
-        g.drawText("hold buffer", lr, juce::Justification::centredRight);
+        ruin::drawText(g, "hold buffer", lr, juce::Justification::centredRight);
     }
 
     // PLAYBACK MODE label + current mode.
     g.setColour(kDim);
     g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
-    g.drawText("PLAYBACK MODE", modeLabelRect_, juce::Justification::centredLeft);
+    ruin::drawText(g, "PLAYBACK MODE", modeLabelRect_, juce::Justification::centredLeft);
     g.setColour(kCyan);
-    g.drawText(juce::String(kModes[curMode_].name), modeLabelRect_,
+    ruin::drawText(g, juce::String(kModes[curMode_].name), modeLabelRect_,
                juce::Justification::centredRight);
 
     for (int i = 0; i < kNumModes; ++i) {
         const bool sel = i == curMode_;
         const auto r = modeBtn_[static_cast<size_t>(i)].toFloat();
         g.setColour(sel ? kCyan.withAlpha(0.16f) : kPanel.brighter(0.06f));
-        g.fillRoundedRectangle(r, 4.0f);
+        ruin::fillRoundedRectangle(g, r, 4.0f);
         g.setColour(sel ? kCyan : kBorder);
         g.drawRoundedRectangle(r.reduced(0.5f), 4.0f, 1.0f);
         auto box = modeBtn_[static_cast<size_t>(i)];
@@ -306,18 +307,18 @@ void NimbusUI::paint(juce::Graphics& g) {
         auto subRow = showSub ? box.removeFromBottom(12) : juce::Rectangle<int>();
         g.setColour(sel ? kText : kDim);
         g.setFont(FontManager::getInstance().getUIFontBold(11.0f));
-        g.drawText(kModes[i].name, box, juce::Justification::centred);
+        ruin::drawText(g, kModes[i].name, box, juce::Justification::centred);
         if (showSub) {
             g.setColour(sel ? kCyan : kDim.withAlpha(0.7f));
             g.setFont(FontManager::getInstance().getUIFont(8.5f));
-            g.drawText(kModes[i].sub, subRow, juce::Justification::centred);
+            ruin::drawText(g, kModes[i].sub, subRow, juce::Justification::centred);
         }
     }
 
     // BLEND ROUTES label (the four value boxes paint themselves as sliders).
     g.setColour(kDim);
     g.setFont(FontManager::getInstance().getUIFontBold(9.0f));
-    g.drawText("BLEND ROUTES", blendLabelRect_, juce::Justification::centredLeft);
+    ruin::drawText(g, "BLEND ROUTES", blendLabelRect_, juce::Justification::centredLeft);
 }
 
 void NimbusUI::mouseDown(const juce::MouseEvent& e) {

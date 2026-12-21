@@ -1,0 +1,1346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use std::fmt::Write;
+pub(super) const GRID: i32 = 128;
+pub(super) const TRACK: i32 = 62;
+pub(super) const KEY: i32 = 19;
+pub(super) const LANE: i32 = 105;
+pub(super) struct PageMarkup {
+    pub html: String,
+    pub targets: Vec<String>,
+}
+type Bounds = (i32, i32, i32, i32);
+impl PageMarkup {
+    fn add(&mut self, name: &str, class: &str, (x, y, w, h): Bounds, label: &str, style: &str) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let mut attr = String::new();
+        if !name.is_empty() {
+            attr = format!("id='{name}'");
+            self.targets.push(name.into());
+        }
+        write!(self.html,"<div {attr} class='box {class}' style='left:{x}px;top:{y}px;width:{w}px;height:{h}px;{style}'>{}</div>",esc(label)).unwrap();
+    }
+    fn rect(&mut self, class: &str, b: Bounds) {
+        self.add("", class, b, "", "");
+    }
+    fn text(&mut self, class: &str, b: Bounds, label: &str) {
+        self.add("", class, b, label, "pointer-events:none");
+    }
+    fn button(&mut self, name: &str, b: Bounds, label: &str, on: bool) {
+        self.add(name, if on { "hot" } else { "control" }, b, label, "");
+    }
+    fn item(&mut self, name: &str, b: Bounds, label: &str) {
+        self.add(name, "item", b, label, "");
+    }
+}
+pub(super) fn tint(v: &V) -> String {
+    let palette = [
+        "80d4ba", "83afea", "e8a889", "b7a2e3", "e6cd83", "dd90aa", "7dcfdf",
+    ];
+    let rgb = id(&v["colourArgb"]);
+    if rgb <= 0 || rgb & 0xffffff == 0 {
+        return format!(
+            "#{}",
+            palette[id(&v["id"]).unsigned_abs() as usize % palette.len()]
+        );
+    }
+    let c = |shift: u32| ((rgb >> shift) & 255) * 2 / 3 + 81;
+    format!("#{:02x}{:02x}{:02x}", c(16), c(8), c(0))
+}
+fn tone(pitch: i32) -> String {
+    format!(
+        "{}{}",
+        [
+            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+        ][pitch as usize % 12],
+        pitch / 12 - 2
+    )
+}
+impl Workspace {
+    pub(super) fn page_markup(&self) -> PageMarkup {
+        let mut b = PageMarkup {
+            html: format!("<style>{}</style><body>", include_str!("workspace.css")),
+            targets: vec![],
+        };
+        let (w, h) = (self.w, self.h);
+        let p = &self.model["project"];
+        let t = &self.transport;
+        b.rect("bar", (0, 0, w, 54));
+        b.add("menu", "brand", (15, 0, 108, 54), "MAGDA", "");
+        for i in 0..3 {
+            b.add(
+                "",
+                "nohit",
+                (94, 22 + i * 4, 12, 2),
+                "",
+                "background:#8de7cc",
+            );
+        }
+        let start = (w - 660).clamp(115, 445);
+        b.text(
+            "title",
+            (121, 0, start - 132, 54),
+            &format!(
+                "{}{}",
+                s(&p["name"]),
+                if yes(&p["dirty"]) { "  *" } else { "" }
+            ),
+        );
+        b.button("home", (start, 11, 42, 31), "|<", false);
+        let play = yes(&t["playing"]);
+        b.button(
+            "play",
+            (start + 47, 11, 65, 31),
+            if play { "Stop" } else { "Play" },
+            true,
+        );
+        b.add(
+            "record",
+            if yes(&t["recording"]) {
+                "danger"
+            } else {
+                "control"
+            },
+            (start + 117, 11, 50, 31),
+            "REC",
+            "",
+        );
+        b.button(
+            "loop",
+            (start + 172, 11, 55, 31),
+            "Loop",
+            yes(&t["loopEnabled"]),
+        );
+        b.add("counter", "", (start + 245, 11, 104, 31), "1 . 1", "");
+        b.button(
+            "tempo",
+            (start + 353, 11, 94, 31),
+            &format!("{} BPM", p["tempo"].as_f64().unwrap_or(120.)),
+            false,
+        );
+        b.button("undo", (start + 453, 11, 52, 31), "Undo", false);
+        b.button("redo", (start + 510, 11, 52, 31), "Redo", false);
+        b.button("save", (w - 82, 11, 66, 31), "Save", false);
+        b.rect("bar", (0, 54, w, 42));
+        let mut x = 10;
+        for (i, (page, title)) in PAGES.iter().enumerate() {
+            let width = if w < 930 {
+                ((w - 148) / 8).clamp(45, 79)
+            } else {
+                (title.len() as i32 * 7 + 31).max(76)
+            };
+            b.add(
+                &format!("page{i}"),
+                if self.page == *page { "lit" } else { "tab" },
+                (x, 60, width, 29),
+                title,
+                "",
+            );
+            x += width + 3;
+        }
+        if w > x + 208 {
+            b.button("ost", (w - 207, 60, 91, 28), "OST Maker", false);
+        }
+        b.button("classic", (w - 108, 60, 92, 28), "Classic  F4", false);
+        match self.page {
+            Arrange | Notes | Automation => self.timeline(&mut b),
+            Mix => self.mixer(&mut b),
+            Devices => self.devices(&mut b),
+            Session => self.session(&mut b),
+            Project => self.project(&mut b),
+            Steps => self.steps(&mut b),
+        }
+        b.rect("bar", (0, h - 31, w, 31));
+        b.add("status","",(14,h-31,w-260,31),if !self.status.is_empty(){&self.status}else{match self.page{
+     Arrange=>"Double-click a lane to add a clip or a clip to edit notes. Drag the ruler to loop. Ctrl + wheel zooms.",
+     Notes=>"Double-click a key row to add a note. Drag notes to move, drag edges to trim. Shift + drag changes velocity.",
+     Mix=>"Drag a channel fader or pan control. Double-click to reset.",
+     Automation=>"Double-click a lane to add a point. Drag a point to move it.",
+     Devices=>"Choose a device for parameters. Open launches its own editor.",
+     Session=>"Launch a scene or a clip. Double-click an empty slot to add a MIDI clip.",
+     Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
+     Project=>"F4 switches between this workspace and the classic editors.",
+    }},"");
+        b.text(
+            "muted",
+            (w - 219, h - 31, 215, 31),
+            &format!(
+                "{} tracks     {} clips     {} Hz",
+                rows(&self.model["tracks"]).len(),
+                rows(&self.model["clips"]).len(),
+                n(&p["sampleRate"])
+            ),
+        );
+        if !self.route.is_null() {
+            self.routing(&mut b);
+        } else if let Some((px, py)) = self.context {
+            let mut options = vec![];
+            if self.page == Notes {
+                options.push(("deletenote", "Delete note"));
+            } else if self.clip >= 0 {
+                options.extend([
+                    ("renameclip", "Rename clip"),
+                    ("toggleclip", "Enable / disable"),
+                    ("duplicate", "Duplicate"),
+                    ("split", "Split at playhead"),
+                ]);
+                if self.clip()["type"] == "midi" {
+                    options.extend([
+                        ("notes", "Piano roll"),
+                        ("page7", "Steps"),
+                        ("upsemi", "Transpose +1"),
+                        ("downsemi", "Transpose -1"),
+                        ("quantize", "Quantize"),
+                    ]);
+                }
+                options.push(("deleteclip", "Delete clip"));
+            } else {
+                options.extend([
+                    ("rename", "Rename track"),
+                    ("chain", "Device chain"),
+                    ("newlane", "Add volume automation"),
+                    (
+                        "freeze",
+                        if yes(&self.track()["frozen"]) {
+                            "Unfreeze track"
+                        } else {
+                            "Freeze track"
+                        },
+                    ),
+                    ("newtrack", "Add track"),
+                ]);
+            }
+            let height = options.len() as i32 * 33 + 12;
+            let x = px.min(w - 212).max(0);
+            let y = py.min(h - height - 6).max(0);
+            b.add("dismiss", "", (0, 0, w, h), "", "background:#080d142c");
+            b.add(
+                "popup",
+                "item",
+                (x, y, 208, height),
+                "",
+                "background:#283344",
+            );
+            for (i, (key, title)) in options.into_iter().enumerate() {
+                b.item(
+                    &format!("context_{key}"),
+                    (x + 6, y + 6 + i as i32 * 33, 196, 32),
+                    title,
+                );
+            }
+        } else if self.editing.as_deref() == Some("Commands") {
+            self.commands(&mut b);
+        } else if let Some(field) = &self.editing {
+            b.add("cancel", "", (0, 0, w, h), "", "background:#060a11b8");
+            let (x, y) = (w / 2 - 205, h / 2 - 79);
+            b.add("modal", "item", (x, y, 410, 158), "", "background:#242e3e");
+            b.text("title", (x + 20, y + 10, 360, 33), field);
+            b.add(
+                "entry",
+                "item",
+                (x + 20, y + 48, 370, 41),
+                &format!("{}|", self.query),
+                "background:#101620;color:#a8f3dd",
+            );
+            b.button("cancelEdit", (x + 209, y + 105, 80, 32), "Cancel", false);
+            b.button("accept", (x + 296, y + 105, 94, 32), "Apply", true);
+        }
+        b.html
+            .push_str("<div id='ghost' style='display:none'></div></body>");
+        b
+    }
+    pub(super) fn live(&mut self) {
+        let pos = n(&self.transport["positionBeats"]);
+        let bar = self.bar();
+        if let Some(k) = self.doc.element_by_id("counter") {
+            self.doc.set_text(
+                k,
+                &format!(
+                    "{:03} . {:03.1}",
+                    (pos / bar).floor() as i32 + 1,
+                    pos % bar + 1.
+                ),
+            );
+        }
+        if let Some(k) = self.doc.element_by_id("cursor") {
+            let x = self.at(pos - self.origin()).round() as i32;
+            let style = if x >= self.left() && x < self.end() {
+                format!("left:{x}px;top:96px;width:2px;height:{}px", self.h - 127)
+            } else {
+                "display:none".into()
+            };
+            self.doc.set_attr(k, "style", Some(&style));
+        }
+        if self.page == Mix {
+            for meter in rows(&self.meters["tracks"]) {
+                let tid = id(&meter["trackId"]);
+                if let Some(k) = self.doc.element_by_id(&format!("peak{tid}")) {
+                    let peak = n(&meter["peakL"]).max(n(&meter["peakR"]));
+                    let amount = ((peak.max(0.001).log10() + 3.) / 3.).clamp(0., 1.);
+                    self.doc.set_attr(
+                        k,
+                        "style",
+                        Some(&format!(
+                            "position:absolute;bottom:0;width:100%;height:{}%;background:{}",
+                            amount * 100.,
+                            if peak > 1. { "#ff8293" } else { "#84e1c4" }
+                        )),
+                    );
+                }
+            }
+        }
+    }
+    fn timeline(&self, b: &mut PageMarkup) {
+        let (left, end, bottom) = (self.left(), self.end(), self.h - 31);
+        b.rect("bar", (0, 96, end, 32));
+        if self.page == Arrange {
+            b.button("newtrack", (8, 100, 72, 23), "+ Track", false);
+        }
+        if self.page == Automation {
+            b.button("newlane", (8, 100, 72, 23), "+ Lane", false);
+        }
+        if self.page != Notes {
+            b.button("minus", (86, 100, 26, 23), "-", false);
+            b.button("plus", (116, 100, 26, 23), "+", false);
+        }
+        b.button(
+            "step",
+            (left - 62, 100, 56, 23),
+            &format!("1/{}", (4. / self.step) as i32),
+            false,
+        );
+        b.add("ruler", "", (left, 96, end - left, 32), "", "");
+        let bar = self.bar();
+        let mut skip = bar;
+        while skip * self.zoom < 42. {
+            skip *= 2.;
+        }
+        let first = (self.start / skip).floor() as i32;
+        let count = ((end - left) as f64 / (skip * self.zoom)).ceil() as i32 + 1;
+        if self.page != Notes {
+            let p = &self.model["project"];
+            let l = (self.at(n(&p["loopStartBeats"])) as i32).max(left);
+            let r = (self.at(n(&p["loopEndBeats"])) as i32).min(end);
+            b.add("", "nohit", (l, 124, r - l, 3), "", "background:#8de7cc");
+        }
+        for i in first..first + count {
+            let x = self.at(i as f64 * skip) as i32;
+            if x >= left && x + 27 < end {
+                b.text(
+                    "tick",
+                    (x, 98, 50, 24),
+                    &format!("{}", (i as f64 * skip / bar).round() as i32 + 1),
+                );
+            }
+        }
+        let row = match self.page {
+            Notes => KEY,
+            Automation => LANE,
+            _ => TRACK,
+        };
+        let data = rows(
+            &self.model[if self.page == Automation {
+                "lanes"
+            } else {
+                "tracks"
+            }],
+        );
+        if self.page == Notes && (self.clip().is_null() || self.clip()["type"] != "midi") {
+            b.text(
+                "title",
+                (40, 170, end - 55, 50),
+                "Select a MIDI clip in Arrange to edit its notes.",
+            );
+            return;
+        }
+        if self.page != Notes && data.is_empty() {
+            b.text(
+                "title",
+                (36, 160, end - 48, 36),
+                if self.page == Arrange {
+                    "Add a track to begin."
+                } else {
+                    "Select a track in Arrange, then add a lane."
+                },
+            );
+        }
+        for j in 0..((bottom - GRID + row - 1) / row) {
+            let y = GRID + j * row;
+            let index = (self.scroll + j) as usize;
+            let class = if j % 2 == 0 { "row" } else { "odd" };
+            if self.page == Notes {
+                let pitch = self.top - j;
+                if pitch < 0 {
+                    break;
+                }
+                let dark = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
+                b.add(
+                    &format!("pitch{pitch}"),
+                    if dark { "odd" } else { "row" },
+                    (left, y, end - left, row),
+                    "",
+                    "",
+                );
+                b.add(
+                    "",
+                    "muted",
+                    (0, y, left - 1, row),
+                    &tone(pitch),
+                    if dark {
+                        "background:#11141c;padding-left:18px"
+                    } else {
+                        "background:#2b3544;padding-left:18px"
+                    },
+                );
+            } else if let Some(t) = data.get(index) {
+                let k = id(&t["id"]);
+                if self.page == Arrange {
+                    b.add(
+                        &format!("lane{k}"),
+                        if k == self.track { "sel" } else { class },
+                        (left, y, end - left, row),
+                        "",
+                        "",
+                    );
+                    b.add(
+                        &format!("track{k}"),
+                        if k == self.track { "sel" } else { "row" },
+                        (0, y, left - 1, row),
+                        "",
+                        "",
+                    );
+                    b.add(
+                        "",
+                        "nohit",
+                        (0, y, 4, row - 1),
+                        "",
+                        &format!("background:{}", tint(t)),
+                    );
+                    b.text("muted", (12, y + 5, 24, 21), &format!("{:02}", index + 1));
+                    b.text("title", (38, y + 5, 163, 21), s(&t["name"]));
+                    self.switches(b, t, 13, y + 31);
+                    b.add(
+                        &format!("vol{k}"),
+                        "control",
+                        (116, y + 31, 82, 23),
+                        &db(n(&t["volume"])),
+                        "",
+                    );
+                } else {
+                    b.add(
+                        &format!("curve{k}"),
+                        class,
+                        (left, y, end - left, row),
+                        "",
+                        "",
+                    );
+                    b.text("title", (14, y + 6, left - 22, 28), s(&t["name"]));
+                    b.text(
+                        "muted",
+                        (14, y + 38, left - 22, 25),
+                        s(&t["target"]["kind"]),
+                    );
+                }
+            } else {
+                break;
+            }
+        }
+        for i in first..first + count {
+            let x = self.at(i as f64 * skip) as i32;
+            if x >= left {
+                b.rect("grid", (x, GRID, 1, bottom - GRID));
+            }
+            if skip * self.zoom > 110. {
+                for q in 1..4 {
+                    let x = self.at((i as f64 + q as f64 / 4.) * skip) as i32;
+                    if x >= left && x < end {
+                        b.add("", "grid", (x, GRID, 1, bottom - GRID), "", "opacity:0.45");
+                    }
+                }
+            }
+        }
+        if self.page == Arrange {
+            for c in rows(&self.model["clips"]) {
+                if c["view"] == "session" {
+                    continue;
+                }
+                let Some(index) = data.iter().position(|t| t["id"] == c["trackId"]) else {
+                    continue;
+                };
+                let y = GRID + (index as i32 - self.scroll) * TRACK + 3;
+                if y < GRID || y >= bottom {
+                    continue;
+                }
+                let k = id(&c["id"]);
+                let beat = n(&c["startBeat"]);
+                let l = (self.at(beat) as i32).max(left);
+                let r = (self.at(beat + n(&c["lengthBeats"])) as i32).min(end);
+                if r <= l {
+                    continue;
+                }
+                let color = tint(if id(&c["colourArgb"]) <= 0 {
+                    &data[index]
+                } else {
+                    c
+                });
+                b.add(
+                    &format!("clip{k}"),
+                    if self.clip == k {
+                        "clip chosen"
+                    } else {
+                        "clip"
+                    },
+                    (l, y, (r - l - 1).max(2), TRACK - 7),
+                    s(&c["name"]),
+                    &format!(
+                        "background:{color};opacity:{}",
+                        if c["enabled"] == false { "0.42" } else { "1" }
+                    ),
+                );
+                // MIDI preview, bounded by the number of pixels in the visible clip.
+                if c["type"] == "audio" {
+                    let peaks = rows(&c["peaks"]);
+                    let span = n(&c["lengthBeats"]) * self.zoom;
+                    let start = self.at(beat);
+                    let stride = ((r - l) / 256).max(2);
+                    for x in (l..r).step_by(stride as usize) {
+                        let idx = ((x as f64 - start) / span * peaks.len() as f64) as usize;
+                        if let Some(v) = peaks.get(idx) {
+                            let height = (n(v) * 31. / 255.) as i32;
+                            b.add(
+                                "",
+                                "nohit",
+                                (x, y + 37 - height / 2, stride.min(r - x), height.max(1)),
+                                "",
+                                "background:#18293b9e",
+                            );
+                        }
+                    }
+                }
+                // Preserve chords and adapt the preview to this clip's actual pitch range.
+                let notes = rows(&c["notes"]);
+                let (lo, hi) = notes.iter().fold((127, 0), |(lo, hi), v| {
+                    let pitch = id(&v["note"]);
+                    (lo.min(pitch), hi.max(pitch))
+                });
+                let mut occupied = std::collections::HashSet::new();
+                for note in notes {
+                    let a = beat + n(&note["startBeat"]);
+                    let x = (self.at(a).floor() as i32).max(l);
+                    let stop = (self.at(a + n(&note["lengthBeats"])).ceil() as i32).min(r);
+                    if stop <= x {
+                        continue;
+                    }
+                    let row = if lo == hi {
+                        14
+                    } else {
+                        ((hi - id(&note["note"])) * 26 / (hi - lo)) as i32
+                    };
+                    if !occupied.insert((x, row)) {
+                        continue;
+                    }
+                    b.add(
+                        "",
+                        "nohit",
+                        (x, y + 22 + row, stop - x, 2),
+                        "",
+                        "background:#16263699",
+                    );
+                }
+            }
+            if self.side() > 0 {
+                self.inspector(b, end);
+            }
+        } else if self.page == Notes {
+            for e in rows(&self.clip()["midiEvents"]) {
+                if e["type"] != "note" {
+                    continue;
+                }
+                let k = id(&e["id"]);
+                let y = GRID + (self.top - id(&e["note"]) as i32) * KEY;
+                let x = (self.at(n(&e["beat"])) as i32).max(left);
+                let r = (self.at(n(&e["beat"]) + n(&e["lengthBeats"])) as i32).min(end);
+                if y < GRID || y >= bottom || r <= x {
+                    continue;
+                }
+                b.add(
+                    &format!("note{k}"),
+                    if k == self.note {
+                        "note chosen"
+                    } else {
+                        "note"
+                    },
+                    (x, y + 1, (r - x).max(2), KEY - 2),
+                    "",
+                    &format!("background:rgb(105,{},193)", 125 + id(&e["velocity"])),
+                );
+            }
+        } else {
+            for (j, t) in data.iter().skip(self.scroll as usize).enumerate() {
+                let y = GRID + j as i32 * LANE;
+                if y >= bottom {
+                    break;
+                }
+                self.automation_points(b, t, y, 0., false);
+                for c in rows(&self.model["automationClips"])
+                    .iter()
+                    .filter(|c| c["laneId"] == t["id"])
+                {
+                    let start = n(&c["startBeat"]);
+                    let x = (self.at(start) as i32).max(left);
+                    let r = (self.at(start + n(&c["lengthBeats"])) as i32).min(end);
+                    if r <= x {
+                        continue;
+                    }
+                    let k = id(&c["id"]);
+                    b.add(
+                        &format!("autoclip{k}"),
+                        "row",
+                        (x, y + 2, r - x, LANE - 4),
+                        "",
+                        "background:#253a46;border:1px solid #4b8179;border-radius:5px",
+                    );
+                    b.text("muted", (x + 5, y + 4, r - x - 10, 20), s(&c["name"]));
+                    self.automation_points(b, c, y, start, true);
+                }
+            }
+        }
+        if self.expression_height() > 0 {
+            self.expression_lane(b);
+        }
+        b.html.push_str("<div id='cursor'></div>");
+    }
+    fn expression_lane(&self, b: &mut PageMarkup) {
+        let left = self.left();
+        let h = self.expression_height();
+        let y = self.h - h - 31;
+        b.add(
+            "expression",
+            "bar",
+            (0, y, self.w, h),
+            "",
+            "background:#151d28;border-top:1px solid #435068",
+        );
+        for (i, title) in ["Velocity", "CC", "Bend", "Pressure"].iter().enumerate() {
+            b.button(
+                &format!("express{i}"),
+                (5, y + 5 + i as i32 * 29, left - 10, 25),
+                if i == 1 { "" } else { title },
+                self.expression == i,
+            );
+            if i == 1 {
+                b.add(
+                    "",
+                    "nohit tab",
+                    (5, y + 34, left - 10, 25),
+                    &format!("CC {}", self.cc),
+                    if self.expression == 1 {
+                        "color:#142923"
+                    } else {
+                        "color:#c9dae8"
+                    },
+                );
+            }
+        }
+        if self.expression == 2 {
+            b.rect("grid", (left, y + h / 2, self.w - left, 1));
+        }
+        for e in rows(&self.clip()["midiEvents"])
+            .iter()
+            .filter(|e| self.expression_event(e))
+        {
+            let x = self.at(n(&e["beat"])) as i32;
+            if x < left || x >= self.w {
+                continue;
+            }
+            let value = if self.expression == 0 {
+                n(&e["velocity"])
+            } else {
+                n(&e["value"])
+            };
+            let level = value / if self.expression == 2 { 16383. } else { 127. };
+            let top = y + 6 + ((1. - level) * (h - 12) as f64) as i32;
+            let k = id(&e["id"]);
+            b.add(
+                "",
+                "nohit",
+                (x, top, 2, y + h - 3 - top),
+                "",
+                "background:#477f7c",
+            );
+            b.add(
+                &format!("value{k}"),
+                "dot",
+                (x - 4, top - 4, 9, 9),
+                "",
+                if k == self.note {
+                    "background:#f8c779"
+                } else {
+                    ""
+                },
+            );
+        }
+    }
+    fn automation_points(&self, b: &mut PageMarkup, t: &V, y: i32, start: f64, clip: bool) {
+        let mut prev: Option<(i32, i32, &str)> = None;
+        for (i, p) in rows(&t["points"]).iter().enumerate() {
+            let x = self.at(start + n(&p["beatPosition"])) as i32;
+            let py = y + 6 + ((1. - n(&p["value"])) * (LANE - 12) as f64) as i32;
+            if let Some((px, yy, curve)) = prev {
+                let a = px.max(self.left());
+                let z = x.min(self.end());
+                if a < z {
+                    let gradient = if curve == "step" {
+                        0.
+                    } else {
+                        (py - yy) as f64 / (x - px) as f64
+                    };
+                    let ay = yy as f64 + (a - px) as f64 * gradient;
+                    let width = (z - a) as f64;
+                    b.add(
+                        "",
+                        "nohit",
+                        (a, ay as i32, width.hypot(width * gradient) as i32, 2),
+                        "",
+                        &format!(
+                            "background:#699f98;transform-origin:0 0;transform:rotate({}deg)",
+                            gradient.atan().to_degrees()
+                        ),
+                    );
+                    if curve == "step" && x <= self.end() {
+                        b.add(
+                            "",
+                            "nohit",
+                            (x, yy.min(py), 2, (py - yy).abs()),
+                            "",
+                            "background:#699f98",
+                        );
+                    }
+                }
+            }
+            prev = Some((x, py, s(&p["curve"])));
+            if x >= self.left() && x < self.end() {
+                b.add(
+                    &format!(
+                        "{}{}_{i}",
+                        if clip { "localpoint" } else { "point" },
+                        id(&t["id"])
+                    ),
+                    "dot",
+                    (x - 5, py - 5, 11, 11),
+                    "",
+                    "",
+                );
+            }
+        }
+    }
+    fn switches(&self, b: &mut PageMarkup, t: &V, x: i32, y: i32) {
+        for (j, (key, field, label)) in [
+            ("mute", "muted", "M"),
+            ("solo", "soloed", "S"),
+            ("arm", "recordArmed", "R"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            b.add(
+                &format!("{key}{}", id(&t["id"])),
+                if yes(&t[*field]) {
+                    if j == 2 { "danger" } else { "hot" }
+                } else {
+                    "switch"
+                },
+                (x + 33 * j as i32, y, 29, 23),
+                label,
+                "",
+            );
+        }
+    }
+    fn inspector(&self, b: &mut PageMarkup, x: i32) {
+        b.rect("bar", (x, 96, self.side(), self.h - 96));
+        let x = x + 15;
+        b.text("cap", (x, 108, 210, 22), "INSPECTOR");
+        b.text("title", (x, 134, 210, 26), s(&self.track()["name"]));
+        b.button("rename", (x, 168, 95, 26), "Rename", false);
+        b.button("chain", (x + 100, 168, 105, 26), "Devices", false);
+        if self.clip >= 0 {
+            b.text("cap", (x, 215, 210, 22), "SELECTED CLIP");
+            b.text("title", (x, 242, 210, 27), s(&self.clip()["name"]));
+            b.text(
+                "muted",
+                (x, 271, 207, 19),
+                &format!(
+                    "{:.2} beats     ·     {}",
+                    n(&self.clip()["lengthBeats"]),
+                    s(&self.clip()["type"])
+                ),
+            );
+            b.button("duplicate", (x, 304, 95, 27), "Duplicate", false);
+            b.button("split", (x + 100, 304, 105, 27), "Split", false);
+            if self.clip()["type"] == "midi" {
+                b.button("notes", (x, 338, 95, 27), "Edit notes", true);
+                b.button("quantize", (x + 100, 338, 105, 27), "Quantize", false);
+            } else {
+                let audio = &self.clip()["audio"];
+                b.button(
+                    "gain",
+                    (x, 338, 95, 27),
+                    &format!("{:+.1} dB", n(&audio["gainDb"])),
+                    false,
+                );
+                b.button(
+                    "cycle",
+                    (x + 100, 338, 105, 27),
+                    "Loop clip",
+                    yes(&audio["looping"]),
+                );
+                b.button(
+                    "fadein",
+                    (x, 372, 95, 27),
+                    &format!("In  {:.2}s", n(&audio["fadeInSeconds"])),
+                    false,
+                );
+                b.button(
+                    "fadeout",
+                    (x + 100, 372, 105, 27),
+                    &format!("Out  {:.2}s", n(&audio["fadeOutSeconds"])),
+                    false,
+                );
+            }
+        }
+        let mut y = if self.clip >= 0 {
+            if self.clip()["type"] == "audio" {
+                416
+            } else {
+                392
+            }
+        } else {
+            221
+        };
+        b.text("cap", (x, y, 200, 24), "DEVICE CHAIN");
+        y += 32;
+        for (i, d) in rows(&self.model["devices"])
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| id(&d["trackId"]) == self.track)
+        {
+            b.item(&format!("open{i}"), (x, y, 206, 31), s(&d["name"]));
+            y += 36;
+        }
+    }
+
+    fn mixer(&self, b: &mut PageMarkup) {
+        b.text("cap", (16, 101, 315, 25), "CHANNELS     /     VOLUME & PAN");
+        b.button("newtrack", (self.w - 104, 100, 90, 24), "+ Track", false);
+        let h = (self.h - 363).max(88);
+        for (j, t) in rows(&self.model["tracks"])
+            .iter()
+            .skip(self.scroll as usize)
+            .enumerate()
+        {
+            let x = 11 + j as i32 * 138;
+            if x >= self.w {
+                break;
+            }
+            let k = id(&t["id"]);
+            b.add(
+                &format!("track{k}"),
+                if self.track == k { "sel" } else { "row" },
+                (x, 132, 132, h + 177),
+                "",
+                "",
+            );
+            b.add(
+                "",
+                "nohit",
+                (x, 132, 132, 3),
+                "",
+                &format!("background:{}", tint(t)),
+            );
+            b.text("title", (x + 10, 139, 113, 29), s(&t["name"]));
+            self.switches(b, t, x + 18, 177);
+            b.button(
+                &format!("pan{k}"),
+                (x + 12, 211, 107, 25),
+                &format!("Pan  {:+.0}", n(&t["pan"]) * 100.),
+                false,
+            );
+            b.add(
+                &format!("fader{k}"),
+                "item",
+                (x + 18, 249, 70, h),
+                "",
+                "background:#0e141d",
+            );
+            let v = n(&t["volume"]).clamp(0., 2.).sqrt() / 2f64.sqrt();
+            b.add(
+                "",
+                "nohit",
+                (x + 49, 252, 5, h - 5),
+                "",
+                "background:#364456",
+            );
+            b.add(
+                "",
+                "nohit",
+                (x + 26, 249 + ((1. - v) * (h - 12) as f64) as i32, 54, 12),
+                "",
+                "background:#abc1d7;border-radius:3px",
+            );
+            write!(b.html,"<div class='box nohit' style='left:{}px;top:249px;width:12px;height:{h}px;background:#0c121b'><div id='peak{k}'></div></div>",x+99).unwrap();
+            b.text("title", (x + 29, 255 + h, 101, 26), &db(n(&t["volume"])));
+            b.button(
+                &format!("chain{k}"),
+                (x + 7, 283 + h, 70, 25),
+                "Devices",
+                false,
+            );
+            b.button(
+                &format!("route{k}"),
+                (x + 81, 283 + h, 44, 25),
+                "I/O",
+                false,
+            );
+        }
+    }
+    fn routing(&self, b: &mut PageMarkup) {
+        let width = (self.w - 40).min(780);
+        let height = (self.h - 60).min(610);
+        let (x, y) = ((self.w - width) / 2, (self.h - height) / 2);
+        let route = &self.route["current"];
+        let track = find(&self.model["tracks"], id(&route["trackId"]));
+        b.add(
+            "dismiss",
+            "",
+            (0, 0, self.w, self.h),
+            "",
+            "background:#060a11b8",
+        );
+        b.add(
+            "routemodal",
+            "item",
+            (x, y, width, height),
+            "",
+            "background:#1b2431",
+        );
+        b.text(
+            "title",
+            (x + 18, y + 10, width - 110, 32),
+            &format!("Routing    /    {}", s(&track["name"])),
+        );
+        b.button(
+            "dismissroute",
+            (x + width - 80, y + 10, 65, 30),
+            "Close",
+            false,
+        );
+        let entries = rows(&self.route["endpoints"]);
+        let name = |key: &V| {
+            entries
+                .iter()
+                .find(|v| v["id"] == *key)
+                .map(|v| s(&v["name"]))
+                .unwrap_or("None")
+        };
+        for (i, (field, title)) in ROUTES.iter().enumerate() {
+            let label = if i == 4 {
+                title.to_string()
+            } else {
+                format!("{title}    /    {}", name(&route[*field]))
+            };
+            b.add(
+                &format!("field{i}"),
+                if i == self.route_field { "lit" } else { "item" },
+                (x + 16, y + 56 + i as i32 * 37, width / 2 - 25, 32),
+                &label,
+                "",
+            );
+        }
+        for (i, snd) in rows(&self.route["sends"]).iter().enumerate() {
+            let py = y + 251 + i as i32 * 39;
+            if py + 35 > y + height {
+                break;
+            }
+            b.item(
+                &format!("sendlevel{i}"),
+                (x + 16, py, width / 2 - 112, 33),
+                &format!(
+                    "{:.0}%    {}",
+                    100. * n(&snd["level"]),
+                    name(&snd["destinationEndpointId"])
+                ),
+            );
+            b.button(
+                &format!("sendtoggle{i}"),
+                (x + width / 2 - 91, py, 37, 33),
+                "On",
+                yes(&snd["enabled"]),
+            );
+            b.button(
+                &format!("sendpos{i}"),
+                (x + width / 2 - 50, py, 43, 33),
+                if snd["position"] == "pre_fader" {
+                    "Pre"
+                } else {
+                    "Post"
+                },
+                false,
+            );
+        }
+        b.text(
+            "cap",
+            (x + width / 2 + 8, y + 50, width / 2 - 25, 24),
+            "AVAILABLE ENDPOINTS",
+        );
+        for (row, (i, e)) in self.endpoints().iter().skip(self.route_scroll).enumerate() {
+            let py = y + 82 + row as i32 * 36;
+            if py + 32 > y + height - 10 {
+                break;
+            }
+            b.item(
+                &format!("endpoint{i}"),
+                (x + width / 2 + 6, py, width / 2 - 20, 32),
+                s(&e["name"]),
+            );
+        }
+    }
+    fn devices(&self, b: &mut PageMarkup) {
+        let mid = (self.w * 44 / 100).max(346);
+        let right = self.w - mid - 24;
+        b.text("cap", (16, 108, mid - 136, 25), "TRACK   /   SIGNAL CHAIN");
+        b.button("browse", (mid - 119, 106, 109, 27), "+ Device", true);
+        let mut y = 144;
+        let mut index = 0;
+        for t in rows(&self.model["tracks"]) {
+            let k = id(&t["id"]);
+            if index >= self.scroll {
+                b.add(
+                    &format!("track{k}"),
+                    if self.track == k { "lit" } else { "item" },
+                    (14, y, mid - 24, 30),
+                    s(&t["name"]),
+                    "",
+                );
+                y += 34;
+            }
+            index += 1;
+            if self.track == k {
+                for (i, d) in rows(&self.model["devices"])
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| id(&d["trackId"]) == k)
+                {
+                    if index >= self.scroll {
+                        b.item(&format!("device{i}"), (29, y, mid - 179, 30), s(&d["name"]));
+                        b.button(
+                            &format!("bypass{i}"),
+                            (mid - 145, y, 73, 30),
+                            "Bypass",
+                            yes(&d["bypassed"]),
+                        );
+                        b.button(&format!("open{i}"), (mid - 67, y, 57, 30), "Open", false);
+                        y += 34;
+                    }
+                    index += 1;
+                }
+            }
+            if y >= self.h - 30 {
+                break;
+            }
+        }
+        let catalog = !self.catalog.is_null();
+        let data = rows(if catalog { &self.catalog } else { &self.params });
+        b.text(
+            "cap",
+            (mid + 8, 108, right - 120, 24),
+            if catalog {
+                "ADD TO SELECTED TRACK"
+            } else {
+                "PARAMETERS"
+            },
+        );
+        if catalog || !self.device.is_null() {
+            b.button("search", (self.w - 110, 106, 94, 27), "Search", false);
+        }
+        if data.is_empty() {
+            b.text(
+                "muted",
+                (mid + 8, 150, right, 28),
+                if catalog || !self.device.is_null() {
+                    "No matching entries"
+                } else {
+                    "Choose a device in the signal chain."
+                },
+            );
+        }
+        for (i, v) in data.iter().enumerate().skip(self.side_scroll as usize) {
+            let y = 144 + (i as i32 - self.side_scroll) * 36;
+            if y >= self.h - 31 {
+                break;
+            }
+            if catalog {
+                b.item(
+                    &format!("add{i}"),
+                    (mid + 8, y, right, 32),
+                    &format!("+    {}     /     {}", s(&v["name"]), s(&v["manufacturer"])),
+                );
+            } else {
+                b.item(&format!("param{i}"), (mid + 8, y, right, 32), s(&v["name"]));
+                b.add(
+                    "",
+                    "nohit",
+                    (
+                        mid + 8,
+                        y + 29,
+                        (n(&v["normalizedValue"]) * right as f64) as i32,
+                        3,
+                    ),
+                    "",
+                    "background:#83dbc3",
+                );
+                b.text(
+                    "muted",
+                    (self.w - 144, y, 120, 29),
+                    &format!("{:.3} {}", n(&v["currentValue"]), s(&v["unit"])),
+                );
+            }
+        }
+    }
+    fn session(&self, b: &mut PageMarkup) {
+        b.button("scene", (12, 105, 101, 28), "+ Scene", false);
+        b.button("stopall", (120, 105, 94, 28), "Stop all", false);
+        b.button("return", (221, 105, 166, 28), "Back to arrangement", false);
+        let model = &self.model["session"];
+        for (i, t) in rows(&self.model["tracks"])
+            .iter()
+            .skip(self.scroll as usize)
+            .enumerate()
+        {
+            let x = 158 + i as i32 * 156;
+            if x >= self.w {
+                break;
+            }
+            let tid = id(&t["id"]);
+            b.item(
+                &format!("stoptrack{tid}"),
+                (x, 145, 151, 32),
+                &format!("Stop    {}", s(&t["name"])),
+            );
+        }
+        for (j, sc) in rows(&model["scenes"])
+            .iter()
+            .skip(self.side_scroll as usize)
+            .enumerate()
+        {
+            let scene = id(&sc["sceneIndex"]);
+            let y = 183 + j as i32 * 58;
+            if y >= self.h - 30 {
+                break;
+            }
+            b.button(
+                &format!("launch{scene}"),
+                (12, y, 139, 52),
+                &format!(">   {}", s(&sc["name"])),
+                false,
+            );
+            for (i, t) in rows(&self.model["tracks"])
+                .iter()
+                .skip(self.scroll as usize)
+                .enumerate()
+            {
+                let x = 158 + i as i32 * 156;
+                if x >= self.w {
+                    break;
+                }
+                let tid = id(&t["id"]);
+                let slot = rows(&model["slots"])
+                    .iter()
+                    .find(|v| v["trackId"] == tid && v["sceneIndex"] == scene)
+                    .unwrap_or(&V::Null);
+                let k = id(&slot["clipId"]);
+                if k < 0 {
+                    b.add(
+                        &format!("slot{tid}_{scene}"),
+                        "row",
+                        (x, y, 151, 52),
+                        "",
+                        "",
+                    );
+                } else {
+                    b.button(
+                        &format!("fire{k}"),
+                        (x, y, 151, 52),
+                        s(&find(&self.model["clips"], k)["name"]),
+                        slot["state"] == "playing",
+                    );
+                }
+            }
+        }
+    }
+    fn commands(&self, b: &mut PageMarkup) {
+        let width = (self.w - 48).min(670);
+        let x = (self.w - width) / 2;
+        let y = 60;
+        let visible = ((self.h - y - 115) / 36).max(1) as usize;
+        b.add(
+            "cancel",
+            "",
+            (0, 0, self.w, self.h),
+            "",
+            "background:#070b13bd",
+        );
+        b.add(
+            "modal",
+            "item",
+            (x, y, width, 85 + 36 * visible as i32),
+            "",
+            "background:#212a38",
+        );
+        b.text(
+            "cap",
+            (x + 20, y + 5, width - 40, 25),
+            "COMMANDS     /     CTRL + K",
+        );
+        b.add(
+            "entry",
+            "item",
+            (x + 14, y + 33, width - 28, 35),
+            &format!("{}|", self.query),
+            "background:#0f151e;color:#acead9",
+        );
+        let items = self.matches();
+        let first = self.choice.saturating_sub(visible - 1);
+        for (row, (i, v)) in items.iter().skip(first).take(visible).enumerate() {
+            let ty = y + 75 + row as i32 * 36;
+            b.add(
+                &format!("invoke{i}"),
+                if self.choice == row + first {
+                    "lit"
+                } else {
+                    "item"
+                },
+                (x + 14, ty, width - 28, 34),
+                "",
+                "",
+            );
+            b.text("muted", (x + 25, ty, 148, 34), s(&v["group"]));
+            b.text("title", (x + 177, ty, width - 205, 34), s(&v["title"]));
+        }
+        if items.is_empty() {
+            b.text(
+                "muted",
+                (x + 23, y + 78, width - 40, 28),
+                "No matching commands",
+            );
+        }
+    }
+    fn steps(&self, b: &mut PageMarkup) {
+        if self.clip()["type"] != "midi" {
+            b.text(
+                "title",
+                (23, 122, self.w - 50, 40),
+                "Select a MIDI clip in Arrange to edit steps.",
+            );
+            return;
+        }
+        let width = ((self.w - 145) / 16).max(18);
+        b.button("prevsteps", (14, 107, 34, 27), "<", false);
+        b.button(
+            "step",
+            (53, 107, 49, 27),
+            &format!("1/{}", (4. / self.step) as i32),
+            false,
+        );
+        b.button("nextsteps", (107, 107, 31, 27), ">", false);
+        let events = rows(&self.clip()["midiEvents"]);
+        for i in 0..16 {
+            let x = 144 + i * width;
+            let beat = self.start + i as f64 * self.step;
+            if beat >= n(&self.clip()["lengthBeats"]) {
+                break;
+            }
+            b.text("muted", (x + 5, 106, width, 29), &format!("{:.2}", beat));
+            for j in 0..((self.h - 169) / 34) {
+                let pitch = self.top - j;
+                if pitch < 0 {
+                    break;
+                }
+                let y = 143 + j * 34;
+                if i == 0 {
+                    b.text("title", (25, y, 90, 29), &tone(pitch));
+                }
+                let event = events.iter().find(|e| {
+                    e["type"] == "note"
+                        && id(&e["note"]) == pitch as i64
+                        && (n(&e["beat"]) - beat).abs() < 0.00001
+                });
+                let style = if event.is_some() {
+                    "hot"
+                } else if (i / 4) % 2 == 0 {
+                    "control"
+                } else {
+                    "item"
+                };
+                let label = event.map(|e| e["velocity"].to_string()).unwrap_or_default();
+                b.add(
+                    &format!("cell{pitch}_{i}"),
+                    style,
+                    (x, y, width - 4, 29),
+                    &label,
+                    "",
+                );
+            }
+        }
+    }
+    fn project(&self, b: &mut PageMarkup) {
+        b.text("cap", (31, 120, 400, 26), "PROJECT");
+        b.text(
+            "title",
+            (31, 151, self.w - 70, 35),
+            s(&self.model["project"]["name"]),
+        );
+        b.text(
+            "muted",
+            (31, 186, self.w - 70, 29),
+            s(&self.model["project"]["path"]),
+        );
+        for (i, (code, label)) in [
+            (1, "New project"),
+            (2, "Open project"),
+            (3, "Save"),
+            (4, "Save as"),
+            (5, "Export audio"),
+            (9, "Export MIDI"),
+            (7, "Project settings"),
+            (8, "Collect files"),
+            (10, "Import DAWproject"),
+            (11, "Export DAWproject"),
+            (0x6000, "Preferences"),
+            (0x6001, "Audio settings"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let width = (self.w - 64) / 3;
+            b.item(
+                &format!("cmd{code}"),
+                (
+                    32 + i as i32 % 3 * width,
+                    238 + i as i32 / 3 * 55,
+                    width - 12,
+                    44,
+                ),
+                label,
+            );
+        }
+    }
+}
+fn db(v: f64) -> String {
+    if v <= 0.0001 {
+        "-inf dB".into()
+    } else {
+        format!("{:+.1} dB", 20. * v.log10())
+    }
+}

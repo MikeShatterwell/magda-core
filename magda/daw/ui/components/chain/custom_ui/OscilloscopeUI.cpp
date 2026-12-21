@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "OscilloscopeUI.hpp"
 
 #include <BinaryData.h>
@@ -475,7 +476,7 @@ void OscilloscopeUI::paint(juce::Graphics& g) {
     auto area = bounds.toFloat().reduced(4.0f);
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(area, 4.0f);
+    ruin::fillRoundedRectangle(g, area, 4.0f);
 
     const float midY = area.getCentreY();
     const float halfH = area.getHeight() * 0.5f;
@@ -493,7 +494,7 @@ void OscilloscopeUI::paint(juce::Graphics& g) {
         g.drawHorizontalLine(static_cast<int>(yBot), area.getX(), area.getRight());
         if (!compact_) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-            g.drawText(juce::String(static_cast<int>(dbfs)),
+            ruin::drawText(g, juce::String(static_cast<int>(dbfs)),
                        juce::Rectangle<float>(area.getX() + 2.0f, yTop - 6.0f, 28.0f, 12.0f),
                        juce::Justification::centredLeft);
         }
@@ -506,14 +507,14 @@ void OscilloscopeUI::paint(juce::Graphics& g) {
     if (frozen_) {
         g.setFont(FontManager::getInstance().getUIFontBold(11.f));
         g.setColour(ActiveTheme::getAccentColour());
-        g.drawText("HOLD", area.toNearestInt().reduced(5), juce::Justification::topRight);
+        ruin::drawText(g, "HOLD", area.toNearestInt().reduced(5), juce::Justification::topRight);
     }
 
     if (docked() && showControls()) {
         // A backdrop so the docked control row reads over the trace.
         g.setColour(
             ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG).withAlpha(0.9f * controlsAlpha_));
-        g.fillRoundedRectangle(controlsRow().toFloat().expanded(2.0f, 3.0f), 4.0f);
+        ruin::fillRoundedRectangle(g, controlsRow().toFloat().expanded(2.0f, 3.0f), 4.0f);
     }
 
     // Chevron/pop-out strip directly below the waveform.

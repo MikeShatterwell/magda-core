@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/ArpeggiatorTimeBendPanel.hpp"
 
 #include "core/DeviceStateCommands.hpp"
@@ -137,7 +138,7 @@ void ArpeggiatorTimeBendPanel::paint(juce::Graphics& g) {
     auto& fonts = FontManager::getInstance();
     g.setFont(fonts.getMonoFont(10.0f).withExtraKerningFactor(0.12f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-    g.drawText("TIME BEND", header_, juce::Justification::centredLeft, false);
+    ruin::drawText(g, "TIME BEND", header_, juce::Justification::centredLeft, false);
 
     // The settings as tiles: the grid cell's fill, border and caption.
     g.setFont(fonts.getUIFont(12.5f));
@@ -145,11 +146,11 @@ void ArpeggiatorTimeBendPanel::paint(juce::Graphics& g) {
          {std::pair{quantizeTile_, "Quantize"}, std::pair{subdivisionTile_, "Subdivision"}}) {
         const auto bounds = tile.toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD));
-        g.fillRoundedRectangle(bounds, 5.0f);
+        ruin::fillRoundedRectangle(g, bounds, 5.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_FIELD_BORDER));
         g.drawRoundedRectangle(bounds.reduced(0.5f), 5.0f, 1.0f);
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
-        g.drawText(caption, tile.reduced(12, 7).removeFromTop(14), juce::Justification::centredLeft,
+        ruin::drawText(g, caption, tile.reduced(12, 7).removeFromTop(14), juce::Justification::centredLeft,
                    true);
     }
 }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "../../themes/StudioIcons.hpp"
 #include "MasterAnalyzerPanel.hpp"
 #include "SpectrogramHistory.hpp"
@@ -46,7 +47,7 @@ std::shared_ptr<daw::audio::MagdaDevice> renderedMasterDevice(const char* plugin
 void paintTitle(juce::Graphics& g, juce::Rectangle<int> area, const juce::String& text) {
     g.setFont(FontManager::getInstance().getUIFontBold(13.0f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-    g.drawText(text, area.reduced(4, 0), juce::Justification::centredLeft, false);
+    ruin::drawText(g, text, area.reduced(4, 0), juce::Justification::centredLeft, false);
 }
 
 }  // namespace
@@ -396,7 +397,7 @@ void MasterAnalyzerPanel::paintHistory(juce::Graphics& g) {
             continue;
         nextY = y + 14;
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-        g.drawText(hz >= 1000 ? juce::String(hz / 1000) + "k" : juce::String(hz),
+        ruin::drawText(g, hz >= 1000 ? juce::String(hz / 1000) + "k" : juce::String(hz),
                    plot_.getX() - 31, y - 7, 27, 14, juce::Justification::centredRight);
         g.setColour(juce::Colours::white.withAlpha(0.09f));
         if (showGrid_)
@@ -410,7 +411,7 @@ void MasterAnalyzerPanel::paintHistory(juce::Graphics& g) {
         const float x = static_cast<float>(probe_.x - plot_.getX()) / plot_.getWidth();
         const float y = static_cast<float>(probe_.y - plot_.getY()) / plot_.getHeight();
         const float db = history_->level(static_cast<int>(x * H::columns), static_cast<int>(y * H::rows));
-        g.drawText(juce::String(history_->frequency(y), 0) + " Hz    " +
+        ruin::drawText(g, juce::String(history_->frequency(y), 0) + " Hz    " +
                    juce::String(db, 1) + " dBFS    -" + juce::String((1.f - x) * history_->seconds(), 2) + " s",
                    legend_, juce::Justification::centred);
         g.setColour(juce::Colours::white.withAlpha(.65f));
@@ -418,9 +419,9 @@ void MasterAnalyzerPanel::paintHistory(juce::Graphics& g) {
         g.drawHorizontalLine(probe_.y, static_cast<float>(plot_.getX()), static_cast<float>(plot_.getRight()));
     } else {
         auto area = legend_;
-        g.drawText(juce::String(history_->seconds()) + " s", area.removeFromLeft(31), juce::Justification::centredLeft);
-        g.drawText("-90", area.removeFromLeft(25), juce::Justification::centred);
-        g.drawText("0 dBFS", area.removeFromRight(44), juce::Justification::centredRight);
+        ruin::drawText(g, juce::String(history_->seconds()) + " s", area.removeFromLeft(31), juce::Justification::centredLeft);
+        ruin::drawText(g, "-90", area.removeFromLeft(25), juce::Justification::centred);
+        ruin::drawText(g, "0 dBFS", area.removeFromRight(44), juce::Justification::centredRight);
         for (int x = 0; x < area.getWidth(); ++x) {
             g.setColour(H::colour(H::floorDb * (1.f - static_cast<float>(x) / area.getWidth())));
             g.fillRect(area.getX() + x, area.getCentreY() - 2, 1, 5);
@@ -544,10 +545,10 @@ void MasterAnalyzerPanel::paintScope(juce::Graphics& g) {
     g.setFont(FontManager::getInstance().getUIFont(11.5f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
     const auto labels = scopeArea_.reduced(5, 3);
-    g.drawText("L", labels, juce::Justification::topLeft, false);
-    g.drawText("R", labels, juce::Justification::topRight, false);
-    g.drawText("M", labels, juce::Justification::centredTop, false);
-    g.drawText("S", labels, juce::Justification::centredRight, false);
+    ruin::drawText(g, "L", labels, juce::Justification::topLeft, false);
+    ruin::drawText(g, "R", labels, juce::Justification::topRight, false);
+    ruin::drawText(g, "M", labels, juce::Justification::centredTop, false);
+    ruin::drawText(g, "S", labels, juce::Justification::centredRight, false);
 }
 
 void MasterAnalyzerPanel::paintCorrelation(juce::Graphics& g) {
@@ -576,12 +577,12 @@ void MasterAnalyzerPanel::paintCorrelation(juce::Graphics& g) {
 
     g.setFont(FontManager::getInstance().getUIFont(11.5f));
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
-    g.drawText("-1", captions, juce::Justification::centredLeft, false);
-    g.drawText("0", captions, juce::Justification::centred, false);
-    g.drawText("+1", captions, juce::Justification::centredRight, false);
-    g.drawText("PHASE " + juce::String(correlation_, 2), header, juce::Justification::centredLeft,
+    ruin::drawText(g, "-1", captions, juce::Justification::centredLeft, false);
+    ruin::drawText(g, "0", captions, juce::Justification::centred, false);
+    ruin::drawText(g, "+1", captions, juce::Justification::centredRight, false);
+    ruin::drawText(g, "PHASE " + juce::String(correlation_, 2), header, juce::Justification::centredLeft,
                false);
-    g.drawText("WIDTH " + juce::String(juce::roundToInt(width_ * 100.0f)) + "%", header,
+    ruin::drawText(g, "WIDTH " + juce::String(juce::roundToInt(width_ * 100.0f)) + "%", header,
                juce::Justification::centredRight, false);
 }
 
@@ -605,7 +606,7 @@ void MasterAnalyzerPanel::paintLevels(juce::Graphics& g) {
         bars.removeFromTop(3);
         g.setFont(fonts.getUIFont(11.0f));
         g.setColour(dim);
-        g.drawText(names[i], row.removeFromLeft(14), juce::Justification::centredLeft, false);
+        ruin::drawText(g, names[i], row.removeFromLeft(14), juce::Justification::centredLeft, false);
         const auto bar = row.toFloat();
         daw::ui::skeuo::fillInset(g, bar, juce::Colour(0xFF10161A), 2.0f);
         const auto inner = bar.reduced(1.5f);
@@ -632,10 +633,10 @@ void MasterAnalyzerPanel::paintLevels(juce::Graphics& g) {
                            bool alarm) {
         g.setFont(fonts.getUIFont(10.5f));
         g.setColour(dim);
-        g.drawText(title, cell.removeFromTop(16), juce::Justification::centred, false);
+        ruin::drawText(g, title, cell.removeFromTop(16), juce::Justification::centred, false);
         g.setFont(fonts.getUIFontBold(13.0f));
         g.setColour(alarm ? red : textColour);
-        g.drawText(text, cell, juce::Justification::centred, false);
+        ruin::drawText(g, text, cell, juce::Justification::centred, false);
     };
     const auto db = [](float gain) {
         return gain > 1.0e-7f ? juce::String(juce::Decibels::gainToDecibels(gain), 1)

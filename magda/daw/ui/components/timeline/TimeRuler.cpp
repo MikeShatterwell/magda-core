@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
+#include "../../themes/RuinInput.hpp"
 #include "TimeRuler.hpp"
 
 #include <algorithm>
@@ -27,11 +29,14 @@ TimeRuler::~TimeRuler() {
 
 void TimeRuler::paint(juce::Graphics& g) {
     // Background
-    g.fillAll(
+    ruin::fillAll(g,
         ActiveTheme::getColour(compact_ ? ActiveTheme::MIDI_LANE : ActiveTheme::BACKGROUND_ALT));
 
     int height = getHeight();
-    int tickAreaTop = height - tickHeightMajor();
+    std::array<ruin::Rect,2> zones;
+    const std::array<int,2> heights{-1, tickHeightMajor()};
+    const int tickAreaTop = ruin::flow({0,0,8,height},ruin::Axis::column,heights,zones)
+        ? zones[1].getY() : height - tickHeightMajor();
 
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
 
@@ -417,6 +422,12 @@ void TimeRuler::scrubTo(const juce::MouseEvent& event) {
         onPlayheadPositionClicked(time, bypassSnap);
 }
 
+bool TimeRuler::overTicks(int y) const {
+    const std::array<int, 2> rows{-1, tickHeightMajor()};
+    const int zone = ruin::hit({0,0,8,getHeight()},ruin::Axis::column,rows,{4,y});
+    return zone < 0 ? y >= getHeight() - tickHeightMajor() : zone == 1;
+}
+
 bool TimeRuler::onTicks(int y) const {
     return overTicks(y) || tickHold_;
 }
@@ -563,7 +574,7 @@ void TimeRuler::drawSecondsMode(juce::Graphics& g) {
             int lblBottom = tickBottom - tickHeightMajor() - loopSpace;
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
             juce::String label = formatTimeLabel(time, interval);
-            g.drawText(label, x - 30, 1, 60, lblBottom - 1, juce::Justification::centredTop, false);
+            ruin::drawText(g, label, x - 30, 1, 60, lblBottom - 1, juce::Justification::centredTop, false);
         }
     }
 }
@@ -725,7 +736,7 @@ void TimeRuler::drawBarsBeatsMode(juce::Graphics& g) {
                 const bool phrase = (bar - 1) % 4 == 0;
                 g.setColour(phrase ? ActiveTheme::getAccentColour() : ActiveTheme::getTextColour());
                 g.setFont(FontManager::getInstance().getUIFont(phrase ? 13.5f : 12.f).boldened());
-                g.drawText(juce::String(bar), labelBox(x, 35), labelJustification);
+                ruin::drawText(g, juce::String(bar), labelBox(x, 35), labelJustification);
                 if (phrase)
                     g.fillRect(x, getHeight()-2, juce::jmin(20,juce::roundToInt(pixelsPerBar)),2);
             }
@@ -778,7 +789,7 @@ void TimeRuler::drawBarsBeatsMode(juce::Graphics& g) {
 
             g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
             g.setFont(FontManager::getInstance().getUIFont(10.0f));
-            g.drawText(juce::String(bar) + "." + juce::String(beatInBar), labelBox(x, 25),
+            ruin::drawText(g, juce::String(bar) + "." + juce::String(beatInBar), labelBox(x, 25),
                        labelJustification);
 
             // Also draw beat tick for non-aligned grids
@@ -850,7 +861,7 @@ void TimeRuler::drawBarsBeatsMode(juce::Graphics& g) {
             if (isOn16th) {
                 g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
                 g.setFont(FontManager::getInstance().getUIFont(8.0f));
-                g.drawText(juce::String(bar) + "." + juce::String(beatInBar) + "." +
+                ruin::drawText(g, juce::String(bar) + "." + juce::String(beatInBar) + "." +
                                juce::String(sixteenth + 1),
                            labelBox(x, 30), labelJustification);
             }

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../themes/RuinPaint.hpp"
 #include "../themes/StudioIcons.hpp"
 #include "FooterBar.hpp"
 
@@ -167,7 +168,7 @@ void FooterBar::setAbletonLink(bool on, std::size_t peers) {
 }
 
 void FooterBar::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
+    ruin::fillAll(g, ActiveTheme::getColour(ActiveTheme::PANEL_BACKGROUND));
 
     // Draw top border
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
@@ -192,7 +193,7 @@ void FooterBar::paint(juce::Graphics& g) {
             continue;
         // Pill background.
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(b.hitArea.toFloat(), 4.0f);
+        ruin::fillRoundedRectangle(g, b.hitArea.toFloat(), 4.0f);
 
         // Connection dot — green when the live MIDI port is available, dim
         // grey when the controller is enabled but the port is unplugged.
@@ -210,7 +211,7 @@ void FooterBar::paint(juce::Graphics& g) {
         auto textArea = b.hitArea;
         textArea.removeFromLeft(kBadgeDotPad + kBadgeDotSize + 4);
         textArea.removeFromRight(kBadgePadX / 2);
-        g.drawText(b.label, textArea, juce::Justification::centredLeft, true);
+        ruin::drawText(g, b.label, textArea, juce::Justification::centredLeft, true);
     }
 
     // Local model buttons use icons for identity and a small dot for state.

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "MediaDbFilterWidgets.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -29,7 +30,7 @@ void drawField(juce::Graphics& g, juce::Rectangle<float> r, bool active, bool ho
     g.setColour(
         active ? accent.withAlpha(0.12f)
                : ActiveTheme::getColour(hover ? ActiveTheme::SURFACE_HOVER : ActiveTheme::SURFACE));
-    g.fillRoundedRectangle(r, kRadius);
+    ruin::fillRoundedRectangle(g, r, kRadius);
     g.setColour(active ? accent.withAlpha(0.55f) : ActiveTheme::getBorderColour());
     g.drawRoundedRectangle(r.reduced(0.5f), kRadius, 1.0f);
 }
@@ -84,10 +85,10 @@ void FilterPill::paint(juce::Graphics& g) {
     const auto labelWidth =
         juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, label_ + " "));
     g.setColour(ActiveTheme::getSecondaryTextColour());
-    g.drawText(label_, text.removeFromLeft(labelWidth), juce::Justification::centredLeft, false);
+    ruin::drawText(g, label_, text.removeFromLeft(labelWidth), juce::Justification::centredLeft, false);
     g.setColour(selected_ > 0 ? ActiveTheme::getColour(ActiveTheme::ACCENT_PRIMARY)
                               : ActiveTheme::getTextColour());
-    g.drawText(options_[selected_], text, juce::Justification::centredLeft, true);
+    ruin::drawText(g, options_[selected_], text, juce::Justification::centredLeft, true);
 
     g.setColour(ActiveTheme::getSecondaryTextColour());
     drawCaret(g, caret);
@@ -159,9 +160,9 @@ void BpmRangeField::paint(juce::Graphics& g) {
     drawField(g, getLocalBounds().toFloat(), !min_.isEmpty() || !max_.isEmpty(), false);
     g.setFont(pillFont());
     g.setColour(ActiveTheme::getSecondaryTextColour());
-    g.drawText("bpm", getLocalBounds().reduced(10, 0), juce::Justification::centredLeft, false);
+    ruin::drawText(g, "bpm", getLocalBounds().reduced(10, 0), juce::Justification::centredLeft, false);
     g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-    g.drawText(juce::String::fromUTF8("\xe2\x80\x93"),
+    ruin::drawText(g, juce::String::fromUTF8("\xe2\x80\x93"),
                juce::Rectangle<int>(min_.getRight(), 0, max_.getX() - min_.getRight(), getHeight()),
                juce::Justification::centred, false);
 }
@@ -218,7 +219,7 @@ class TagChipInput::Suggestions : public juce::Component {
     void paint(juce::Graphics& g) override {
         const auto r = getLocalBounds().toFloat();
         g.setColour(ActiveTheme::getColour(ActiveTheme::SURFACE));
-        g.fillRoundedRectangle(r, kRadius);
+        ruin::fillRoundedRectangle(g, r, kRadius);
         g.setColour(ActiveTheme::getBorderColour());
         g.drawRoundedRectangle(r.reduced(0.5f), kRadius, 1.0f);
         g.setFont(pillFont());
@@ -229,7 +230,7 @@ class TagChipInput::Suggestions : public juce::Component {
                 g.fillRect(row.reduced(3, 0));
             }
             g.setColour(ActiveTheme::getTextColour());
-            g.drawText(items_[i], row.reduced(10, 0), juce::Justification::centredLeft, true);
+            ruin::drawText(g, items_[i], row.reduced(10, 0), juce::Justification::centredLeft, true);
         }
     }
 
@@ -299,9 +300,9 @@ void TagChipInput::paint(juce::Graphics& g) {
     for (int i = 0; i < tags_.size() && i < chipBounds_.size(); ++i) {
         const auto chip = chipBounds_[i].toFloat();
         g.setColour(accent.withAlpha(0.18f));
-        g.fillRoundedRectangle(chip, 3.0f);
+        ruin::fillRoundedRectangle(g, chip, 3.0f);
         g.setColour(accent);
-        g.drawText(tags_[i], chipBounds_[i].withTrimmedLeft(7).withTrimmedRight(16),
+        ruin::drawText(g, tags_[i], chipBounds_[i].withTrimmedLeft(7).withTrimmedRight(16),
                    juce::Justification::centredLeft, true);
 
         const auto x = closeBounds_[i].toFloat().withSizeKeepingCentre(6.0f, 6.0f);

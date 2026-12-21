@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "AutomationClipInspector.hpp"
 
 #include "../../themes/ActiveTheme.hpp"
@@ -195,7 +196,7 @@ void AutomationClipInspector::onDeactivated() {
 }
 
 void AutomationClipInspector::paint(juce::Graphics& g) {
-    g.fillAll(ActiveTheme::getBackgroundColour());
+    ruin::fillAll(g, ActiveTheme::getBackgroundColour());
 }
 
 const magda::AutomationClipInfo* AutomationClipInspector::getClip() const {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "RuinControls.hpp"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -45,6 +46,9 @@ inline void shadeInset(juce::Graphics& g, juce::Rectangle<float> r, float radius
 /** @brief Fill and shade a raised surface. */
 inline void fillRaised(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour base,
                        float radius = 0.0f, float strength = 1.0f) {
+    if (ruin::available())
+        return ruin::surface(g, r.toNearestInt(), ruin::Surface::raised, base,
+                             juce::Colours::transparentBlack, juce::roundToInt(radius));
     g.setColour(base);
     g.fillRoundedRectangle(r, radius);
     shadeRaised(g, r, radius, strength);
@@ -53,6 +57,9 @@ inline void fillRaised(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour
 /** @brief Fill and shade a sunken well. */
 inline void fillInset(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour base,
                       float radius = 0.0f, float strength = 1.0f) {
+    if (ruin::available())
+        return ruin::surface(g, r.toNearestInt(), ruin::Surface::well, base,
+                             juce::Colours::transparentBlack, juce::roundToInt(radius));
     g.setColour(base);
     g.fillRoundedRectangle(r, radius);
     shadeInset(g, r, radius, strength);

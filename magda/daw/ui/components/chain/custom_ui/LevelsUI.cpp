@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "LevelsUI.hpp"
 
 #include <magda/sdk/analysis/TrackMeasurer.hpp>
@@ -113,7 +114,7 @@ void LevelsUI::paint(juce::Graphics& g) {
     using DT = magda::ActiveTheme;
     auto bounds = getLocalBounds().toFloat().reduced(2.0f);
     g.setColour(DT::getColour(DT::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(bounds, 4.0f);
+    ruin::fillRoundedRectangle(g, bounds, 4.0f);
 
     const auto& s = snapshot_;
     const auto dim = DT::getColour(DT::DEVICE_DIM);
@@ -134,16 +135,16 @@ void LevelsUI::paint(juce::Graphics& g) {
         auto row = col.removeFromTop(rowH);
         g.setColour(dim);
         g.setFont(fonts.getUIFont(10.0f));
-        g.drawText(label, row.removeFromTop(12.0f), juce::Justification::topLeft);
+        ruin::drawText(g, label, row.removeFromTop(12.0f), juce::Justification::topLeft);
         g.setColour(valueColour);
         g.setFont(fonts.getMonoFont(18.0f).boldened());
         auto valueArea = row.removeFromTop(20.0f);
-        g.drawText(value, valueArea.withTrimmedRight(unit.isEmpty() ? 0.0f : 26.0f),
+        ruin::drawText(g, value, valueArea.withTrimmedRight(unit.isEmpty() ? 0.0f : 26.0f),
                    juce::Justification::bottomLeft);
         if (!unit.isEmpty()) {
             g.setColour(dim);
             g.setFont(fonts.getMonoFont(9.0f));
-            g.drawText(unit, valueArea.removeFromRight(26.0f), juce::Justification::bottomLeft);
+            ruin::drawText(g, unit, valueArea.removeFromRight(26.0f), juce::Justification::bottomLeft);
         }
     };
 
@@ -152,7 +153,7 @@ void LevelsUI::paint(juce::Graphics& g) {
     // Column 1: loudness.
     g.setColour(DT::getColour(DT::ACCENT_INFO));
     g.setFont(fonts.getMonoFont(9.0f));
-    g.drawText("LOUDNESS", loudCol.removeFromTop(11.0f), juce::Justification::topLeft);
+    ruin::drawText(g, "LOUDNESS", loudCol.removeFromTop(11.0f), juce::Justification::topLeft);
     valueRow(loudCol, "Integrated", fmtLufs(s.integratedLufs), "LUFS", primary, rowH);
     valueRow(loudCol, "Short-term", fmtLufs(s.shortTermLufs), "LUFS", primary, rowH * 0.8f);
     valueRow(loudCol, "Momentary", fmtLufs(s.momentaryLufs), "LUFS", dim.brighter(0.4f),
@@ -161,7 +162,7 @@ void LevelsUI::paint(juce::Graphics& g) {
     // Column 2: peak + dynamics.
     g.setColour(DT::getColour(DT::ACCENT_INFO));
     g.setFont(fonts.getMonoFont(9.0f));
-    g.drawText("PEAK / DYNAMICS", dynCol.removeFromTop(11.0f), juce::Justification::topLeft);
+    ruin::drawText(g, "PEAK / DYNAMICS", dynCol.removeFromTop(11.0f), juce::Justification::topLeft);
     const float tp = s.truePeakValid ? s.truePeakDb : s.samplePeakDb;
     valueRow(dynCol, s.truePeakValid ? "True peak" : "Sample peak", fmtDb(tp), "dB",
              s.valid ? peakColour(tp) : primary, rowH);
@@ -175,15 +176,15 @@ void LevelsUI::paint(juce::Graphics& g) {
     // Column 3: stereo (correlation bar + width).
     g.setColour(DT::getColour(DT::ACCENT_INFO));
     g.setFont(fonts.getMonoFont(9.0f));
-    g.drawText("STEREO", stereoCol.removeFromTop(11.0f), juce::Justification::topLeft);
+    ruin::drawText(g, "STEREO", stereoCol.removeFromTop(11.0f), juce::Justification::topLeft);
 
     // Correlation meter: -1 .. +1, centre line.
     g.setColour(dim);
     g.setFont(fonts.getUIFont(10.0f));
-    g.drawText("Correlation", stereoCol.removeFromTop(12.0f), juce::Justification::topLeft);
+    ruin::drawText(g, "Correlation", stereoCol.removeFromTop(12.0f), juce::Justification::topLeft);
     auto corrBar = stereoCol.removeFromTop(10.0f);
     g.setColour(DT::getColour(DT::DEVICE_PANEL));
-    g.fillRoundedRectangle(corrBar, 2.0f);
+    ruin::fillRoundedRectangle(g, corrBar, 2.0f);
     const float corr = juce::jlimit(-1.0f, 1.0f, s.correlation);
     const float midX = corrBar.getCentreX();
     auto fill =
@@ -194,33 +195,33 @@ void LevelsUI::paint(juce::Graphics& g) {
                                      -corr * corrBar.getWidth() * 0.5f, corrBar.getHeight());
     g.setColour(corr < 0.0f ? DT::getColour(DT::STATUS_WARNING)
                             : DT::getColour(DT::ACCENT_POSITIVE));
-    g.fillRoundedRectangle(fill, 2.0f);
+    ruin::fillRoundedRectangle(g, fill, 2.0f);
     g.setColour(dim.withAlpha(0.6f));
     g.drawVerticalLine(static_cast<int>(midX), corrBar.getY(), corrBar.getBottom());
     g.setColour(primary);
     g.setFont(fonts.getMonoFont(11.0f));
-    g.drawText(juce::String(corr, 2), stereoCol.removeFromTop(14.0f),
+    ruin::drawText(g, juce::String(corr, 2), stereoCol.removeFromTop(14.0f),
                juce::Justification::topRight);
 
     // Width 0..1.
     g.setColour(dim);
     g.setFont(fonts.getUIFont(10.0f));
     auto widthLabelRow = stereoCol.removeFromTop(12.0f);
-    g.drawText("Width", widthLabelRow, juce::Justification::topLeft);
+    ruin::drawText(g, "Width", widthLabelRow, juce::Justification::topLeft);
     g.setColour(primary);
     g.setFont(fonts.getMonoFont(11.0f));
-    g.drawText(juce::String(s.width, 2), widthLabelRow, juce::Justification::topRight);
+    ruin::drawText(g, juce::String(s.width, 2), widthLabelRow, juce::Justification::topRight);
     auto widthBar = stereoCol.removeFromTop(8.0f);
     g.setColour(DT::getColour(DT::DEVICE_PANEL));
-    g.fillRoundedRectangle(widthBar, 2.0f);
+    ruin::fillRoundedRectangle(g, widthBar, 2.0f);
     g.setColour(DT::getColour(DT::ACCENT_PRIMARY_SOFT));
-    g.fillRoundedRectangle(
+    ruin::fillRoundedRectangle(g,
         widthBar.withWidth(juce::jlimit(0.0f, 1.0f, s.width) * widthBar.getWidth()), 2.0f);
 
     if (!s.valid) {
         g.setColour(dim.withAlpha(0.7f));
         g.setFont(fonts.getUIFont(11.0f));
-        g.drawText("no signal", bounds, juce::Justification::centredBottom);
+        ruin::drawText(g, "no signal", bounds, juce::Justification::centredBottom);
     }
 }
 

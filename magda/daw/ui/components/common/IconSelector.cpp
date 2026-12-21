@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "IconSelector.hpp"
 
 #include "ui/themes/ActiveTheme.hpp"
@@ -43,12 +44,12 @@ void IconSelector::paint(juce::Graphics& g) {
         // Background for selected item
         if (selected) {
             g.setColour(accent.withAlpha(0.35f));
-            g.fillRoundedRectangle(bounds.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, bounds.toFloat(), 2.0f);
             g.setColour(accent.withAlpha(0.6f));
             g.drawRoundedRectangle(bounds.toFloat().reduced(0.5f), 2.0f, 1.0f);
         } else if (hovered) {
             g.setColour(accent.withAlpha(0.15f));
-            g.fillRoundedRectangle(bounds.toFloat(), 2.0f);
+            ruin::fillRoundedRectangle(g, bounds.toFloat(), 2.0f);
         }
 
         if (opt.icon) {
@@ -65,7 +66,7 @@ void IconSelector::paint(juce::Graphics& g) {
             g.setFont(FontManager::getInstance().getUIFont(9.0f));
             float opacity = selected ? 1.0f : (hovered ? 0.8f : 0.5f);
             g.setColour((selected ? textPrimary : textSecondary).withAlpha(opacity));
-            g.drawText(opt.text, bounds, juce::Justification::centred, false);
+            ruin::drawText(g, opt.text, bounds, juce::Justification::centred, false);
         }
     }
 }

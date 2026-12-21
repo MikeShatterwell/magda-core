@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "compiled/DrumVoicePanel.hpp"
 
 #include <cmath>
@@ -167,7 +168,7 @@ void DrumVoicePanel::paint(juce::Graphics& g) {
         const auto colour =
             layer ? layerColour(i) : ActiveTheme::getColour(ActiveTheme::DEVICE_TEXT);
         g.setColour(i == selected ? colour : colour.withAlpha(0.45f));
-        g.drawText(juce::String(sections_[i].title).toUpperCase(), geometry_.titles[i],
+        ruin::drawText(g, juce::String(sections_[i].title).toUpperCase(), geometry_.titles[i],
                    juce::Justification::centredLeft, false);
         if (i == selected)
             g.fillRect(geometry_.titles[i].withTop(geometry_.titles[i].getBottom() - 2));
@@ -176,7 +177,7 @@ void DrumVoicePanel::paint(juce::Graphics& g) {
     if (geometry_.plot.isEmpty())
         return;
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG));
-    g.fillRoundedRectangle(geometry_.plot.toFloat(), 4.0f);
+    ruin::fillRoundedRectangle(g, geometry_.plot.toFloat(), 4.0f);
 
     const auto plot = plotArea();
     const float centre = plot.getCentreY();
@@ -267,9 +268,9 @@ void DrumVoicePanel::paint(juce::Graphics& g) {
         return v >= 1000.0f ? juce::String(v / 1000.0f, 2) + " s"
                             : juce::String(juce::roundToInt(v)) + " ms";
     };
-    g.drawText("0", labels, juce::Justification::centredLeft, false);
-    g.drawText(ms(axisMs_ * 0.5f), labels, juce::Justification::centred, false);
-    g.drawText(ms(axisMs_), labels, juce::Justification::centredRight, false);
+    ruin::drawText(g, "0", labels, juce::Justification::centredLeft, false);
+    ruin::drawText(g, ms(axisMs_ * 0.5f), labels, juce::Justification::centred, false);
+    ruin::drawText(g, ms(axisMs_), labels, juce::Justification::centredRight, false);
 }
 
 void DrumVoicePanel::resized() {

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../../themes/RuinPaint.hpp"
 #include "custom_ui/SamplerUI.hpp"
 
 #include <BinaryData.h>
@@ -1159,7 +1160,7 @@ void SamplerUI::paint(juce::Graphics& g) {
         const bool selected = (i == 1) == voiceShown_;
         g.setColour(
             ActiveTheme::getColour(selected ? ActiveTheme::DEVICE_TITLE : ActiveTheme::DEVICE_DIM));
-        g.drawText(i == 0 ? "ZONES" : "VOICE", panelTabs_[i], juce::Justification::centredLeft,
+        ruin::drawText(g, i == 0 ? "ZONES" : "VOICE", panelTabs_[i], juce::Justification::centredLeft,
                    false);
         if (selected) {
             g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE));
@@ -1183,13 +1184,13 @@ void SamplerUI::paint(juce::Graphics& g) {
     for (size_t i = 0; i < sectionTitles_.size(); ++i) {
         g.setColour(ActiveTheme::getColour(
             i == 1 && view_ != View::Sample ? ActiveTheme::DEVICE_BLUE : ActiveTheme::DEVICE_DIM));
-        g.drawText(titles[i], sectionTitles_[i], juce::Justification::centredLeft, false);
+        ruin::drawText(g, titles[i], sectionTitles_[i], juce::Justification::centredLeft, false);
     }
 
     if (waveformLent() && !showsEnvelope()) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_DIM));
         g.setFont(fonts.getUIFont(12.0f));
-        g.drawText("The waveform is in the arrangement",
+        ruin::drawText(g, "The waveform is in the arrangement",
                    waveArea_.withTrimmedTop(sampleStrip_.getHeight()), juce::Justification::centred,
                    false);
     }
@@ -1202,13 +1203,13 @@ void SamplerUI::paintOverChildren(juce::Graphics& g) {
     const auto well = waveArea_.toFloat();
     const auto accent = ActiveTheme::getColour(ActiveTheme::DEVICE_BLUE);
     g.setColour(ActiveTheme::getColour(ActiveTheme::DEVICE_GRAPH_BG).withAlpha(0.7f));
-    g.fillRoundedRectangle(well, 4.0f);
+    ruin::fillRoundedRectangle(g, well, 4.0f);
     g.setColour(accent.withAlpha(0.12f));
-    g.fillRoundedRectangle(well, 4.0f);
+    ruin::fillRoundedRectangle(g, well, 4.0f);
     g.setColour(accent);
     g.drawRoundedRectangle(well.reduced(0.75f), 4.0f, 1.5f);
     g.setFont(FontManager::getInstance().getMonoFont(11.0f));
-    g.drawText(hasWaveform() ? "Drop to replace the sample" : "Drop to load", waveArea_,
+    ruin::drawText(g, hasWaveform() ? "Drop to replace the sample" : "Drop to load", waveArea_,
                juce::Justification::centred);
 }
 

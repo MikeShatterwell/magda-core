@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "NoteExpressionLaneComponent.hpp"
 
 #include <algorithm>
@@ -211,7 +212,7 @@ void NoteExpressionLaneComponent::paintGrid(juce::Graphics& g) {
     if (!editableNote()) {
         g.setFont(FontManager::getInstance().getUIFont(10.0f));
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_DIM));
-        g.drawText("Select one note to edit its " + getLaneName().toLowerCase(), bounds,
+        ruin::drawText(g, "Select one note to edit its " + getLaneName().toLowerCase(), bounds,
                    juce::Justification::centred, true);
     }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "../themes/RuinPaint.hpp"
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "../components/common/PreviewOutputCallback.hpp"
@@ -509,11 +510,11 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
 
     void paint(juce::Graphics& g) override {
         const juce::Colour mint(0xff78e4c2), muted(0xffa4b3c8);
-        g.fillAll(juce::Colour(0xff131923));
+        ruin::fillAll(g, juce::Colour(0xff131923));
         auto label = [&](juce::String text, int x, int y, int w) {
             g.setColour(muted);
             g.setFont(15.f);
-            g.drawText(text, x, y, w, 20, juce::Justification::centredLeft);
+            ruin::drawText(g, text, x, y, w, 20, juce::Justification::centredLeft);
         };
         label("STEREO MASTER", 20, 12, 160);
         label("Split after", 204, 12, 110);
@@ -523,7 +524,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         g.fillRect(20, 84, 560, 1);
         g.fillRect(20, 314, 560, 1);
         g.setColour(juce::Colour(0xff0c111a));
-        g.fillRoundedRectangle(wave.toFloat(), 6);
+        ruin::fillRoundedRectangle(g, wave.toFloat(), 6);
         if (ready()) {
             juce::Graphics::ScopedSaveState clip(g);
             g.reduceClipRegion(wave);
@@ -540,10 +541,10 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
                 g.drawVerticalLine(int(a), float(wave.getY()), float(wave.getBottom()));
                 if (x(slices[i].end) - a <= 42)
                     continue;
-                g.drawText(juce::String(i + 1), int(a) + 5, wave.getY() + 3, 35, 16,
+                ruin::drawText(g, juce::String(i + 1), int(a) + 5, wave.getY() + 3, 35, 16,
                            juce::Justification::centredLeft);
                 if (banded())
-                    g.drawText("v" + juce::String(velocitiesBelow(i) + 1), int(a) + 5,
+                    ruin::drawText(g, "v" + juce::String(velocitiesBelow(i) + 1), int(a) + 5,
                                wave.getBottom() - 19, 35, 16, juce::Justification::centredLeft);
             }
             if (attached) {
@@ -552,7 +553,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             }
         } else {
             g.setColour(muted);
-            g.drawText(recording ? "Recording the master. Pause between sounds."
+            ruin::drawText(g, recording ? "Recording the master. Pause between sounds."
                        : processing
                            ? "Building slices..."
                            : "Solo a sound, record the master and pause between variations.",

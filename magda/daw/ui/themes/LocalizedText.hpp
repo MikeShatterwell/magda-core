@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #pragma once
+#include "RuinControls.hpp"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -70,7 +71,8 @@ inline void drawLocalizedText(juce::Graphics& g, const juce::String& text,
                               juce::Colour colour, bool useEllipses = true) {
     g.setColour(colour);
     if (!containsLocalizedUIFontText(text)) {
-        g.drawText(text, area, justification, useEllipses);
+        if (!ruin::text(g, text, area.toNearestInt(), justification, colour))
+            g.drawText(text, area, justification, useEllipses);
         return;
     }
 
@@ -84,7 +86,8 @@ inline void drawLocalizedFittedText(juce::Graphics& g, const juce::String& text,
                                     int maxLines, juce::Colour colour) {
     g.setColour(colour);
     if (!containsLocalizedUIFontText(text)) {
-        g.drawFittedText(text, area, justification, maxLines);
+        if (maxLines != 1 || !ruin::text(g, text, area, justification, colour))
+            g.drawFittedText(text, area, justification, maxLines);
         return;
     }
 

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "../../themes/RuinPaint.hpp"
 #include "ChainRowComponent.hpp"
 
 #include <BinaryData.h>
@@ -226,7 +227,7 @@ void ChainRowComponent::paint(juce::Graphics& g) {
                         : hovered_ ? ActiveTheme::DEVICE_LINE
                                    : ActiveTheme::DEVICE_FIELD_BORDER;
     g.setColour(ActiveTheme::getColour(fill));
-    g.fillRoundedRectangle(bounds, 5.0f);
+    ruin::fillRoundedRectangle(g, bounds, 5.0f);
     g.setColour(ActiveTheme::getColour(border));
     g.drawRoundedRectangle(bounds, 5.0f, 1.0f);
     if (selected_) {
@@ -244,7 +245,7 @@ void ChainRowComponent::paint(juce::Graphics& g) {
                                                     : ActiveTheme::DEVICE_DIM2));
         const auto font = FontManager::getInstance().getUIFont(12.0f);
         g.setFont(bandName ? font : font.italicised());
-        g.drawText(placeholderName_, nameLabel_.getBounds(), juce::Justification::centredLeft,
+        ruin::drawText(g, placeholderName_, nameLabel_.getBounds(), juce::Justification::centredLeft,
                    false);
     }
 

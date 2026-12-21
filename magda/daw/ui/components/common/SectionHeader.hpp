@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../../themes/RuinPaint.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "../../themes/ActiveTheme.hpp"
@@ -30,7 +31,7 @@ class SectionHeader : public juce::Component {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_SECONDARY));
         auto bounds = getLocalBounds();
         const int textW = juce::GlyphArrangement::getStringWidthInt(font, text_);
-        g.drawText(text_, bounds.removeFromLeft(textW), juce::Justification::centredLeft, false);
+        ruin::drawText(g, text_, bounds.removeFromLeft(textW), juce::Justification::centredLeft, false);
 
         bounds.removeFromLeft(8);
         if (bounds.getWidth() > 0) {
