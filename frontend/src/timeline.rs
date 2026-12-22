@@ -61,6 +61,11 @@ impl Bar {
 #[derive(Default)]
 pub(super) struct Timeline {
     pub fade: u8,
+    pub window_origin: i32,
+    pub thumb_origin: i32,
+    pub wheel_remainder: f64,
+    pub painted_scroll: i32,
+    pub shift: bool,
     pub lanes: lane_layout::Lanes,
     pub palette: bool,
     pub arrange: usize,
@@ -156,9 +161,7 @@ impl Workspace {
             )
         } else {
             let layout = self.row_layout();
-            let total = layout.list.iter().map(|r| r.h).sum::<i32>().max(1);
-            let shown = (bottom - GRID - 10).max(1) as f64;
-            let visible = shown * layout.max as f64 / (total as f64 - shown).max(1.);
+            let visible = (bottom - GRID - 10).max(1) as f64;
             (
                 visible + layout.max as f64,
                 visible,
@@ -202,7 +205,7 @@ impl Workspace {
                 "background:#0a121be0",
             );
             b.add(
-                "",
+                if bar.vertical { "rowsThumb" } else { "" },
                 "nohit",
                 bar.bounds(true),
                 "",
@@ -237,10 +240,55 @@ impl Workspace {
         } else if self.page == Notes {
             self.top = 127 - value.round() as i32;
         } else {
-            self.scroll = value.round() as i32;
+            self.show_bars();
+            self.scroll_tracks(value.round() as i32);
+            return;
         }
         self.rebuild = true;
         self.show_bars();
+    }
+    pub(super) fn row_pad(&self) -> i32 {
+        (self.bottom() - GRID).clamp(320, 1152)
+    }
+    // Keep nearby rows on both sides. Ruin updates hit testing with the
+    // scroll offset and the raster pass moves already painted pixels.
+    pub(super) fn scroll_tracks(&mut self, to: i32) {
+        let max = self.row_layout().max;
+        let next = to.clamp(0, max);
+        if next == self.scroll {
+            return;
+        }
+        self.scroll = next;
+        self.timeline_ui.shift = !self.dirty
+            && !self.rebuild
+            && self.nav.current.is_none()
+            && !self.timeline_ui.palette
+            && !self.docks.manager
+            && self.doc.element_by_id("trackViewport").is_some();
+        if self.rebuild
+            || (next - self.timeline_ui.window_origin).abs() > self.row_pad()
+            || self.doc.element_by_id("trackViewport").is_none()
+        {
+            self.rebuild = true;
+        } else {
+            self.position_tracks();
+        }
+    }
+    pub(super) fn position_tracks(&mut self) {
+        if let Some(node) = self.doc.element_by_id("trackViewport") {
+            self.doc.scroll_to(node, (0., self.scroll as f32));
+            if let Some(thumb) = self.doc.element_by_id("rowsThumb")
+                && let Some(bar) = self.scroll_bars()[1]
+            {
+                let delta = bar.thumb - self.timeline_ui.thumb_origin;
+                self.doc.set_translate(thumb, Some((0., delta as f32)));
+            }
+        }
+    }
+    pub(super) fn prepare_tracks(&mut self) {
+        self.scroll = self.scroll.clamp(0, self.row_layout().max);
+        self.timeline_ui.window_origin = self.scroll;
+        self.timeline_ui.thumb_origin = self.scroll_bars()[1].map_or(0, |bar| bar.thumb);
     }
     pub(super) fn mixer_fx(&self) -> i32 {
         if yes(&self.model["preferences"]["MixerShowFxChain"]) {

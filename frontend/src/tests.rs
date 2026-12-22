@@ -1912,7 +1912,8 @@ fn retained_meter_and_transport_pixels_match_complete_frames() {
                 "meters":{"tracks":(0..10).map(|k|json!({"trackId":k,"peakL":((i+k)%11) as f64/10.0,"peakR":((i*2+k)%7) as f64/6.0})).collect::<Vec<_>>()}});
             a.event(packet.clone());
             reference.event(packet);
-            partial += usize::from(matches!(a.damage, Damage::Paint(_)));
+            partial += usize::from(matches!(a.damage, Damage::Paint(_)) || !a.strips.is_empty());
+            reference.strips.clear();
             reference.damage = Damage::Full;
             reference.dirty = true;
             assert!(
@@ -1924,6 +1925,121 @@ fn retained_meter_and_transport_pixels_match_complete_frames() {
     }
 }
 
+fn scroll_fixture(width: i32, height: i32) -> Workspace {
+    let mut a = Workspace::new();
+    let mut model = example();
+    let mut tracks = vec![];
+    let mut clips = vec![];
+    for i in 0..80 {
+        let mut t = model["tracks"][i % 12].clone();
+        t["id"] = json!(i);
+        tracks.push(t);
+        for j in 0..12 {
+            let mut c = model["clips"][i % 12].clone();
+            c["id"] = json!(12 + i * 12 + j);
+            c["trackId"] = json!(i);
+            c["startBeat"] = json!(j * 8);
+            clips.push(c);
+        }
+    }
+    model["tracks"] = json!(tracks);
+    model["clips"] = json!(clips);
+    a.event(model);
+    a.event(json!({"kind":"size","width":width,"height":height}));
+    a.render().unwrap();
+    a
+}
+
+#[test]
+#[ignore = "Release-mode timeline timing exercise"]
+fn measure_track_scroll() {
+    use std::time::Instant;
+    for (w, h) in [(1920, 1080), (2560, 1440)] {
+        let mut a = scroll_fixture(w, h);
+        let mut samples = [vec![], vec![], vec![]];
+        for i in 0..96 {
+            let start = Instant::now();
+            a.event(json!({"kind":"wheel","dy":if i%48<24 {-0.15} else {0.15},"x":410,"y":290}));
+            let event = start.elapsed().as_micros();
+            std::hint::black_box(a.render().unwrap());
+            let total = start.elapsed().as_micros();
+            samples[0].push(event);
+            samples[1].push(total - event);
+            samples[2].push(total);
+        }
+        for (mut times, stage) in samples.into_iter().zip(["event", "render", "total"]) {
+            times.sort_unstable();
+            println!("{w} {stage} median {} us p95 {} us", times[48], times[91]);
+        }
+    }
+}
+
+#[test]
+fn scroll_pixels_match_full_draw() {
+    let mut a = scroll_fixture(1000, 640);
+    a.event(json!({"kind":"move","x":340,"y":184}));
+    a.render().unwrap();
+    for dy in [-0.08, -0.15, -0.23, 0.12, -0.95, -0.3, 0.11, 0.12] {
+        a.event(json!({"kind":"wheel","dy":dy,"x":350,"y":200}));
+        let actual = a.render().unwrap().to_vec();
+        a.damage = Damage::Full;
+        a.dirty = true;
+        let reference = a.render().unwrap();
+        let diffs: Vec<_> = actual
+            .chunks_exact(4)
+            .zip(reference.chunks_exact(4))
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, _)| (i % 1000, i / 1000))
+            .collect();
+        assert!(
+            diffs.is_empty(),
+            "{} first {:?} last {:?} delta {dy}",
+            diffs.len(),
+            diffs.first(),
+            diffs.last()
+        );
+    }
+}
+#[test]
+fn fractional_scroll_keeps_nested_targets_and_playback_aligned() {
+    let mut a = nested_timeline();
+    a.model["preferences"] = json!({"ScrollbarOnLeft":true,"ShowBottomPanel":true});
+    a.track = 0;
+    click(&mut a, "autoGroup0");
+    let initial = center(&a, "point3_0");
+    a.render().unwrap();
+    for i in 1..=6 {
+        let tick = json!({"kind":"tick","transport":{"playing":true,"positionBeats":i as f64*0.45},
+            "meters":{"tracks":[{"trackId":1,"peakL":i as f64*0.12}]}});
+        for packet in [tick, json!({"kind":"wheel","dy":-0.0125,"x":350,"y":200})] {
+            a.event(packet);
+            let actual = a.render().unwrap().to_vec();
+            a.damage = Damage::Full;
+            a.dirty = true;
+            // Ruin samples rotated automation segments at fractional coordinates.
+            // Moving a cached edge may round a channel one shade differently.
+            let expected = a.render().unwrap();
+            let worst = actual
+                .iter()
+                .zip(expected)
+                .map(|(x, y)| x.abs_diff(*y))
+                .max()
+                .unwrap();
+            assert!(
+                worst <= 1,
+                "tick {i} scroll {} max difference {worst}",
+                a.scroll
+            );
+        }
+        assert_eq!(center(&a, "point3_0"), (initial.0, initial.1 - i * 4));
+    }
+    let (_, y) = center(&a, "clip13");
+    assert_eq!(
+        a.event(json!({"kind":"drop","x":500,"y":y,"path":"sample.wav"}))["args"]["placement"]["trackId"],
+        1
+    );
+}
 #[test]
 fn wheel_bursts_preserve_order_and_flush_before_the_next_gesture() {
     let mut a = ui();

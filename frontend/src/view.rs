@@ -904,7 +904,7 @@ impl Workspace {
                 );
             }
         }
-        let layout = self.row_layout();
+        let mut layout = self.row_layout();
         let data = rows(&self.model["tracks"]);
         let lanes = rows(&self.model["lanes"]);
         if self.page == Notes && (self.clip().is_null() || self.clip()["type"] != "midi") {
@@ -922,6 +922,19 @@ impl Workspace {
                 "Select a track in Arrange, then add a lane.",
             );
         }
+        let retained = layout.max > 0 && bottom > GRID;
+        let mut grid_top = GRID;
+        let mut grid_end = bottom;
+        if retained {
+            let height = bottom - GRID;
+            let extent = layout.max + height;
+            write!(b.html,"<div id='trackViewport' style='position:absolute;top:{GRID}px;left:0;width:{end}px;height:{height}px;overflow:scroll;scrollbar-width:none'><div class='nohit' style='position:absolute;height:{extent}px;width:1px'></div>").unwrap();
+            grid_top = (self.scroll - self.row_pad()).max(0);
+            grid_end = (self.scroll + height + self.row_pad()).min(extent);
+            for line in &mut layout.list {
+                line.y += self.scroll - GRID;
+            }
+        }
         let count_rows = if self.page == Notes {
             ((bottom - GRID + KEY - 1) / KEY).max(0)
         } else {
@@ -932,10 +945,10 @@ impl Workspace {
                 (GRID + j * KEY, KEY, 0, 0)
             } else {
                 let line = layout.list[j as usize];
-                if line.y < GRID {
+                if line.y + line.h <= grid_top {
                     continue;
                 }
-                if line.y >= bottom {
+                if line.y >= grid_end {
                     break;
                 }
                 if let Some(i) = line.lane {
@@ -1078,13 +1091,19 @@ impl Workspace {
         for i in first..first + count {
             let x = self.at(i as f64 * skip) as i32;
             if x >= left {
-                b.rect("grid", (x, GRID, 1, bottom - GRID));
+                b.rect("grid", (x, grid_top, 1, grid_end - grid_top));
             }
             if skip * self.zoom > 110. {
                 for q in 1..4 {
                     let x = self.at((i as f64 + q as f64 / 4.) * skip) as i32;
                     if x >= left && x < end {
-                        b.add("", "grid", (x, GRID, 1, bottom - GRID), "", "opacity:0.45");
+                        b.add(
+                            "",
+                            "grid",
+                            (x, grid_top, 1, grid_end - grid_top),
+                            "",
+                            "opacity:0.45",
+                        );
                     }
                 }
             }
@@ -1093,12 +1112,13 @@ impl Workspace {
             let left_bound = (self.at(n(&self.model["rangeStart"])) as i32).max(left);
             let right_bound = (self.at(n(&self.model["rangeEnd"])) as i32).min(end);
             if right_bound > left_bound {
-                b.add("timeRange","nohit",(left_bound,96,right_bound-left_bound,bottom-96),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
+                let top = if retained { grid_top } else { 96 };
+                b.add("timeRange","nohit",(left_bound,top,right_bound-left_bound,grid_end-top),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
             }
             let track_rows: HashMap<_, _> = layout
                 .list
                 .iter()
-                .filter(|r| r.lane.is_none() && r.y >= GRID && r.y < bottom)
+                .filter(|r| r.lane.is_none() && r.y + r.h > grid_top && r.y < grid_end)
                 .map(|r| {
                     let i = r.track.unwrap();
                     (id(&data[i]["id"]), (i, r.y + 3, r.h))
@@ -1301,9 +1321,6 @@ impl Workspace {
                     );
                 }
             }
-            if self.side() > 0 {
-                self.inspector(b, end);
-            }
         } else if self.page == Notes {
             if self.agent_clip(self.clip) {
                 b.add(
@@ -1362,7 +1379,7 @@ impl Workspace {
                 let Some(index) = line.lane else { continue };
                 let t = &lanes[index];
                 let y = line.y;
-                if y < GRID || y >= bottom {
+                if y + line.h <= grid_top || y >= grid_end {
                     continue;
                 }
                 self.automation_points(b, t, y, line.h, 0., false);
@@ -1388,6 +1405,17 @@ impl Workspace {
                     self.automation_points(b, c, y, line.h, start, true);
                 }
             }
+        }
+        if retained {
+            b.html.push_str("</div>");
+            if self.page == Arrange {
+                let l = (self.at(n(&self.model["rangeStart"])) as i32).max(left);
+                let r = (self.at(n(&self.model["rangeEnd"])) as i32).min(end);
+                b.add("","nohit",(l,96,r-l,GRID-96),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
+            }
+        }
+        if self.page == Arrange && self.side() > 0 {
+            self.inspector(b, end);
         }
         if self.expression_height() > 0 {
             self.expression_lane(b);

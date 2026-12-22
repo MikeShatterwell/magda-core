@@ -121,16 +121,10 @@ impl Workspace {
                 push(Some(index), Some(i), 0, lane_height(i))
             }
         }
-        layout.max = layout
-            .list
-            .partition_point(|r| r.y < y - visible)
-            .min(layout.list.len().saturating_sub(1)) as i32;
-        let first = self.scroll.clamp(0, layout.max) as usize;
-        if let Some(r) = layout.list.get(first) {
-            let offset = r.y - GRID;
-            for r in &mut layout.list {
-                r.y -= offset;
-            }
+        layout.max = (y - GRID - visible).max(0);
+        let offset = self.scroll.clamp(0, layout.max);
+        for r in &mut layout.list {
+            r.y -= offset;
         }
         layout
     }
@@ -142,8 +136,7 @@ impl Workspace {
             .find(|r| r.track == Some(index) && r.lane.is_none())
         {
             let center = row.y + row.h / 2 - (self.bottom() - GRID) / 2;
-            self.scroll =
-                (layout.list.partition_point(|r| r.y + r.h <= center) as i32).min(layout.max);
+            self.scroll = (self.scroll.min(layout.max) + center - GRID).clamp(0, layout.max);
         }
     }
     pub(super) fn scale_rows(&mut self, y: f64, delta: i32) {
@@ -167,14 +160,7 @@ impl Workspace {
                 .iter()
                 .find(|r| r.track == a.track && r.lane == a.lane)
         {
-            let desired = r.y - a.y + GRID;
-            self.scroll = (next
-                .list
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, r)| (r.y - desired).abs())
-                .map_or(0, |(i, _)| i) as i32)
-                .min(next.max);
+            self.scroll = (self.scroll.min(next.max) + r.y - a.y).clamp(0, next.max);
         }
     }
     pub(super) fn point_value(&self, key: i64, y: f64) -> Option<f64> {

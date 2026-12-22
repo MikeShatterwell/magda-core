@@ -209,6 +209,7 @@ pub struct Workspace {
     dirty: bool,
     renderer: ruin::paint::cpu::Renderer,
     damage: Damage,
+    strips: Vec<(i32, i32, i32, i32)>,
     frame: Vec<u8>,
     result: CString,
 }
@@ -292,6 +293,7 @@ impl Workspace {
             dirty: true,
             renderer: raster::renderer(),
             damage: Damage::Full,
+            strips: vec![],
             frame: vec![],
             result: CString::default(),
         }
@@ -590,9 +592,15 @@ impl Workspace {
         self.rebuild = true;
     }
     fn event(&mut self, mut data: V) -> V {
+        self.strips.clear();
+        let mut live_regions = None;
         let pulse = data["uiPulse"] != false;
         let defer_wheel = data["kind"] == "wheel" && yes(&data["deferPaint"]);
         let had_focus = self.nav.current.is_some();
+        if !matches!(s(&data["kind"]), "wheel" | "drag") || self.dirty {
+            self.timeline_ui.shift = false;
+        }
+        let hint_visible = self.nav.hover_ticks >= 12;
         let prior_edits = self.edit_tracks();
         let streaming = (data["kind"] == "snapshot" && self.concurrent(&data))
             || (data["kind"] == "tick" && (self.activity.is_object() || data["live"].is_object()));
@@ -792,6 +800,14 @@ impl Workspace {
                 let levels_changed = matches!(self.page, Arrange | Mix)
                     && self.meters["tracks"] != data["meters"]["tracks"];
                 self.meters = data["meters"].take();
+                if !snapshot
+                    && !self.dirty
+                    && self.nav.hover_ticks < 11
+                    && self.nav.current.is_none()
+                    && self.doc.element_by_id("trackViewport").is_some()
+                {
+                    live_regions = Some((moved, levels_changed, self.control_bounds("cursor")));
+                }
                 if pulse && !self.docks.detached && self.w >= 1050 {
                     self.visuals.meter(&self.meters["master"]);
                 }
@@ -1004,13 +1020,16 @@ impl Workspace {
             }
             _ => response = self.interact(&data),
         }
+        if hint_visible || self.rebuild {
+            self.timeline_ui.shift = false;
+        }
         let edits = self.edit_tracks();
         if prior_edits != edits {
             response["editingTracks"] = json!(edits);
         }
         // Adjacent wheel updates keep their individual deltas, anchors and
         // modifiers. Only the intermediate document rebuilds are redundant.
-        if defer_wheel && response.is_null() && self.rebuild {
+        if defer_wheel && response.is_null() {
             return V::Null;
         }
         self.follow_song();
@@ -1020,6 +1039,11 @@ impl Workspace {
                 height: self.h as f32,
                 auto_height: false,
             };
+            let new_timeline = self.rebuild && matches!(self.page, Arrange | Automation);
+            if new_timeline {
+                self.timeline_ui.shift = false;
+                self.prepare_tracks();
+            }
             let update_live = self.rebuild || telemetry;
             if self.rebuild {
                 self.refresh_gallery();
@@ -1056,6 +1080,11 @@ impl Workspace {
             if update_live && self.monitor.is_none() {
                 self.live();
             }
+            if new_timeline && self.scroll > 0 {
+                self.doc.update(viewport);
+                self.position_tracks();
+                self.damage = Damage::Full;
+            }
             if streaming && self.nav.current.is_some() && self.dirty {
                 self.doc.update(viewport);
                 if !self
@@ -1070,6 +1099,31 @@ impl Workspace {
             self.draw_navigation();
             let damage = self.doc.update(viewport);
             if damage != Damage::None {
+                // On an unchanged timeline, live() only moves the playhead,
+                // counter and header meters. Their bounds stay independent of
+                // the scroll offset. Other changes require a normal paint.
+                if !self.dirty
+                    && let Some((moved, levels, previous)) = live_regions
+                {
+                    if moved {
+                        if let Some(r) = self.control_bounds("counter") {
+                            self.strips.push(r);
+                        }
+                        let current = self.control_bounds("cursor");
+                        self.strips.extend(previous);
+                        if current != previous {
+                            self.strips.extend(current);
+                        }
+                    }
+                    if levels && self.page == Arrange {
+                        self.strips.push((
+                            0,
+                            view::GRID,
+                            self.left().min(self.w),
+                            self.bottom() - view::GRID,
+                        ));
+                    }
+                }
                 self.damage = if self.dirty {
                     Damage::Full
                 } else {
@@ -1089,8 +1143,25 @@ impl Workspace {
         }
         response
     }
+    fn control_bounds(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
+        let r = self.doc.element_rect(self.doc.element_by_id(name)?)?;
+        let x = (r.x.floor() as i32).max(0);
+        let y = (r.y.floor() as i32).max(0);
+        let end = ((r.x + r.w).ceil() as i32).min(self.w);
+        let bottom = ((r.y + r.h).ceil() as i32).min(self.h);
+        (end > x && bottom > y).then_some((x, y, end - x, bottom - y))
+    }
     fn render(&mut self) -> Option<&[u8]> {
         if self.dirty {
+            let delta = self.scroll - self.timeline_ui.painted_scroll;
+            let bottom = self.bottom();
+            let end = self.end();
+            let slide = std::mem::take(&mut self.timeline_ui.shift)
+                && delta != 0
+                && end > 10
+                && delta.abs() < bottom - view::GRID - 10
+                && self.frame.len() == self.w as usize * self.h as usize * 4;
+            self.timeline_ui.painted_scroll = self.scroll;
             let (frame, engine) = self.doc.current_with_engine()?;
             self.renderer.set_backdrop(ruin::style::values::Color::rgba(
                 16. / 255.,
@@ -1102,13 +1173,34 @@ impl Workspace {
                 Damage::Paint(p) => Some(p.as_slice()),
                 _ => None,
             };
-            let img = self.renderer.render(&frame.display_list, engine, ranges);
-            if img.width != self.w as u32 || img.height != self.h as u32 {
-                return None;
+            if slide {
+                let left_bar = yes(&self.model["preferences"]["ScrollbarOnLeft"]);
+                self.strips.extend(raster::shift_tracks(
+                    &mut self.frame,
+                    self.w,
+                    end,
+                    bottom,
+                    delta,
+                    left_bar,
+                ));
             }
-            self.frame.clone_from(&img.pixels);
-            for p in self.frame.chunks_exact_mut(4) {
-                p.swap(0, 2);
+            if !self.strips.is_empty() {
+                for (x, y, w, h) in self.strips.drain(..) {
+                    self.renderer
+                        .set_view((w as u32, h as u32), (x as f32, y as f32));
+                    let img = self.renderer.render(&frame.display_list, engine, None);
+                    raster::copy_strip(&mut self.frame, self.w, x, y, w, &img.pixels);
+                }
+                self.renderer.clear_view();
+            } else {
+                let img = self.renderer.render(&frame.display_list, engine, ranges);
+                if img.width != self.w as u32 || img.height != self.h as u32 {
+                    return None;
+                }
+                self.frame.clone_from(&img.pixels);
+                for p in self.frame.chunks_exact_mut(4) {
+                    p.swap(0, 2);
+                }
             }
         }
         if self.dirty && !self.dials.is_empty() {

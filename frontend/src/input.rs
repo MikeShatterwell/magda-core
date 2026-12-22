@@ -29,6 +29,7 @@ impl Workspace {
         self.rack.panel = Default::default();
         self.rebuild = true;
         self.scroll = 0;
+        self.timeline_ui.wheel_remainder = 0.;
         self.side_scroll = 0;
         self.start = 0.;
         self.press = None;
@@ -190,8 +191,12 @@ impl Workspace {
                 )
             }
             _ => {
-                let max = self.row_layout().max;
-                self.scroll = (self.scroll.min(max) + step(dy)).clamp(0, max);
+                // A typical JUCE wheel notch travels about 48 logical pixels.
+                // Preserve fractional input from precision trackpads between events.
+                let delta = self.timeline_ui.wheel_remainder - dy * 320.;
+                self.timeline_ui.wheel_remainder = delta - delta.round();
+                self.scroll_tracks(self.scroll.saturating_add(delta.round() as i32));
+                return;
             }
         }
         self.rebuild = true;

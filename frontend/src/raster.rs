@@ -92,3 +92,45 @@ pub(super) fn damage(mut damage: ruin::Damage) -> ruin::Damage {
     }
     damage
 }
+
+// Between pure vertical input packets the playhead and time selection are
+// constant down each column. Keep the scrollbars out of the copied area.
+pub(super) fn shift_tracks(
+    frame: &mut [u8],
+    width: i32,
+    end: i32,
+    bottom: i32,
+    delta: i32,
+    left_bar: bool,
+) -> [(i32, i32, i32, i32); 3] {
+    let top = super::view::GRID;
+    let stop = bottom - 10;
+    let offset = |y: i32| ((y * width + if left_bar { 10 } else { 0 }) * 4) as usize;
+    let length = ((end - 10) * 4) as usize;
+    for i in 0..stop - top - delta.abs() {
+        let y = if delta > 0 { top + i } else { stop - 1 - i };
+        let src = offset(y + delta);
+        frame.copy_within(src..src + length, offset(y));
+    }
+    [
+        (
+            0,
+            if delta > 0 { stop - delta } else { top },
+            end,
+            delta.abs(),
+        ),
+        (if left_bar { 0 } else { end - 10 }, top, 10, stop - top),
+        (0, stop, end, 10),
+    ]
+}
+pub(super) fn copy_strip(frame: &mut [u8], width: i32, x: i32, y: i32, w: i32, pixels: &[u8]) {
+    let stride = width as usize * 4;
+    for (row, src) in pixels.chunks_exact(w as usize * 4).enumerate() {
+        let start = (row + y as usize) * stride + x as usize * 4;
+        let dst = &mut frame[start..start + src.len()];
+        dst.copy_from_slice(src);
+        for p in dst.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+    }
+}
