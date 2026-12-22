@@ -13,6 +13,9 @@
 #include "devices/faust/effects/Delay.hpp"
 #include "devices/faust/effects/Deharsh.hpp"
 #include "devices/faust/effects/DynamicEq.hpp"
+#include "devices/faust/effects/MultibandDistortion.hpp"
+#include "devices/faust/effects/SpectralUnmasker.hpp"
+#include "devices/faust/effects/TransientShaper.hpp"
 #include "devices/faust/effects/Dimension.hpp"
 #include "devices/faust/effects/Eq.hpp"
 #include "devices/faust/effects/Filter.hpp"
@@ -52,6 +55,9 @@ constexpr magda::sdk::abi::DeviceFactory kDevices[] = {
     device<faust::Delay>(),
     device<faust::Deharsh>(),
     device<faust::DynamicEq>(),
+    device<faust::MultibandDistortion>(),
+    device<faust::SpectralUnmasker>(),
+    device<faust::TransientShaper>(),
     device<faust::Dimension>(),
     device<faust::Eq>(),
     device<faust::Filter>(),

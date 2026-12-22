@@ -401,7 +401,7 @@ foreach(_magda_neutral_device IN ITEMS
         Bell Clap Djembe FM Hat Kick Marimba PolySynth Snare Tom
         Bitcrusher Chorus Clipper Compressor Delay Dimension Filter Flanger
         FreqShift GateExpander GrainDelay Grit Mod Phaser Pitch Reverb RingMod
-        Deharsh DynamicEq Eq Limiter Multiband Saturator Utility)
+        Deharsh DynamicEq Eq Limiter Multiband MultibandDistortion SpectralUnmasker TransientShaper Saturator Utility)
     list(APPEND _magda_neutral_base_device_sources
         "${CMAKE_CURRENT_SOURCE_DIR}/plugins/compiled/Magda${_magda_neutral_device}CompiledPlugin.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/plugins/compiled/Magda${_magda_neutral_device}CompiledPlugin.hpp"

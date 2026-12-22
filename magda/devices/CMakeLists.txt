@@ -21,6 +21,9 @@ add_library(magda_portable_devices STATIC
     faust/effects/Delay.cpp
     faust/effects/Deharsh.cpp
     faust/effects/DynamicEq.cpp
+    faust/effects/MultibandDistortion.cpp
+    faust/effects/SpectralUnmasker.cpp
+    faust/effects/TransientShaper.cpp
     faust/effects/Dimension.cpp
     faust/effects/Eq.cpp
     faust/effects/Filter.cpp
