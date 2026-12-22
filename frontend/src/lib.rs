@@ -28,6 +28,7 @@ mod input;
 mod instrument;
 mod lane_layout;
 mod library;
+mod loading;
 mod models;
 mod modulation;
 mod monitor;
@@ -142,6 +143,7 @@ pub struct Workspace {
     wave: wave::Wave,
     notices: notices::Notices,
     toast: String,
+    loading: loading::Loading,
     nav: navigation::Navigation,
     doc: Document,
     targets: HashMap<NodeId, String>,
@@ -227,6 +229,7 @@ impl Workspace {
             wave: Default::default(),
             notices: Default::default(),
             toast: String::new(),
+            loading: Default::default(),
             nav: Default::default(),
             doc: Document::new(),
             targets: HashMap::new(),
@@ -624,6 +627,7 @@ impl Workspace {
             "startupHit" if self.startup.is_object() => {
                 response = json!({"credits":self.target(n(&data["x"]),n(&data["y"]))=="credits"});
             }
+            "loading" => self.loading_event(data),
             "toast" => {
                 self.toast = s(&data["text"]).to_owned();
                 self.rebuild = true;
@@ -1083,6 +1087,7 @@ impl Workspace {
                     self.doc.set_image(&format!("clip{index}.png"), image);
                 }
                 self.refresh_flow();
+                self.update_loading();
                 if self.catalog.is_array() {
                     self.gallery.pictures.attach(&mut self.doc);
                 }
@@ -1178,6 +1183,20 @@ impl Workspace {
                 && end > 10
                 && delta.abs() < bottom - view::GRID - 10
                 && self.frame.len() == self.w as usize * self.h as usize * 4;
+            if slide && let Some((x, y, w, h)) = self.control_bounds("loadingToggle") {
+                // The loading card is pinned to the window. Repair its current
+                // position and the copy that shifting track pixels will leave.
+                let width = (end - x).min(w);
+                if width > 0 {
+                    for top in [y, y - delta] {
+                        let start = top.max(view::GRID);
+                        let stop = (top + h).min(bottom);
+                        if stop > start {
+                            self.strips.push((x, start, width, stop - start));
+                        }
+                    }
+                }
+            }
             self.timeline_ui.painted_scroll = self.scroll;
             let (frame, engine) = self.doc.current_with_engine()?;
             self.renderer.set_backdrop(ruin::style::values::Color::rgba(

@@ -394,6 +394,8 @@ impl Workspace {
         if let Some(m) = &self.monitor {
             b.offset = 96;
             m.draw(&mut b, w, h - 96, &self.visuals);
+            b.offset = 0;
+            self.draw_loading(&mut b);
             b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
             return b;
         }
@@ -771,6 +773,7 @@ impl Workspace {
         if self.projects.open {
             self.draw_projects(&mut b);
         }
+        self.draw_loading(&mut b);
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
         }

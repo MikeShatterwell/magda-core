@@ -23,6 +23,7 @@
 #include "../views/MixerView.hpp"
 #include "MainWindow.hpp"
 #include "RuinPrompts.hpp"
+#include "../../engine/host/DesktopLoad.hpp"
 #include "MenuManager.hpp"
 #include "RuinProject.hpp"
 #include "extensions/Extension.hpp"
@@ -391,6 +392,7 @@ void MainWindow::openProjectFile(const juce::File& file) {
 
     auto& projectManager = ProjectManager::getInstance();
     auto safeThis = juce::Component::SafePointer<MainWindow>(this);
+    const auto ticket = daw::engine_host::DesktopLoad::open(file);
     projectManager.loadProjectAsync(
         file,
         [safeThis](const ProjectInfo& info) {
@@ -403,7 +405,8 @@ void MainWindow::openProjectFile(const juce::File& file) {
                                    info.timelineLengthBars);
             safeThis->mainComponent->mainView->applyInitialZoomForProject(info);
         },
-        [safeThis, file](bool success, const juce::String& error) {
+        [safeThis, file, ticket](bool success, const juce::String& error) {
+            daw::engine_host::DesktopLoad::opened(ticket);
             if (!safeThis)
                 return;
             if (safeThis->mainComponent)

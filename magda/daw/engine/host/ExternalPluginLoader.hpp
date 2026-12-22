@@ -6,6 +6,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -37,7 +38,7 @@
 
 namespace magda::daw::engine_host {
 
-class ExternalPluginLoader final : private juce::AsyncUpdater {
+class ExternalPluginLoader final : private juce::AsyncUpdater, private juce::Timer {
   public:
     /**
      * @brief What an instance turned out to be, for the model to record.
@@ -166,6 +167,19 @@ class ExternalPluginLoader final : private juce::AsyncUpdater {
                   audio::engine_adapter::ExternalDeviceResult result);
 
     void handleAsyncUpdate() override;
+
+    struct Queued {
+        engine::DeviceKey key;
+        std::uint64_t generation;
+        juce::String name;
+    };
+    // The front stays in the queue until completion, including async formats.
+    std::deque<Queued> queue_;
+    bool opening_ = false;
+    int settled_ = 0, errors_ = 0;
+    void advance();
+    void timerCallback() override;
+    void startLoad(engine::DeviceKey key, const DeviceInfo& model, std::uint64_t generation);
 
     /// Shared with every device's listener, which can outlive this loader.
     class Wake;

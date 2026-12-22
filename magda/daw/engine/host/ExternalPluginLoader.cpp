@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "ExternalPluginLoader.hpp"
+#include "DesktopLoad.hpp"
 
 #include <atomic>
 #include <set>
@@ -61,6 +62,7 @@ ExternalPluginLoader::ExternalPluginLoader(adapter::CurrentDeviceLookup currentD
       wake_(std::make_shared<Wake>(static_cast<juce::AsyncUpdater&>(*this))) {}
 
 ExternalPluginLoader::~ExternalPluginLoader() {
+    stopTimer();
     wake_->detach();
     cancelPendingUpdate();
 }
@@ -161,6 +163,8 @@ void ExternalPluginLoader::syncAssignments(const std::map<engine::DeviceKey, Dev
         assignments_.release(slot->first);
         slot = slots_.erase(slot);
     }
+    if (!queue_.empty())
+        advance();
 }
 
 audio::engine_adapter::AssignmentRequest ExternalPluginLoader::request(
@@ -172,6 +176,14 @@ void ExternalPluginLoader::forgetSlots() {
     assignments_.releaseAll();
     slots_.clear();
     editSources_.clear();
+    if (!queue_.empty()) {
+        stopTimer();
+        opening_ = false;
+        queue_.clear();
+        settled_ = errors_ = 0;
+        if (auto* status = DesktopLoad::current)
+            status->progress(0, 0, 0, {});
+    }
 }
 
 std::unique_ptr<engine::EngineDevice> ExternalPluginLoader::device(engine::DeviceKey key,
@@ -191,26 +203,78 @@ std::unique_ptr<engine::EngineDevice> ExternalPluginLoader::device(engine::Devic
         return nullptr;
 
     found->second.pending = true;
+    // JUCE posts an individual creation message for every request. Posting the
+    // entire project here starves paint/input, then the next plan prepares all
+    // those third-party processors in one uninterrupted publish.
+    if (DesktopLoad::current && adapter::resolveEngineExternalPlugin(model, services_)) {
+        queue_.push_back({key, found->second.generation, model.name});
+        advance();
+        return nullptr;
+    }
+    startLoad(key, model, found->second.generation);
+    found = slots_.find(key);
+    return found != slots_.end() ? std::exchange(found->second.instance, nullptr) : nullptr;
+}
+
+void ExternalPluginLoader::startLoad(engine::DeviceKey key, const DeviceInfo& model,
+                                     std::uint64_t generation) {
     const auto resolved = adapter::createEngineExternalDeviceAsync(
         model, key, services_, /*offlineRender=*/false, assignments_, currentDevice_,
-        [this, key, generation = found->second.generation](adapter::ExternalDeviceResult result) {
+        [this, key, generation](adapter::ExternalDeviceResult result) {
             complete(key, generation, std::move(result));
         });
+    // A scan may later resolve a missing description. Do not retry an
+    // instance that actually refused to open.
+    if (!resolved) {
+        const auto slot = slots_.find(key);
+        if (slot != slots_.end() && slot->second.generation == generation)
+            slot->second.spent = false;
+    }
+}
 
-    // Asked again, because a format that answered without deferring has already
-    // run complete() by here -- which is also how a resolution failure arrives.
-    found = slots_.find(key);
-    if (found == slots_.end())
-        return nullptr;
+void ExternalPluginLoader::advance() {
+    // A reassignment, removal or project switch can invalidate even the
+    // currently opening plug-in. Its late callback is checked again in complete.
+    while (!queue_.empty()) {
+        const auto& next = queue_.front();
+        const auto slot = slots_.find(next.key);
+        if (slot != slots_.end() && slot->second.generation == next.generation &&
+            (opening_ || slot->second.pending))
+            break;
+        opening_ = false;
+        queue_.pop_front();
+    }
+    if (auto* status = DesktopLoad::current)
+        status->progress(settled_ + static_cast<int>(queue_.size()), settled_, errors_,
+                         queue_.empty() ? juce::String{} : queue_.front().name);
+    if (queue_.empty()) {
+        stopTimer();
+        settled_ = errors_ = 0;
+    } else if (!opening_ && !isTimerRunning()) {
+        // Leave room for both the window and the Ruin worker to publish a
+        // frame before handing control back to vendor code.
+        startTimer(40);
+    }
+}
 
-    // A plugin the scan has never heard of has spent nothing, and a scan
-    // finishing is exactly what changes the answer. So it is asked again at the
-    // next publish, which costs a walk of the known list; anything that got as
-    // far as instantiating is left spent.
-    if (!resolved)
-        found->second.spent = false;
-
-    return std::exchange(found->second.instance, nullptr);
+void ExternalPluginLoader::timerCallback() {
+    stopTimer();
+    if (queue_.empty() || opening_)
+        return;
+    const auto next = queue_.front();
+    const auto found = slots_.find(next.key);
+    if (found != slots_.end() && found->second.generation == next.generation) {
+        // Read the latest model here. Never retain a pointer or a copy of the
+        // project state while an agent can be editing it.
+        if (const auto* model = currentDevice_(next.key);
+            model && pluginIdentityOf(*model) == found->second.identity) {
+            opening_ = true;
+            startLoad(next.key, *model, next.generation);
+            return;
+        }
+        found->second.pending = false;
+    }
+    advance();
 }
 
 std::size_t ExternalPluginLoader::held() const {
@@ -241,9 +305,18 @@ void ExternalPluginLoader::complete(engine::DeviceKey key, std::uint64_t generat
         return;
 
     auto& slot = found->second;
-    slot.pending = false;
-
+    const bool paced = opening_ && !queue_.empty() && queue_.front().generation == generation;
+    const juce::ScopeGuard settled{[this, paced, generation, failed = !result.device] {
+        if (!paced || queue_.empty() || queue_.front().generation != generation)
+            return;
+        ++settled_;
+        errors_ += failed ? 1 : 0;
+        queue_.pop_front();
+        opening_ = false;
+        advance();
+    }};
     if (result.device == nullptr) {
+        slot.pending = false;
         slot.spent = true;
 
         if (!std::exchange(slot.reported, true)) {
@@ -261,9 +334,18 @@ void ExternalPluginLoader::complete(engine::DeviceKey key, std::uint64_t generat
         external->listenForPluginEdits([wake = wake_] { wake->trigger(); });
         if (externalLoaded_)
             externalLoaded_(key, *external);
+        // VST3 setupProcessing belongs on the UI thread. Prepare just this
+        // unbound instance, after ARA attachment. The adapter skips a second
+        // prepareToPlay when the store binds it at the same rate and size.
+        if (paced)
+            external->prepare(services_.context);
     }
 
-    slot.instance = std::move(result.device);
+    const auto live = slots_.find(key);
+    if (live == slots_.end() || live->second.generation != generation)
+        return;
+    live->second.pending = false;
+    live->second.instance = std::move(result.device);
     juce::Logger::writeToLog("[engine] loaded \"" + result.resolvedDevice->name + "\"");
 
     loaded_(key, *result.resolvedDevice, result.restoredParameters);

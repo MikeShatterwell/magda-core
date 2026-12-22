@@ -1571,6 +1571,10 @@ impl Workspace {
         self.context = None;
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
+        if what == "loadingToggle" && !self.notices.data.is_object() {
+            self.loading.compact = !self.loading.compact;
+            return V::Null;
+        }
         if self.monitor.is_some()
             && !self.docks.detached
             && (what == "monitorClose"

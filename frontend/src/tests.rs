@@ -3074,3 +3074,49 @@ fn signal_flow_tracks_taps_routing_hold_and_docked_mixing() {
     assert_eq!(a.page, Mix);
     assert!(!a.docks.detached);
 }
+
+#[test]
+fn loading_progress_is_non_modal_and_survives_view_and_layout_changes() {
+    let mut a = ui();
+    let packet = |name: &str, done: i32, total: i32, failed: i32| json!({"kind":"loading","visible":true,"detail":name,"done":done,"total":total,"failed":failed,"seconds":8});
+    a.event(packet("Rite Pulse", 0, 0, 0));
+    check_frame(&mut a, "LoadProject");
+    assert_eq!(click(&mut a, "play")["op"], "transport.play");
+    a.event(packet("Kontakt 8", 8, 31, 0));
+    check_frame(&mut a, "LoadDevices");
+    a.event(packet("Serum 2", 9, 31, 0));
+    assert_eq!(a.strips.len(), 1);
+    let incremental = a.render().unwrap().to_vec();
+    a.dirty = true;
+    a.damage = Damage::Full;
+    assert!(incremental.as_slice() == a.render().unwrap());
+    click(&mut a, "loadingToggle");
+    assert!(a.loading.compact);
+    click(&mut a, "page2");
+    assert_eq!(a.page, Mix);
+    check_frame(&mut a, "LoadCompact");
+    click(&mut a, "loadingToggle");
+    a.event(json!({"kind":"size","width":680,"height":438}));
+    a.event(packet("", 31, 31, 2));
+    check_frame(&mut a, "LoadFailed");
+    a.event(json!({"kind":"loading","visible":false}));
+    assert!(a.doc.element_by_id("loadingToggle").is_none());
+    assert_eq!(a.page, Mix);
+}
+
+#[test]
+fn loading_card_stays_fixed_over_scrolling_tracks() {
+    let mut a = scroll_fixture(1000, 640);
+    a.event(json!({"kind":"loading","visible":true,"done":7,"total":31,"detail":"Kontakt 8","seconds":3}));
+    a.render().unwrap();
+    for dy in [-0.1, -0.2, 0.08, -0.6, 0.18] {
+        a.event(json!({"kind":"wheel","dy":dy,"x":350,"y":200}));
+        let shifted = a.render().unwrap().to_vec();
+        a.damage = Damage::Full;
+        a.dirty = true;
+        assert!(
+            a.render().unwrap() == shifted.as_slice(),
+            "loading card moved at {dy}"
+        );
+    }
+}

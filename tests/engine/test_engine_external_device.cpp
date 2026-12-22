@@ -34,6 +34,7 @@
 #include "magda/daw/audio/plugins/engine/PluginAssignments.hpp"
 #include "magda/daw/engine/host/EngineRuntimeFactory.hpp"
 #include "magda/daw/engine/host/ExternalPluginLoader.hpp"
+#include "magda/daw/engine/host/DesktopLoad.hpp"
 #include "magda/daw/engine/host/SerumPresetName.hpp"
 #include "param/ParamBlock.hpp"
 #include "transport/TempoMap.hpp"
@@ -628,11 +629,14 @@ class StubFormat final : public juce::AudioPluginFormat {
 
     /// What a plugin that won't open another instance answers (#3150); empty opens one.
     juce::String refusal;
+    int creationDelayMs = 0;
 
   private:
     void createPluginInstance(const juce::PluginDescription& description, double, int,
                               PluginCreationCallback callback) override {
         requested = description;
+        if (creationDelayMs)
+            juce::Thread::sleep(creationDelayMs);
         if (refusal.isNotEmpty()) {
             callback(nullptr, refusal);
             return;
@@ -4759,6 +4763,88 @@ TEST_CASE("An external plugin a live plan names is loaded and handed over",
 
     CHECK(loader.device(slot.key(), slot.model) != nullptr);
     CHECK(loader.held() == 0);
+}
+
+TEST_CASE("Desktop plugin loads yield between devices, prepare once and reject stale slots",
+          "[engine][external][host][desktop-load]") {
+    juce::ScopedJuceInitialiser_GUI juce;
+    LiveSlot slot;
+    slot.install();
+    slot.format->creationDelayMs = 70;
+    auto second = slot.model;
+    second.id += 1;
+    auto removed = second;
+    removed.id += 1;
+    const auto one = slot.key(), two = keyFor(second), three = keyFor(removed);
+    host::DesktopLoad progress;
+    host::DesktopLoad::current = &progress;
+    std::vector<magda::engine::DeviceKey> ready;
+    bool yielded = false, sawInput = false;
+    host::ExternalPluginLoader loader([&](auto key) { return key == one ? &slot.model : &second; },
+                                      [&](auto key, const auto&, const auto&) {
+                                          ready.push_back(key);
+                                          if (key == one)
+                                              juce::MessageManager::callAsync(
+                                                  [&] { yielded = true; });
+                                          if (key == two)
+                                              sawInput = yielded;
+                                      });
+    loader.setServices(&slot.formats, &slot.known);
+    loader.setContext(contextFor());
+    loader.syncAssignments({{one, slot.model}, {two, second}, {three, removed}});
+    CHECK(loader.device(one, slot.model) == nullptr);
+    CHECK(loader.device(two, second) == nullptr);
+    CHECK(loader.device(three, removed) == nullptr);
+    CHECK(loader.device(one, slot.model) == nullptr);
+    CHECK(loader.loading() == 3);
+    CHECK(progress.total == 3);
+    CHECK(progress.done == 0);
+    loader.syncAssignments({{one, slot.model}, {two, second}});
+    for (int i = 0; i < 10 && loader.loading(); ++i)
+        dispatchPendingLoads();
+    REQUIRE(ready.size() == 2);
+    CHECK(sawInput);
+    CHECK(progress.total == 2);
+    CHECK(progress.done == 2);
+    CHECK(progress.failed == 0);
+    REQUIRE(slot.format->created != nullptr);
+    CHECK(slot.format->created->prepareCount == 1);
+    auto bound = loader.device(two, second);
+    REQUIRE(bound != nullptr);
+    bound->prepare(contextFor());
+    CHECK(slot.format->created->prepareCount == 1);
+    loader.forgetSlots();
+    loader.syncAssignments({{one, slot.model}});
+    CHECK(loader.device(one, slot.model) == nullptr);
+    loader.forgetSlots();
+    dispatchPendingLoads();
+    CHECK(ready.size() == 2);
+    CHECK(loader.loading() == 0);
+    CHECK_FALSE(progress.visible(juce::Time::getMillisecondCounterHiRes() + 2000));
+
+    // A failed creation must advance the queue and leave the next slot usable.
+    slot.format->creationDelayMs = 0;
+    slot.format->refusal = "instance limit";
+    loader.onFailed([&](auto, const auto&) { slot.format->refusal.clear(); });
+    loader.syncAssignments({{one, slot.model}, {two, second}});
+    loader.device(one, slot.model);
+    loader.device(two, second);
+    for (int i = 0; i < 10 && loader.loading(); ++i)
+        dispatchPendingLoads();
+    CHECK(progress.failed == 1);
+    CHECK(progress.done == 2);
+    CHECK(loader.held() == 1);
+    CHECK(loader.loading() == 0);
+
+    const auto older =
+        host::DesktopLoad::open(juce::File::getCurrentWorkingDirectory().getChildFile("First.mgd"));
+    const auto newer = host::DesktopLoad::open(
+        juce::File::getCurrentWorkingDirectory().getChildFile("Second.mgd"));
+    host::DesktopLoad::opened(older);
+    CHECK(progress.reading);
+    CHECK(progress.project == "Second");
+    host::DesktopLoad::opened(newer);
+    CHECK_FALSE(progress.reading);
 }
 
 TEST_CASE("A plugin that refuses its instance is reported once", "[engine][external][host][3150]") {

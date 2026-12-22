@@ -31,6 +31,7 @@
 #include "RuinControllers.hpp"
 #include "RuinCurve.hpp"
 #include "RuinFrameClock.hpp"
+#include "../../engine/host/DesktopLoad.hpp"
 #include "RuinGain.hpp"
 #include "RuinMedia.hpp"
 #include "RuinModels.hpp"
@@ -1771,6 +1772,35 @@ class RuinHost final : public juce::Component,
     }
     RuinFrameClock frameClock{*this, [this] { refreshWorkspace(); }};
     double nextPulse = 0.0;
+    daw::engine_host::DesktopLoad loadState;
+    juce::String lastLoadDetail;
+    int lastLoadDone = -1, lastLoadTotal = -1, lastLoadSeconds = -1;
+    void reportLoading(double now) {
+        const bool visible = loadState.visible(now);
+        const bool opening = visible && loadState.reading;
+        const auto detail = opening ? loadState.project : loadState.device;
+        const auto done = visible ? (opening ? 0 : loadState.done) : -1;
+        const auto total = opening ? 0 : loadState.total;
+        const int seconds = static_cast<int>((now - loadState.started) / 1000.);
+        if (done == lastLoadDone &&
+            (!visible ||
+             (total == lastLoadTotal && detail == lastLoadDetail && seconds == lastLoadSeconds)))
+            return;
+        lastLoadDetail = detail;
+        lastLoadDone = done;
+        lastLoadTotal = total;
+        lastLoadSeconds = seconds;
+        auto event = message("loading");
+        ruin_settings::put(event, "visible", visible);
+        if (visible) {
+            ruin_settings::put(event, "detail", detail);
+            ruin_settings::put(event, "done", done);
+            ruin_settings::put(event, "total", total);
+            ruin_settings::put(event, "failed", opening ? 0 : loadState.failed);
+            ruin_settings::put(event, "seconds", seconds);
+        }
+        deliver(event);
+    }
     void refreshWorkspace() {
         if (busy || !isVisible() || failed || (floating && !floating->isVisible())) {
             if (floating && !floating->isVisible())
@@ -1795,6 +1825,8 @@ class RuinHost final : public juce::Component,
         }
         if (showNotice() || deciding || !surface || !surface->canSample())
             return;
+        if (!floating)
+            reportLoading(now);
         const auto text =
             ruin_prompts::toastUntil == 0. ||
                     juce::Time::getMillisecondCounterHiRes() < ruin_prompts::toastUntil
@@ -2180,6 +2212,7 @@ class RuinHost final : public juce::Component,
             frameClock.start();
             return;
         }
+        daw::engine_host::DesktopLoad::current = &loadState;
         ruin_prompts::waitForChoice =
             [self = SafePointer<RuinHost>(this)](const ruin_prompts::Ticket& n) {
                 if (self)

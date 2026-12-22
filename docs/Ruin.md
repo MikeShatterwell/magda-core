@@ -24,6 +24,8 @@ While stopped, automatic recovery reads hosted plug-ins one at a time. The deskt
 
 ## Using the workspace
 
+When opening a project, a card at the bottom right shows the project name, then the current plug-in, elapsed time and completed device count. Click the card to minimize or expand it. The progress bar counts device requests, so a large sample instrument can take longer than several effects. You can navigate and edit between loads. Wait until the queue finishes before judging the mix because pending devices pass audio through. VST3 setup runs on the window thread one device at a time, so an individual plug-in can still pause interaction. Offline workers use their own loading path.
+
 - Click MAGDA or press Ctrl+K to search commands. Use arrows and Enter to choose. Escape cancels a gesture or closes an editor field.
 - F1 opens Session, F2 Arrange, F3 Mixer, F6 Steps, F7 Piano roll, F8 the device catalogue and F10 the device chain. Space toggles playback. Click the tempo to enter BPM.
 - Choose **+ Track** in Arrange or Mixer. Use **Create + instrument** to open the instrument gallery on the new track. On an existing track, choose **Swap instrument** to compare the old and new names before confirming, or **+ Effect** to append an effect.
