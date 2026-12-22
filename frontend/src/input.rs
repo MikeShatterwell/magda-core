@@ -25,6 +25,7 @@ impl Workspace {
         if self.page == Arrange && page != Arrange {
             self.timeline_ui.position = Some((self.start, self.zoom, self.scroll));
         }
+        self.flow.full = false;
         self.page = page;
         self.rack.panel = Default::default();
         self.rebuild = true;
@@ -119,9 +120,18 @@ impl Workspace {
             self.rebuild = true;
             return;
         }
+        if self.flow.full
+            || (self.page == Arrange
+                && self.docks.tab == 3
+                && self.bottom() < self.h - 31
+                && n(&e["y"]) >= self.bottom() as f64)
+        {
+            self.flow_wheel(x, step(dy));
+            return;
+        }
         if self.page == Arrange && self.bottom() < self.h - 31 && n(&e["y"]) >= self.bottom() as f64
         {
-            let count = if self.docks.tab == 1 {
+            let count = if matches!(self.docks.tab, 1 | 4) {
                 rows(&self.model["tracks"]).len()
             } else {
                 rows(&self.model["devices"])
@@ -667,7 +677,16 @@ impl Workspace {
                         self.rebuild = true;
                         return V::Null;
                     }
-                    return m.action("monitorClose", 0);
+                    return self.action("monitorClose");
+                }
+                "key"
+                    if !self.docks.detached
+                        && matches!(
+                            s(&e["key"]).to_ascii_lowercase().as_str(),
+                            "space" | "spacebar"
+                        ) =>
+                {
+                    return self.action("play");
                 }
                 "key" | "paste" | "drop" => return V::Null,
                 "down" if yes(&e["right"]) => return V::Null,
@@ -827,7 +846,7 @@ impl Workspace {
                         self.rebuild = true;
                         return V::Null;
                     }
-                    if matches!(what, "fader" | "pan" | "vol") {
+                    if matches!(what, "fader" | "pan" | "vol" | "mixGain") {
                         let value = self.mix_drag(p, x, y, yes(&e["shift"]));
                         self.press.as_mut().unwrap().preview = Some(value);
                         self.rebuild = true;
@@ -920,6 +939,7 @@ impl Workspace {
                             | "fader"
                             | "pan"
                             | "vol"
+                            | "mixGain"
                             | "param"
                     ) {
                         top = y - 5.;
@@ -1486,7 +1506,7 @@ impl Workspace {
                     return op("automation.setPoints", json!({"laneId":k,"points":points}));
                 }
             }
-            "vol" | "fader" | "pan" if drag || p.clicks >= 2 => {
+            "vol" | "mixGain" | "fader" | "pan" if drag || p.clicks >= 2 => {
                 let field = if what == "pan" { "pan" } else { "volume" };
                 let value = self.mix_drag(&p, x, y, shift);
                 return op("tracks.update", json!({"trackId":k,(field):value}));
@@ -1532,7 +1552,7 @@ impl Workspace {
         if p.clicks >= 2 {
             return 1.;
         }
-        if what == "vol" || shift {
+        if matches!(what, "vol" | "mixGain") || shift {
             return (n(&t["volume"]) - (y - p.y) / if shift { 500. } else { 100. }).clamp(0., 2.);
         }
         2. * (1. - (y - 255.) / (self.mixer_height() - 12) as f64)
@@ -1551,6 +1571,19 @@ impl Workspace {
         self.context = None;
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
+        if self.monitor.is_some()
+            && !self.docks.detached
+            && (what == "monitorClose"
+                || (!what.starts_with("monitor")
+                    && !what.starts_with("visual")
+                    && !matches!(what, "play" | "home" | "loop" | "record" | "undo" | "redo")))
+        {
+            self.monitor = None;
+            self.visuals.focus = false;
+            if what == "monitorClose" {
+                return V::Null;
+            }
+        }
         if self.notices.data.is_object() {
             return self.notice_action(name);
         }
@@ -1612,7 +1645,9 @@ impl Workspace {
         if self.music.open || what == "musicOpen" {
             return self.music_action(what, k as usize);
         }
-        if let Some(m) = self.monitor.as_mut() {
+        if let Some(m) = self.monitor.as_mut()
+            && (self.docks.detached || what.starts_with("monitor") || what.starts_with("visual"))
+        {
             match what {
                 "visualStyle" if (0..4).contains(&k) => {
                     self.visuals.style = k as usize;
@@ -1629,17 +1664,18 @@ impl Workspace {
             }
             return m.action(what, k as usize);
         }
-        if what == "visualOpen" {
-            return op(
-                "workspace.detach",
-                json!({"page":8,"title":"Master monitor","visuals":true}),
-            );
+        if matches!(what, "visualOpen" | "monitorOpen" | "miniScope") {
+            let mut monitor = monitor::Monitor::new();
+            if what == "visualOpen" || (self.w < 950 && what == "monitorOpen") {
+                monitor.mode = 3;
+            }
+            self.visuals.focus = false;
+            let request = monitor.request(false);
+            self.monitor = Some(monitor);
+            return request;
         }
-        if matches!(what, "monitorOpen" | "miniScope") {
-            return op(
-                "workspace.detach",
-                json!({"page":8,"title":"Master monitor","visuals":self.w<950 && what=="monitorOpen"}),
-            );
+        if what.starts_with("flow") {
+            return self.flow_action(what, k);
         }
         if self.timeline_ui.palette || what == "editTool" {
             if what == "editTool" && (0..=4).contains(&k) {

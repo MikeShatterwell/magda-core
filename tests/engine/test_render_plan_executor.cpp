@@ -14,6 +14,7 @@
 #include "core/RackInfo.hpp"
 #include "core/TrackInfo.hpp"
 #include "exec/PlanExecutor.hpp"
+#include "exec/SignalTap.hpp"
 #include "exec/PlanValues.hpp"
 #include "plan/PlanCompiler.hpp"
 #include "plan/PlanDump.hpp"
@@ -566,6 +567,36 @@ TEST_CASE("A source renders through a device into the master output", "[engine][
     CHECK(device.processedBlocks == 1);
     CHECK(harness.outputSample() == approx(0.25f));
     CHECK(harness.outputSample(1) == approx(0.25f));
+}
+
+TEST_CASE("Live flow reads a processor pair without changing rendering or monitoring offline jobs",
+          "[engine][exec][signal-flow]") {
+    const auto live = GENERATE(true, false);
+    auto track = makeTrack(1);
+    track.chain.fxChainElements.push_back(makeDeviceElement(makeEffect(7)));
+    Harness harness({track}, makeMaster());
+    ConstantSource source(0.5f);
+    GainDevice device(0.5f);
+    harness.bindings.clipAudio[1] = &source;
+    harness.bindings.devices[DeviceKey{7}] = &device;
+    harness.bindings.liveSession = live;
+    harness.prepareCleanly();
+
+    using Tap = engine::SignalTap;
+    auto& tap = engine::signalTap;
+    tap.select(Tap::address(1, 7, false));
+    for (int i = 0; i < Tap::frames; i += kBlockSize)
+        harness.render(kBlockSize, i);
+    Tap::Window window;
+    const bool captured = tap.take(window);
+    tap.select(Tap::off);
+    CHECK(harness.outputSample() == approx(0.25f));
+    REQUIRE(captured == live);
+    if (live) {
+        CHECK(window.rate == 44100.);
+        CHECK(window.channels[0].back() == approx(0.5f));
+        CHECK(window.channels[3].back() == approx(0.25f));
+    }
 }
 
 TEST_CASE("A hardware output writes the selected callback channels", "[engine][exec][2272]") {

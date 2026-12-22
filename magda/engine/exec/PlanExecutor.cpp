@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "exec/BlockProfile.hpp"
+#include "exec/SignalTap.hpp"
 #include "exec/ModulationLiveness.hpp"
 #include "plan/PlanHandoff.hpp"
 
@@ -2616,6 +2617,11 @@ void PlanExecutor::renderOpUntimed(OpId id, const OpValue& published, const Bloc
             const ProfileScope timed([device](auto elapsed) {
                 BlockProfile::addDevice(device->profileName(), elapsed);
             });
+            const int capture = liveSession_ && op.key.segment != ChainSegment::MixerAnalysis
+                ? signalTap.begin(SignalTap::address(op.key.trackId, op.key.deviceId,
+                                                     op.key.segment == ChainSegment::PostFx),
+                                  context_.sampleRate, audio, inputWidth, *deviceMidi)
+                : 0;
             if (multiOutPairs <= 0) {
                 device->process(deviceBlock);
             } else {
@@ -2646,6 +2652,9 @@ void PlanExecutor::renderOpUntimed(OpId id, const OpValue& published, const Bloc
                             key.getSingleChannelBlock(std::min(channel, key.getNumChannels() - 1)));
                 }
             }
+
+            if (capture)
+                signalTap.finish(audio, outputWidth, capture);
 
             // What the device left on its output, for whatever the port feeds.
             // A device that produces MIDI and says nothing drops the panic.

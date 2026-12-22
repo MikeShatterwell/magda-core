@@ -5,6 +5,7 @@
 #include "../../core/StepPatternCommands.hpp"
 #include "../../core/UndoManager.hpp"
 #include "../components/chain/slot/StepSequencerClipExport.hpp"
+#include "RuinChain.hpp"
 #include "RuinSampler.hpp"
 #include "RuinSettings.hpp"
 
@@ -131,6 +132,10 @@ class Editor {
                 if (!device)
                     continue;
                 put(item, "controlStyle", device->controlStyle);
+                put(item, "flowId", path->getDeviceId());
+                put(item, "postFx", path->isPostFx());
+                put(item, "nested", path->steps.size() > 2);
+                ruin_chain::summarize(item, *device);
                 if (device->format != PluginFormat::Internal)
                     continue;
                 if (device->pluginId == "stepsequencer")

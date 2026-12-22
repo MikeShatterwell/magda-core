@@ -12,6 +12,7 @@
 #include "magda/daw/ui/windows/RuinMedia.hpp"
 #include "magda/daw/ui/windows/RuinParameters.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
+#include "magda/daw/ui/windows/RuinFlow.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
 #include "magda/daw/ui/windows/RuinScan.hpp"
 #include "magda/daw/ui/windows/RuinSlip.hpp"
@@ -26,6 +27,105 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest(
+            "Signal flow captures paired windows, isolates device addresses and measures stereo");
+        {
+            using Tap = magda::engine::SignalTap;
+            auto tap = std::make_unique<Tap>();
+            auto window = std::make_unique<Tap::Window>();
+            juce::AudioBuffer<float> buffer(2, Tap::frames / 2);
+            juce::dsp::AudioBlock<float> block(buffer);
+            juce::MidiBuffer midi;
+            midi.addEvent(juce::MidiMessage::noteOn(1, 29, (juce::uint8)113), 0);
+            const auto key = Tap::address(5, 3, false);
+            expectEquals(tap->begin(key, 48000, block, 2, midi), 0);
+            tap->select(key);
+            expectEquals(tap->begin(Tap::address(5, 3, true), 48000, block, 2, midi), 0);
+            for (int b = 0; b < 2; ++b) {
+                for (int i = 0; i < buffer.getNumSamples(); ++i)
+                    for (int c = 0; c < 2; ++c)
+                        buffer.setSample(
+                            c, i, .5f * std::sin(juce::MathConstants<float>::twoPi * i / 512.f));
+                const int count = tap->begin(key, 48000, block, 2, midi);
+                expectEquals(count, Tap::frames / 2);
+                buffer.applyGain(0, 0, count, .5f);
+                buffer.applyGain(1, 0, count, -.5f);
+                tap->finish(block, 2, count);
+                midi.clear();
+            }
+            expect(tap->take(*window));
+            expect(!tap->take(*window));
+            auto analysis = std::make_unique<magda::ruin_flow::Analysis>();
+            const auto result = analysis->read(*window);
+            expectEquals(int(result["note"]), 29);
+            expectEquals(int(result["velocity"]), 113);
+            expectWithinAbsoluteError(
+                double(result["after"]["rms"]) - double(result["before"]["rms"]), -6.02, .02);
+            expect(double(result["before"]["side"]) < .001 &&
+                   double(result["after"]["side"]) > .99);
+            expect(double(result["before"]["mid"][27]) > -8. &&
+                   double(result["after"]["sides"][27]) > -14.);
+            expect(double(result["after"]["mid"][27]) < -100.);
+            tap->select(Tap::off);
+            expectEquals(tap->begin(key, 48000, block, 2, midi), 0);
+        }
+        beginTest(
+            "Signal flow worker publishes only the watched live device and releases it on close");
+        {
+            using namespace magda;
+            using Tap = engine::SignalTap;
+            auto reader = std::make_unique<ruin_flow::Reader>();
+            auto watch = juce::JSON::parse(R"({"track":2,"id":17,"post":false,"project":"test"})");
+            reader->watch(watch);
+            juce::AudioBuffer<float> buffer(2, Tap::frames);
+            buffer.clear();
+            buffer.setSample(0, 0, 1.f);
+            juce::dsp::AudioBlock<float> block(buffer);
+            juce::MidiBuffer midi;
+            for (int i = 0; i < 100; ++i) {
+                if (auto n = engine::signalTap.begin(Tap::address(2, 17, false), 44100, block, 2,
+                                                     midi)) {
+                    engine::signalTap.finish(block, 2, n);
+                    break;
+                }
+                juce::Thread::sleep(1);
+            }
+            juce::var packet;
+            for (int i = 0; i < 100 && !packet.isObject(); ++i) {
+                juce::Thread::sleep(5);
+                packet = reader->poll();
+            }
+            expect(packet.isObject());
+            expectEquals(int(packet["source"]["id"]), 17);
+            expectEquals(int(packet["rate"]), 44100);
+            expect(double(packet["after"]["rms"]) < -30.);
+            reader->watch({});
+            expect(engine::signalTap.target.load() == Tap::off);
+        }
+        beginTest("Chain summaries prioritize pinned slots without querying live plug-ins");
+        {
+            magda::DeviceInfo device;
+            device.format = magda::PluginFormat::Internal;
+            device.pluginId = "magda_compressor";
+            for (auto name : {"Engine", "Threshold", "Ratio", "Attack", "Mix", "Release"}) {
+                magda::ParameterInfo p;
+                p.paramIndex = 10 + static_cast<int>(device.parameters.size());
+                p.name = name;
+                p.currentValue = 0.25f;
+                device.parameters.push_back(p);
+            }
+            device.miniMixerParameters = {15, 11};
+            device.parameters[4].hidden = true;
+            auto row = magda::ruin_settings::object();
+            magda::ruin_chain::summarize(row, device);
+            const auto values = row["summary"];
+            expectEquals(values.size(), 4);
+            expectEquals(static_cast<int>(values[0]["index"]), 15);
+            expectEquals(values[1]["name"].toString(), juce::String("Threshold"));
+            expectEquals(values[2]["name"].toString(), juce::String("Ratio"));
+            expectEquals(values[3]["name"].toString(), juce::String("Attack"));
+            expectWithinAbsoluteError(static_cast<double>(values[0]["normalizedValue"]), 0.25, 0.001);
+        }
         beginTest("Agent preview streams a finished stereo render and stops at EOF");
         {
             juce::TemporaryFile tmp(".wav");
@@ -491,7 +591,7 @@ class RustDesktopTest final : public juce::UnitTest {
                     loop->runDispatchLoopUntil(10);
                 expectEquals(callbacks, 4);
                 expect(frames > 0);
-                expectEquals(lastOperation, juce::String("workspace.detach"));
+                expectEquals(lastOperation, juce::String("workspace.analysis"));
                 expect(surface.canSample());
                 for (int i = 0; i < 100; ++i)
                     surface.post(juce::JSON::parse(R"({"kind":"move","x":100,"y":22})"));

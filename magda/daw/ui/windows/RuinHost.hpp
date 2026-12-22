@@ -26,6 +26,7 @@
 #include "../../project/AutosaveActivity.hpp"
 #include "RuinAccessibility.hpp"
 #include "RuinAnalysis.hpp"
+#include "RuinFlow.hpp"
 #include "RuinClips.hpp"
 #include "RuinControllers.hpp"
 #include "RuinCurve.hpp"
@@ -378,6 +379,8 @@ class RuinHost final : public juce::Component,
         }
     }
     bool sessionVisible = false;
+    std::unique_ptr<ruin_flow::Reader> flow;
+    int flowTick = 0;
     int sessionTick = 0;
     bool busy = false;
     bool deciding = false;
@@ -1216,6 +1219,18 @@ class RuinHost final : public juce::Component,
             if (!consoleVisible)
                 lastConsole.clear();
         }
+        if (!floating && action.hasProperty("monitorVisible") && !bool(action["monitorVisible"]) &&
+            analysisMode >= 0) {
+            analysisMode = -1;
+            analyzer.reset();
+        }
+        if (!floating && action.hasProperty("flowWatch")) {
+            const auto& watch = action["flowWatch"];
+            if (!flow && watch.isObject())
+                flow = std::make_unique<ruin_flow::Reader>();
+            if (flow)
+                flow->watch(watch);
+        }
         if (action.hasProperty("sessionVisible"))
             sessionVisible = action["sessionVisible"];
         if (action.hasProperty("focus")) {
@@ -1417,8 +1432,6 @@ class RuinHost final : public juce::Component,
             return;
         }
         if (op == "workspace.analysis") {
-            if (!floating)
-                return;
             const auto& args = action["args"];
             if (args["reset"] && analyzer)
                 analyzer->reset();
@@ -1798,6 +1811,11 @@ class RuinHost final : public juce::Component,
             ruin_settings::put(args, "name", std::exchange(ruin_prompts::reviewClient, {}));
             clients(args);
         }
+        if (flow && pulse && ++flowTick >= 3) {
+            flowTick = 0;
+            if (auto data = flow->poll(); data.isObject())
+                deliver(data);
+        }
         if (analysisMode >= 0) {
             constexpr int intervals[] = {2, 6, 12, 1};
             const int interval = intervals[analysisMode];
@@ -1812,7 +1830,8 @@ class RuinHost final : public juce::Component,
                     ruin_settings::put(data, "health", diagnostics->health());
                 deliver(data);
             }
-            return;
+            if (floating)
+                return;
         }
         if (pulse && ++scanPoll >= 6) {
             scanPoll = 0;
@@ -1937,7 +1956,23 @@ class RuinHost final : public juce::Component,
             obj.setProperty("lowerHeight", config.getBottomPanelHeight());
             obj.setProperty("rangeStart", selection.start.value);
             obj.setProperty("rangeEnd", selection.end.value);
-            obj.setProperty("tracks", h::tracksList(api, {}, context).value);
+            auto trackRows = h::tracksList(api, {}, context).value;
+            if (auto* list = trackRows.getArray())
+                for (auto& row : *list)
+                    if (auto* track = TrackManager::getInstance().getTrack(int(row["id"]))) {
+                        ruin_settings::put(row, "flowOutput", track->audioOutputDevice);
+                        juce::Array<juce::var> sends;
+                        for (const auto& send : track->sends)
+                            if (send.enabled && send.destTrackId != INVALID_TRACK_ID) {
+                                auto item = ruin_settings::object();
+                                ruin_settings::put(item, "target", send.destTrackId);
+                                ruin_settings::put(item, "gain", send.level);
+                                ruin_settings::put(item, "pre", send.preFader);
+                                sends.add(item);
+                            }
+                        ruin_settings::put(row, "flowSends", sends);
+                    }
+            obj.setProperty("tracks", trackRows);
             juce::Array<juce::var> items;
             const auto* tempo = api.project().tempoMap();
             for (const auto& track : api.tracks().getTracks())

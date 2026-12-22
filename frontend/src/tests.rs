@@ -615,6 +615,84 @@ fn hardware_and_shortcut_changes_are_explicit() {
     assert_eq!(a.page, Mix);
 }
 #[test]
+fn visual_chain_preserves_addresses_and_exposes_settings() {
+    let mut a = ui();
+    let mut v = example();
+    v["preferences"] =
+        json!({"ShowBottomPanel":true,"ShowRightPanel":true,"MixerShowFxChain":true});
+    v["lowerHeight"] = json!(172);
+    let mut devices = vec![];
+    for (i, (name, processor, values)) in [
+        (
+            "Poly Synth",
+            "magda_polysynth",
+            vec![("Cutoff", 1850.0, "Hz"), ("Resonance", 0.32, "")],
+        ),
+        (
+            "Surgical EQ",
+            "magda_eq",
+            vec![("Band 1 Freq", 370.0, "Hz"), ("Band 1 Gain", -4.5, "dB")],
+        ),
+        (
+            "Compressor",
+            "magda_compressor",
+            vec![
+                ("Threshold", -26.0, "dB"),
+                ("Ratio", 4.0, ""),
+                ("Attack", 16.0, "ms"),
+                ("Release", 130.0, "ms"),
+            ],
+        ),
+        (
+            "Tape Saturator",
+            "magda_saturator",
+            vec![("Drive", 8.0, "dB"), ("Mix", 0.45, "")],
+        ),
+        (
+            "Room",
+            "magda_reverb",
+            vec![("Decay", 2.5, "s"), ("Mix", 0.25, "")],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let summary=values.into_iter().enumerate().map(|(j,(key,value,unit))|json!({"name":key,"index":j+2,"currentValue":value,"normalizedValue":0.7-j as f64*0.16,"unit":unit,"fraction":key=="Mix"})).collect::<Vec<_>>();
+        devices.push(json!({"name":name,"processor":processor,"type":"effect","format":"internal","instrument":i==0,"trackId":0,"bypassed":i==4,"devicePath":{"trackId":0,"topLevelDeviceId":i+1},"summary":summary}));
+    }
+    devices[1]["bands"] =
+        json!([{"hz":75,"db":-6},{"hz":370,"db":-4.5},{"hz":1400,"db":3},{"hz":8800,"db":5}]);
+    v["devices"] = json!(devices);
+    a.event(v);
+    check_frame(&mut a, "ChainOverview");
+    assert_eq!(
+        click(&mut a, "dockChain2")["args"]["devicePath"],
+        devices[2]["devicePath"]
+    );
+    check_frame(&mut a, "ChainControls");
+    for (i, token) in [
+        (0, "1.85 kHz"),
+        (1, "370 Hz"),
+        (2, "4.0:1"),
+        (3, "45%"),
+        (4, "Bypassed"),
+    ] {
+        assert!(
+            a.nav
+                .items
+                .iter()
+                .any(|(key, label)| key == &format!("device{i}") && label.contains(token))
+        );
+    }
+    let bypass = click(&mut a, "bypass3");
+    assert_eq!(bypass["args"]["devicePath"], devices[3]["devicePath"]);
+    a.event(json!({"kind":"size","width":740,"height":460}));
+    check_frame(&mut a, "ChainSmall");
+    center(&a, "device2");
+    click(&mut a, "page2");
+    check_frame(&mut a, "ChainMixer");
+}
+#[test]
 fn device_controls_and_routing() {
     let mut a = ui();
     click(&mut a, "page5");
@@ -1161,7 +1239,7 @@ fn timeline_tools_are_scoped_and_bars_respond_to_position_preferences() {
 fn analyzer_and_load_views_use_only_passive_engine_data() {
     let mut a = ui();
     click(&mut a, "page2");
-    assert_eq!(click(&mut a, "monitorOpen")["args"]["page"], 8);
+    assert_eq!(click(&mut a, "monitorOpen")["args"]["mode"], 0);
     let req = a.event(json!({"kind":"detached","page":8}));
     assert_eq!(req["op"], "workspace.analysis");
     assert_eq!(req["args"]["mode"], 0);
@@ -1801,7 +1879,7 @@ fn master_visuals_use_only_live_data_and_respect_hold_and_reset() {
     click(&mut a, "page2");
     a.event(json!({"kind":"tick","transport":example()["transport"],"meters":{"tracks":(0..10).map(|i|json!({"trackId":i,"peakL":0.99/(1.+i as f64),"peakR":0.5/(1.+i as f64)})).collect::<Vec<_>>()}}));
     check_frame(&mut a, "MeterMix");
-    assert_eq!(click(&mut a, "miniScope")["args"]["page"], 8);
+    assert_eq!(click(&mut a, "miniScope")["args"]["mode"], 0);
     a.event(json!({"kind":"detached","page":8}));
     assert_eq!(click(&mut a, "monitorTab3")["args"]["mode"], 3);
     check_frame(&mut a, "VisualIdle");
@@ -2700,7 +2778,7 @@ fn arrangement_slip_tools_and_mixer_gain() {
 #[test]
 fn master_visualizer_modes_and_focus() {
     let mut a = ui();
-    assert_eq!(click(&mut a, "visualOpen")["args"]["visuals"], true);
+    assert_eq!(click(&mut a, "visualOpen")["args"]["mode"], 3);
     assert_eq!(
         a.event(json!({"kind":"detached","page":8,"visuals":true}))["args"]["mode"],
         3
@@ -2923,4 +3001,76 @@ fn agent_projects_show_live_and_offline_work_without_switching_files() {
     click(&mut a, "jobsLocate");
     assert!(!a.projects.open);
     assert_eq!(a.model["project"], before);
+}
+
+#[test]
+fn signal_flow_tracks_taps_routing_hold_and_docked_mixing() {
+    let mut a = ui();
+    let mut v = example();
+    v["preferences"] = json!({"ShowBottomPanel":true});
+    v["lowerHeight"] = json!(209);
+    v["tracks"][0]["flowOutput"] = json!("track:1");
+    v["tracks"][0]["flowSends"] = json!([{"target":2,"gain":0.6,"pre":false}]);
+    v["devices"]=json!(["Source","Drive","Amp","Cabinet","Room"].iter().enumerate().map(|(i,name)| json!({"name":name,"trackId":0,"flowId":10+i,"devicePath":{"trackId":0,"topLevelDeviceId":10+i},"instrument":i==0,"bypassed":i==4,"summary":[{"name":"Drive","currentValue":3.5,"unit":"dB","normalizedValue":0.65}]})).collect::<Vec<_>>());
+    a.event(v);
+    assert_eq!(click(&mut a, "flowOpen")["flowWatch"]["id"], 10);
+    let source = click(&mut a, "flowNode1")["flowWatch"].clone();
+    assert_eq!(source["id"], 11);
+    let row = |gain: f64| {
+        let wave = (0..512)
+            .map(|i| {
+                let t = i as f64 / 9.;
+                (t.sin() + 0.25 * (t * 3.).cos()) * gain
+            })
+            .collect::<Vec<_>>();
+        let mid = (0..120)
+            .map(|i| -63. + gain * (20. + (i as f64 / 9.).sin() * 14. + (i as f64 / 3.).cos() * 7.))
+            .collect::<Vec<_>>();
+        let sides = mid.iter().map(|v| v * 1.12 - 8.).collect::<Vec<_>>();
+        json!({"rms":20.*gain.log10()-12.,"side":0.32,"correlation":0.8,"mid":mid,"sides":sides,"wave":wave,"space":wave})
+    };
+    let packet = json!({"kind":"flow","source":source,"note":29,"velocity":108,"rate":48000,"before":row(0.5),"after":row(0.85)});
+    a.event(packet.clone());
+    check_frame(&mut a, "ChainFlow");
+    assert!(click(&mut a, "flowHold")["flowWatch"].is_null());
+    assert_eq!(click(&mut a, "flowHold")["flowWatch"], source);
+    assert_eq!(click(&mut a, "flowDock")["flowWatch"], source);
+    a.event(packet.clone());
+    check_frame(&mut a, "ChainDockFlow");
+    let mut next = packet.clone();
+    next["after"] = row(0.26);
+    a.event(next);
+    assert_eq!(a.strips.len(), 1);
+    let dock_frame = a.render().unwrap().to_vec();
+    a.dirty = true;
+    a.damage = Damage::Full;
+    assert!(a.render().unwrap() == dock_frame.as_slice());
+    assert_eq!(click(&mut a, "flowNext")["flowWatch"]["id"], 12);
+    assert!(a.event(packet).is_null());
+    click(&mut a, "flowExpand");
+    click(&mut a, "flowNext");
+    assert!(click(&mut a, "flowNext")["flowWatch"].is_null());
+    assert_eq!(click(&mut a, "flowBus1")["args"]["trackId"], 2);
+    click(&mut a, "flowUpstream");
+    assert_eq!(click(&mut a, "flowBus0")["args"]["trackId"], 0);
+    click(&mut a, "flowUpstream");
+    click(&mut a, "flowTrack0");
+    a.event(json!({"kind":"size","width":780,"height":470}));
+    check_frame(&mut a, "ChainFlowSmall");
+    a.event(json!({"kind":"size","width":1280,"height":760}));
+    click(&mut a, "flowDock");
+    assert!(click(&mut a, "dockTab4")["flowWatch"].is_null());
+    check_frame(&mut a, "ChainDockMixer");
+    let pos = center(&a, "mixGain1");
+    let gain = gesture(&mut a, pos, 0, -10, 1);
+    assert_eq!(gain["args"]["trackId"], 1);
+    assert!(n(&gain["args"]["volume"]) > 0.85);
+    assert_eq!(click(&mut a, "dockMute1")["args"]["trackId"], 1);
+    assert_eq!(click(&mut a, "visualOpen")["op"], "workspace.analysis");
+    a.event(analysis_packet(1));
+    check_frame(&mut a, "ChainInline");
+    assert_eq!(click(&mut a, "play")["monitorVisible"], true);
+    assert_eq!(click(&mut a, "page2")["monitorVisible"], false);
+    assert_eq!(a.page, Mix);
+    assert!(!a.docks.detached);
 }

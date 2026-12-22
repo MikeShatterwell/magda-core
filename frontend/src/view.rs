@@ -7,6 +7,7 @@ pub(super) const KEY: i32 = 19;
 pub(super) const LANE: i32 = 105;
 pub(super) struct PageMarkup {
     pub html: String,
+    offset: i32,
     pub previews: Vec<std::sync::Arc<ruin::image::Image>>,
     pub targets: Vec<String>,
     pub controls: Vec<(String, String)>,
@@ -25,6 +26,7 @@ impl PageMarkup {
         if w <= 0 || h <= 0 {
             return;
         }
+        let y = y + self.offset;
         let mut attr = String::new();
         if !name.is_empty() {
             attr = format!("id='{name}'");
@@ -108,6 +110,7 @@ fn tone(pitch: i32) -> String {
 impl Workspace {
     pub(super) fn page_markup(&self) -> PageMarkup {
         let mut b = PageMarkup {
+            offset: 0,
             html: format!(
                 "<style>{}{}</style><body>",
                 include_str!("workspace.css"),
@@ -123,7 +126,9 @@ impl Workspace {
             self.startup_view(&mut b);
             return b;
         }
-        if let Some(m) = &self.monitor {
+        if let Some(m) = &self.monitor
+            && (self.docks.detached || (m.mode == 3 && self.visuals.focus))
+        {
             m.draw(&mut b, w, h, &self.visuals);
             b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
             return b;
@@ -297,7 +302,11 @@ impl Workspace {
             };
             b.add(
                 &format!("page{i}"),
-                if self.page == *page { "tab on" } else { "tab" },
+                if self.page == *page && self.monitor.is_none() && !self.flow.full {
+                    "tab on"
+                } else {
+                    "tab"
+                },
                 (x, 60, width, 29),
                 if width < 76 {
                     match *page {
@@ -312,6 +321,20 @@ impl Workspace {
                 "",
             );
             x += width + 3;
+        }
+        if !self.docks.detached && w - x >= 226 {
+            b.add(
+                "flowOpen",
+                if self.flow.full && self.monitor.is_none() {
+                    "tab on"
+                } else {
+                    "tab"
+                },
+                (x, 60, 54, 29),
+                "Flow",
+                "",
+            );
+            x += 57;
         }
         if !self.docks.detached {
             let width =
@@ -368,7 +391,14 @@ impl Workspace {
         } else {
             b.button("ost", (w - 108, 60, 92, 28), "OST Maker", false);
         }
+        if let Some(m) = &self.monitor {
+            b.offset = 96;
+            m.draw(&mut b, w, h - 96, &self.visuals);
+            b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
+            return b;
+        }
         match self.page {
+            Devices if self.flow.full => self.draw_flow(&mut b, false),
             Arrange if self.docks.manager => {}
             Arrange | Notes | Automation => self.timeline(&mut b),
             Mix => self.mixer(&mut b),
@@ -461,6 +491,7 @@ impl Workspace {
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag gain or pan. Shift for fine control. Click dB to type. Double-click to reset.",
      Automation=>"Double-click to add points or regions. Drag a divider to resize. Alt + wheel scales lanes.",
+     Devices if self.flow.full=>"Select a node to compare its main input and output. Use Hold to inspect a transient.",
      Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
      Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
      Devices if self.rack.panel.open=>"Double-click a control to reset it.",
@@ -1776,17 +1807,20 @@ impl Workspace {
             .enumerate()
             .filter(|(_, d)| id(&d["trackId"]) == self.track)
         {
-            b.item(&format!("open{i}"), (x, y, 206, 31), s(&d["name"]));
-            y += 36;
+            if y + 43 > self.bottom() {
+                break;
+            }
+            self.device_card(b, &format!("open{i}"), d, (x, y, self.side() - 30, 43));
+            y += 48;
         }
     }
 
-    fn strip_value(&self, track: &V, field: &str) -> f64 {
+    pub(super) fn strip_value(&self, track: &V, field: &str) -> f64 {
         if let Some(p) = &self.press
             && let Some(value) = p.preview
         {
             let (what, id) = input::split(&p.target);
-            if matches!(what, "fader" | "pan" | "vol")
+            if matches!(what, "fader" | "pan" | "vol" | "mixGain")
                 && track["id"] == id
                 && (what == "pan") == (field == "pan")
             {
@@ -1954,10 +1988,11 @@ impl Workspace {
                 .take(count)
                 .enumerate()
             {
-                b.item(
+                self.device_card(
+                    b,
                     &format!("mixDevice{i}"),
+                    device,
                     (x + 7, 314 + h + slot as i32 * 27, 118, 24),
-                    s(&device["name"]),
                 );
             }
             b.button(
@@ -2081,15 +2116,14 @@ impl Workspace {
         }
         let mid = (self.w * 44 / 100).max(346);
         let right = self.w - mid - 24;
-        b.text(
-            "cap",
-            (16, 108, mid - 298, 25),
-            if mid > 490 {
-                "TRACK   /   SIGNAL CHAIN"
-            } else {
-                "FX"
-            },
-        );
+        if !self.docks.detached {
+            b.button(
+                "flowChain",
+                (10, 106, (mid - 302).min(112), 27),
+                if mid >= 394 { "Signal flow" } else { "Flow" },
+                false,
+            );
+        }
         b.button(
             "nodeBrowser",
             (mid - 287, 106, 77, 27),
@@ -2121,25 +2155,20 @@ impl Workspace {
                     .filter(|(_, d)| id(&d["trackId"]) == k)
                 {
                     if index >= self.scroll {
-                        b.add(
-                            &format!("device{i}"),
-                            if self.device == d["devicePath"] {
-                                "lit"
-                            } else {
-                                "item"
-                            },
-                            (29, y, mid - 179, 30),
-                            s(&d["name"]),
-                            "",
-                        );
+                        let height = if self.h < 540 { 43 } else { 62 };
+                        if y + height > self.h - 31 {
+                            break;
+                        }
+                        self.device_card(b, &format!("device{i}"), d, (29, y, mid - 179, height));
+                        let by = y + (height - 30) / 2;
                         b.button(
                             &format!("bypass{i}"),
-                            (mid - 145, y, 73, 30),
+                            (mid - 145, by, 73, 30),
                             "Bypass",
                             yes(&d["bypassed"]),
                         );
-                        b.button(&format!("open{i}"), (mid - 67, y, 57, 30), "Open", false);
-                        y += 34;
+                        b.button(&format!("open{i}"), (mid - 67, by, 57, 30), "Open", false);
+                        y += height + 5;
                     }
                     index += 1;
                 }

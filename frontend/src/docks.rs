@@ -81,7 +81,15 @@ impl Workspace {
             }
             "dockTab" => {
                 self.docks.tab = k as usize;
-                self.docks.scroll = 0;
+                self.docks.scroll = if k == 4 {
+                    rows(&self.model["tracks"])
+                        .iter()
+                        .position(|t| t["id"] == self.track)
+                        .unwrap_or(0)
+                        .saturating_sub(1)
+                } else {
+                    0
+                };
             }
             "dockManager" => {
                 self.docks.manager = !self.docks.manager;
@@ -109,6 +117,62 @@ impl Workspace {
             _ => {}
         }
         V::Null
+    }
+    fn dock_mixer(&self, b: &mut PageMarkup, top: i32, bottom: i32) {
+        let tracks = rows(&self.model["tracks"]);
+        let count = ((self.w - 16) / 152).max(1) as usize;
+        let start = self.docks.scroll.min(tracks.len().saturating_sub(count));
+        let width = (self.w - 16) / count as i32;
+        for (i, t) in tracks.iter().skip(start).take(count).enumerate() {
+            let x = 10 + i as i32 * width;
+            let k = id(&t["id"]);
+            b.add(
+                &format!("dockTrack{k}"),
+                if k == self.track { "lit" } else { "item" },
+                (x, top, width - 6, 26),
+                s(&t["name"]),
+                &format!("border-left:3px solid {}", view::tint(t)),
+            );
+            let half = (width - 10) / 2;
+            b.item(
+                &format!("mixGain{k}"),
+                (x, top + 31, half, 28),
+                &view::db(self.strip_value(t, "volume")),
+            );
+            b.item(
+                &format!("pan{k}"),
+                (x + half + 4, top + 31, half, 28),
+                &format!("Pan {:+.0}", self.strip_value(t, "pan") * 100.),
+            );
+            if bottom - top >= 92 {
+                b.button(
+                    &format!("dockMute{k}"),
+                    (x, top + 64, 44, 26),
+                    "M",
+                    yes(&t["muted"]),
+                );
+                b.button(
+                    &format!("dockSolo{k}"),
+                    (x + 48, top + 64, 44, 26),
+                    "S",
+                    yes(&t["soloed"]),
+                );
+                b.button(
+                    &format!("chain{k}"),
+                    (x + 96, top + 64, width - 102, 26),
+                    "FX",
+                    false,
+                );
+            }
+            if bottom - top >= 124 {
+                b.button(
+                    &format!("dockRoute{k}"),
+                    (x, top + 96, width - 6, 26),
+                    "Routing",
+                    false,
+                );
+            }
+        }
     }
     pub(super) fn draw_docks(&self, b: &mut PageMarkup) {
         let footer = self.h - 28;
@@ -178,11 +242,25 @@ impl Workspace {
         if !self.docks.manager {
             b.add("sizeBottom", "splitter", (0, y, self.w, 5), "", "");
         }
-        for (i, name) in ["Device chain", "Tracks", "Clip"].iter().enumerate() {
+        let tab_width = ((self.w - 212) / 5).clamp(60, 105);
+        for (i, name) in [
+            if tab_width < 97 {
+                "Chain"
+            } else {
+                "Device chain"
+            },
+            "Tracks",
+            "Clip",
+            "Flow",
+            "Mixer",
+        ]
+        .iter()
+        .enumerate()
+        {
             b.add(
                 &format!("dockTab{i}"),
                 if i == self.docks.tab { "tab on" } else { "tab" },
-                (11 + i as i32 * 105, y + 10, 100, 26),
+                (11 + i as i32 * tab_width, y + 10, tab_width - 5, 26),
                 name,
                 "",
             );
@@ -199,9 +277,15 @@ impl Workspace {
         );
         let top = y + 45;
         let bottom = self.h - 34;
+        if self.docks.tab == 3 {
+            return self.draw_flow(b, true);
+        }
         if self.docks.tab != 2 {
             b.button("dockGo0", (self.w - 197, y + 10, 32, 26), "<", false);
             b.button("dockGo1", (self.w - 161, y + 10, 32, 26), ">", false);
+        }
+        if self.docks.tab == 4 {
+            return self.dock_mixer(b, top, bottom);
         }
         if self.docks.tab == 1 {
             let tracks = rows(&self.model["tracks"]);
@@ -281,26 +365,20 @@ impl Workspace {
                 if x + 167 > self.w {
                     break;
                 }
-                b.item(&format!("dockChain{i}"), (x, top, 167, 29), s(&d["name"]));
+                let height = (bottom - top - 29).clamp(24, 82);
+                self.device_card(b, &format!("dockChain{i}"), d, (x, top, 167, height));
                 b.button(
                     &format!("dockBypass{i}"),
-                    (x, top + 32, 80, 25),
+                    (x, top + height + 4, 80, 25),
                     "Bypass",
                     yes(&d["bypassed"]),
                 );
                 b.button(
                     &format!("dockChain{i}_edit"),
-                    (x + 84, top + 32, 83, 25),
+                    (x + 84, top + height + 4, 83, 25),
                     "Controls",
                     false,
                 );
-                if bottom - top > 92 {
-                    b.text(
-                        "muted",
-                        (x, top + 63, 167, 23),
-                        &format!("{}    {}", s(&d["type"]), s(&d["format"]).to_uppercase()),
-                    );
-                }
             }
         } else if self.clip >= 0 {
             let clip = self.clip();

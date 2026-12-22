@@ -112,6 +112,7 @@ class RuinSurface {
         // Snapshots and telemetry are newly projected values with no aliases
         // into mutable engine state. Freeze other events before leaving JUCE.
         if (packet.kind == "snapshot" || packet.kind == "tick" || packet.kind == "analysis" ||
+            packet.kind == "flow" ||
             packet.kind == "parameterDraft" || packet.kind == "parameterDetection" ||
             packet.kind == "pluginReport" || packet.kind == "plugins" || packet.kind == "gains" ||
             packet.kind == "indexProgress")

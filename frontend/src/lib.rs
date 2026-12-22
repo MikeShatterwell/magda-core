@@ -11,6 +11,7 @@ use std::{
 mod agent_projects;
 mod arrangement;
 mod automation;
+mod chain;
 mod clients;
 mod collaboration;
 mod console;
@@ -18,6 +19,7 @@ mod controllers;
 mod curve;
 mod devices;
 mod docks;
+mod flow;
 mod gain;
 mod gallery;
 mod graph;
@@ -134,6 +136,7 @@ struct Press {
 pub struct Workspace {
     music: music::Music,
     monitor: Option<monitor::Monitor>,
+    flow: flow::Flow,
     timeline_ui: timeline::Timeline,
     performance: session::SessionTarget,
     wave: wave::Wave,
@@ -218,6 +221,7 @@ impl Workspace {
         Self {
             music: Default::default(),
             monitor: None,
+            flow: Default::default(),
             timeline_ui: Default::default(),
             performance: Default::default(),
             wave: Default::default(),
@@ -399,6 +403,7 @@ impl Workspace {
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
             self.projects.open = false;
+            self.flow = Default::default();
             self.music = Default::default();
             self.timeline_ui = Default::default();
             self.form = None;
@@ -725,6 +730,15 @@ impl Workspace {
                 };
                 self.rebuild = true;
             }
+            "flow" => {
+                if data["source"].is_object() && data["source"] == self.flow_watch() {
+                    if self.flow.receive(data) {
+                        self.refresh_flow();
+                    }
+                } else {
+                    return V::Null;
+                }
+            }
             "analysis" => {
                 if let Some(m) = self.monitor.as_mut()
                     && data["mode"] == m.mode
@@ -808,7 +822,7 @@ impl Workspace {
                 {
                     live_regions = Some((moved, levels_changed, self.control_bounds("cursor")));
                 }
-                if pulse && !self.docks.detached && self.w >= 1050 {
+                if pulse && self.monitor.is_none() && !self.docks.detached && self.w >= 1050 {
                     self.visuals.meter(&self.meters["master"]);
                 }
                 if self.external != data["external"] {
@@ -1049,7 +1063,9 @@ impl Workspace {
                 self.refresh_gallery();
                 let page = self.page_markup();
                 response["consoleVisible"] = json!(self.console.data.is_object());
-                response["sessionVisible"] = json!(self.page == Session);
+                response["sessionVisible"] = json!(self.page == Session && self.monitor.is_none());
+                response["monitorVisible"] = json!(self.monitor.is_some());
+                response["flowWatch"] = self.flow_watch();
                 if !streaming
                     || !self.nav.current.as_ref().is_some_and(|name| {
                         let before = self.nav.items.iter().find(|(key, _)| key == name);
@@ -1066,6 +1082,7 @@ impl Workspace {
                 for (index, image) in page.previews.into_iter().enumerate() {
                     self.doc.set_image(&format!("clip{index}.png"), image);
                 }
+                self.refresh_flow();
                 if self.catalog.is_array() {
                     self.gallery.pictures.attach(&mut self.doc);
                 }
@@ -1077,7 +1094,7 @@ impl Workspace {
                 self.rebuild = false;
                 self.dirty = true;
             }
-            if update_live && self.monitor.is_none() {
+            if update_live && (self.monitor.is_none() || !self.docks.detached) {
                 self.live();
             }
             if new_timeline && self.scroll > 0 {
