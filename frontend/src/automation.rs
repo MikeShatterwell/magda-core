@@ -11,6 +11,7 @@ pub(super) struct LaneMenu {
 }
 impl Workspace {
     pub(super) fn lane_menu(&mut self, what: &str, key: i64, target: &str, x: i32, y: i32) {
+        self.timeline_ui.lanes.menu = true;
         self.lane_menu = LaneMenu {
             kind: what.into(),
             id: key,
@@ -40,6 +41,9 @@ impl Workspace {
                         ("laneCreate4", "Pan regions"),
                         ("laneCreate5", "Tempo regions"),
                     ]);
+                    if self.page == Arrange {
+                        choices.retain(|(key, _)| !matches!(*key, "laneCreate2" | "laneCreate5"));
+                    }
                 }
                 "autoclip" => {
                     let c = find(&self.model["automationClips"], m.id);
@@ -71,7 +75,14 @@ impl Workspace {
                         choices.push(("laneClear", "Clear all points..."));
                     }
                     choices.extend([
-                        ("laneFold", "Fold lanes"),
+                        (
+                            "laneFold",
+                            if self.page == Arrange {
+                                "Hide track automation"
+                            } else {
+                                "Fold lanes"
+                            },
+                        ),
                         ("laneDelete", "Remove lane and regions..."),
                     ]);
                 }
@@ -182,10 +193,23 @@ impl Workspace {
                     return V::Null;
                 };
                 self.folded = false;
+                if kind != "tempo" {
+                    self.timeline_ui.lanes.closed.remove(&self.track);
+                    if self.page == Arrange {
+                        self.timeline_ui.lanes.open.insert(self.track);
+                    }
+                }
                 return op(
                     "automation.createLane",
                     json!({"type":if i>=3{"clip_based"}else{"absolute"},"target":{"kind":kind,"devicePath":path,"parameterIndex":-1,"modId":-1,"modParameterIndex":-1,"sendBusIndex":-1}}),
                 );
+            }
+            "laneFold" if self.page == Arrange => {
+                let lane = find(&self.model["lanes"], k);
+                self.timeline_ui
+                    .lanes
+                    .open
+                    .remove(&id(&lane["target"]["devicePath"]["trackId"]));
             }
             "laneFold" => self.folded = true,
             "laneDelete" | "laneClear" | "laneRemove" => {

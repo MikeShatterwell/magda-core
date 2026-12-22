@@ -141,6 +141,22 @@ impl Workspace {
         None
     }
     fn control_label(&self, name: &str, label: &str) -> String {
+        if let Some(k) = name
+            .strip_prefix("autoGroup")
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            let track = find(&self.model["tracks"], k);
+            let expanded = if self.page == Arrange {
+                self.timeline_ui.lanes.open.contains(&k)
+            } else {
+                !self.timeline_ui.lanes.closed.contains(&k)
+            };
+            return format!(
+                "{} automation / {}",
+                if expanded { "Hide" } else { "Show" },
+                s(&track["name"])
+            );
+        }
         for (prefix, action) in [
             ("mute", "Mute"),
             ("solo", "Solo"),
@@ -238,10 +254,18 @@ impl Workspace {
                 && self.press.is_none()
                 && !self.nav.hover.is_empty()
                 && self.model["preferences"]["ShowTooltips"] != false
-                && let Some((name, label)) =
-                    self.nav.items.iter().find(|(n, _)| *n == self.nav.hover)
+                && let Some(text) = match input::split(&self.nav.hover).0 {
+                    "heightTrack" | "heightAuto" => {
+                        Some("Drag to resize / Double-click to reset".into())
+                    }
+                    _ => self
+                        .nav
+                        .items
+                        .iter()
+                        .find(|(n, _)| *n == self.nav.hover)
+                        .map(|(name, label)| self.control_label(name, label)),
+                }
             {
-                let text = self.control_label(name, label);
                 let width = (text.chars().count() as i32 * 7 + 24).clamp(64, 320);
                 let (mx, my) = self.nav.mouse;
                 let x = (mx + 12).min(self.w - width - 6).max(0);

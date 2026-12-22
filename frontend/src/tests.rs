@@ -1885,7 +1885,7 @@ fn dense_previews_keep_clip_hit_testing_and_follow_edits() {
 fn dense_audio_preview_clips_to_the_visible_region() {
     let a = ui();
     let mut page = a.page_markup();
-    let mut bars = preview::Preview::new(100, 124);
+    let mut bars = preview::Preview::new(100, 124, 32);
     for k in 0..30 {
         bars.bar(96 + k, 0, 1, 31, [24, 41, 59, 158]);
     }
@@ -2623,4 +2623,102 @@ fn empty_studio_and_compact_controls() {
     check_frame(&mut a, "EmptyCompact");
     click(&mut a, "newtrack");
     click(&mut a, "cancelEdit");
+}
+
+fn nested_timeline() -> Workspace {
+    let mut a = ui();
+    let mut v = example();
+    v["lanes"][0]["target"] = json!({"kind":"track_volume","devicePath":{"trackId":0}});
+    v["lanes"].as_array_mut().unwrap().extend([
+        json!({"id":5,"name":"Room send","type":"absolute","target":{"kind":"send_level","devicePath":{"trackId":1}},"points":[{"beatPosition":1,"value":0.28},{"beatPosition":8,"value":0.73}]}),
+        json!({"id":4,"name":"Filter cutoff","type":"clip_based","target":{"kind":"device_parameter","devicePath":{"trackId":0}}}),
+        json!({"id":6,"name":"Tempo","type":"absolute","target":{"kind":"tempo"}})
+    ]);
+    v["automationClips"] = json!([{"id":9,"laneId":4,"startBeat":2.,"lengthBeats":9.,"name":"Opening","points":[{"beatPosition":1.,"value":0.25},{"beatPosition":6.,"value":0.86}]}]);
+    a.event(v);
+    a
+}
+
+#[test]
+fn vertical_lanes_resize_nest_and_edit_in_place() {
+    let mut a = nested_timeline();
+    let original = center(&a, "clip13").1;
+    let grip = center(&a, "heightTrack0");
+    gesture(&mut a, grip, 0, 64, 1);
+    assert_eq!(center(&a, "clip13").1, original + 64);
+    click(&mut a, "autoGroup0");
+    assert_eq!(center(&a, "clip13").1, original + 64 + 2 * view::LANE);
+    assert!(a.doc.element_by_id("curve5").is_none());
+    let grip = center(&a, "heightAuto3");
+    gesture(&mut a, grip, 0, 40, 1);
+    let p = center(&a, "point3_0");
+    let q = gesture(&mut a, p, 0, -32, 1);
+    assert_eq!(q["op"], "automation.setPoints");
+    assert!((n(&q["args"]["points"][0]["value"]) - 0.74).abs() < 0.02);
+    let p = center(&a, "localpoint9_0");
+    let q = gesture(&mut a, p, 0, -23, 1);
+    assert_eq!(q["op"], "automation.updateClip");
+    assert!((n(&q["args"]["points"][0]["value"]) - 0.5).abs() < 0.02);
+    check_frame(&mut a, "NestedArrange");
+    a.event(json!({"kind":"down","right":true,"x":p.0,"y":p.1}));
+    assert_eq!(click(&mut a, "laneStep")["args"]["clipId"], 9);
+    let clip = center(&a, "clip12");
+    assert!(gesture(&mut a, clip, 0, p.1 - clip.1, 1)["op"].is_null());
+    let dest = center(&a, "clip13").1;
+    let q = gesture(&mut a, clip, 0, dest - clip.1, 1);
+    assert_eq!(q["args"]["destination"]["trackId"], 1);
+    assert_eq!(
+        a.event(json!({"kind":"drop","x":500,"y":dest,"path":"sample.wav"}))["args"]["placement"]["trackId"],
+        1
+    );
+    let grip = center(&a, "heightTrack0");
+    gesture(&mut a, grip, 0, 0, 2);
+    click(&mut a, "autoGroup0");
+    assert_eq!(center(&a, "clip13").1, original);
+}
+
+#[test]
+fn auto_groups_and_vertical_zoom_keep_identity_across_views() {
+    let mut a = nested_timeline();
+    click(&mut a, "autoGroup1");
+    a.event(json!({"kind":"wheel","alt":true,"dy":0.1,"x":440,"y":150}));
+    assert_eq!(a.row_layout().list[0].h, view::TRACK + 8);
+    let old = center(&a, "point5_0");
+    click(&mut a, "page4");
+    check_frame(&mut a, "NestedAutomation");
+    let layout = a.row_layout();
+    let order: Vec<_> = layout.list.iter().filter_map(|r| r.lane).collect();
+    assert_eq!(order, [3, 0, 2, 1]);
+    click(&mut a, "autoGroup0");
+    assert!(a.doc.element_by_id("curve3").is_none());
+    center(&a, "point5_0");
+    center(&a, "curve6");
+    click(&mut a, "page0");
+    assert_eq!(center(&a, "point5_0"), old);
+    assert!(a.doc.element_by_id("curve3").is_none());
+    a.event(json!({"kind":"wheel","dy":-20.,"x":455,"y":160}));
+    assert_eq!(a.scroll, a.row_layout().max);
+    center(&a, "clip23");
+}
+
+#[test]
+fn inline_creation_targets_header_and_guarded_drops_ignore_new_rows() {
+    let mut a = nested_timeline();
+    a.event(json!({"kind":"down","right":true,"x":75,"y":view::GRID+view::TRACK+12}));
+    click(&mut a, "context_newlane");
+    let create = click(&mut a, "laneCreate1");
+    assert_eq!(create["args"]["target"]["kind"], "track_pan");
+    assert_eq!(create["args"]["target"]["devicePath"]["trackId"], 1);
+    center(&a, "point5_0");
+    let (x, y) = center(&a, "clip12");
+    let dest = center(&a, "clip14").1;
+    a.event(json!({"kind":"down","x":x,"y":y}));
+    let mut data = a.model.clone();
+    data["kind"] = json!("snapshot");
+    data["revision"] = json!(8);
+    data["agentCommits"] = json!(1);
+    data["lanes"].as_array_mut().unwrap().push(json!({"id":7,"name":"Pan","type":"absolute","target":{"kind":"track_pan","devicePath":{"trackId":1}}}));
+    a.event(data);
+    assert!(a.event(json!({"kind":"up","x":x+50,"y":dest}))["op"].is_null());
+    center(&a, "curve7");
 }

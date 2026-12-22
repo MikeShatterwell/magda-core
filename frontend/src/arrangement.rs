@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use std::collections::BTreeSet;
-use view::{GRID, TRACK};
+use view::GRID;
 
 impl Workspace {
     pub(super) fn select_clips(&mut self, ids: BTreeSet<i64>) -> V {
@@ -45,14 +45,12 @@ impl Workspace {
         let right = self.beat(x.max(p.x).min(self.end() as f64));
         let top = p.y.min(y).max(GRID as f64);
         let bottom = p.y.max(y).min(self.bottom() as f64);
-        let tracks = rows(&self.model["tracks"]);
-        let visible: BTreeSet<_> = tracks
+        let visible: BTreeSet<_> = self
+            .row_layout()
+            .list
             .iter()
-            .enumerate()
-            .filter_map(|(i, t)| {
-                let row = (GRID + (i as i32 - self.scroll) * TRACK) as f64;
-                (row < bottom && row + TRACK as f64 > top).then_some(id(&t["id"]))
-            })
+            .filter(|r| r.lane.is_none() && (r.y as f64) < bottom && ((r.y + r.h) as f64) > top)
+            .filter_map(|r| r.track.map(|i| id(&self.model["tracks"][i]["id"])))
             .collect();
         for c in rows(&self.model["clips"]) {
             let beat = n(&c["startBeat"]);

@@ -78,6 +78,12 @@ impl Workspace {
                 "vol" | "pan" | "fader" | "track" | "lane" | "mute" | "solo" | "arm" => ids.push(k),
                 "note" | "pitch" | "value" | "expression" | "waveCanvas" | "wavePoint"
                 | "param" | "zoneBox" | "seqStep" => ids.push(self.track),
+                "autoclip" | "localpoint" => {
+                    let lane = id(&find(&self.model["automationClips"], k)["laneId"]);
+                    ids.push(id(
+                        &find(&self.model["lanes"], lane)["target"]["devicePath"]["trackId"],
+                    ));
+                }
                 "point" | "curve" => ids.push(id(
                     &find(&self.model["lanes"], k)["target"]["devicePath"]["trackId"],
                 )),
@@ -109,6 +115,13 @@ impl Workspace {
                 .iter()
                 .enumerate()
                 .all(|(i, t)| t["id"] == next["tracks"][i]["id"])
+                && (self.timeline_ui.lanes.open.is_empty()
+                    || rows(&self.model["lanes"])
+                        .iter()
+                        .map(|l| (&l["id"], &l["target"]["devicePath"]["trackId"]))
+                        .eq(rows(&next["lanes"])
+                            .iter()
+                            .map(|l| (&l["id"], &l["target"]["devicePath"]["trackId"]))))
         };
         if (self.parameter_draft.data.is_object() && name.starts_with("cfg"))
             || (self.plugins.data.is_object() && name.starts_with("plugin"))
@@ -123,7 +136,14 @@ impl Workspace {
             }
             "note" | "pitch" | "value" | "expression" => same("clips", self.clip),
             "vol" | "pan" | "fader" | "mute" | "solo" | "arm" => same("tracks", k) && stable_rows(),
-            "point" | "curve" => same("lanes", k) && self.model["lanes"] == next["lanes"],
+            "point" | "curve" => {
+                stable_rows() && same("lanes", k) && self.model["lanes"] == next["lanes"]
+            }
+            "autoclip" | "localpoint" => {
+                stable_rows() && same("automationClips", k) && self.model["lanes"] == next["lanes"]
+            }
+            "heightTrack" | "autoGroup" => stable_rows() && same("tracks", k),
+            "heightAuto" => stable_rows() && same("lanes", k),
             "agentJump" | "agentLocate" | "livePause" | "liveStop" | "liveAllow" | "liveResume"
             | "play" | "home" | "loop" | "scrollTime" | "scrollRows" => true,
             "page" | "menu" | "tempo" | "newtrack" | "samples" | "ost" | "miniScope"
@@ -195,12 +215,7 @@ impl Workspace {
             self.switch(if session { Session } else { Arrange });
         }
         if self.page == Arrange {
-            let rows = ((self.bottom() - view::GRID) / view::TRACK).max(1) as usize;
-            self.scroll = index.saturating_sub(rows / 2).min(
-                super::rows(&self.model["tracks"])
-                    .len()
-                    .saturating_sub(rows),
-            ) as i32;
+            self.reveal_track(index);
             if let Some(start) = beat {
                 self.start = (start - self.bar()).max(0.);
             }

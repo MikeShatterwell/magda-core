@@ -109,3 +109,5 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 
 .visualOpen { background:linear-gradient(110deg,#21474b,#2b3357); border:1px solid #45677d; font-size:12px; font-weight:700; color:#a6f5e0; justify-content:center; border-radius:6px; }
 .visualOpen:hover { background:#2b585e; color:white; }
+
+.rowGrip:hover { background:#74e8ce77; border-radius:3px; }

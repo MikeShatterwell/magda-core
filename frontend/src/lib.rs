@@ -23,6 +23,7 @@ mod graph;
 mod indexer;
 mod input;
 mod instrument;
+mod lane_layout;
 mod library;
 mod models;
 mod modulation;
@@ -494,6 +495,15 @@ impl Workspace {
             self.song_pending = true;
         }
         self.model = data;
+        if self.page == Arrange
+            && let Some(k) = self.timeline_ui.lanes.reveal
+            && let Some(index) = rows(&self.model["tracks"])
+                .iter()
+                .position(|t| id(&t["id"]) == k)
+        {
+            self.reveal_track(index);
+            self.timeline_ui.lanes.reveal = None;
+        }
         let sel = &self.model["selection"];
         let mut cid = id(&sel["clipId"]);
         let previous_group = self.group.len() > 1;
@@ -965,7 +975,10 @@ impl Workspace {
                             let count = rows(&self.model["tracks"]).len() as i32;
                             let capacity = match self.page {
                                 Mix => ((self.w - 8) / 138).max(1),
-                                Arrange => ((self.bottom() - view::GRID) / view::TRACK).max(1),
+                                Arrange => {
+                                    self.timeline_ui.lanes.reveal = Some(self.track);
+                                    count + 1
+                                }
                                 _ => count + 1,
                             };
                             self.scroll = (count + 1 - capacity).max(0);

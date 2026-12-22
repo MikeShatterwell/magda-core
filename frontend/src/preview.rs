@@ -5,7 +5,6 @@ use crate::view::PageMarkup;
 use ruin::image::Image;
 use std::{fmt::Write, sync::Arc};
 
-const HEIGHT: usize = 32;
 pub(super) const WAVE: [u8; 4] = [24, 41, 59, 158];
 struct Bar {
     x: i32,
@@ -18,12 +17,14 @@ struct Bar {
 pub(super) struct Preview {
     left: i32,
     width: usize,
+    height: usize,
     bars: Vec<Bar>,
 }
 
 impl Preview {
-    pub fn new(left: i32, right: i32) -> Self {
+    pub fn new(left: i32, right: i32, height: i32) -> Self {
         Self {
+            height: height as usize,
             left,
             width: (right - left).max(0) as usize,
             bars: Vec::new(),
@@ -59,9 +60,10 @@ impl Preview {
             }
             return;
         }
-        let mut pixels = vec![0; self.width * HEIGHT * 4];
+        let height = self.height;
+        let mut pixels = vec![0; self.width * height * 4];
         for Bar { x, y, w, h, ink } in self.bars {
-            for row in y.max(0)..(y + h).min(HEIGHT as i32) {
+            for row in y.max(0)..(y + h).min(height as i32) {
                 let i = row as usize * self.width + x as usize;
                 for pixel in pixels[i * 4..(i + w as usize) * 4].chunks_exact_mut(4) {
                     // Overlapping notes share the same ink. Combine opacity.
@@ -71,11 +73,11 @@ impl Preview {
                 }
             }
         }
-        if let Ok(image) = Image::from_rgba8(self.width as u32, HEIGHT as u32, pixels) {
+        if let Ok(image) = Image::from_rgba8(self.width as u32, height as u32, pixels) {
             let y = top;
             let index = page.previews.len();
             page.previews.push(Arc::new(image));
-            write!(page.html, "<img class='nohit' src='clip{index}.png' style='position:absolute;left:{}px;top:{y}px;width:{}px;height:{HEIGHT}px'>", self.left,self.width).unwrap();
+            write!(page.html, "<img class='nohit' src='clip{index}.png' style='position:absolute;left:{}px;top:{y}px;width:{}px;height:{height}px'>", self.left,self.width).unwrap();
         }
     }
 }

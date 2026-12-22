@@ -38,6 +38,23 @@ impl PageMarkup {
         }
         write!(self.html,"<div {attr} class='box {class}' style='left:{x}px;top:{y}px;width:{w}px;height:{h}px;{style}'>{}</div>",esc(label)).unwrap();
     }
+    fn disclosure(&mut self, x: i32, y: i32, open: bool, ink: &str) {
+        // Draw the two strokes in Ruin so the shape survives font fallback.
+        for side in [-1, 1] {
+            let (cx, cy, angle) = if open {
+                (x + 2 * side, y, -45 * side)
+            } else {
+                (x, y + 2 * side, -45 * side)
+            };
+            self.add(
+                "",
+                "nohit",
+                (cx - 3, cy - 1, 6, 2),
+                "",
+                &format!("background:{ink};transform:rotate({angle}deg)"),
+            );
+        }
+    }
     pub(super) fn rect(&mut self, class: &str, b: Bounds) {
         self.add("", class, b, "", "");
     }
@@ -420,7 +437,7 @@ impl Workspace {
                     "muted",
                     (450, h - 29, w - 820, 25),
                     [
-                        "Drag edges to trim. Alt + drag to copy.",
+                        "Alt + wheel scales lanes. Drag a divider to resize.",
                         "Drag an empty lane to draw MIDI.",
                         "Click a clip to erase it. Esc to exit.",
                         "Click inside a clip to split it.",
@@ -433,7 +450,7 @@ impl Workspace {
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
      Mix=>"Drag gain or pan. Shift for fine control. Click dB to type. Double-click to reset.",
-     Automation=>"Double-click to add a point or region. Right-click for curves and loop options.",
+     Automation=>"Double-click to add points or regions. Drag a divider to resize. Alt + wheel scales lanes.",
      Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
      Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
      Devices if self.rack.panel.open=>"Double-click a control to reset it.",
@@ -496,7 +513,7 @@ impl Workspace {
         {
             self.draw_performance_menu(&mut b, px, py);
         } else if let Some((px, py)) = self.context
-            && self.page == Automation
+            && self.timeline_ui.lanes.menu
         {
             self.lane_choices(&mut b, px, py);
         } else if let Some((px, py)) = self.context {
@@ -549,7 +566,7 @@ impl Workspace {
                 options.extend([
                     ("rename", "Rename track"),
                     ("chain", "Device chain"),
-                    ("newlane", "Add volume automation"),
+                    ("newlane", "Add automation..."),
                     (
                         "freeze",
                         if yes(&self.track()["frozen"]) {
@@ -874,19 +891,9 @@ impl Workspace {
                 );
             }
         }
-        let row = match self.page {
-            Notes => KEY,
-            Automation if self.folded => 36,
-            Automation => LANE,
-            _ => TRACK,
-        };
-        let data = rows(
-            &self.model[if self.page == Automation {
-                "lanes"
-            } else {
-                "tracks"
-            }],
-        );
+        let layout = self.row_layout();
+        let data = rows(&self.model["tracks"]);
+        let lanes = rows(&self.model["lanes"]);
         if self.page == Notes && (self.clip().is_null() || self.clip()["type"] != "midi") {
             b.text(
                 "title",
@@ -895,16 +902,35 @@ impl Workspace {
             );
             return;
         }
-        if self.page == Automation && data.is_empty() {
+        if self.page == Automation && lanes.is_empty() {
             b.text(
                 "title",
                 (36, 160, end - 48, 36),
                 "Select a track in Arrange, then add a lane.",
             );
         }
-        for j in 0..((bottom - GRID + row - 1) / row) {
-            let y = GRID + j * row;
-            let index = (self.scroll + j) as usize;
+        let count_rows = if self.page == Notes {
+            ((bottom - GRID + KEY - 1) / KEY).max(0)
+        } else {
+            layout.list.len() as i32
+        };
+        for j in 0..count_rows {
+            let (y, row, index, children) = if self.page == Notes {
+                (GRID + j * KEY, KEY, 0, 0)
+            } else {
+                let line = layout.list[j as usize];
+                if line.y < GRID {
+                    continue;
+                }
+                if line.y >= bottom {
+                    break;
+                }
+                if let Some(i) = line.lane {
+                    self.draw_lane(b, &lanes[i], line);
+                    continue;
+                }
+                (line.y, line.h, line.track.unwrap(), line.count)
+            };
             let class = if j % 2 == 0 { "row" } else { "odd" };
             if self.page == Notes {
                 let pitch = self.top - j;
@@ -973,7 +999,20 @@ impl Workspace {
                     if self.track == k && self.activity.is_object() {
                         b.add("", "nohit", (0, y, 4, row - 1), "", "background:#64f2d1");
                     }
-                    b.text("muted", (12, y + 5, 24, 21), &format!("{:02}", index + 1));
+                    self.height_grip(b, false, k, y, row);
+                    if children > 0 {
+                        let open = self.timeline_ui.lanes.open.contains(&k);
+                        b.add(
+                            &format!("autoGroup{k}"),
+                            if open { "hot" } else { "control" },
+                            (9, y + 5, 39, 21),
+                            &children.to_string(),
+                            "font-size:11px;padding-left:12px",
+                        );
+                        b.disclosure(19, y + 15, open, if open { "#102822" } else { "#bfcfe3" });
+                    } else {
+                        b.text("muted", (12, y + 5, 24, 21), &format!("{:02}", index + 1));
+                    }
                     if left < 100 {
                         continue;
                     }
@@ -984,9 +1023,17 @@ impl Workspace {
                         y + 8,
                         left < 175 || (self.agent_track(k) && self.track == k && left < 246),
                     );
-                    b.text("title", (38, y + 5, left - 46 - reserve, 21), s(&t["name"]));
+                    let title = if children > 0 { 54 } else { 38 };
+                    b.text(
+                        "title",
+                        (title, y + 5, left - title - 8 - reserve, 21),
+                        s(&t["name"]),
+                    );
+                    if row < 60 {
+                        continue;
+                    }
                     self.switches(b, t, 13, y + 31);
-                    write!(b.html,"<div class='box nohit' style='left:13px;top:{}px;width:{}px;height:2px;background:#0b141f'><div id='signal{k}'></div></div>",y+57,left-25).unwrap();
+                    write!(b.html,"<div class='box nohit' style='left:13px;top:{}px;width:{}px;height:2px;background:#0b141f'><div id='signal{k}'></div></div>",y+55,left-25).unwrap();
                     b.add(
                         &format!("vol{k}"),
                         "control",
@@ -995,42 +1042,20 @@ impl Workspace {
                         "",
                     );
                 } else {
-                    if self.folded {
-                        b.add(&format!("expandLane{k}"), class, (0, y, end, row), "", "");
-                        b.text("title", (14, y, left - 20, row), s(&t["name"]));
-                        b.text(
-                            "muted",
-                            (left + 14, y, end - left - 32, row),
-                            &format!(
-                                "{}    /    {} points    /    Click to expand",
-                                s(&t["target"]["kind"]),
-                                rows(&t["points"]).len()
-                            ),
-                        );
-                        continue;
-                    }
-                    b.add(
-                        &format!("curve{k}"),
-                        class,
-                        (left, y, end - left, row),
-                        "",
-                        "",
-                    );
-                    b.text("title", (14, y + 6, left - 22, 28), s(&t["name"]));
-                    b.button(
-                        &format!("laneOptions{k}"),
-                        (14, y + 69, left - 29, 26),
-                        if t["type"] == "absolute" {
-                            "Points   /   Options"
-                        } else {
-                            "Regions   /   Options"
-                        },
-                        false,
-                    );
+                    let closed = self.timeline_ui.lanes.closed.contains(&k);
+                    b.add(&format!("autoGroup{k}"),"row",(0,y,end,row),"",
+                        &format!("background:linear-gradient(90deg,{}30,#19232f);border-left:4px solid {}",tint(t),tint(t)));
+                    b.controls
+                        .push((format!("autoGroup{k}"), s(&t["name"]).to_string()));
+                    b.disclosure(17, y + 16, !closed, &tint(t));
+                    b.text("title", (31, y + 3, left - 37, 25), s(&t["name"]));
                     b.text(
                         "muted",
-                        (14, y + 38, left - 22, 25),
-                        s(&t["target"]["kind"]),
+                        (left + 12, y + 3, end - left - 28, 25),
+                        &format!(
+                            "{children} automation {}",
+                            if children == 1 { "lane" } else { "lanes" }
+                        ),
                     );
                 }
             } else {
@@ -1057,22 +1082,22 @@ impl Workspace {
             if right_bound > left_bound {
                 b.add("timeRange","nohit",(left_bound,96,right_bound-left_bound,bottom-96),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
             }
-            let track_rows: HashMap<_, _> = data
+            let track_rows: HashMap<_, _> = layout
+                .list
                 .iter()
-                .enumerate()
-                .map(|(i, t)| (id(&t["id"]), i))
+                .filter(|r| r.lane.is_none() && r.y >= GRID && r.y < bottom)
+                .map(|r| {
+                    let i = r.track.unwrap();
+                    (id(&data[i]["id"]), (i, r.y + 3, r.h))
+                })
                 .collect();
             for c in rows(&self.model["clips"]) {
                 if c["view"] == "session" {
                     continue;
                 }
-                let Some(&index) = track_rows.get(&id(&c["trackId"])) else {
+                let Some(&(index, y, height)) = track_rows.get(&id(&c["trackId"])) else {
                     continue;
                 };
-                let y = GRID + (index as i32 - self.scroll) * TRACK + 3;
-                if y < GRID || y >= bottom {
-                    continue;
-                }
                 let k = id(&c["id"]);
                 let beat = n(&c["startBeat"]);
                 let l = (self.at(beat) as i32).max(left);
@@ -1092,7 +1117,7 @@ impl Workspace {
                     } else {
                         "clip"
                     },
-                    (l, y, (r - l - 1).max(2), TRACK - 7),
+                    (l, y, (r - l - 1).max(2), height - 7),
                     s(&c["name"]),
                     &format!(
                         "background:{};opacity:{};padding-right:{}px",
@@ -1121,7 +1146,8 @@ impl Workspace {
                     );
                 }
                 // Only the part of the source in the last peak snapshot is available mid-drag.
-                let mut preview = preview::Preview::new(l, r);
+                let area = height - 30;
+                let mut preview = preview::Preview::new(l, r, area);
                 if c["type"] == "audio" {
                     let peaks = rows(&c["peaks"]);
                     let span = n(&c["lengthBeats"]) * self.zoom;
@@ -1137,8 +1163,14 @@ impl Workspace {
                         }
                         let idx = (position * peaks.len() as f64) as usize;
                         if let Some(v) = peaks.get(idx) {
-                            let height = (n(v) * 31. / 255.) as i32;
-                            preview.bar(x, 15 - height / 2, stride, height.max(1), preview::WAVE);
+                            let height = (n(v) * (area - 1) as f64 / 255.) as i32;
+                            preview.bar(
+                                x,
+                                (area - 1) / 2 - height / 2,
+                                stride,
+                                height.max(1),
+                                preview::WAVE,
+                            );
                         }
                     }
                 }
@@ -1186,21 +1218,27 @@ impl Workspace {
                             continue;
                         }
                         let row = if lo == hi {
-                            14
+                            (area - 2) / 2
                         } else {
-                            ((hi - id(&note["note"])) * 26 / (hi - lo)) as i32
+                            ((hi - id(&note["note"])) * (area - 6) as i64 / (hi - lo)) as i32
                         };
                         if !occupied.insert((x, row)) {
                             continue;
                         }
                         let alpha = 80 + note["velocity"].as_i64().unwrap_or(88).clamp(0, 127);
-                        preview.bar(x, row, stop - x, 2, [16, 37, 56, alpha as u8]);
+                        preview.bar(
+                            x,
+                            row,
+                            stop - x,
+                            (area / 16).clamp(2, 6),
+                            [16, 37, 56, alpha as u8],
+                        );
                     }
                 }
                 preview.attach(b, y + 22);
                 let width = (r - l - 1).max(2);
                 if self.agent_clip(k) {
-                    b.rect("agentFrame nohit", (l, y, width, TRACK - 7));
+                    b.rect("agentFrame nohit", (l, y, width, height - 7));
                     if width >= 88 {
                         b.add(
                             "",
@@ -1305,13 +1343,16 @@ impl Workspace {
                     &format!("background:linear-gradient(180deg,rgb(130,{},218),rgb(78,{},175));border-left:2px solid #c7fff1", (147+id(&e["velocity"])).min(255),104+id(&e["velocity"])) ,
                 );
             }
-        } else if !self.folded {
-            for (j, t) in data.iter().skip(self.scroll as usize).enumerate() {
-                let y = GRID + j as i32 * LANE;
-                if y >= bottom {
-                    break;
+        }
+        if self.page == Arrange || (self.page == Automation && !self.folded) {
+            for line in &layout.list {
+                let Some(index) = line.lane else { continue };
+                let t = &lanes[index];
+                let y = line.y;
+                if y < GRID || y >= bottom {
+                    continue;
                 }
-                self.automation_points(b, t, y, 0., false);
+                self.automation_points(b, t, y, line.h, 0., false);
                 for c in rows(&self.model["automationClips"])
                     .iter()
                     .filter(|c| c["laneId"] == t["id"])
@@ -1326,12 +1367,12 @@ impl Workspace {
                     b.add(
                         &format!("autoclip{k}"),
                         "row",
-                        (x, y + 2, r - x, LANE - 4),
+                        (x, y + 2, r - x, line.h - 4),
                         "",
                         "background:#253a46;border:1px solid #4b8179;border-radius:5px",
                     );
                     b.text("muted", (x + 5, y + 4, r - x - 10, 20), s(&c["name"]));
-                    self.automation_points(b, c, y, start, true);
+                    self.automation_points(b, c, y, line.h, start, true);
                 }
             }
         }
@@ -1413,11 +1454,118 @@ impl Workspace {
             );
         }
     }
-    fn automation_points(&self, b: &mut PageMarkup, t: &V, y: i32, start: f64, clip: bool) {
+    fn height_grip(&self, b: &mut PageMarkup, auto: bool, k: i64, y: i32, h: i32) {
+        let key = if auto { "heightAuto" } else { "heightTrack" };
+        let w = self.left();
+        b.add(
+            &format!("{key}{k}"),
+            "rowGrip",
+            (5, y + h - 6, w - 10, 6),
+            "",
+            "cursor:ns-resize",
+        );
+        b.add(
+            "",
+            "nohit",
+            (w / 2 - 13, y + h - 4, 26, 2),
+            "",
+            "background:#5a6b80;border-radius:1px",
+        );
+    }
+
+    fn draw_lane(&self, b: &mut PageMarkup, t: &V, line: lane_layout::Row) {
+        let (left, end) = (self.left(), self.end());
+        let (y, h, k) = (line.y, line.h, id(&t["id"]));
+        let parent = line.track.map(|i| &self.model["tracks"][i]);
+        let color = parent.map(tint).unwrap_or_else(|| "#75e1ce".into());
+        let inset = if parent.is_some() { 28 } else { 12 };
+        let folded = self.page == Automation && self.folded;
+        b.add(
+            &format!("{}{k}", if folded { "expandLane" } else { "curve" }),
+            "row",
+            if folded {
+                (0, y, end, h)
+            } else {
+                (left, y, end - left, h)
+            },
+            "",
+            "background:#101924;border-bottom:1px solid #273543",
+        );
+        b.add("","nohit",(0,y,left-1,h),"",&format!("background:linear-gradient(90deg,{color}16,#131d29);border-bottom:1px solid #293341"));
+        if parent.is_some() {
+            b.add(
+                "",
+                "nohit",
+                (12, y, 11, h / 2),
+                "",
+                &format!("border-left:2px solid {color}88;border-bottom:2px solid {color}88"),
+            );
+            b.add(
+                "",
+                "nohit",
+                (12, y + h / 2, 2, h - h / 2),
+                "",
+                &format!("background:{color}33"),
+            );
+        }
+        let name = s(&t["name"]);
+        let kind = s(&t["target"]["kind"]).replace('_', " ");
+        let label = if name.is_empty() { &kind } else { name };
+        b.text("title", (inset, y + 4, left - inset - 7, 22), label);
+        if folded {
+            b.text(
+                "muted",
+                (left + 12, y + 4, end - left - 24, 24),
+                &format!(
+                    "{} points    /    Click to expand",
+                    rows(&t["points"]).len()
+                ),
+            );
+            return;
+        }
+        b.add(
+            "",
+            "nohit",
+            (left, y + h / 2, end - left, 1),
+            "",
+            "background:#263647",
+        );
+        if h >= 80 && left >= 100 {
+            let detail = if parent.is_none() && kind == "tempo" {
+                "Project"
+            } else if self.page == Arrange {
+                parent.map(|p| s(&p["name"])).unwrap_or(&kind)
+            } else {
+                &kind
+            };
+            b.add(
+                "",
+                "nohit",
+                (inset, y + 26, left - inset - 8, 19),
+                detail,
+                &format!("color:{color};font-size:11px"),
+            );
+        }
+        b.button(
+            &format!("laneOptions{k}"),
+            (inset, y + h - 29, left - inset - 10, 21),
+            if left < 100 {
+                "..."
+            } else if t["type"] == "absolute" {
+                "Points   /   Options"
+            } else {
+                "Regions   /   Options"
+            },
+            false,
+        );
+        self.height_grip(b, true, k, y, h);
+    }
+
+    fn automation_points(&self, b: &mut PageMarkup, t: &V, y: i32, h: i32, start: f64, clip: bool) {
         let mut prev: Option<(i32, i32, &str)> = None;
         for (i, p) in rows(&t["points"]).iter().enumerate() {
             let x = self.at(start + n(&p["beatPosition"])) as i32;
-            let py = y + 6 + ((1. - n(&p["value"])) * (LANE - 12) as f64) as i32;
+            let py = y + 6 + ((1. - n(&p["value"])) * (h - 12) as f64) as i32;
             if let Some((px, yy, curve)) = prev {
                 let a = px.max(self.left());
                 let z = x.min(self.end());

@@ -50,7 +50,7 @@ impl Workspace {
         {
             self.start = start;
             self.zoom = zoom;
-            self.scroll = scroll.min((rows(&self.model["tracks"]).len() as i32 - 1).max(0));
+            self.scroll = scroll.min(self.row_layout().max);
         }
         if page == Mix {
             let index = rows(&self.model["tracks"])
@@ -175,6 +175,9 @@ impl Workspace {
                 self.scroll = (self.scroll + step(if dx != 0. { dx } else { dy }))
                     .clamp(0, (count - 1).max(0));
             }
+            Arrange | Automation if yes(&e["alt"]) && dy != 0. => {
+                self.scale_rows(n(&e["y"]), -step(dy) * 8)
+            }
             _ if yes(&e["ctrl"]) => self.zoom_at(x.max(self.left() as f64), 2f64.powf(dy * 1.5)),
             _ if shift || dx != 0. => {
                 self.start =
@@ -187,12 +190,8 @@ impl Workspace {
                 )
             }
             _ => {
-                let count = if self.page == Automation {
-                    rows(&self.model["lanes"]).len() as i32
-                } else {
-                    tracks
-                };
-                self.scroll = (self.scroll + step(dy)).clamp(0, (count - 1).max(0));
+                let max = self.row_layout().max;
+                self.scroll = (self.scroll.min(max) + step(dy)).clamp(0, max);
             }
         }
         self.rebuild = true;
@@ -740,8 +739,8 @@ impl Workspace {
                     && y >= GRID as f64
                     && y < self.bottom() as f64 =>
             {
-                let row = ((y as i32 - GRID) / TRACK + self.scroll) as usize;
-                if let Some(t) = rows(&self.model["tracks"]).get(row) {
+                if let Some(row) = self.row_layout().track_at(y) {
+                    let t = &self.model["tracks"][row];
                     return op(
                         "clips.loadSample",
                         json!({"samplePath":e["path"],"placement":place(id(&t["id"]),self.snap(self.beat(x)))}),
@@ -777,6 +776,14 @@ impl Workspace {
                         return V::Null;
                     }
                     let (what, k) = split(&p.target);
+                    if matches!(what, "heightTrack" | "heightAuto") {
+                        let h = p.preview.unwrap_or_default() + (y - p.y);
+                        self.timeline_ui
+                            .lanes
+                            .resize(what == "heightAuto", k, h.round() as i32);
+                        self.rebuild = true;
+                        return V::Null;
+                    }
                     if what == "clip" && (self.tool() == 4 || p.alt && p.ctrl) {
                         let raw = (x - p.x) / self.zoom;
                         let shift = if yes(&e["shift"]) {
@@ -851,13 +858,19 @@ impl Workspace {
                             1 => width += dx,
                             _ => left += dx,
                         }
-                        height = match what {
-                            "autoclip" => LANE,
-                            "clip" => TRACK,
-                            _ => KEY,
-                        } as f64;
-                        let lane_y = y;
-                        top = GRID as f64 + ((lane_y - GRID as f64) / height).floor() * height;
+                        if what == "note" {
+                            height = KEY as f64;
+                            top = GRID as f64 + ((y - GRID as f64) / height).floor() * height;
+                        } else {
+                            let pinned = what == "autoclip" || p.edge != 0;
+                            let row = self.row_layout().at(if pinned { p.y } else { y });
+                            let Some(row) = row.filter(|r| pinned || r.lane.is_none()) else {
+                                self.rebuild = true;
+                                return V::Null;
+                            };
+                            height = row.h as f64;
+                            top = row.y as f64;
+                        }
                     } else if matches!(what, "pitch" | "lane") {
                         top = p.y.min(y);
                         height = (y - p.y).abs().max(2.);
@@ -903,12 +916,13 @@ impl Workspace {
                         let target = self.target(x, y);
                         let (what, k) = split(&target);
                         self.marker = -1;
+                        self.timeline_ui.lanes.menu = false;
                         match what {
                             "slot" | "fire" | "launch" if self.page == Session => {
                                 self.performance_menu(what, k, &target, x as i32, y as i32)
                             }
                             "curve" | "point" | "localpoint" | "autoclip"
-                                if self.page == Automation =>
+                                if matches!(self.page, Automation | Arrange) =>
                             {
                                 self.lane_menu(what, k, &target, x as i32, y as i32)
                             }
@@ -982,7 +996,8 @@ impl Workspace {
                     0
                 };
                 self.press = Some(Press {
-                    preview: None,
+                    preview: matches!(what, "heightTrack" | "heightAuto")
+                        .then(|| self.timeline_ui.lanes.height(what == "heightAuto", k) as f64),
                     scrollbar: self.scrollbar(what),
                     target,
                     x,
@@ -1025,6 +1040,16 @@ impl Workspace {
         let b = self.snap(self.beat(x));
         let delta = self.snap(dx / self.zoom);
         match what {
+            "heightTrack" | "heightAuto" => {
+                let auto = what == "heightAuto";
+                let h = if p.clicks >= 2 {
+                    if auto { LANE } else { TRACK }
+                } else {
+                    (p.preview.unwrap_or_default() + dy).round() as i32
+                };
+                self.timeline_ui.lanes.resize(auto, k, h);
+                return V::Null;
+            }
             "scrollTime" | "scrollRows" => {
                 self.move_bar(&p, x, y);
                 return V::Null;
@@ -1120,15 +1145,18 @@ impl Workspace {
                                 0,
                             );
                         }
-                        let row = (y as i32 - GRID) / TRACK;
-                        let prior = (p.y as i32 - GRID) / TRACK;
+                        let layout = self.row_layout();
+                        let (Some(row), Some(prior)) = (layout.track_at(y), layout.track_at(p.y))
+                        else {
+                            return V::Null;
+                        };
                         if row == prior && delta == 0. {
                             return V::Null;
                         }
                         return self.edit_group(
                             if p.alt { "copy" } else { "move" },
                             delta,
-                            (row - prior) as isize,
+                            row as isize - prior as isize,
                         );
                     }
                     let a = n(&c["startBeat"]);
@@ -1147,10 +1175,10 @@ impl Workspace {
                             json!({"clipId":k,"edge":if p.edge<0{"start"}else{"end"},"lengthBeats":length}),
                         );
                     }
-                    let row = ((y as i32 - GRID) / TRACK + self.scroll) as usize;
-                    let Some(dest) = rows(&self.model["tracks"]).get(row) else {
+                    let Some(row) = self.row_layout().track_at(y) else {
                         return V::Null;
                     };
+                    let dest = &self.model["tracks"][row];
                     if !p.alt && dest["id"] == c["trackId"] && delta == 0. {
                         return V::Null;
                     }
@@ -1180,10 +1208,9 @@ impl Workspace {
             "track" if drag && self.page == Arrange => {
                 if x >= 0. && x < self.left() as f64 && y >= GRID as f64 && y < self.bottom() as f64
                 {
-                    let row = (y as i32 - GRID) / TRACK + self.scroll;
-                    if row < rows(&self.model["tracks"]).len() as i32 {
-                        return op("tracks.move", json!({"trackId":k,"position":row+1}));
-                    }
+                    return self.row_layout().track_at(y).map_or(V::Null, |row| {
+                        op("tracks.move", json!({"trackId":k,"position":row+1}))
+                    });
                 }
             }
             "gain" | "fadein" | "fadeout" if drag || p.clicks >= 2 => {
@@ -1362,8 +1389,9 @@ impl Workspace {
                     );
                 }
                 if (what == "autoclip" && p.clicks >= 2) || (what == "localpoint" && drag) {
-                    let top = GRID + ((p.y as i32 - GRID) / LANE) * LANE;
-                    let value = (1. - (y - top as f64 - 6.) / (LANE - 12) as f64).clamp(0., 1.);
+                    let Some(value) = self.point_value(id(&clip["laneId"]), y) else {
+                        return V::Null;
+                    };
                     let mut points:Vec<_>=rows(&clip["points"]).iter().map(|v|json!({"beatPosition":v["beatPosition"],"value":v["value"],"curve":v["curve"]})).collect();
                     let local = (b - start).clamp(0., len);
                     if what == "localpoint" {
@@ -1398,8 +1426,9 @@ impl Workspace {
                     }
                     return V::Null;
                 }
-                let top = GRID + ((p.y as i32 - GRID) / LANE) * LANE;
-                let value = (1. - (y - top as f64 - 6.) / (LANE - 12) as f64).clamp(0., 1.);
+                let Some(value) = self.point_value(k, y) else {
+                    return V::Null;
+                };
                 if what == "curve" && p.clicks >= 2 && !drag {
                     return op(
                         "automation.addPoint",
@@ -1612,8 +1641,29 @@ impl Workspace {
         if what.starts_with("dock") || what == "popout" {
             return self.dock_action(what, k);
         }
-        if what == "laneOptions" || (what == "newlane" && self.page == Automation) {
-            self.lane_menu(what, k, name, 11, 130);
+        if what == "autoGroup" {
+            let set = if self.page == Arrange {
+                &mut self.timeline_ui.lanes.open
+            } else {
+                &mut self.timeline_ui.lanes.closed
+            };
+            if !set.remove(&k) {
+                set.insert(k);
+            }
+            self.scroll = self.scroll.min(self.row_layout().max);
+            return V::Null;
+        }
+        if what == "laneOptions" || (what == "newlane" && matches!(self.page, Automation | Arrange))
+        {
+            let top = if what == "laneOptions" {
+                self.doc
+                    .element_by_id(name)
+                    .and_then(|node| self.doc.element_rect(node))
+                    .map_or(130, |r| r.y as i32)
+            } else {
+                130
+            };
+            self.lane_menu(what, k, name, 11, top);
             return V::Null;
         }
         if what.starts_with("lane") && what != "lane" {
@@ -2118,12 +2168,6 @@ impl Workspace {
                 return op(
                     "clips.quantize",
                     json!({"clipId":self.clip,"gridResolution":self.step}),
-                );
-            }
-            "newlane" if self.track >= 0 => {
-                return op(
-                    "automation.createLane",
-                    json!({"type":"absolute","target":{"kind":"track_volume","devicePath":{"trackId":self.track,"section":"fx","trackLevel":true,"topLevelDeviceId":null,"steps":[]},"parameterIndex":-1,"modId":-1,"modParameterIndex":-1,"sendBusIndex":-1}}),
                 );
             }
             "chain" => {

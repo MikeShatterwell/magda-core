@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use view::{GRID, KEY, LANE, PageMarkup, TRACK};
+use view::{GRID, KEY, PageMarkup};
 
 #[derive(Clone, Copy)]
 pub(super) struct Bar {
@@ -61,6 +61,7 @@ impl Bar {
 #[derive(Default)]
 pub(super) struct Timeline {
     pub fade: u8,
+    pub lanes: lane_layout::Lanes,
     pub palette: bool,
     pub arrange: usize,
     pub position: Option<(f64, f64, i32)>,
@@ -147,14 +148,22 @@ impl Workspace {
             visible,
             self.start,
         );
-        let (count, row, offset) = match self.page {
-            Notes => (128, KEY, 127 - self.top),
-            Automation => (
-                rows(&self.model["lanes"]).len(),
-                if self.folded { 36 } else { LANE },
-                self.scroll,
-            ),
-            _ => (rows(&self.model["tracks"]).len(), TRACK, self.scroll),
+        let (extent, visible_rows, offset) = if self.page == Notes {
+            (
+                128.,
+                ((bottom - GRID - 10) / KEY).max(1) as f64,
+                127 - self.top,
+            )
+        } else {
+            let layout = self.row_layout();
+            let total = layout.list.iter().map(|r| r.h).sum::<i32>().max(1);
+            let shown = (bottom - GRID - 10).max(1) as f64;
+            let visible = shown * layout.max as f64 / (total as f64 - shown).max(1.);
+            (
+                visible + layout.max as f64,
+                visible,
+                self.scroll.min(layout.max),
+            )
         };
         let x = if yes(&self.model["preferences"]["ScrollbarOnLeft"]) {
             0
@@ -164,8 +173,8 @@ impl Workspace {
         let vertical = Bar::new(
             true,
             (GRID, bottom - GRID - 11, x),
-            count as f64,
-            ((bottom - GRID - 10) / row).max(1) as f64,
+            extent,
+            visible_rows,
             offset as f64,
         );
         [horizontal, vertical]
