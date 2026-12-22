@@ -8,6 +8,7 @@ use std::{
     ffi::{CStr, CString, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
 };
+mod agent_projects;
 mod arrangement;
 mod automation;
 mod clients;
@@ -150,6 +151,7 @@ pub struct Workspace {
     dials: Vec<visuals::Dial>,
     external: V,
     activity: V,
+    projects: agent_projects::Projects,
     meters: V,
     page: Page,
     track: i64,
@@ -232,6 +234,7 @@ impl Workspace {
             dials: Vec::new(),
             external: V::Null,
             activity: V::Null,
+            projects: Default::default(),
             meters: V::Null,
             page: Arrange,
             track: -1,
@@ -393,6 +396,7 @@ impl Workspace {
         let changed = self.model["project"]["path"] != data["project"]["path"]
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
+            self.projects.open = false;
             self.music = Default::default();
             self.timeline_ui = Default::default();
             self.form = None;
@@ -769,6 +773,9 @@ impl Workspace {
             }
             "snapshot" | "tick" => {
                 self.refresh_gallery();
+                if pulse && !self.docks.detached && self.press.is_none() {
+                    self.rebuild |= self.projects.refresh();
+                }
                 let snapshot = data["kind"] == "snapshot";
                 let change = ["playing", "recording", "loopEnabled"]
                     .iter()
@@ -1115,7 +1122,12 @@ pub extern "C" fn magda_ui_create(version: i32) -> *mut Workspace {
     if version != 2 {
         return std::ptr::null_mut();
     }
-    catch_unwind(|| Box::into_raw(Box::new(Workspace::new()))).unwrap_or_default()
+    catch_unwind(|| {
+        let mut ui = Box::new(Workspace::new());
+        ui.projects.start();
+        Box::into_raw(ui)
+    })
+    .unwrap_or_default()
 }
 /// # Safety
 /// State must be a live handle returned by create, exclusively held until return.

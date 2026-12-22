@@ -526,6 +526,31 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
+        } else if self.projects.open {
+            match kind {
+                "key" => {
+                    match s(&e["key"]).to_lowercase().as_str() {
+                        "escape" => {
+                            self.projects.open = false;
+                            self.rebuild = true;
+                        }
+                        "down" | "pagedown" => self.project_scroll(1),
+                        "up" | "pageup" => self.project_scroll(-1),
+                        _ => {}
+                    }
+                    return V::Null;
+                }
+                "wheel" => {
+                    let dy = n(&e["dy"]);
+                    if dy != 0. {
+                        self.project_scroll(if dy > 0. { -1 } else { 1 });
+                    }
+                    return V::Null;
+                }
+                "drop" | "paste" => return V::Null,
+                "down" if yes(&e["right"]) => return V::Null,
+                _ => {}
+            }
         } else if self.plugins.data.is_object() {
             match kind {
                 "key" | "wheel" => {
@@ -1521,6 +1546,10 @@ impl Workspace {
         let (what, k) = split(name);
         if self.notices.data.is_object() {
             return self.notice_action(name);
+        }
+        if self.projects.open || what == "agentProjects" {
+            self.projects_action(what, k);
+            return V::Null;
         }
         if self.plugins.data.is_object() || what == "pluginOpen" {
             return self.plugins.action(what, k as usize);

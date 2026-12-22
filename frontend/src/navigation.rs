@@ -194,6 +194,22 @@ impl Workspace {
         match name {
             "menu" => "Search commands   /   Ctrl + K".into(),
             "home" => "Return to start".into(),
+            "agentProjects" => format!("{label} / Projects and recent renders"),
+            _ if name.starts_with("jobsFolder") => {
+                let i = input::split(name).1 as usize;
+                self.projects
+                    .jobs
+                    .get(i)
+                    .map(|v| {
+                        format!(
+                            "Open folder / {} / {} / {}",
+                            s(&v["name"]),
+                            s(&v["agent"]),
+                            s(&v["phase"])
+                        )
+                    })
+                    .unwrap_or_else(|| label.into())
+            }
             "agentJump" | "agentLocate" => {
                 let target = self
                     .agent_destination()

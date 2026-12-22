@@ -291,7 +291,7 @@ impl Workspace {
         for i in [0, 2, 5, 3, 4, 1, 7, 6] {
             let (page, title) = &PAGES[i];
             let width = if w < 950 {
-                ((w - if w >= 780 { 248 } else { 148 }) / 8).clamp(45, 79)
+                ((w - if w >= 780 { 330 } else { 230 }) / 8).clamp(38, 79)
             } else {
                 (title.len() as i32 * 7 + 23).max(66)
             };
@@ -312,6 +312,16 @@ impl Workspace {
                 "",
             );
             x += width + 3;
+        }
+        if !self.docks.detached {
+            let width =
+                if w - x >= 670 && (self.activity.is_object() || !self.projects.jobs.is_empty()) {
+                    (w - x - 500).min(362)
+                } else {
+                    (w - x - 114).clamp(58, 82)
+                };
+            self.projects_button(&mut b, x, width);
+            x += width + 6;
         }
         if !self.docks.detached && w >= x + 305 {
             let offset = if w >= x + 491 {
@@ -726,6 +736,9 @@ impl Workspace {
         }
         if self.plugins.data.is_object() {
             self.plugins.draw(&mut b, w, h);
+        }
+        if self.projects.open {
+            self.draw_projects(&mut b);
         }
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);

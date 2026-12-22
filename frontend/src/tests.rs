@@ -2722,3 +2722,62 @@ fn inline_creation_targets_header_and_guarded_drops_ignore_new_rows() {
     assert!(a.event(json!({"kind":"up","x":x+50,"y":dest}))["op"].is_null());
     center(&a, "curve7");
 }
+
+#[test]
+fn agent_projects_show_live_and_offline_work_without_switching_files() {
+    let mut a = ui();
+    let mut data = example();
+    data["project"]["dirty"] = json!(true);
+    data["live"] = json!({"mode":0,"track":1,"client":"Composer","operation":"Writing MIDI"});
+    a.projects.jobs = vec![];
+    for (i, (phase, name, agent)) in [
+        ("rendering", "Ossuary Rite XIX", "Claude"),
+        ("building", "Paper Moon", "Codex"),
+        ("queued", "Harbor lights", "Composer"),
+        ("complete", "Nightfall", "OST Maker"),
+        ("failed", "Frost", "Offline worker"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        a.projects.jobs.push(json!({"name":name,"agent":agent,"phase":phase,"folder":format!("P:/MCPMusic/jobs/{name}"),"started":-85,"updated":-245-i as i64}));
+    }
+    a.event(data);
+    let before = a.model["project"].clone();
+    let pos = (a.track, a.clip, a.scroll);
+    assert!(
+        a.nav
+            .items
+            .iter()
+            .any(|(k, v)| k == "agentProjects" && v == "Agents  4")
+    );
+    click(&mut a, "agentProjects");
+    assert!(a.projects.open);
+    center(&a, "jobsFolder0");
+    center(&a, "jobsLocate");
+    check_frame(&mut a, "AgentProjects");
+    a.event(json!({"kind":"size","width":1600,"height":900}));
+    click(&mut a, "jobsClose");
+    assert!(
+        a.nav
+            .items
+            .iter()
+            .any(|(k, v)| k == "agentProjects" && v.contains("Ossuary Rite XIX"))
+    );
+    click(&mut a, "agentProjects");
+    assert!(click(&mut a, "jobsFolder0")["op"].is_null());
+    a.event(json!({"kind":"size","width":640,"height":410}));
+    check_frame(&mut a, "SmallAgentProjects");
+    a.event(json!({"kind":"wheel","dy":-1.,"x":400,"y":210}));
+    assert_eq!(a.projects.first, 1);
+    click(&mut a, "jobsNext");
+    assert_eq!(a.projects.first, 2);
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert!(!a.projects.open);
+    assert_eq!(pos, (a.track, a.clip, a.scroll));
+    assert_eq!(a.model["project"], before);
+    click(&mut a, "agentProjects");
+    click(&mut a, "jobsLocate");
+    assert!(!a.projects.open);
+    assert_eq!(a.model["project"], before);
+}
