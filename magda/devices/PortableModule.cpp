@@ -11,6 +11,8 @@
 #include "devices/faust/effects/Clipper.hpp"
 #include "devices/faust/effects/Compressor.hpp"
 #include "devices/faust/effects/Delay.hpp"
+#include "devices/faust/effects/Deharsh.hpp"
+#include "devices/faust/effects/DynamicEq.hpp"
 #include "devices/faust/effects/Dimension.hpp"
 #include "devices/faust/effects/Eq.hpp"
 #include "devices/faust/effects/Filter.hpp"
@@ -48,6 +50,8 @@ constexpr magda::sdk::abi::DeviceFactory kDevices[] = {
     device<faust::Clipper>(),
     device<faust::Compressor>(),
     device<faust::Delay>(),
+    device<faust::Deharsh>(),
+    device<faust::DynamicEq>(),
     device<faust::Dimension>(),
     device<faust::Eq>(),
     device<faust::Filter>(),

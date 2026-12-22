@@ -32,6 +32,8 @@ const CompiledPluginSpec& getMagdaGateExpanderSpec();
 const CompiledPluginSpec& getMagdaClipperSpec();
 const CompiledPluginSpec& getMagdaReverbSpec();
 const CompiledPluginSpec& getMagdaEqSpec();
+const CompiledPluginSpec& getMagdaDeharshSpec();
+const CompiledPluginSpec& getMagdaDynamicEqSpec();
 const CompiledPluginSpec& getMagdaDimensionSpec();
 const CompiledPluginSpec& getMagdaPitchSpec();
 const CompiledPluginSpec& getMagdaBitcrusherSpec();
@@ -56,6 +58,7 @@ const CompiledPluginSpec* const kAllSpecs[] = {
     &getMagdaChorusSpec(),     &getMagdaFlangerSpec(),    &getMagdaRingModSpec(),
     &getMagdaFreqShiftSpec(),  &getMagdaLimiterSpec(),    &getMagdaGateExpanderSpec(),
     &getMagdaClipperSpec(),    &getMagdaReverbSpec(),     &getMagdaEqSpec(),
+    &getMagdaDeharshSpec(),   &getMagdaDynamicEqSpec(),
     &getMagdaDimensionSpec(),  &getMagdaPitchSpec(),      &getMagdaBitcrusherSpec(),
     &getMagdaUtilitySpec(),    &getMagdaPolySynthSpec(),  &getMagdaFMSpec(),
     &getMagdaKickSpec(),       &getMagdaSnareSpec(),      &getMagdaClapSpec(),
