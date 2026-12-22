@@ -406,7 +406,10 @@ class RuinHost final : public juce::Component,
     std::shared_ptr<std::atomic<int>> mediaRequest = std::make_shared<std::atomic<int>>(0);
     std::unique_ptr<juce::ThreadPool> mediaWorker;
     std::unique_ptr<ruin_media::Preview> preview;
+    juce::String agentPreview;
+    juce::File previewSession;
     void stopPreview() {
+        agentPreview.clear();
         auditioning = false;
         ++*mediaRequest;
         preview.reset();
@@ -566,6 +569,72 @@ class RuinHost final : public juce::Component,
         }
         put(msg, "entries", entries);
         deliver(msg);
+    }
+    void agentError(const juce::String& text) {
+        auto result = message("agentError");
+        ruin_settings::put(result, "error", text);
+        deliver(result);
+    }
+    void agentProject(const juce::var& action) {
+        using File = juce::File;
+        const auto& args = action["args"];
+        const auto mode = args["mode"].toString();
+        if (agentPreview.isNotEmpty())
+            stopPreview();
+        if (mode == "stop" || floating)
+            return;
+        const auto path = args["path"].toString();
+        if (!File::isAbsolutePath(path))
+            return agentError("File unavailable. Check the job folder.");
+        const File file(path);
+        auto& pm = ProjectManager::getInstance();
+        if (engine.isPlaying() || engine.isRecording())
+            return agentError("Stop playback or recording first.");
+        if (mode == "open") {
+            if (displayed != service.currentRevision() ||
+                displayed != static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"])))
+                return agentError("Session changed. Check your edits and try again.");
+            if (file == pm.getCurrentProjectFile())
+                return deliver(message("agentLocate"));
+            if (pm.isDirty())
+                return agentError("Save your changes before opening another project.");
+            if (!file.hasFileExtension("mgd") || !file.existsAsFile())
+                return agentError("Project unavailable. Check the job folder.");
+            stopPreview();
+            window.openProjectFile(file);
+            return;
+        }
+        if (mode != "play" || !ruin_media::isAudio(file))
+            return agentError("Unsupported render format.");
+        stopPreview();
+        agentPreview = path;
+        previewSession = pm.getCurrentProjectFile();
+        auto generation = mediaRequest;
+        const auto request = ++*generation;
+        if (!mediaWorker)
+            mediaWorker = std::make_unique<juce::ThreadPool>(1);
+        // File opening and decoder probing can be slow on large or remote jobs.
+        mediaWorker->addJob([self = SafePointer<RuinHost>(this), generation, request, file] {
+            if (*generation != request)
+                return;
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            auto reader = std::make_shared<std::unique_ptr<juce::AudioFormatReader>>(
+                formats.createReaderFor(file));
+            juce::MessageManager::callAsync([self, generation, request, reader] {
+                if (!self || *generation != request)
+                    return;
+                auto* io = self->engine.getAudioIO();
+                if (io && *reader && !self->engine.isPlaying() && !self->engine.isRecording() &&
+                    self->previewSession == ProjectManager::getInstance().getCurrentProjectFile()) {
+                    self->preview = std::make_unique<ruin_media::Preview>(*io);
+                    if (self->preview->play(std::move(*reader), 0.8f) > 0)
+                        return;
+                }
+                self->stopPreview();
+                self->agentError("Cannot play this render. Check the file and audio output.");
+            });
+        });
     }
     void media(const juce::var& args) {
         using File = juce::File;
@@ -1337,6 +1406,8 @@ class RuinHost final : public juce::Component,
             sendScan();
             return;
         }
+        if (op == "workspace.agentProject")
+            return agentProject(action);
         if (op == "workspace.media")
             return media(action["args"]);
         if (op == "workspace.live") {
@@ -1763,6 +1834,11 @@ class RuinHost final : public juce::Component,
             consoleTick = 0;
             console({});
         }
+        if (agentPreview.isNotEmpty() &&
+            (engine.isPlaying() || engine.isRecording() ||
+             previewSession != ProjectManager::getInstance().getCurrentProjectFile() ||
+             (preview && !preview->transport.isPlaying())))
+            stopPreview();
         if (auditioning && preview && !preview->transport.isPlaying()) {
             stopPreview();
             deliver(message("recentStatus"));
@@ -1786,6 +1862,13 @@ class RuinHost final : public juce::Component,
             sampleDisk();
         auto frame = message(displayed == rev ? "tick" : "snapshot");
         ruin_settings::put(frame, "uiPulse", pulse);
+        if (agentPreview.isNotEmpty()) {
+            ruin_settings::put(frame, "agentPreview", agentPreview);
+            if (preview) {
+                ruin_settings::put(frame, "agentPosition", static_cast<int>(preview->transport.getCurrentPosition()));
+                ruin_settings::put(frame, "agentLength", static_cast<int>(preview->transport.getLengthInSeconds()));
+            }
+        }
         const auto& watch = ruin_song::disk;
         if (watch.changed() &&
             watch.file == ProjectManager::getInstance().getCurrentProjectFile()) {

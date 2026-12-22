@@ -23,6 +23,77 @@ fn active(v: &V) -> bool {
         "queued" | "building" | "rendering" | "writing"
     )
 }
+fn local_file(path: &Path, extensions: &[&str]) -> Option<fs::Metadata> {
+    if !path.is_absolute()
+        || !extensions.iter().any(|ext| {
+            path.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        })
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(p))
+        if matches!(p.kind(), std::path::Prefix::Disk(_)))
+    {
+        return None;
+    }
+    fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file() && m.len() > 0)
+}
+
+// Older workers recorded only a source and folder. Never substitute a build's
+// template for its editable fork, or pick arbitrary audio/stems from a shared folder.
+fn artifacts(v: &mut V) {
+    let folder = PathBuf::from(s(&v["folder"]));
+    let legacy = v.get("project").is_none();
+    let mut project = PathBuf::from(s(&v["project"]));
+    let mut mixes = vec![PathBuf::from(s(&v["render"]))];
+    if legacy && folder.is_absolute() {
+        let manifest = folder.join("job.json");
+        if manifest.exists() {
+            if let Some(job) = fs::File::open(manifest)
+                .ok()
+                .and_then(|f| serde_json::from_reader::<_, V>(f.take(32768)).ok())
+            {
+                project = PathBuf::from(s(&job["project"]));
+                mixes.push(PathBuf::from(s(&job["wav"])));
+            }
+        } else if matches!(s(&v["phase"]), "rendering" | "complete") {
+            project = PathBuf::from(s(&v["source"]));
+            if let Some(stem) = project.file_stem().and_then(|p| p.to_str()) {
+                mixes.extend(
+                    [
+                        format!("{stem}.wav"),
+                        format!("{}.wav", stem.replace(' ', "_")),
+                        "mix.wav".into(),
+                    ]
+                    .map(|p| folder.join(p)),
+                );
+            }
+        }
+    }
+    v["project"] = if local_file(&project, &["mgd"]).is_some() {
+        json!(project)
+    } else {
+        V::Null
+    };
+    v["render"] = V::Null;
+    if v["phase"] == "complete" {
+        let interval = id(&v["started"]) - 2..=id(&v["updated"]) + 1;
+        for mix in mixes {
+            if let Some(time) = local_file(&mix, &["wav", "aiff", "aif", "flac", "ogg", "mp3"])
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                && interval.contains(&(time.as_secs() as i64))
+            {
+                v["render"] = json!(mix);
+                break;
+            }
+        }
+    }
+}
 fn read_activity(dir: &Path, stamp: i64) -> Vec<V> {
     let Ok(files) = fs::read_dir(dir) else {
         return vec![];
@@ -78,8 +149,42 @@ fn read_activity(dir: &Path, stamp: i64) -> Vec<V> {
             s(&v["folder"]).to_string(),
         )
     });
-    jobs.truncate(jobs.iter().filter(|v| active(v)).count() + 12);
-    jobs
+    for v in &mut jobs {
+        artifacts(v);
+    }
+    let mut visible: Vec<V> = vec![];
+    for mut job in jobs {
+        if job["render"].is_string()
+            && visible.iter().any(|v| {
+                active(v)
+                    && (v["output"] == job["render"]
+                        || (v.get("output").is_none()
+                            && v["folder"] == job["folder"]
+                            && v["project"] == job["project"]))
+            })
+        {
+            job["render"] = V::Null;
+        }
+        // Keep simultaneous workers distinct. Collapse repeat renders for one
+        // project and keep its last finished mix available during the next pass.
+        if !active(&job)
+            && job["project"].is_string()
+            && let Some(row) = visible.iter_mut().find(|v| {
+                v["project"] == job["project"]
+                    && v["folder"] == job["folder"]
+                    && v["agent"] == job["agent"]
+            })
+        {
+            if row["render"].is_null() && job["render"].is_string() {
+                row["render"] = job["render"].take();
+                row["previous"] = json!(true);
+            }
+            continue;
+        }
+        visible.push(job);
+    }
+    visible.truncate(visible.iter().filter(|v| active(v)).count() + 12);
+    visible
 }
 
 struct Reader {
@@ -162,6 +267,10 @@ pub(super) struct Projects {
     reader: Option<Reader>,
     clock: i64,
     missing: bool,
+    error: String,
+    playing: String,
+    position: i64,
+    length: i64,
 }
 impl Projects {
     pub fn start(&mut self) {
@@ -265,17 +374,62 @@ impl Workspace {
             .min(self.last_job());
         self.rebuild = true;
     }
-    pub(super) fn projects_action(&mut self, what: &str, k: i64) {
+    pub(super) fn project_status(&mut self, data: &V) {
+        let p = &mut self.projects;
+        let path = s(&data["agentPreview"]);
+        let position = id(&data["agentPosition"]);
+        let length = id(&data["agentLength"]);
+        if p.playing != path || p.position != position || p.length != length {
+            p.playing = path.into();
+            p.position = position;
+            p.length = length;
+            self.rebuild |= p.open;
+        }
+    }
+    pub(super) fn project_error(&mut self, error: &str) {
+        self.projects.error = error.into();
+        self.projects.playing.clear();
+        self.rebuild = true;
+    }
+    pub(super) fn projects_action(&mut self, what: &str, k: i64) -> V {
+        self.rebuild = true;
+        self.projects.error.clear();
         match what {
             "agentProjects" => {
                 self.projects.open = true;
                 self.projects.missing = false;
                 self.projects.first = 0;
             }
-            "jobsClose" | "jobsOutside" => self.projects.open = false,
-            "jobsLocate" => {
-                self.projects.open = false;
-                self.locate_agent();
+            "jobsClose" | "jobsOutside" | "jobsLocate" | "jobsStop" => {
+                if what != "jobsStop" {
+                    self.projects.open = false;
+                }
+                if what == "jobsLocate" {
+                    self.locate_agent();
+                }
+                // A click can reach the host before its first preview tick.
+                self.projects.playing.clear();
+                return op("workspace.agentProject", json!({"mode":"stop"}));
+            }
+            "jobsListen" | "jobsOpen" => {
+                self.projects.missing = false;
+                if let Some(job) = self.projects.jobs.get(k as usize) {
+                    let listen = what == "jobsListen";
+                    let path = s(&job[if listen { "render" } else { "project" }]);
+                    if !path.is_empty() {
+                        if listen && path == self.projects.playing {
+                            return self.projects_action("jobsStop", -1);
+                        }
+                        if listen {
+                            self.projects.playing = path.into();
+                            self.projects.length = -1;
+                        }
+                        return op(
+                            "workspace.agentProject",
+                            json!({"mode":if listen {"play"} else {"open"},"path":path}),
+                        );
+                    }
+                }
             }
             "jobsPrev" => self.project_scroll(-1),
             "jobsNext" => self.project_scroll(1),
@@ -292,10 +446,11 @@ impl Workspace {
             }
             _ => {}
         }
+        V::Null
     }
     pub(super) fn draw_projects(&self, b: &mut PageMarkup) {
         b.controls.clear();
-        let w = (self.w - 24).clamp(290, 536);
+        let w = (self.w - 24).clamp(290, 648);
         let x = self.w - w - 12;
         let live = usize::from(self.activity.is_object());
         let len = self.projects.jobs.len() + live;
@@ -329,7 +484,9 @@ impl Workspace {
         b.text(
             "muted",
             (x + 18, y + 36, w - 30, 21),
-            &if self.projects.missing {
+            &if !self.projects.error.is_empty() {
+                self.projects.error.clone()
+            } else if self.projects.missing {
                 "Could not open the folder. Temporary files may have been removed.".to_string()
             } else {
                 format!(
@@ -404,11 +561,20 @@ impl Workspace {
                 } else {
                     format!("{} ago", age(self.projects.clock - id(&v["updated"])))
                 };
-                let source = Path::new(s(&v["source"]))
-                    .file_name()
-                    .and_then(|p| p.to_str())
-                    .unwrap_or_default();
-                let detail = [s(&v["agent"]), source, &since]
+                let source = Path::new(s(if v["project"].is_string() {
+                    &v["project"]
+                } else {
+                    &v["source"]
+                }))
+                .file_name()
+                .and_then(|p| p.to_str())
+                .unwrap_or_default();
+                let previous = if yes(&v["previous"]) {
+                    "Previous mix available"
+                } else {
+                    ""
+                };
+                let detail = [s(&v["agent"]), previous, source, &since]
                     .into_iter()
                     .filter(|v| !v.is_empty())
                     .collect::<Vec<_>>()
@@ -430,32 +596,91 @@ impl Workspace {
                 stage,
                 &format!("color:{ink};font-size:10px;font-weight:750;letter-spacing:0.5px"),
             );
-            b.text("title", (x + 118, top + 5, w - 222, 25), title);
-            b.text("muted", (x + 24, top + 29, w - 130, 20), &detail);
-            b.text("muted", (x + 24, top + 52, w - 46, 19), &path);
+            let narrow = w < 495;
+            let mut right = x + w - 23;
+            let by = top + if narrow { 49 } else { 9 };
             if let Some((key, label)) = button {
-                b.button(&key, (x + w - 91, top + 13, 66, 25), label, false);
+                b.button(&key, (right - 66, by, 66, 25), label, false);
+                right -= 72;
+            }
+            if idx >= live {
+                let i = idx - live;
+                let job = &self.projects.jobs[i];
+                if job["project"].is_string() {
+                    b.button(
+                        &format!("jobsOpen{i}"),
+                        (right - 62, by, 62, 25),
+                        "Open",
+                        false,
+                    );
+                    right -= 68;
+                }
+                if let Some(path) = job["render"].as_str() {
+                    let playing = self.projects.playing == path;
+                    b.button(
+                        &format!("jobsListen{i}"),
+                        (right - 74, by, 74, 25),
+                        if playing { "Stop" } else { "Listen" },
+                        true,
+                    );
+                    right -= 80;
+                }
+            }
+            let title_end = if narrow { x + w - 20 } else { right };
+            b.text("title", (x + 118, top + 6, title_end - x - 120, 25), title);
+            b.text(
+                "muted",
+                (x + 24, top + if narrow { 27 } else { 33 }, w - 46, 20),
+                &detail,
+            );
+            if !narrow {
+                b.text("muted", (x + 24, top + 53, w - 46, 19), &path);
             }
         }
         let foot = y + h - 36;
-        if self.last_job() > 0 {
+        if !self.projects.playing.is_empty() {
+            let p = &self.projects;
+            let time = |v: i64| format!("{}:{:02}", v / 60, v % 60);
+            let elapsed = if p.length < 0 {
+                "Loading".into()
+            } else {
+                format!("{} / {}", time(p.position), time(p.length))
+            };
+            let file = Path::new(&p.playing)
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default();
+            b.button("jobsStop", (x + 16, foot, 58, 24), "Stop", true);
+            b.text(
+                "muted",
+                (
+                    x + 84,
+                    foot,
+                    w - if self.last_job() > 0 { 232 } else { 100 },
+                    24,
+                ),
+                &format!("{elapsed}    {file}"),
+            );
+        } else if self.last_job() > 0 {
             b.text(
                 "muted",
                 (x + 17, foot, w - 158, 24),
                 &format!("{} - {} of {len}", first + 1, first + shown),
             );
+        } else {
+            b.text(
+                "muted",
+                (x + 17, foot, w - 34, 23),
+                "Listen previews the latest finished mix. Open shows the project in Arrange.",
+            );
+        }
+        if self.last_job() > 0 {
             if first > 0 {
                 b.button("jobsPrev", (x + w - 141, foot, 60, 24), "Prev", false);
             }
             if first < self.last_job() {
                 b.button("jobsNext", (x + w - 74, foot, 58, 24), "Next", false);
             }
-        } else {
-            b.text(
-                "muted",
-                (x + 17, foot, w - 34, 23),
-                "Updates automatically. Opening a folder keeps your session in place.",
-            );
         }
     }
 }
@@ -463,6 +688,54 @@ impl Workspace {
 #[cfg(test)]
 mod checks {
     use super::*;
+    #[test]
+    fn projects_use_finished_mixes_and_never_fall_back_to_the_template() {
+        let root =
+            std::env::temp_dir().join(format!("magda-mixes-{}-{}", std::process::id(), now()));
+        let records = root.join("activity");
+        fs::create_dir_all(&records).unwrap();
+        let project = root.join("Paper Moon.mgd");
+        let mix = root.join("Paper_Moon.wav");
+        let stem = root.join("Paper_Moon-track-1.wav");
+        for path in [&project, &mix, &stem] {
+            fs::write(path, b"data").unwrap();
+        }
+        let stamp = now();
+        let record = json!({"name":"Moon","source":project,"folder":root,"started":stamp-5,"updated":stamp,"phase":"complete"});
+        let write = |name: &str, v: &V| fs::write(records.join(name), v.to_string()).unwrap();
+        write("first.json", &record);
+        let jobs = read_activity(&records, stamp);
+        assert_eq!(jobs[0]["project"], json!(project));
+        assert_eq!(jobs[0]["render"], json!(mix));
+
+        let mut next = record.clone();
+        next["project"] = json!(project);
+        next["output"] = json!(root.join("final.wav"));
+        next["phase"] = json!("rendering");
+        write("next.json", &next);
+        let jobs = read_activity(&records, stamp);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0]["render"], json!(mix));
+        assert!(yes(&jobs[0]["previous"]));
+        next["output"] = json!(mix);
+        write("next.json", &next);
+        assert!(read_activity(&records, stamp)[0]["render"].is_null());
+
+        fs::remove_file(records.join("next.json")).unwrap();
+        fs::remove_file(&mix).unwrap();
+        assert!(read_activity(&records, stamp)[0]["render"].is_null());
+        let mut building = record.clone();
+        building["project"] = V::Null;
+        building["phase"] = json!("building");
+        write("first.json", &building);
+        assert!(read_activity(&records, stamp)[0]["project"].is_null());
+        let fork = root.join("fork.mgd");
+        fs::write(&fork, b"fork").unwrap();
+        fs::write(root.join("job.json"), json!({"project":fork}).to_string()).unwrap();
+        write("first.json", &record);
+        assert_eq!(read_activity(&records, stamp)[0]["project"], json!(fork));
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn only_live_jobs_count_and_stale_heartbeats_expire() {
         let root =

@@ -45,11 +45,14 @@ struct Preview {
         source.reset();
         if (!file.existsAsFile() || !isAudio(file))
             return 0;
-        auto* reader = formats.createReaderFor(file);
-        if (!reader)
+        return play(std::unique_ptr<juce::AudioFormatReader>(formats.createReaderFor(file)), gain);
+    }
+    double play(std::unique_ptr<juce::AudioFormatReader> reader, float gain) {
+        if (!reader || reader->lengthInSamples <= 0 || reader->sampleRate <= 0)
             return 0;
-        source = std::make_unique<juce::AudioFormatReaderSource>(reader, true);
-        transport.setSource(source.get(), 32768, &readerThread, reader->sampleRate);
+        const auto rate = reader->sampleRate;
+        source = std::make_unique<juce::AudioFormatReaderSource>(reader.release(), true);
+        transport.setSource(source.get(), 32768, &readerThread, rate);
         transport.setGain(juce::jlimit(0.f, 1.f, gain));
         transport.start();
         return transport.getLengthInSeconds();

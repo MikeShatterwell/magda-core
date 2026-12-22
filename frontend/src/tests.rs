@@ -2742,6 +2742,9 @@ fn agent_projects_show_live_and_offline_work_without_switching_files() {
     {
         a.projects.jobs.push(json!({"name":name,"agent":agent,"phase":phase,"folder":format!("P:/MCPMusic/jobs/{name}"),"started":-85,"updated":-245-i as i64}));
     }
+    a.projects.jobs[0]["project"] = json!("P:/Music/Ossuary Rite XIX.mgd");
+    a.projects.jobs[3]["project"] = json!("P:/Music/Nightfall.mgd");
+    a.projects.jobs[3]["render"] = json!("P:/Music/Nightfall.wav");
     a.event(data);
     let before = a.model["project"].clone();
     let pos = (a.track, a.clip, a.scroll);
@@ -2756,6 +2759,30 @@ fn agent_projects_show_live_and_offline_work_without_switching_files() {
     center(&a, "jobsFolder0");
     center(&a, "jobsLocate");
     check_frame(&mut a, "AgentProjects");
+    let play = click(&mut a, "jobsListen3");
+    assert_eq!(play["op"], "workspace.agentProject");
+    assert_eq!(
+        play["args"],
+        json!({"mode":"play","path":"P:/Music/Nightfall.wav"})
+    );
+    assert_eq!(a.model["project"], before);
+    a.event(json!({"kind":"tick","live":a.activity,"agentPreview":"P:/Music/Nightfall.wav","agentPosition":65,"agentLength":212}));
+    check_frame(&mut a, "Listening");
+    assert_eq!(click(&mut a, "jobsStop")["args"]["mode"], "stop");
+    let open = click(&mut a, "jobsOpen0");
+    assert_eq!(
+        open["args"],
+        json!({"mode":"open","path":"P:/Music/Ossuary Rite XIX.mgd"})
+    );
+    assert_eq!(open["revision"], 7);
+    a.event(json!({"kind":"agentError","error":"Save first"}));
+    assert!(a.projects.open);
+    click(&mut a, "jobsListen3");
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"escape"}))["args"]["mode"],
+        "stop"
+    );
+    click(&mut a, "agentProjects");
     a.event(json!({"kind":"size","width":1600,"height":900}));
     click(&mut a, "jobsClose");
     assert!(

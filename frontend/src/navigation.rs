@@ -195,14 +195,18 @@ impl Workspace {
             "menu" => "Search commands   /   Ctrl + K".into(),
             "home" => "Return to start".into(),
             "agentProjects" => format!("{label} / Projects and recent renders"),
-            _ if name.starts_with("jobsFolder") => {
+            _ if matches!(
+                input::split(name).0,
+                "jobsFolder" | "jobsOpen" | "jobsListen"
+            ) =>
+            {
                 let i = input::split(name).1 as usize;
                 self.projects
                     .jobs
                     .get(i)
                     .map(|v| {
                         format!(
-                            "Open folder / {} / {} / {}",
+                            "{label} / {} / {} / {}",
                             s(&v["name"]),
                             s(&v["agent"]),
                             s(&v["phase"])

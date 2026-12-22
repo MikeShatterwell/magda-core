@@ -771,7 +771,14 @@ impl Workspace {
                 self.rebuild = true;
                 self.press = None;
             }
+            "agentError" => self.project_error(s(&data["error"])),
+            "agentLocate" => {
+                self.projects.open = false;
+                self.switch(Arrange);
+                self.rebuild = true;
+            }
             "snapshot" | "tick" => {
+                self.project_status(&data);
                 self.refresh_gallery();
                 if pulse && !self.docks.detached && self.press.is_none() {
                     self.rebuild |= self.projects.refresh();

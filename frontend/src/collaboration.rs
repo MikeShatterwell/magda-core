@@ -145,9 +145,9 @@ impl Workspace {
             "heightTrack" | "autoGroup" => stable_rows() && same("tracks", k),
             "heightAuto" => stable_rows() && same("lanes", k),
             "agentProjects" | "jobsClose" | "jobsOutside" | "jobsPrev" | "jobsNext"
-            | "jobsFolder" | "agentJump" | "agentLocate" | "livePause" | "liveStop"
-            | "liveAllow" | "liveResume" | "play" | "home" | "loop" | "scrollTime"
-            | "scrollRows" => true,
+            | "jobsFolder" | "jobsListen" | "jobsStop" | "jobsOpen" | "agentJump"
+            | "agentLocate" | "livePause" | "liveStop" | "liveAllow" | "liveResume" | "play"
+            | "home" | "loop" | "scrollTime" | "scrollRows" => true,
             "page" | "menu" | "tempo" | "newtrack" | "samples" | "ost" | "miniScope"
             | "monitorOpen" | "history" | "layouts" | "guide" | "plus" | "minus" | "step"
             | "studioTools" | "musicOpen" => true,

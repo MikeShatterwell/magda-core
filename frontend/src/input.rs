@@ -531,8 +531,10 @@ impl Workspace {
                 "key" => {
                     match s(&e["key"]).to_lowercase().as_str() {
                         "escape" => {
-                            self.projects.open = false;
-                            self.rebuild = true;
+                            return self.projects_action("jobsClose", -1);
+                        }
+                        "space" | " " => {
+                            return self.projects_action("jobsStop", -1);
                         }
                         "down" | "pagedown" => self.project_scroll(1),
                         "up" | "pageup" => self.project_scroll(-1),
@@ -1548,8 +1550,7 @@ impl Workspace {
             return self.notice_action(name);
         }
         if self.projects.open || what == "agentProjects" {
-            self.projects_action(what, k);
-            return V::Null;
+            return self.projects_action(what, k);
         }
         if self.plugins.data.is_object() || what == "pluginOpen" {
             return self.plugins.action(what, k as usize);

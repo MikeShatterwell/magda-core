@@ -8,6 +8,8 @@
 #include "magda/daw/ui/windows/RuinAccessibility.hpp"
 #include "magda/daw/ui/windows/RuinClips.hpp"
 #include "magda/daw/ui/windows/RuinGain.hpp"
+#include "magda/daw/audio/io/AudioIOService.hpp"
+#include "magda/daw/ui/windows/RuinMedia.hpp"
 #include "magda/daw/ui/windows/RuinParameters.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
@@ -24,6 +26,41 @@ class RuinWorkspaceTest final : public juce::UnitTest {
     RuinWorkspaceTest() : UnitTest("Ruin workspace", "magda") {}
 
     void runTest() override {
+        beginTest("Agent preview streams a finished stereo render and stops at EOF");
+        {
+            juce::TemporaryFile tmp(".wav");
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> writer(
+                wav.createWriterFor(new juce::FileOutputStream(tmp.getFile()), 48000.0, 2, 16, {}, 0));
+            expect(writer != nullptr);
+            if (writer) {
+                juce::AudioBuffer<float> mix(2, 4800);
+                juce::FloatVectorOperations::fill(mix.getWritePointer(0), 0.25f, 4800);
+                juce::FloatVectorOperations::fill(mix.getWritePointer(1), -0.5f, 4800);
+                expect(writer->writeFromAudioSampleBuffer(mix, 0, mix.getNumSamples()));
+                writer.reset();
+
+                // Drive the preview transport directly without opening an audio device.
+                magda::AudioIOService io({}, {});
+                magda::ruin_media::Preview preview(io);
+                preview.transport.prepareToPlay(256, 48000);
+                auto reader = std::unique_ptr<juce::AudioFormatReader>(
+                    preview.formats.createReaderFor(tmp.getFile()));
+                expectWithinAbsoluteError(preview.play(std::move(reader), 0.8f), 0.1, 0.001);
+                expect(preview.transport.isPlaying());
+                juce::AudioBuffer<float> block(2, 256);
+                const juce::AudioSourceChannelInfo info(&block, 0, 256);
+                preview.transport.getNextAudioBlock(info);
+                preview.transport.getNextAudioBlock(info);
+                expectWithinAbsoluteError(block.getSample(0, 150), 0.2f, 0.001f);
+                expectWithinAbsoluteError(block.getSample(1, 150), -0.4f, 0.001f);
+                for (int i = 0; i < 20; ++i)
+                    preview.transport.getNextAudioBlock(info);
+                expect(!preview.transport.isPlaying());
+                expectEquals(block.getMagnitude(0, 256), 0.0f);
+                preview.transport.releaseResources();
+            }
+        }
         beginTest("Timeline gestures yield to recovery within the existing autosave deadline");
         {
             magda::AutosaveActivity activity;
@@ -351,6 +388,41 @@ class RustDesktopTest final : public juce::UnitTest {
   public:
     RustDesktopTest() : UnitTest("Rust desktop", "magda") {}
     void runTest() override {
+        beginTest("Agent preview streams a finished stereo render and stops at EOF");
+        {
+            juce::TemporaryFile tmp(".wav");
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::AudioFormatWriter> writer(
+                wav.createWriterFor(new juce::FileOutputStream(tmp.getFile()), 48000.0, 2, 16, {}, 0));
+            expect(writer != nullptr);
+            if (writer) {
+                juce::AudioBuffer<float> mix(2, 4800);
+                juce::FloatVectorOperations::fill(mix.getWritePointer(0), 0.25f, 4800);
+                juce::FloatVectorOperations::fill(mix.getWritePointer(1), -0.5f, 4800);
+                expect(writer->writeFromAudioSampleBuffer(mix, 0, mix.getNumSamples()));
+                writer.reset();
+
+                // Drive the preview transport directly without opening an audio device.
+                magda::AudioIOService io({}, {});
+                magda::ruin_media::Preview preview(io);
+                preview.transport.prepareToPlay(256, 48000);
+                auto reader = std::unique_ptr<juce::AudioFormatReader>(
+                    preview.formats.createReaderFor(tmp.getFile()));
+                expectWithinAbsoluteError(preview.play(std::move(reader), 0.8f), 0.1, 0.001);
+                expect(preview.transport.isPlaying());
+                juce::AudioBuffer<float> block(2, 256);
+                const juce::AudioSourceChannelInfo info(&block, 0, 256);
+                preview.transport.getNextAudioBlock(info);
+                preview.transport.getNextAudioBlock(info);
+                expectWithinAbsoluteError(block.getSample(0, 150), 0.2f, 0.001f);
+                expectWithinAbsoluteError(block.getSample(1, 150), -0.4f, 0.001f);
+                for (int i = 0; i < 20; ++i)
+                    preview.transport.getNextAudioBlock(info);
+                expect(!preview.transport.isPlaying());
+                expectEquals(block.getMagnitude(0, 256), 0.0f);
+                preview.transport.releaseResources();
+            }
+        }
         using namespace magda;
         using namespace magda::remote;
         beginTest("The release DLL edits a disposable live model through the desktop command path");
