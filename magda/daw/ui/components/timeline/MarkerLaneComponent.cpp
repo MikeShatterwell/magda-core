@@ -10,6 +10,7 @@
 #include "../../../project/ProjectManager.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../themes/ActiveTheme.hpp"
+#include "../../state/MarkerEditCommand.hpp"
 #include "../../themes/FontManager.hpp"
 #include "ui/components/common/MagdaAlertWindow.hpp"
 
@@ -259,7 +260,7 @@ void MarkerLaneComponent::showMarkerMenu(int markerId, juce::Point<int> screenPo
                 if(end==std::numeric_limits<double>::max())end=snapshot.positionBeats+timeline.tempo.beatsPerBar()*4;
                 tc->dispatch(SetLoopRegionBeatsEvent{snapshot.positionBeats,end});
             }else if (result == 2) {
-                tc->dispatch(RemoveMarkerEvent{markerId});
+                editMarkers(RemoveMarkerEvent{markerId}, "Delete Marker");
             } else if (result == 3) {
                 safeThis->showRenameMarkerDialog(markerId, snapshot);
             } else if (result == 4) {
@@ -269,8 +270,9 @@ void MarkerLaneComponent::showMarkerMenu(int markerId, juce::Point<int> screenPo
                 if (idx >= palette.size())
                     return;
                 const auto colour = juce::Colour(palette[idx].colour);
-                tc->dispatch(
-                    UpdateMarkerEvent{markerId, snapshot.positionBeats, snapshot.name, colour});
+                editMarkers(
+                    UpdateMarkerEvent{markerId, snapshot.positionBeats, snapshot.name, colour},
+                    "Colour Marker");
             }
         });
 }
@@ -304,9 +306,9 @@ void MarkerLaneComponent::showLaneMenu(juce::Point<int> screenPosition) {
             if (safeThis == nullptr || result < 1)
                 return;
 
-            if (auto* tc = safeThis->timelineListener_.get()) {
-                if(result==1)tc->dispatch(AddMarkerBeatsEvent{playheadBeats});
-                else tc->dispatch(AddMarkerBeatsEvent{playheadBeats,sections[result-2],juce::Colour::fromHSV(std::fmod(0.54f+0.12f*(result-2),1.f),0.57f,0.95f,1.f)});
+            if (safeThis->timelineListener_.get()) {
+                if(result==1)editMarkers(AddMarkerBeatsEvent{playheadBeats},"Add Marker");
+                else editMarkers(AddMarkerBeatsEvent{playheadBeats,sections[result-2],juce::Colour::fromHSV(std::fmod(0.54f+0.12f*(result-2),1.f),0.57f,0.95f,1.f)},"Add Marker");
             }
         });
 }
@@ -331,9 +333,9 @@ void MarkerLaneComponent::showRenameMarkerDialog(int markerId, const TimelineMar
             if (name.isEmpty() || safeThis == nullptr)
                 return;
 
-            if (auto* tc = safeThis->timelineListener_.get()) {
-                tc->dispatch(
-                    UpdateMarkerEvent{markerId, marker.positionBeats, name, marker.colour});
+            if (safeThis->timelineListener_.get()) {
+                editMarkers(UpdateMarkerEvent{markerId, marker.positionBeats, name, marker.colour},
+                            "Rename Marker");
             }
         }));
 }
@@ -377,9 +379,9 @@ void MarkerLaneComponent::showEditPositionDialog(int markerId, const TimelineMar
 
             const double positionBeats = juce::jmax(
                 0.0, static_cast<double>(bar - 1) * beatsPerBar + (beat - 1.0) * sigBeat);
-            if (auto* tc = safeThis->timelineListener_.get()) {
-                tc->dispatch(
-                    UpdateMarkerEvent{markerId, positionBeats, marker.name, marker.colour});
+            if (safeThis->timelineListener_.get()) {
+                editMarkers(UpdateMarkerEvent{markerId, positionBeats, marker.name, marker.colour},
+                            "Move Marker");
             }
         }));
 }

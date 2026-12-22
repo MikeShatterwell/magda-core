@@ -156,6 +156,56 @@ class SetProjectLoopRangeCommand final : public UndoableCommand {
     double newEndBeats_;
 };
 
+class SetProjectTempoCommand final : public UndoableCommand {
+  public:
+    SetProjectTempoCommand(ProjectApi& project, double bpm)
+        : project_(project), oldBpm_(project.getCurrentProjectInfo().tempo), newBpm_(bpm) {}
+
+    void execute() override {
+        project_.setTempo(newBpm_);
+    }
+    void undo() override {
+        project_.setTempo(oldBpm_);
+    }
+    bool didMutate() const override {
+        return oldBpm_ != newBpm_;
+    }
+    juce::String getDescription() const override {
+        return "Set Tempo";
+    }
+
+  private:
+    ProjectApi& project_;
+    double oldBpm_;
+    double newBpm_;
+};
+
+class SetProjectTimeSignatureCommand final : public UndoableCommand {
+  public:
+    SetProjectTimeSignatureCommand(ProjectApi& project, int numerator, int denominator)
+        : project_(project), new_(numerator, denominator) {
+        const auto& info = project_.getCurrentProjectInfo();
+        old_ = {info.timeSignatureNumerator, info.timeSignatureDenominator};
+    }
+
+    void execute() override {
+        project_.setTimeSignature(new_.first, new_.second);
+    }
+    void undo() override {
+        project_.setTimeSignature(old_.first, old_.second);
+    }
+    bool didMutate() const override {
+        return old_ != new_;
+    }
+    juce::String getDescription() const override {
+        return "Set Time Signature";
+    }
+
+  private:
+    ProjectApi& project_;
+    std::pair<int, int> old_, new_;
+};
+
 class SessionSceneCommand final : public UndoableCommand {
   public:
     SessionSceneCommand(SessionApi& session, std::function<bool(SessionApi&)> action,
@@ -1479,14 +1529,15 @@ HandlerResult projectSave(MagdaApi& api, const juce::var&, const RequestContext&
 }
 
 HandlerResult projectSetTempo(MagdaApi& api, const juce::var& input, const RequestContext&) {
-    api.project().setTempo(static_cast<double>(input["tempo"]));
+    runCommand<SetProjectTempoCommand>(api, api.project(), static_cast<double>(input["tempo"]));
     return HandlerResult::ok(projectStatus(api.project()));
 }
 
 HandlerResult projectSetTimeSignature(MagdaApi& api, const juce::var& input,
                                       const RequestContext&) {
-    api.project().setTimeSignature(static_cast<int>(input["numerator"]),
-                                   static_cast<int>(input["denominator"]));
+    runCommand<SetProjectTimeSignatureCommand>(api, api.project(),
+                                               static_cast<int>(input["numerator"]),
+                                               static_cast<int>(input["denominator"]));
     return HandlerResult::ok(projectStatus(api.project()));
 }
 
@@ -4646,7 +4697,9 @@ HandlerResult automationCreateLane(MagdaApi& api, const juce::var& input, const 
     if (api.automation().getLaneForTarget(*target) != INVALID_AUTOMATION_LANE_ID)
         return HandlerResult::fail(ErrorCode::Conflict, "a lane already exists for this target");
 
-    const auto id = api.automation().createLane(*target, *type);
+    const auto id = runCommandAndRead<CreateAutomationLaneCommand>(
+        api, [](const CreateAutomationLaneCommand& command) { return command.getLaneId(); },
+        *target, *type);
     if (id == INVALID_AUTOMATION_LANE_ID)
         return HandlerResult::fail(ErrorCode::InternalError, "lane creation failed");
     return HandlerResult::ok(idResult(id));

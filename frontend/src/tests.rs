@@ -2076,7 +2076,10 @@ fn measure_timeline_navigation() {
         ] {
             let mut a = load();
             if open {
-                a.timeline_ui.lanes.open = rows(&a.model["tracks"]).iter().map(|t| id(&t["id"])).collect();
+                a.timeline_ui.lanes.open = rows(&a.model["tracks"])
+                    .iter()
+                    .map(|t| id(&t["id"]))
+                    .collect();
                 a.rebuild = true;
             }
             let mut samples = [vec![], vec![], vec![]];
@@ -2109,9 +2112,16 @@ fn measure_timeline_navigation() {
             let markup = start.elapsed().as_micros();
             let mut doc = Document::from_html("workspace.html", &page.html);
             let parse = start.elapsed().as_micros() - markup;
-            doc.update(Viewport { width: 1920., height: 1080., auto_height: false });
+            doc.update(Viewport {
+                width: 1920.,
+                height: 1080.,
+                auto_height: false,
+            });
             let update = start.elapsed().as_micros() - markup - parse;
-            println!("  | markup {markup} parse {parse} update {update} html {}", page.html.len());
+            println!(
+                "  | markup {markup} parse {parse} update {update} html {}",
+                page.html.len()
+            );
         }
     }
 }
@@ -2140,7 +2150,8 @@ fn time_scroll_pixels_match_full_draw() {
         model["tracks"] = a.model["tracks"].clone();
         model["clips"] = a.model["clips"].clone();
         model["preferences"] = json!({"ScrollbarOnLeft":left_bar});
-        model["markers"] = json!([{"id":1,"beat":4,"name":"Verse"},{"id":2,"beat":21,"name":"Chorus"}]);
+        model["markers"] =
+            json!([{"id":1,"beat":4,"name":"Verse"},{"id":2,"beat":21,"name":"Chorus"}]);
         model["rangeStart"] = json!(6);
         model["rangeEnd"] = json!(30);
         a.zoom = 61.7;
@@ -2189,6 +2200,22 @@ fn time_scroll_pixels_match_full_draw() {
         a.event(json!({"kind":"tick","transport":a.transport.clone()}));
         assert!(retained == a.render().unwrap());
     }
+}
+#[test]
+fn undo_reaches_the_project_with_a_menu_open() {
+    let mut a = ui();
+    let (x, y) = center(&a, "clip12");
+    a.event(json!({"kind":"down","x":x,"y":y,"right":true}));
+    assert!(a.context.is_some());
+    assert!(
+        a.event(json!({"kind":"key","key":"x","ctrl":true}))["op"]
+            .as_str()
+            .is_none()
+    );
+    let undo = a.event(json!({"kind":"key","key":"z","ctrl":true}));
+    assert_eq!(undo["op"], "workspace.command");
+    assert_eq!(undo["args"]["id"], 0x1000);
+    assert!(a.context.is_none());
 }
 #[test]
 fn scrolled_time_keeps_targets_beats_and_drags_aligned() {
@@ -3276,14 +3303,24 @@ fn loading_card_stays_fixed_over_scrolling_tracks() {
     let mut a = scroll_fixture(1000, 640);
     a.event(json!({"kind":"loading","visible":true,"done":7,"total":31,"detail":"Kontakt 8","seconds":3}));
     a.render().unwrap();
-    for dy in [-0.1, -0.2, 0.08, -0.6, 0.18] {
-        a.event(json!({"kind":"wheel","dy":dy,"x":350,"y":200}));
+    for (dx, dy) in [
+        (0., -0.1),
+        (0., -0.2),
+        (0., 0.08),
+        (0., -0.6),
+        (0., 0.18),
+        (-0.1, 0.),
+        (-0.7, 0.),
+        (0.3, 0.),
+        (0.02, 0.),
+    ] {
+        a.event(json!({"kind":"wheel","dx":dx,"dy":dy,"x":350,"y":200}));
         let shifted = a.render().unwrap().to_vec();
         a.damage = Damage::Full;
         a.dirty = true;
         assert!(
             a.render().unwrap() == shifted.as_slice(),
-            "loading card moved at {dy}"
+            "loading card moved at {dx} {dy}"
         );
     }
 }

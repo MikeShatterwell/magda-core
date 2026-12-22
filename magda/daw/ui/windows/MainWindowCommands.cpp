@@ -32,6 +32,7 @@
 #include "../panels/content/ChannelRackContent.hpp"
 #include "../panels/content/PatternOps.hpp"
 #include "../panels/state/PanelController.hpp"
+#include "../state/MarkerEditCommand.hpp"
 #include "../state/MarkerRippleCommand.hpp"
 #include "../state/TimelineController.hpp"
 #include "../state/TimelineEvents.hpp"
@@ -2034,8 +2035,8 @@ bool MainWindow::MainComponent::perform(const InvocationInfo& info) {
             if (mainView) {
                 auto& timelineController = mainView->getTimelineController();
                 const auto& state = timelineController.getState();
-                timelineController.dispatch(
-                    AddMarkerBeatsEvent{state.playhead.getCurrentPositionBeats()});
+                editMarkers(AddMarkerBeatsEvent{state.playhead.getCurrentPositionBeats()},
+                            "Add Marker");
             }
             return true;
 

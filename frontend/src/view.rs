@@ -802,8 +802,8 @@ impl Workspace {
     pub(super) fn place_cursor(&mut self) {
         let pos = n(&self.transport["positionBeats"]);
         if let Some(k) = self.doc.element_by_id("cursor") {
-            let x = ((pos - self.origin()) * self.zoom).round() as i32 - self.start_px()
-                + self.left();
+            let x =
+                ((pos - self.origin()) * self.zoom).round() as i32 - self.start_px() + self.left();
             let style = if x >= self.left() && x < self.end() {
                 format!(
                     "left:{}px;top:96px;width:12px;height:{}px",
@@ -982,7 +982,13 @@ impl Workspace {
         if self.page == Arrange {
             let l = at(n(&self.model["rangeStart"])).max(lo);
             let r = at(n(&self.model["rangeEnd"])).min(hi);
-            b.add("","nohit",(l,top,r-l,GRID-RULER),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
+            b.add(
+                "",
+                "nohit",
+                (l, top, r - l, GRID - RULER),
+                "",
+                "background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff",
+            );
         }
         if scrolled {
             b.html.push_str("</div>");
@@ -1105,7 +1111,13 @@ impl Workspace {
                     if self.agent_track(k) {
                         b.add("","nohit",(4,y,left-5,row-1),"","background:linear-gradient(90deg,#b18aff30,#805df613);border-left:3px solid #b097ff;border-bottom:1px solid #a886fc66");
                         // An even shade lets the bars slide over it.
-                        b.add("","nohit",(left,y,end-left,row-1),"","background:#8f6cf81c;border-bottom:1px solid #a886fc66");
+                        b.add(
+                            "",
+                            "nohit",
+                            (left, y, end - left, row - 1),
+                            "",
+                            "background:#8f6cf81c;border-bottom:1px solid #a886fc66",
+                        );
                     }
                     if self.track == k && self.activity.is_object() {
                         b.add("", "nohit", (0, y, 4, row - 1), "", "background:#64f2d1");
@@ -1484,44 +1496,42 @@ impl Workspace {
         if retained {
             b.html.push_str("</div></div>");
         }
-        if self.page == Arrange {
-            if data.is_empty() && end - left >= 308 && bottom - GRID >= 155 {
-                let width = (end - left - 26).min(466);
-                let x = left + (end - left - width) / 2;
-                let y = GRID + (bottom - GRID - 146) / 2;
-                b.add("emptyStudio", "sheet", (x, y, width, 146), "", "");
-                b.text(
-                    "cap",
-                    (x + 22, y + 12, width - 44, 23),
-                    "ARRANGEMENT    /    AUDIO + MIDI",
+        if self.page == Arrange && data.is_empty() && end - left >= 308 && bottom - GRID >= 155 {
+            let width = (end - left - 26).min(466);
+            let x = left + (end - left - width) / 2;
+            let y = GRID + (bottom - GRID - 146) / 2;
+            b.add("emptyStudio", "sheet", (x, y, width, 146), "", "");
+            b.text(
+                "cap",
+                (x + 22, y + 12, width - 44, 23),
+                "ARRANGEMENT    /    AUDIO + MIDI",
+            );
+            b.text(
+                "sheetTitle",
+                (x + 22, y + 39, width - 44, 32),
+                "Add your first track",
+            );
+            b.button("startTrack", (x + 22, y + 89, 116, 34), "+ New track", true);
+            if width >= 430 {
+                b.button(
+                    "startInstrument",
+                    (x + 146, y + 89, 149, 34),
+                    "Add instrument",
+                    false,
                 );
-                b.text(
-                    "sheetTitle",
-                    (x + 22, y + 39, width - 44, 32),
-                    "Add your first track",
+                b.button(
+                    "startSamples",
+                    (x + 303, y + 89, width - 325, 34),
+                    "Browse samples",
+                    false,
                 );
-                b.button("startTrack", (x + 22, y + 89, 116, 34), "+ New track", true);
-                if width >= 430 {
-                    b.button(
-                        "startInstrument",
-                        (x + 146, y + 89, 149, 34),
-                        "Add instrument",
-                        false,
-                    );
-                    b.button(
-                        "startSamples",
-                        (x + 303, y + 89, width - 325, 34),
-                        "Browse samples",
-                        false,
-                    );
-                } else {
-                    b.button(
-                        "startSamples",
-                        (x + 147, y + 89, width - 165, 34),
-                        "Samples",
-                        false,
-                    );
-                }
+            } else {
+                b.button(
+                    "startSamples",
+                    (x + 147, y + 89, width - 165, 34),
+                    "Samples",
+                    false,
+                );
             }
         }
         if self.page == Arrange && self.side() > 0 {

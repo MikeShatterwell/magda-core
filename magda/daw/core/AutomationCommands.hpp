@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -288,6 +289,32 @@ class DeleteAutomationLaneCommand : public UndoableCommand {
     std::vector<AutomationClipInfo> storedClips_;
     size_t storedIndex_ = 0;
     bool captured_ = false;
+};
+
+/// Create an automation lane; redo restores the lane undo removed, with its id and points.
+class CreateAutomationLaneCommand : public UndoableCommand {
+  public:
+    CreateAutomationLaneCommand(AutomationTarget target, AutomationLaneType type)
+        : target_(std::move(target)), type_(type) {}
+
+    void execute() override;
+    void undo() override;
+    juce::String getDescription() const override {
+        return "Create Automation Lane";
+    }
+    bool didMutate() const override {
+        return laneId_ != INVALID_AUTOMATION_LANE_ID;
+    }
+
+    AutomationLaneId getLaneId() const {
+        return laneId_;
+    }
+
+  private:
+    AutomationTarget target_;
+    AutomationLaneType type_;
+    AutomationLaneId laneId_ = INVALID_AUTOMATION_LANE_ID;
+    std::unique_ptr<DeleteAutomationLaneCommand> removal_;
 };
 
 /**

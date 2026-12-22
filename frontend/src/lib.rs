@@ -1198,16 +1198,12 @@ impl Workspace {
                 && self.frame.len() == self.w as usize * self.h as usize * 4;
             if slide && let Some((x, y, w, h)) = self.control_bounds("loadingToggle") {
                 // The loading card is pinned to the window. Repair its current
-                // position and the copy that shifting track pixels will leave.
-                let width = (end - x).min(w);
-                if width > 0 {
-                    for top in [y, y - delta] {
-                        let start = top.max(view::GRID);
-                        let stop = (top + h).min(bottom);
-                        if stop > start {
-                            self.strips.push((x, start, width, stop - start));
-                        }
-                    }
+                // position and the copy that shifting the frame will leave.
+                let (l, t) = (x.min(x - dx).max(0), y.min(y - dy).max(timeline::RULER));
+                let r = (x + w).max(x + w - dx).min(self.end());
+                let b = (y + h).max(y + h - dy).min(bottom);
+                if r > l && b > t {
+                    self.strips.push((l, t, r - l, b - t));
                 }
             }
             self.timeline_ui.painted_scroll = self.scroll;

@@ -11,6 +11,7 @@
 
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/Skeuo.hpp"
+#include "../../state/MarkerEditCommand.hpp"
 #include "../../themes/FontManager.hpp"
 #include "LoopStripRenderer.hpp"
 #include "core/GestureRouter.hpp"
@@ -383,7 +384,7 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event) {
                 const auto punch = tc->getState().punch;
                 const double bar = safeThis->getBeatsPerBar();
                 if (result == IdAddMarker) {
-                    tc->dispatch(AddMarkerBeatsEvent{beats});
+                    editMarkers(AddMarkerBeatsEvent{beats}, "Add Marker");
                 } else if (result == IdPunchIn) {
                     const double end =
                         punch.isValid() && punch.endBeats > beats ? punch.endBeats : beats + bar;

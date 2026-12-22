@@ -18,6 +18,7 @@
 #include "../../core/UndoManager.hpp"
 #include "../../music/ChordEnums.hpp"
 #include "../panels/content/AIChatConsoleContent.hpp"
+#include "../state/MarkerEditCommand.hpp"
 #include "../state/TimelineController.hpp"
 #include "../themes/UserTheme.hpp"
 #include "MainWindow.hpp"
@@ -1094,7 +1095,7 @@ class RuinHost final : public juce::Component,
             const auto beat = static_cast<double>(args["beat"]);
             const auto name = args["name"].toString().trim().substring(0, 128);
             if (mode == "add" && std::isfinite(beat) && beat >= 0) {
-                tc->dispatch(AddMarkerBeatsEvent{beat, name, juce::Colour(0xffff9e64)});
+                editMarkers(AddMarkerBeatsEvent{beat, name, juce::Colour(0xffff9e64)}, "Add Marker");
                 ok = true;
             } else {
                 const auto& list = tc->getState().markers;
@@ -1106,9 +1107,9 @@ class RuinHost final : public juce::Component,
                     if (mode == "go")
                         tc->dispatch(GoToMarkerEvent{it->id});
                     else if (mode == "delete")
-                        tc->dispatch(RemoveMarkerEvent{it->id});
+                        editMarkers(RemoveMarkerEvent{it->id}, "Delete Marker");
                     else if (mode == "update" && std::isfinite(beat) && beat >= 0)
-                        tc->dispatch(UpdateMarkerEvent{it->id, beat, name, it->colour});
+                        editMarkers(UpdateMarkerEvent{it->id, beat, name, it->colour}, "Edit Marker");
                     else
                         ok = false;
                 }

@@ -275,7 +275,13 @@ impl Workspace {
             return V::Null;
         }
         if self.context.is_some() || !self.route.is_null() {
-            return V::Null;
+            if !(yes(&e["ctrl"]) && key == "z" && self.editing.is_none()) {
+                return V::Null;
+            }
+            // Undo can remove what the menu was opened on.
+            self.context = None;
+            self.route = V::Null;
+            self.rebuild = true;
         }
         if self.editing.is_some() {
             if yes(&e["ctrl"]) && key == "v" {

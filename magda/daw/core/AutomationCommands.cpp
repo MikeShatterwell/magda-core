@@ -255,6 +255,22 @@ void DeleteAutomationLaneCommand::undo() {
     }
 }
 
+void CreateAutomationLaneCommand::execute() {
+    if (removal_) {
+        removal_->undo();
+        removal_.reset();
+        return;
+    }
+    auto& mgr = AutomationManager::getInstance();
+    if (mgr.getLaneForTarget(target_) == INVALID_AUTOMATION_LANE_ID)
+        laneId_ = mgr.createLane(target_, type_);
+}
+
+void CreateAutomationLaneCommand::undo() {
+    removal_ = std::make_unique<DeleteAutomationLaneCommand>(laneId_);
+    removal_->execute();
+}
+
 // ============================================================================
 // DuplicateAutomationTimeSelectionCommand
 // ============================================================================
