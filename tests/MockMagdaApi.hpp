@@ -171,11 +171,15 @@ class StubUndoApi : public UndoApi {
     /// Retained, not dropped: callers read ids off the raw pointer after this
     /// returns, so destroying the command here would dangle them. Deliberately
     /// not executed — commands act on the real singletons, which a mock-facade
-    /// test is not driving.
+    /// test is not driving. Tempo and metre commands write only through
+    /// ProjectApi, so those run.
     std::vector<std::unique_ptr<UndoableCommand>> commands;
 
     void executeCommand(std::unique_ptr<UndoableCommand> command) override {
         ++executeCalls;
+        if (const auto name = command->getDescription();
+            name == "Set Tempo" || name == "Set Time Signature")
+            command->execute();
         commands.push_back(std::move(command));
     }
     void beginCompound(const juce::String& description) override {
