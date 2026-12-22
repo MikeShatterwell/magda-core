@@ -1782,14 +1782,15 @@ fn ost_section_focus_happens_once_and_reopens_in_arrange() {
     check_frame(&mut a, "SongScope");
     a.start = 8.;
     a.event(song.clone());
-    assert_eq!(a.start, 8.);
+    // The time axis rests on whole pixels.
+    assert!((a.start - 8.).abs() * a.zoom <= 0.501);
     click(&mut a, "page2");
     song["ost"]["focus"] = json!(15);
     a.event(song);
     assert_eq!(a.page, Mix);
     assert_eq!(click(&mut a, "songScope")["op"], "workspace.scope");
     assert_eq!(a.page, Arrange);
-    assert!((a.start - 46.08).abs() < 0.001);
+    assert!((a.start - 46.08).abs() * a.zoom <= 0.501);
     a.event(json!({"kind":"size","width":640,"height":410}));
     assert!(a.at(64.) < a.end() as f64);
     check_frame(&mut a, "SmallScope");
@@ -2050,6 +2051,172 @@ fn measure_track_scroll() {
             println!("{w} {stage} median {} us p95 {} us", times[48], times[91]);
         }
     }
+}
+
+// MAGDA_SCROLL_MODEL may name a snapshot packet of a real project.
+#[test]
+#[ignore = "Release-mode timeline timing exercise"]
+fn measure_timeline_navigation() {
+    use std::time::Instant;
+    let load = || {
+        let mut a = scroll_fixture(1920, 1080);
+        if let Ok(path) = std::env::var("MAGDA_SCROLL_MODEL") {
+            a = Workspace::new();
+            a.event(serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap());
+            a.event(json!({"kind":"size","width":1920,"height":1080}));
+        }
+        a.render().unwrap();
+        a
+    };
+    for open in [false, true] {
+        for (label, packet) in [
+            ("vertical", json!({"dy":-0.15})),
+            ("horizontal", json!({"dx":-0.15,"dy":0})),
+            ("zoom", json!({"dy":0.05,"ctrl":true})),
+        ] {
+            let mut a = load();
+            if open {
+                a.timeline_ui.lanes.open = rows(&a.model["tracks"]).iter().map(|t| id(&t["id"])).collect();
+                a.rebuild = true;
+            }
+            let mut samples = [vec![], vec![], vec![]];
+            for i in 0..120 {
+                let mut e = packet.clone();
+                e["kind"] = json!("wheel");
+                e["x"] = json!(900);
+                e["y"] = json!(500);
+                if i / 30 % 2 == 1 {
+                    for k in ["dx", "dy"] {
+                        e[k] = json!(-n(&e[k]));
+                    }
+                }
+                let start = Instant::now();
+                a.event(e);
+                let event = start.elapsed().as_micros();
+                std::hint::black_box(a.render().unwrap());
+                let total = start.elapsed().as_micros();
+                samples[0].push(event);
+                samples[1].push(total - event);
+                samples[2].push(total);
+            }
+            print!("lanes {open} {label:10}");
+            for (mut times, stage) in samples.into_iter().zip(["event", "render", "total"]) {
+                times.sort_unstable();
+                print!("  {stage} {} / {} / {}", times[60], times[114], times[119]);
+            }
+            let start = Instant::now();
+            let page = a.page_markup();
+            let markup = start.elapsed().as_micros();
+            let mut doc = Document::from_html("workspace.html", &page.html);
+            let parse = start.elapsed().as_micros() - markup;
+            doc.update(Viewport { width: 1920., height: 1080., auto_height: false });
+            let update = start.elapsed().as_micros() - markup - parse;
+            println!("  | markup {markup} parse {parse} update {update} html {}", page.html.len());
+        }
+    }
+}
+
+fn assert_retained_frame(a: &mut Workspace, step: &str) {
+    let width = a.w as usize;
+    let actual = a.render().unwrap().to_vec();
+    a.damage = Damage::Full;
+    a.dirty = true;
+    let expected = a.render().unwrap();
+    let mut wrong = actual
+        .chunks_exact(4)
+        .zip(expected.chunks_exact(4))
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| (i % width, i / width));
+    if let Some(first) = wrong.next() {
+        panic!("{step}: {} wrong pixels from {first:?}", wrong.count() + 1);
+    }
+}
+#[test]
+fn time_scroll_pixels_match_full_draw() {
+    for left_bar in [false, true] {
+        let mut a = scroll_fixture(1000, 640);
+        let mut model = example();
+        model["tracks"] = a.model["tracks"].clone();
+        model["clips"] = a.model["clips"].clone();
+        model["preferences"] = json!({"ScrollbarOnLeft":left_bar});
+        model["markers"] = json!([{"id":1,"beat":4,"name":"Verse"},{"id":2,"beat":21,"name":"Chorus"}]);
+        model["rangeStart"] = json!(6);
+        model["rangeEnd"] = json!(30);
+        a.zoom = 61.7;
+        a.event(model);
+        let (x, y) = center(&a, "clip12");
+        a.event(json!({"kind":"move","x":x,"y":y}));
+        a.render().unwrap();
+        let before = a.at(4.);
+        let mut reused = 0;
+        for (i, (dx, dy)) in [
+            (-0.03, 0.),
+            (-0.15, 0.),
+            (-0.1, 0.),
+            (0.12, 0.),
+            (0., -0.15),
+            (-0.4, 0.),
+            (-0.9, 0.),
+            (0.07, 0.),
+            (0., 0.1),
+            (1.2, 0.),
+            (0.3, 0.),
+            (-0.02, 0.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let packet = json!({"kind":"wheel","dx":dx,"dy":dy,"x":350,"y":200});
+            a.event(packet);
+            reused += usize::from(a.timeline_ui.shift);
+            assert_retained_frame(&mut a, &format!("left bar {left_bar} wheel {i}"));
+            let playhead = a.at(n(&a.transport["positionBeats"]));
+            if let Some(r) = a.control_bounds("cursor") {
+                assert!((r.0 as f64 + 5. - playhead).abs() < 1.5);
+            } else {
+                assert!(playhead < a.left() as f64 || playhead > a.end() as f64 - 1.);
+            }
+            let beat = i as f64 * 1.1;
+            a.event(json!({"kind":"tick","transport":{"playing":true,"positionBeats":beat}}));
+            assert_retained_frame(&mut a, &format!("left bar {left_bar} tick {i}"));
+        }
+        assert_eq!(reused, 12);
+        assert!((a.at(4.) - before).abs() < 150.);
+        // A rebuilt document agrees with the retained one.
+        let retained = a.render().unwrap().to_vec();
+        a.rebuild = true;
+        a.event(json!({"kind":"tick","transport":a.transport.clone()}));
+        assert!(retained == a.render().unwrap());
+    }
+}
+#[test]
+fn scrolled_time_keeps_targets_beats_and_drags_aligned() {
+    let mut a = ui();
+    a.render().unwrap();
+    let (x, y) = center(&a, "clip13");
+    let beat = a.beat(x as f64);
+    a.event(json!({"kind":"wheel","dx":-0.06,"dy":0,"x":x,"y":y}));
+    assert_eq!(center(&a, "clip13").0, x - 30);
+    assert!((a.beat(x as f64 - 30.) - beat).abs() < 0.001);
+    let drag = gesture(&mut a, (x - 30, y), 48, 0, 1);
+    assert_eq!(drag["op"], "clips.move");
+    // The dragged scrollbar and the wheel share the retained area.
+    a.zoom = 90.;
+    a.rebuild = true;
+    a.event(json!({"kind":"tick","transport":a.transport.clone()}));
+    a.render().unwrap();
+    let p = center(&a, "scrollTime");
+    let thumb = a.control_bounds("timeThumb").unwrap();
+    a.event(json!({"kind":"down","x":thumb.0+4,"y":p.1,"count":1}));
+    a.render().unwrap();
+    for i in 1..6 {
+        a.event(json!({"kind":"drag","x":thumb.0+4+i*9,"y":p.1}));
+        assert_retained_frame(&mut a, &format!("scrollbar {i}"));
+        assert_eq!(a.control_bounds("timeThumb").unwrap().0, thumb.0 + i * 9);
+    }
+    a.event(json!({"kind":"up","x":thumb.0+49,"y":p.1}));
+    assert!(a.start > 0.);
 }
 
 #[test]

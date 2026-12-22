@@ -31,6 +31,9 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .chosen { border:2px solid white; }
 .clip:hover,.note:hover { border:1px solid #fff; }
 .dot { border-radius:50%; background:#65eed1; }
+.timeArea { position:absolute; overflow:scroll; scrollbar-width:none; pointer-events:none; }
+.timeArea > .box { pointer-events:auto; }
+.timeArea > .nohit,.timeArea > .grid,.timeArea > .tick { pointer-events:none; }
 .nohit { pointer-events:none; }
 #cursor { position:absolute; pointer-events:none; background:linear-gradient(90deg,#ffae6000,#ffbe651a,#ffae6000); }
 .cursorLine { position:absolute; pointer-events:none; top:0; bottom:0; left:5px; width:2px; background:#ffd188; }

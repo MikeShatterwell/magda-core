@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use std::fmt::Write;
+use timeline::RULER;
 pub(super) const GRID: i32 = 128;
 pub(super) const TRACK: i32 = 62;
 pub(super) const KEY: i32 = 19;
@@ -9,11 +10,27 @@ pub(super) struct PageMarkup {
     pub html: String,
     offset: i32,
     pub previews: Vec<std::sync::Arc<ruin::image::Image>>,
+    pub labels: Vec<(i64, i32, i32, i32)>,
     pub targets: Vec<String>,
     pub controls: Vec<(String, String)>,
     pub dials: Vec<visuals::Dial>,
 }
 type Bounds = (i32, i32, i32, i32);
+// Horizontal positions, either on screen or inside the scrolled time area.
+struct Span {
+    shift: f64,
+    zoom: f64,
+    lo: i32,
+    hi: i32,
+}
+impl Span {
+    fn at(&self, beat: f64) -> f64 {
+        beat * self.zoom + self.shift + 1e-6
+    }
+    fn beat(&self, x: f64) -> f64 {
+        (x - self.shift) / self.zoom
+    }
+}
 impl PageMarkup {
     pub(super) fn add(
         &mut self,
@@ -120,6 +137,7 @@ impl Workspace {
             controls: vec![],
             dials: vec![],
             previews: vec![],
+            labels: vec![],
         };
         let (w, h) = (self.w, self.h);
         if self.startup.is_object() {
@@ -781,21 +799,11 @@ impl Workspace {
             .push_str("<div id='ghost' style='display:none'></div><div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
         b
     }
-    pub(super) fn live(&mut self) {
+    pub(super) fn place_cursor(&mut self) {
         let pos = n(&self.transport["positionBeats"]);
-        let bar = self.bar();
-        if let Some(k) = self.doc.element_by_id("counter") {
-            self.doc.set_text(
-                k,
-                &format!(
-                    "{:03} . {:03.1}",
-                    (pos / bar).floor() as i32 + 1,
-                    pos % bar + 1.
-                ),
-            );
-        }
         if let Some(k) = self.doc.element_by_id("cursor") {
-            let x = self.at(pos - self.origin()).round() as i32;
+            let x = ((pos - self.origin()) * self.zoom).round() as i32 - self.start_px()
+                + self.left();
             let style = if x >= self.left() && x < self.end() {
                 format!(
                     "left:{}px;top:96px;width:12px;height:{}px",
@@ -811,6 +819,21 @@ impl Workspace {
             };
             self.doc.set_attr(k, "style", Some(&style));
         }
+    }
+    pub(super) fn live(&mut self) {
+        let pos = n(&self.transport["positionBeats"]);
+        let bar = self.bar();
+        if let Some(k) = self.doc.element_by_id("counter") {
+            self.doc.set_text(
+                k,
+                &format!(
+                    "{:03} . {:03.1}",
+                    (pos / bar).floor() as i32 + 1,
+                    pos % bar + 1.
+                ),
+            );
+        }
+        self.place_cursor();
         if matches!(self.page, Mix | Arrange) {
             let meters: std::collections::HashMap<_, _> = rows(&self.meters["tracks"])
                 .iter()
@@ -893,25 +916,47 @@ impl Workspace {
             );
         }
         b.add("ruler", "", (left, 96, end - left, 32), "", "");
+        let scrolled = self.page != Notes && bottom > GRID;
+        let view_width = end - left;
+        let span = self.span();
+        let (lo, hi) = (span.lo, span.hi);
+        let at = |beat: f64| span.at(beat).floor() as i32;
         let bar = self.bar();
         let mut skip = bar;
         while skip * self.zoom < 42. {
             skip *= 2.;
         }
-        let first = (self.start / skip).floor() as i32;
-        let count = ((end - left) as f64 / (skip * self.zoom)).ceil() as i32 + 1;
+        let first = ((self.start - (self.start_px() - lo).max(0) as f64 / self.zoom).max(0.) / skip)
+            .floor() as i32;
+        let first = if scrolled {
+            first
+        } else {
+            (self.start / skip).floor() as i32
+        };
+        let count = ((hi - lo) as f64 / (skip * self.zoom)).ceil() as i32 + 1;
+        let mut top = RULER;
+        if scrolled {
+            write!(b.html,"<div id='rulerViewport' class='timeArea' style='left:{left}px;top:{RULER}px;width:{view_width}px;height:32px'><div class='nohit' style='position:absolute;height:1px;width:{hi}px'></div>").unwrap();
+            top = 0;
+        }
         if self.page != Notes {
             let p = &self.model["project"];
-            let l = (self.at(n(&p["loopStartBeats"])) as i32).max(left);
-            let r = (self.at(n(&p["loopEndBeats"])) as i32).min(end);
-            b.add("", "nohit", (l, 124, r - l, 3), "", "background:#65eed1");
+            let l = at(n(&p["loopStartBeats"])).max(lo);
+            let r = at(n(&p["loopEndBeats"])).min(hi);
+            b.add(
+                "",
+                "nohit",
+                (l, top + 28, r - l, 3),
+                "",
+                "background:#65eed1",
+            );
         }
         for i in first..first + count {
-            let x = self.at(i as f64 * skip) as i32;
-            if x >= left && x + 27 < end {
+            let x = at(i as f64 * skip);
+            if x >= lo && x + 27 < hi {
                 b.text(
                     "tick",
-                    (x, 98, 50, 24),
+                    (x, top + 2, 50, 24),
                     &format!("{}", (i as f64 * skip / bar).round() as i32 + 1),
                 );
             }
@@ -919,24 +964,28 @@ impl Workspace {
         if self.page != Notes {
             let markers = rows(&self.model["markers"]);
             for (i, m) in markers.iter().enumerate() {
-                let x = self.at(n(&m["beat"])) as i32;
-                if x < left || x >= end {
+                let x = at(n(&m["beat"]));
+                if x + 110 < lo || x >= hi || (!scrolled && x < lo) {
                     continue;
                 }
-                let right = markers
-                    .get(i + 1)
-                    .map(|v| self.at(n(&v["beat"])) as i32)
-                    .unwrap_or(end)
-                    .min(end);
-                let width = (right - x - 2).clamp(5, 110).min(end - x);
+                let right = markers.get(i + 1).map_or(hi, |v| at(n(&v["beat"])));
+                let width = (right - x - 2).clamp(5, 110);
                 b.add(
                     &format!("marker{}", id(&m["id"])),
                     "marker",
-                    (x, 108, width, 16),
+                    (x, top + 12, width, 16),
                     s(&m["name"]),
                     &format!("border-left:3px solid {}", tint(m)),
                 );
             }
+        }
+        if self.page == Arrange {
+            let l = at(n(&self.model["rangeStart"])).max(lo);
+            let r = at(n(&self.model["rangeEnd"])).min(hi);
+            b.add("","nohit",(l,top,r-l,GRID-RULER),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
+        }
+        if scrolled {
+            b.html.push_str("</div>");
         }
         let mut layout = self.row_layout();
         let data = rows(&self.model["tracks"]);
@@ -956,15 +1005,15 @@ impl Workspace {
                 "Select a track in Arrange, then add a lane.",
             );
         }
-        let retained = layout.max > 0 && bottom > GRID;
+        let retained = scrolled;
         let mut grid_top = GRID;
         let mut grid_end = bottom;
         if retained {
             let height = bottom - GRID;
             let extent = layout.max + height;
             write!(b.html,"<div id='trackViewport' style='position:absolute;top:{GRID}px;left:0;width:{end}px;height:{height}px;overflow:scroll;scrollbar-width:none'><div class='nohit' style='position:absolute;height:{extent}px;width:1px'></div>").unwrap();
-            grid_top = (self.scroll - self.row_pad()).max(0);
-            grid_end = (self.scroll + height + self.row_pad()).min(extent);
+            grid_top = (self.scroll - self.timeline_ui.pad.1).max(0);
+            grid_end = (self.scroll + height + self.timeline_ui.pad.1).min(extent);
             for line in &mut layout.list {
                 line.y += self.scroll - GRID;
             }
@@ -1054,7 +1103,9 @@ impl Workspace {
                         );
                     }
                     if self.agent_track(k) {
-                        b.add("","nohit",(4,y,end-4,row-1),"","background:linear-gradient(90deg,#b18aff30,#805df613);border-left:3px solid #b097ff;border-bottom:1px solid #a886fc66");
+                        b.add("","nohit",(4,y,left-5,row-1),"","background:linear-gradient(90deg,#b18aff30,#805df613);border-left:3px solid #b097ff;border-bottom:1px solid #a886fc66");
+                        // An even shade lets the bars slide over it.
+                        b.add("","nohit",(left,y,end-left,row-1),"","background:#8f6cf81c;border-bottom:1px solid #a886fc66");
                     }
                     if self.track == k && self.activity.is_object() {
                         b.add("", "nohit", (0, y, 4, row - 1), "", "background:#64f2d1");
@@ -1122,15 +1173,19 @@ impl Workspace {
                 break;
             }
         }
+        if scrolled {
+            let extent = layout.max + bottom - GRID;
+            write!(b.html,"<div id='timeViewport' class='timeArea' style='left:{left}px;top:0;width:{view_width}px;height:{extent}px'><div class='nohit' style='position:absolute;height:1px;width:{hi}px'></div>").unwrap();
+        }
         for i in first..first + count {
-            let x = self.at(i as f64 * skip) as i32;
-            if x >= left {
+            let x = at(i as f64 * skip);
+            if x >= lo {
                 b.rect("grid", (x, grid_top, 1, grid_end - grid_top));
             }
             if skip * self.zoom > 110. {
                 for q in 1..4 {
-                    let x = self.at((i as f64 + q as f64 / 4.) * skip) as i32;
-                    if x >= left && x < end {
+                    let x = at((i as f64 + q as f64 / 4.) * skip);
+                    if x >= lo && x < hi {
                         b.add(
                             "",
                             "grid",
@@ -1143,10 +1198,10 @@ impl Workspace {
             }
         }
         if self.page == Arrange {
-            let left_bound = (self.at(n(&self.model["rangeStart"])) as i32).max(left);
-            let right_bound = (self.at(n(&self.model["rangeEnd"])) as i32).min(end);
+            let left_bound = at(n(&self.model["rangeStart"])).max(lo);
+            let right_bound = at(n(&self.model["rangeEnd"])).min(hi);
             if right_bound > left_bound {
-                let top = if retained { grid_top } else { 96 };
+                let top = if retained { grid_top } else { GRID };
                 b.add("timeRange","nohit",(left_bound,top,right_bound-left_bound,grid_end-top),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
             }
             let track_rows: HashMap<_, _> = layout
@@ -1167,11 +1222,12 @@ impl Workspace {
                 };
                 let k = id(&c["id"]);
                 let beat = n(&c["startBeat"]);
-                let l = (self.at(beat) as i32).max(left);
-                let r = (self.at(beat + n(&c["lengthBeats"])) as i32).min(end);
+                let l = at(beat).max(lo);
+                let r = at(beat + n(&c["lengthBeats"])).min(hi);
                 if r <= l {
                     continue;
                 }
+                let sticky = scrolled && r - l > 60;
                 let color = tint(if id(&c["colourArgb"]) <= 0 {
                     &data[index]
                 } else {
@@ -1185,7 +1241,7 @@ impl Workspace {
                         "clip"
                     },
                     (l, y, (r - l - 1).max(2), height - 7),
-                    s(&c["name"]),
+                    if sticky { "" } else { s(&c["name"]) },
                     &format!(
                         "background:{};opacity:{};padding-right:{}px",
                         clip_ink(&color),
@@ -1197,6 +1253,26 @@ impl Workspace {
                         }
                     ),
                 );
+                if sticky {
+                    // Nest the name so it can follow the view inside its clip.
+                    b.html.truncate(b.html.len() - "</div>".len());
+                    let room = if self.agent_clip(k) && r - l >= 89 {
+                        62
+                    } else {
+                        12
+                    };
+                    let name = s(&c["name"]);
+                    // An upper bound for bold 11 px text at any font fallback.
+                    let width = (r - l - 1 - room).min(name.chars().count() as i32 * 11 + 8);
+                    write!(
+                        b.html,
+                        "<div id='name{k}' class='nohit' style='width:{}px'>{}</div></div>",
+                        width,
+                        esc(name)
+                    )
+                    .unwrap();
+                    b.labels.push((k, l, r, width));
+                }
                 let slip = self
                     .press
                     .as_ref()
@@ -1217,11 +1293,14 @@ impl Workspace {
                 let mut preview = preview::Preview::new(l, r, area);
                 if c["type"] == "audio" {
                     let peaks = rows(&c["peaks"]);
-                    let span = n(&c["lengthBeats"]) * self.zoom;
-                    let start = self.at(beat);
-                    let stride = ((r - l) / 256).max(2);
-                    for x in (l..r).step_by(stride as usize) {
-                        let mut position = (x as f64 - start - shifted * self.zoom) / span;
+                    let length = n(&c["lengthBeats"]) * self.zoom;
+                    let start = span.at(beat);
+                    // Place bins from the clip start, so a new window agrees.
+                    let stride = (length as i32 / 256).max(2);
+                    let from = l - (l - start.floor() as i32).rem_euclid(stride);
+                    for x in (from..r).step_by(stride as usize) {
+                        let mut position =
+                            ((x as f64 - start).max(0.) - shifted * self.zoom) / length;
                         if yes(&c["audio"]["looping"]) {
                             position = position.rem_euclid(1.);
                         }
@@ -1265,7 +1344,7 @@ impl Workspace {
                         n(&c["lengthBeats"]).max(1.)
                     };
                     let first = if period > 0. {
-                        ((self.beat(l as f64) - origin) / cycle).floor().max(0.)
+                        ((span.beat(l as f64) - origin) / cycle).floor().max(0.)
                     } else {
                         0.
                     };
@@ -1276,11 +1355,11 @@ impl Workspace {
                     };
                     for rep in 0..repeats.min(512) {
                         let a = origin + (first + rep as f64) * cycle;
-                        if self.at(a) >= r as f64 {
+                        if span.at(a) >= r as f64 {
                             break;
                         }
-                        let x = (self.at(a).floor() as i32).max(l);
-                        let stop = (self.at(a + n(&note["lengthBeats"])).ceil() as i32).min(r);
+                        let x = at(a).max(l);
+                        let stop = (span.at(a + n(&note["lengthBeats"])).ceil() as i32).min(r);
                         if stop <= x {
                             continue;
                         }
@@ -1315,44 +1394,6 @@ impl Workspace {
                             "",
                         );
                     }
-                }
-            }
-            if data.is_empty() && end - left >= 308 && bottom - GRID >= 155 {
-                let width = (end - left - 26).min(466);
-                let x = left + (end - left - width) / 2;
-                let y = GRID + (bottom - GRID - 146) / 2;
-                b.add("emptyStudio", "sheet", (x, y, width, 146), "", "");
-                b.text(
-                    "cap",
-                    (x + 22, y + 12, width - 44, 23),
-                    "ARRANGEMENT    /    AUDIO + MIDI",
-                );
-                b.text(
-                    "sheetTitle",
-                    (x + 22, y + 39, width - 44, 32),
-                    "Add your first track",
-                );
-                b.button("startTrack", (x + 22, y + 89, 116, 34), "+ New track", true);
-                if width >= 430 {
-                    b.button(
-                        "startInstrument",
-                        (x + 146, y + 89, 149, 34),
-                        "Add instrument",
-                        false,
-                    );
-                    b.button(
-                        "startSamples",
-                        (x + 303, y + 89, width - 325, 34),
-                        "Browse samples",
-                        false,
-                    );
-                } else {
-                    b.button(
-                        "startSamples",
-                        (x + 147, y + 89, width - 165, 34),
-                        "Samples",
-                        false,
-                    );
                 }
             }
         } else if self.page == Notes {
@@ -1416,14 +1457,14 @@ impl Workspace {
                 if y + line.h <= grid_top || y >= grid_end {
                     continue;
                 }
-                self.automation_points(b, t, y, line.h, 0., false);
+                self.automation_points(b, t, y, line.h, 0., false, &span);
                 for c in rows(&self.model["automationClips"])
                     .iter()
                     .filter(|c| c["laneId"] == t["id"])
                 {
                     let start = n(&c["startBeat"]);
-                    let x = (self.at(start) as i32).max(left);
-                    let r = (self.at(start + n(&c["lengthBeats"])) as i32).min(end);
+                    let x = at(start).max(lo);
+                    let r = at(start + n(&c["lengthBeats"])).min(hi);
                     if r <= x {
                         continue;
                     }
@@ -1436,16 +1477,51 @@ impl Workspace {
                         "background:#253a46;border:1px solid #4b8179;border-radius:5px",
                     );
                     b.text("muted", (x + 5, y + 4, r - x - 10, 20), s(&c["name"]));
-                    self.automation_points(b, c, y, line.h, start, true);
+                    self.automation_points(b, c, y, line.h, start, true, &span);
                 }
             }
         }
         if retained {
-            b.html.push_str("</div>");
-            if self.page == Arrange {
-                let l = (self.at(n(&self.model["rangeStart"])) as i32).max(left);
-                let r = (self.at(n(&self.model["rangeEnd"])) as i32).min(end);
-                b.add("","nohit",(l,96,r-l,GRID-96),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
+            b.html.push_str("</div></div>");
+        }
+        if self.page == Arrange {
+            if data.is_empty() && end - left >= 308 && bottom - GRID >= 155 {
+                let width = (end - left - 26).min(466);
+                let x = left + (end - left - width) / 2;
+                let y = GRID + (bottom - GRID - 146) / 2;
+                b.add("emptyStudio", "sheet", (x, y, width, 146), "", "");
+                b.text(
+                    "cap",
+                    (x + 22, y + 12, width - 44, 23),
+                    "ARRANGEMENT    /    AUDIO + MIDI",
+                );
+                b.text(
+                    "sheetTitle",
+                    (x + 22, y + 39, width - 44, 32),
+                    "Add your first track",
+                );
+                b.button("startTrack", (x + 22, y + 89, 116, 34), "+ New track", true);
+                if width >= 430 {
+                    b.button(
+                        "startInstrument",
+                        (x + 146, y + 89, 149, 34),
+                        "Add instrument",
+                        false,
+                    );
+                    b.button(
+                        "startSamples",
+                        (x + 303, y + 89, width - 325, 34),
+                        "Browse samples",
+                        false,
+                    );
+                } else {
+                    b.button(
+                        "startSamples",
+                        (x + 147, y + 89, width - 165, 34),
+                        "Samples",
+                        false,
+                    );
+                }
             }
         }
         if self.page == Arrange && self.side() > 0 {
@@ -1457,6 +1533,25 @@ impl Workspace {
         b.html.push_str(
             "<div id='cursor'><div class='cursorLine'></div><div class='cursorHandle'></div></div>",
         );
+    }
+    fn span(&self) -> Span {
+        if self.page == Notes || self.bottom() <= GRID {
+            return Span {
+                shift: self.left() as f64 - self.start * self.zoom,
+                zoom: self.zoom,
+                lo: self.left(),
+                hi: self.end(),
+            };
+        }
+        let ui = &self.timeline_ui;
+        // Clips cut off by the window need their ends and names out of sight.
+        let pad = ui.pad.0 + 240;
+        Span {
+            shift: 0.,
+            zoom: self.zoom,
+            lo: (ui.window_start - pad).max(0),
+            hi: ui.window_start + self.end() - self.left() + pad,
+        }
     }
     fn expression_lane(&self, b: &mut PageMarkup) {
         let left = self.left();
@@ -1636,14 +1731,24 @@ impl Workspace {
         self.height_grip(b, true, k, y, h);
     }
 
-    fn automation_points(&self, b: &mut PageMarkup, t: &V, y: i32, h: i32, start: f64, clip: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn automation_points(
+        &self,
+        b: &mut PageMarkup,
+        t: &V,
+        y: i32,
+        h: i32,
+        start: f64,
+        clip: bool,
+        span: &Span,
+    ) {
         let mut prev: Option<(i32, i32, &str)> = None;
         for (i, p) in rows(&t["points"]).iter().enumerate() {
-            let x = self.at(start + n(&p["beatPosition"])) as i32;
+            let x = span.at(start + n(&p["beatPosition"])).floor() as i32;
             let py = y + 6 + ((1. - n(&p["value"])) * (h - 12) as f64) as i32;
             if let Some((px, yy, curve)) = prev {
-                let a = px.max(self.left());
-                let z = x.min(self.end());
+                let a = px.max(span.lo);
+                let z = x.min(span.hi);
                 if a < z {
                     let gradient = if curve == "step" {
                         0.
@@ -1662,7 +1767,7 @@ impl Workspace {
                             gradient.atan().to_degrees()
                         ),
                     );
-                    if curve == "step" && x <= self.end() {
+                    if curve == "step" && x <= span.hi {
                         b.add(
                             "",
                             "nohit",
@@ -1674,7 +1779,7 @@ impl Workspace {
                 }
             }
             prev = Some((x, py, s(&p["curve"])));
-            if x >= self.left() && x < self.end() {
+            if x >= span.lo && x < span.hi {
                 b.add(
                     &format!(
                         "{}{}_{i}",

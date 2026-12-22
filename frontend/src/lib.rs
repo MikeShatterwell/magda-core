@@ -368,10 +368,9 @@ impl Workspace {
         }
         let pad = (b - a) * 0.12;
         let start = (a - pad).max(0.);
-        Some((
-            start,
-            ((self.end() - self.left() - 8).max(1) as f64 / (b + pad - start)).clamp(2., 512.),
-        ))
+        let zoom =
+            ((self.end() - self.left() - 8).max(1) as f64 / (b + pad - start)).clamp(2., 512.);
+        Some(((start * zoom).round() / zoom, zoom))
     }
     fn follow_song(&mut self) {
         if !self.song_pending
@@ -1038,7 +1037,7 @@ impl Workspace {
             }
             _ => response = self.interact(&data),
         }
-        if hint_visible || self.rebuild {
+        if hint_visible || (self.rebuild && !self.timeline_ui.reanchor) {
             self.timeline_ui.shift = false;
         }
         let edits = self.edit_tracks();
@@ -1059,7 +1058,9 @@ impl Workspace {
             };
             let new_timeline = self.rebuild && matches!(self.page, Arrange | Automation);
             if new_timeline {
-                self.timeline_ui.shift = false;
+                if !std::mem::take(&mut self.timeline_ui.reanchor) {
+                    self.timeline_ui.shift = false;
+                }
                 self.prepare_tracks();
             }
             let update_live = self.rebuild || telemetry;
@@ -1096,13 +1097,21 @@ impl Workspace {
                     .into_iter()
                     .filter_map(|name| self.doc.element_by_id(&name).map(|k| (k, name)))
                     .collect();
+                self.timeline_ui.labels = page
+                    .labels
+                    .into_iter()
+                    .filter_map(|(k, l, r, width)| {
+                        let node = self.doc.element_by_id(&format!("name{k}"))?;
+                        Some(timeline::Label { node, l, r, width })
+                    })
+                    .collect();
                 self.rebuild = false;
                 self.dirty = true;
             }
             if update_live && (self.monitor.is_none() || !self.docks.detached) {
                 self.live();
             }
-            if new_timeline && self.scroll > 0 {
+            if new_timeline {
                 self.doc.update(viewport);
                 self.position_tracks();
                 self.damage = Damage::Full;
@@ -1175,13 +1184,17 @@ impl Workspace {
     }
     fn render(&mut self) -> Option<&[u8]> {
         if self.dirty {
-            let delta = self.scroll - self.timeline_ui.painted_scroll;
-            let bottom = self.bottom();
-            let end = self.end();
+            let dy = self.scroll - self.timeline_ui.painted_scroll;
+            let dx = self.start_px() - self.timeline_ui.painted_start;
+            let (bottom, width) = (self.bottom(), self.end() - self.left());
             let slide = std::mem::take(&mut self.timeline_ui.shift)
-                && delta != 0
-                && end > 10
-                && delta.abs() < bottom - view::GRID - 10
+                && (dx != 0 || dy != 0)
+                && self.end() > 10
+                && dy.abs() < bottom - view::GRID - 10
+                && dx.abs() < width - 10
+                // Automation rows shade and label the full width.
+                && (dx == 0 || self.page == Arrange)
+                && self.zoom == self.timeline_ui.painted_zoom
                 && self.frame.len() == self.w as usize * self.h as usize * 4;
             if slide && let Some((x, y, w, h)) = self.control_bounds("loadingToggle") {
                 // The loading card is pinned to the window. Repair its current
@@ -1198,6 +1211,12 @@ impl Workspace {
                 }
             }
             self.timeline_ui.painted_scroll = self.scroll;
+            self.timeline_ui.painted_start = self.start_px();
+            self.timeline_ui.painted_zoom = self.zoom;
+            if slide {
+                self.reuse_frame(dx, dy);
+            }
+            self.timeline_ui.unhovered.clear();
             let (frame, engine) = self.doc.current_with_engine()?;
             self.renderer.set_backdrop(ruin::style::values::Color::rgba(
                 16. / 255.,
@@ -1209,17 +1228,6 @@ impl Workspace {
                 Damage::Paint(p) => Some(p.as_slice()),
                 _ => None,
             };
-            if slide {
-                let left_bar = yes(&self.model["preferences"]["ScrollbarOnLeft"]);
-                self.strips.extend(raster::shift_tracks(
-                    &mut self.frame,
-                    self.w,
-                    end,
-                    bottom,
-                    delta,
-                    left_bar,
-                ));
-            }
             if !self.strips.is_empty() {
                 for (x, y, w, h) in self.strips.drain(..) {
                     self.renderer

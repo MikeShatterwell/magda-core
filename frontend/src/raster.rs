@@ -123,6 +123,19 @@ pub(super) fn shift_tracks(
         (0, stop, end, 10),
     ]
 }
+pub(super) fn shift_time(
+    frame: &mut [u8],
+    width: i32,
+    (x, y, w, h): (i32, i32, i32, i32),
+    delta: i32,
+) {
+    let length = ((w - delta.abs()) * 4) as usize;
+    for row in y..y + h {
+        let at = |offset: i32| ((row * width + x + offset) * 4) as usize;
+        let src = at(delta.max(0));
+        frame.copy_within(src..src + length, at((-delta).max(0)));
+    }
+}
 pub(super) fn copy_strip(frame: &mut [u8], width: i32, x: i32, y: i32, w: i32, pixels: &[u8]) {
     let stride = width as usize * 4;
     for (row, src) in pixels.chunks_exact(w as usize * 4).enumerate() {

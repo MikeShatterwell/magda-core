@@ -78,8 +78,10 @@ impl Workspace {
         let f = f.powf(self.model["preferences"][key].as_f64().unwrap_or(25.) / 25.);
         let before = self.beat(x);
         self.zoom = (self.zoom * f).clamp(2., 512.);
-        self.start = (before - (x - self.left() as f64) / self.zoom).max(0.);
+        let start = (before - (x - self.left() as f64) / self.zoom).max(0.);
+        self.start = (start * self.zoom).round() / self.zoom;
         self.rebuild = true;
+        self.timeline_ui.reanchor = false;
     }
     pub(super) fn endpoints(&self) -> Vec<(usize, &V)> {
         let media = if matches!(self.route_field, 2 | 3) {
@@ -191,8 +193,11 @@ impl Workspace {
             }
             _ if yes(&e["ctrl"]) => self.zoom_at(x.max(self.left() as f64), 2f64.powf(dy * 1.5)),
             _ if shift || dx != 0. => {
-                self.start =
-                    (self.start - 500. * (if dx != 0. { dx } else { dy }) / self.zoom).max(0.)
+                let travel = 500. * if dx != 0. { dx } else { dy };
+                self.scroll_time(self.start - travel / self.zoom);
+                if self.page != Notes {
+                    return;
+                }
             }
             Notes => {
                 self.top = (self.top - step(dy) * 2).clamp(
@@ -209,6 +214,7 @@ impl Workspace {
                 return;
             }
         }
+        self.timeline_ui.reanchor = false;
         self.rebuild = true;
     }
     pub(super) fn matches(&self) -> Vec<(usize, &V)> {

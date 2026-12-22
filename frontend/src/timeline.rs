@@ -2,6 +2,9 @@
 use super::*;
 use view::{GRID, KEY, PageMarkup};
 
+pub(super) const RULER: i32 = 96;
+const THUMB: &str = "background:#546a80;border:2px solid #0a121b;border-radius:5px";
+
 #[derive(Clone, Copy)]
 pub(super) struct Bar {
     vertical: bool,
@@ -58,6 +61,13 @@ impl Bar {
         }
     }
 }
+// A clip name inside the time area, with its clip's extent.
+pub(super) struct Label {
+    pub node: ruin::dom::NodeId,
+    pub l: i32,
+    pub r: i32,
+    pub width: i32,
+}
 #[derive(Default)]
 pub(super) struct Timeline {
     pub fade: u8,
@@ -65,7 +75,17 @@ pub(super) struct Timeline {
     pub thumb_origin: i32,
     pub wheel_remainder: f64,
     pub painted_scroll: i32,
+    pub painted_start: i32,
+    pub painted_zoom: f64,
     pub shift: bool,
+    // The pending rebuild only extends the retained window.
+    pub reanchor: bool,
+    // Axes that ran out of retained content. Only these get a margin.
+    pub grow: (bool, bool),
+    pub window_start: i32,
+    pub pad: (i32, i32),
+    pub labels: Vec<Label>,
+    pub unhovered: Vec<String>,
     pub lanes: lane_layout::Lanes,
     pub palette: bool,
     pub arrange: usize,
@@ -187,6 +207,7 @@ impl Workspace {
             && yes(&self.model["preferences"]["MainViewScrollbarsAutoHide"])
         {
             self.rebuild = true;
+            self.timeline_ui.reanchor = false;
         }
         self.timeline_ui.fade = 26;
     }
@@ -205,11 +226,15 @@ impl Workspace {
                 "background:#0a121be0",
             );
             b.add(
-                if bar.vertical { "rowsThumb" } else { "" },
+                if bar.vertical {
+                    "rowsThumb"
+                } else {
+                    "timeThumb"
+                },
                 "nohit",
                 bar.bounds(true),
                 "",
-                "background:#546a80;border:2px solid #0a121b;border-radius:5px",
+                THUMB,
             );
         }
     }
@@ -236,7 +261,9 @@ impl Workspace {
         let value = ((now - bar.start as f64 - grab) / (bar.span - bar.size) as f64).clamp(0., 1.)
             * bar.maximum;
         if !bar.vertical {
-            self.start = value;
+            self.show_bars();
+            self.scroll_time(value);
+            return;
         } else if self.page == Notes {
             self.top = 127 - value.round() as i32;
         } else {
@@ -250,8 +277,26 @@ impl Workspace {
     pub(super) fn row_pad(&self) -> i32 {
         (self.bottom() - GRID).clamp(320, 1152)
     }
-    // Keep nearby rows on both sides. Ruin updates hit testing with the
-    // scroll offset and the raster pass moves already painted pixels.
+    pub(super) fn start_px(&self) -> i32 {
+        (self.start * self.zoom).round() as i32
+    }
+    // The time axis moves by whole pixels so painted columns can be reused.
+    pub(super) fn scroll_time(&mut self, to: f64) {
+        let before = self.start_px();
+        let had_bar = self.scroll_bars()[0].is_some();
+        let next = (to.max(0.) * self.zoom).round();
+        if next as i32 == before {
+            return;
+        }
+        self.start = next / self.zoom;
+        if self.scroll_bars()[0].is_some() != had_bar {
+            self.rebuild = true;
+            self.timeline_ui.reanchor = false;
+        }
+        self.slide();
+    }
+    // Keep nearby rows and bars on every side. Ruin updates hit testing with
+    // the scroll offset and the raster pass moves already painted pixels.
     pub(super) fn scroll_tracks(&mut self, to: i32) {
         let max = self.row_layout().max;
         let next = to.clamp(0, max);
@@ -259,36 +304,163 @@ impl Workspace {
             return;
         }
         self.scroll = next;
-        self.timeline_ui.shift = !self.dirty
-            && !self.rebuild
+        self.slide();
+    }
+    fn slide(&mut self) {
+        let retained = self.doc.element_by_id("timeViewport").is_some();
+        let pending = self.rebuild && !self.timeline_ui.reanchor;
+        let ui = &self.timeline_ui;
+        let smooth = !self.dirty
+            && !pending
+            && retained
             && self.nav.current.is_none()
-            && !self.timeline_ui.palette
+            && self.toast.is_empty()
+            && !ui.palette
             && !self.docks.manager
-            && self.doc.element_by_id("trackViewport").is_some();
-        if self.rebuild
-            || (next - self.timeline_ui.window_origin).abs() > self.row_pad()
-            || self.doc.element_by_id("trackViewport").is_none()
-        {
+            && !rows(&self.model["tracks"]).is_empty();
+        let outside = (
+            (self.start_px() - ui.window_start).abs() > ui.pad.0,
+            (self.scroll - ui.window_origin).abs() > ui.pad.1,
+        );
+        self.timeline_ui.shift = smooth;
+        if smooth {
+            self.drop_hover();
+        }
+        if pending || !retained || outside.0 || outside.1 {
+            // Keep a margin the other axis already has, for diagonal scrolling.
+            let pad = self.timeline_ui.pad;
+            let grow = &mut self.timeline_ui.grow;
+            *grow = (
+                grow.0 || outside.0 || pad.0 > 0,
+                grow.1 || outside.1 || pad.1 > 0,
+            );
+            self.timeline_ui.reanchor = smooth;
             self.rebuild = true;
-        } else {
+        } else if !self.rebuild {
             self.position_tracks();
         }
     }
+    // Content moves away from a resting pointer. Its highlight returns with
+    // the next move, and is repainted wherever that element has gone.
+    fn drop_hover(&mut self) {
+        let user = User::FIRST;
+        let mut node = self.doc.hovered(user);
+        while let Some(k) = node {
+            if let Some(name) = self.targets.get(&k) {
+                self.timeline_ui.unhovered.push(name.clone());
+                break;
+            }
+            node = self.doc.tree().get(k).and_then(|v| v.parent());
+        }
+        if self.doc.hovered(user).is_some() {
+            self.doc.set_hovered(user, None);
+        }
+    }
     pub(super) fn position_tracks(&mut self) {
+        let x = self.start_px();
         if let Some(node) = self.doc.element_by_id("trackViewport") {
             self.doc.scroll_to(node, (0., self.scroll as f32));
-            if let Some(thumb) = self.doc.element_by_id("rowsThumb")
-                && let Some(bar) = self.scroll_bars()[1]
-            {
-                let delta = bar.thumb - self.timeline_ui.thumb_origin;
-                self.doc.set_translate(thumb, Some((0., delta as f32)));
+        }
+        for name in ["timeViewport", "rulerViewport"] {
+            if let Some(node) = self.doc.element_by_id(name) {
+                self.doc.scroll_to(node, (x as f32, 0.));
             }
+        }
+        // A clip that starts before the view keeps its name in sight.
+        for &Label { node, l, r, width } in &self.timeline_ui.labels {
+            let offset = if l < x && r > x {
+                (x - l).min((r - l - width - 12).max(0))
+            } else {
+                0
+            };
+            self.doc
+                .set_translate(node, (offset > 0).then_some((offset as f32, 0.)));
+        }
+        self.place_cursor();
+        let [time, tracks] = self.scroll_bars();
+        if let Some(thumb) = self.doc.element_by_id("rowsThumb")
+            && let Some(bar) = tracks
+        {
+            let delta = bar.thumb - self.timeline_ui.thumb_origin;
+            self.doc.set_translate(thumb, Some((0., delta as f32)));
+        }
+        if let Some(thumb) = self.doc.element_by_id("timeThumb")
+            && let Some(bar) = time
+        {
+            let (x, y, w, h) = bar.bounds(true);
+            let style = format!("left:{x}px;top:{y}px;width:{w}px;height:{h}px;{THUMB}");
+            self.doc.set_attr(thumb, "style", Some(&style));
         }
     }
     pub(super) fn prepare_tracks(&mut self) {
-        self.scroll = self.scroll.clamp(0, self.row_layout().max);
+        let layout = self.row_layout();
+        self.scroll = self.scroll.clamp(0, layout.max);
+        self.start = f64::from(self.start_px()) / self.zoom;
         self.timeline_ui.window_origin = self.scroll;
+        self.timeline_ui.window_start = self.start_px();
+        let grow = std::mem::take(&mut self.timeline_ui.grow);
+        let width = (self.end() - self.left()).max(0);
+        self.timeline_ui.pad = (
+            if grow.0 { width * 3 / 4 } else { 0 },
+            if grow.1 { self.row_pad() } else { 0 },
+        );
         self.timeline_ui.thumb_origin = self.scroll_bars()[1].map_or(0, |bar| bar.thumb);
+    }
+    // Move what is already on screen and list the areas that still need paint.
+    pub(super) fn reuse_frame(&mut self, dx: i32, dy: i32) {
+        let (left, end, bottom) = (self.left(), self.end(), self.bottom());
+        let left_bar = yes(&self.model["preferences"]["ScrollbarOnLeft"]);
+        if dy != 0 {
+            self.strips.extend(raster::shift_tracks(
+                &mut self.frame,
+                self.w,
+                end,
+                bottom,
+                dy,
+                left_bar,
+            ));
+        }
+        if dx != 0 {
+            let right = if left_bar { end } else { end - 10 };
+            let height = bottom - RULER;
+            let area = (left, RULER, right - left, height - 10);
+            raster::shift_time(&mut self.frame, self.w, area, dx);
+            // The playhead moves with the bars but overhangs both edges.
+            let beat = n(&self.transport["positionBeats"]);
+            let x = self.at(beat).round() as i32;
+            for edge in [left, end] {
+                if (x - edge).abs() < 14 || (x + dx - edge).abs() < 14 {
+                    self.strips
+                        .push((edge - 8, RULER, (self.w - edge + 8).min(16), height));
+                }
+            }
+            // Names follow the view edge. Old ones have moved with the bars.
+            let now = self.start_px();
+            let names = self
+                .timeline_ui
+                .labels
+                .iter()
+                .filter(|v| [now, now - dx].iter().any(|x| v.l < *x && v.r > *x))
+                .map(|v| v.width + 16 + dx.abs())
+                .max()
+                .unwrap_or(0)
+                .min(right - left);
+            // Each strip has a fixed cost, so join neighbours.
+            if dx > 0 {
+                self.strips
+                    .push((right - dx, RULER, end - right + dx, height));
+            } else if right < end {
+                self.strips.push((right, RULER, end - right, height));
+            }
+            let exposed = names.max(-dx);
+            if exposed > 0 {
+                self.strips.push((left, RULER, exposed, height));
+            }
+            self.strips.push((0, bottom - 10, end, 10));
+        }
+        for name in std::mem::take(&mut self.timeline_ui.unhovered) {
+            self.strips.extend(self.control_bounds(&name));
+        }
     }
     pub(super) fn mixer_fx(&self) -> i32 {
         if yes(&self.model["preferences"]["MixerShowFxChain"]) {
