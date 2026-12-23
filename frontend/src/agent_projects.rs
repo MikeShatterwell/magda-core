@@ -353,7 +353,7 @@ impl Workspace {
         };
         b.add(
             "agentProjects",
-            if count > 0 { "agentFind" } else { "control" },
+            if count > 0 { "agentFind" } else { "tab" },
             area,
             &label,
             "",

@@ -139,21 +139,21 @@ impl Workspace {
             b.item(
                 &format!("pan{k}"),
                 (x + half + 4, top + 31, half, 28),
-                &format!("Pan {:+.0}", self.strip_value(t, "pan") * 100.),
+                &format!("Pan {}", view::pan(self.strip_value(t, "pan"))),
             );
             if bottom - top >= 92 {
-                b.button(
-                    &format!("dockMute{k}"),
-                    (x, top + 64, 44, 26),
-                    "M",
-                    yes(&t["muted"]),
-                );
-                b.button(
-                    &format!("dockSolo{k}"),
-                    (x + 48, top + 64, 44, 26),
-                    "S",
-                    yes(&t["soloed"]),
-                );
+                for (dx, name, field, label, lit) in [
+                    (0, "dockMute", "muted", "M", "mutedSwitch"),
+                    (48, "dockSolo", "soloed", "S", "soloSwitch"),
+                ] {
+                    b.add(
+                        &format!("{name}{k}"),
+                        if yes(&t[field]) { lit } else { "switch" },
+                        (x + dx, top + 64, 44, 26),
+                        label,
+                        "",
+                    );
+                }
                 b.button(
                     &format!("chain{k}"),
                     (x + 96, top + 64, width - 102, 26),
@@ -173,19 +173,20 @@ impl Workspace {
     }
     fn dock_chain(&self, b: &mut PageMarkup, top: i32, bottom: i32) {
         b.text("title", (16, top, 132, 26), s(&self.track()["name"]));
-        b.button("dockAdd", (16, top + 29, 116, 27), "+ Device", false);
         if bottom - top >= 125 {
-            b.button(
+            b.adder(
                 "dockInstrument",
-                (16, top + 62, 126, 27),
+                (16, top + 32, 134, 28),
                 if self.instrument_slot().is_some() {
                     "Swap instrument"
                 } else {
                     "+ Instrument"
                 },
-                true,
             );
-            b.button("dockEffect", (16, top + 95, 126, 27), "+ Effect", false);
+            b.adder("dockEffect", (16, top + 65, 134, 28), "+ Effect");
+            b.add("dockAdd", "tab", (16, top + 98, 134, 27), "Browse all", "");
+        } else {
+            b.adder("dockAdd", (16, top + 29, 134, 27), "+ Device");
         }
         let devices = self.track_devices(self.track);
         // Hold this space open, so selecting a device never moves the others.

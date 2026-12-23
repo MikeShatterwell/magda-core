@@ -8,10 +8,13 @@ pub(super) struct Navigation {
     pub hover_ticks: u8,
     pub mouse: (i32, i32),
 }
+fn switched(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
 fn read_only(name: &str) -> bool {
     matches!(
         name.trim_end_matches(|c: char| c.is_ascii_digit()),
-        "vol" | "pan" | "fader" | "entry"
+        "vol" | "pan" | "fader" | "masterFader" | "masterPan" | "entry"
     )
 }
 impl Workspace {
@@ -171,10 +174,10 @@ impl Workspace {
                 .and_then(|v| v.parse::<i64>().ok())
             {
                 let row = find(&self.model["tracks"], track);
-                let flag = |field: &str| if yes(&row[field]) { "on" } else { "off" };
+                let flag = |field: &str| switched(yes(&row[field]));
                 let value = match prefix {
                     "vol" | "fader" => view::db(n(&row["volume"])),
-                    "pan" => format!("{:+.0}", n(&row["pan"]) * 100.),
+                    "pan" => view::pan(n(&row["pan"])),
                     "mute" => flag("muted").into(),
                     "solo" => flag("soloed").into(),
                     "arm" => flag("recordArmed").into(),
@@ -196,7 +199,18 @@ impl Workspace {
         }
         match name {
             "menu" => "Search commands   /   Ctrl + K".into(),
-            "home" => "Return to start".into(),
+            "home" => "Return to start   /   Home".into(),
+            "play" => format!("{label}   /   Space"),
+            "loop" => format!("Loop {}", switched(yes(&self.transport["loopEnabled"]))),
+            "click" => format!("Metronome {}   /   C", switched(yes(&self.mix["click"]))),
+            "undo" => "Undo   /   Ctrl + Z".into(),
+            "redo" => "Redo   /   Ctrl + Y".into(),
+            "signature" => format!("Time signature {label}   /   Project settings"),
+            "masterFader" => format!("Master / Volume {}", view::db(n(&self.mix["volume"]))),
+            "masterPan" => format!("Master / Pan {}", view::pan(n(&self.mix["pan"]))),
+            "masterMute" => format!("Master / Mute {}", switched(yes(&self.mix["muted"]))),
+            "masterSound" => "Open Sound   /   V".into(),
+            "masterEntry" => "Master / Type a gain".into(),
             "agentProjects" => format!("{label} / Projects and recent renders"),
             _ if matches!(
                 input::split(name).0,

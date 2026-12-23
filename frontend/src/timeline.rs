@@ -470,6 +470,6 @@ impl Workspace {
         }
     }
     pub(super) fn mixer_height(&self) -> i32 {
-        (self.h - 363 - 27 * self.mixer_fx()).max(44)
+        (self.h - 351 - 27 * self.mixer_fx()).max(44)
     }
 }

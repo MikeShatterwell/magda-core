@@ -626,21 +626,19 @@ impl Workspace {
 impl Workspace {
     pub(super) fn chain_buttons(&self, b: &mut PageMarkup, x: i32, y: i32, w: i32) {
         let split = (w * 3 / 5).min(w - 76);
-        b.button(
+        b.adder(
             "quickInstrument",
-            (x, y, split - 3, 30),
+            (x, y, split - 3, 28),
             if self.instrument_slot().is_some() {
                 "Swap instrument"
             } else {
                 "+ Instrument"
             },
-            true,
         );
-        b.button(
+        b.adder(
             "quickEffect",
-            (x + split + 3, y, w - split - 3, 30),
+            (x + split + 3, y, w - split - 3, 28),
             "+ Effect",
-            false,
         );
     }
     pub(super) fn device_starter(&self, b: &mut PageMarkup, x: i32, y: i32, w: i32) {

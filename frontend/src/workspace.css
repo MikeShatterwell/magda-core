@@ -1,15 +1,17 @@
 /* Logical pixels. Match OST Maker's Ruin studio controls. Mint marks
-   playback and toggles, amber marks navigation and primary actions. */
+   playback and toggles, amber marks navigation and primary actions.
+   Fill a button with colour only for a page's main action or a live state.
+   Mute is amber, solo is blue and record is red everywhere. */
 body { user-select:none; width:100vw; height:100vh; overflow:hidden; margin:0; background:#0d141f; color:#e4ebf5; font:13px Inter; }
 div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .box { position:absolute; display:flex; align-items:center; }
-.bar { background:#172231; border-bottom:1px solid #314053; }
+.bar { background:#16202d; border-bottom:1px solid #27354a; }
 .brand { color:#65eed1; font-size:17px; font-weight:800; letter-spacing:2px; }
 .title { font-weight:650; font-size:14px; }
 .muted { color:#aab6c5; font-size:11px; }
 .cap { color:#b9c9df; font-size:10px; font-weight:650; letter-spacing:1.4px; }
 .control,.tab,.hot,.danger,.switch,.lit { justify-content:center; border-radius:5px; font-weight:600; font-size:12px; }
-.control,.switch { background:#253246; border:1px solid #3b4a60; }
+.control,.switch { background:#223044; border:1px solid #30405a; border-top-color:#3d4f6b; }
 .tab { color:#afbed2; }
 .hot { background:#74e8ce; color:#102822; }
 .mutedSwitch { background:#ffba7f;color:#432510;justify-content:center;border-radius:5px;font-weight:700;font-size:12px; }
@@ -18,16 +20,22 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .control:hover,.switch:hover,.tab:hover,.item:hover { background:#2d4056; color:white; }
 .hot:hover,.lit:hover { background:#a2ffea; color:#14382d; }
 .control:active,.hot:active,.switch:active { background:#d7fced; color:#0d141f; }
-.row,.odd,.sel { border-bottom:1px solid #28364a; }
-.row { background:#192331; }
-.odd { background:#111b28; }
-.sel { background:#193b3b; }
+.row,.odd,.sel { border-bottom:1px solid #222f41; }
+.row { background:#141e2b; }
+.odd { background:#111a26; }
+.head { background:#182332; }
+.sel { background:#1f3442; }
+.lane { background:#172733; }
+.strip { background:#172130; border:1px solid #223045; border-radius:0 0 7px 7px; }
+.sel.strip { background:#1f3442; border-color:#3b6474; }
 .item { background:#1d2939; border-radius:5px; padding:0 10px; }
-.grid { background:#314053; pointer-events:none; }
-.tick { color:#afbed2; font-size:11px; padding-left:5px; border-left:1px solid #354357; pointer-events:none; }
+.grid { background:#35455c; pointer-events:none; }
+.beat { background:#253245; }
+.step { background:#1b2635; }
+.tick { color:#c0cddf; font-size:11px; font-variant-numeric:tabular-nums; padding-left:5px; border-left:1px solid #354357; pointer-events:none; }
 .clip,.note { color:#12212d; border-radius:4px; font-size:11px; font-weight:700; padding:0 6px; border:1px solid #00000028; }
 .clip { align-items:flex-start; padding-top:4px; }
-.note { padding:0; border-radius:2px; }
+.note { padding:0 0 0 4px; border-radius:3px; font-size:10px; }
 .chosen { border:2px solid white; }
 .clip:hover,.note:hover { border:1px solid #fff; }
 .dot { border-radius:50%; background:#65eed1; }
@@ -40,10 +48,11 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .cursorHandle { position:absolute; pointer-events:none; left:0; top:0; width:12px; height:7px; background:#ffbc78; border-radius:0 0 6px 6px; }
 #miniScope { background:#0b1623; border-color:#374961; }
 #miniScope:hover { background:#193b3b; border-color:#68d2bb; }
-#counter { color:#83f1d9; font-weight:650; font-size:15px; }
+#counter { color:#83f1d9; }
 #status { color:#b9c9df; font-size:12px; }
 #ghost { position:absolute; pointer-events:none; border-radius:4px; border:1px solid white; background:#c5fff044; }
-.sheet { background:#16202e; border:1px solid #3b4a60; border-radius:12px; }
+.sheet { background:#17212f; border:1px solid #3a4a62; border-radius:12px; box-shadow:0 18px 50px #00000080; }
+.menu { border-radius:9px; box-shadow:0 10px 30px #00000090; }
 .sheetTitle { color:#f1f4f8; font-size:18px; font-weight:700; }
 .fieldLabel { color:#bfcadd; font-size:12px; font-weight:600; }
 .entryFocus { background:#0d1520; border:1px solid #74e8ce; color:#adf2de; border-radius:5px; padding:0 9px; }
@@ -66,10 +75,14 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .marker { color:#ffd1b2; background:#4e362a; font-size:11px; font-weight:600; padding:0 4px; border-radius:2px; }
 .marker:hover { background:#815538; }
 
-#record { padding-left:9px; }
-#play { border:1px solid #afffeb; font-weight:700; padding-left:13px; }
-#counter { background:#0d1520; border:1px solid #324355; border-radius:5px; justify-content:center; }
-.scale { font-size:10px; color:#aab6c5; }
+.lcd { background:#0a111b; border:1px solid #2a3a4f; border-top-color:#1a2636; border-radius:7px; }
+#counter { justify-content:center; font-size:17px; font-weight:700; font-variant-numeric:tabular-nums; }
+#clock { justify-content:center; color:#93a6bf; font-size:12px; font-weight:550; font-variant-numeric:tabular-nums; }
+.reader { justify-content:center; color:#dfe9f5; font-size:13px; font-weight:650; border-radius:4px; font-variant-numeric:tabular-nums; }
+.reader:hover { background:#1b2a3d; color:white; }
+.unit { justify-content:center; color:#71849d; font-size:9px; font-weight:650; letter-spacing:0.8px; pointer-events:none; }
+.rule { background:#2c3b50; }
+.scale { font-size:9px; color:#8b9db5; font-variant-numeric:tabular-nums; }
 .faderCap { background:linear-gradient(180deg,#e3effa,#8ca4bf); border:1px solid #c6d6ea; border-radius:3px; }
 .emptySlot { background:#131e2d; border:1px solid #273648; border-radius:5px; color:#52657e; justify-content:center; font-size:17px; }
 .emptySlot:hover { color:#c0d0e4; background:#233349; }
@@ -100,7 +113,6 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .entry { background:#101a29; color:#d7e5f6; border:1px solid #384c64; border-radius:5px; }
 .item.on { background:#173e40; color:#adf5e5; border-left:3px solid #71ebd2; }
 
-.homeInk { background:#dce6f3; }
 .title.agentInfo { color:#f3ebff; }
 .muted.agentInfo { color:#d6c4f3; }
 
@@ -140,7 +152,7 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 
 .paneFrame { border:1px solid #2a384c; border-radius:7px; background:#111b28; }
 .paneFrame.lit { border:1px solid #4d8f86; background:#111b28; }
-.paneHead { background:#172231; border-radius:6px 6px 0 0; }
+.paneHead { background:#141e2b; border-radius:6px 6px 0 0; }
 .paneTab { justify-content:center; font-size:12px; font-weight:600; color:#8fa1b8; border-radius:4px; padding:0 6px; }
 .paneTab:hover { background:#2d4056; color:white; }
 .paneTab.on { color:#e8f1fb; background:#22334a; }
@@ -150,4 +162,41 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .paneBar:hover,.paneBar:active { background:#74e8ce; }
 .menuRow { border-radius:4px; padding:0 9px; font-size:12px; color:#c9d6e6; }
 .menuRow:hover { background:#2d4056; color:white; }
+.menuRow.warn { color:#ff9dab; }
+.menuRow.warn:hover { background:#5a2632; color:#ffe3e7; }
+.menuKey { justify-content:flex-end; color:#8092aa; font-size:11px; pointer-events:none; }
 .menuRow.on { color:#83f1d9; background:#163833; }
+
+.icon { position:absolute; pointer-events:none; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+.icon .f { fill:currentColor; }
+.ink { color:#dce6f3; }
+.soft { color:#afbed2; }
+.dim { color:#4c5c71; }
+.go { color:#7ff0d8; }
+.adder { color:#8fe9d6; }
+.adder:hover { color:#c4fff2; }
+.soloSwitch { background:#74b9ff; color:#0c2440; justify-content:center; border-radius:5px; font-weight:700; font-size:12px; }
+.mutedSwitch:hover { background:#ffd0a4; }
+.soloSwitch:hover { background:#a6d3ff; }
+.level { background:#121c29; padding-bottom:2px; font-variant-numeric:tabular-nums; }
+.masterBed { background:#0f1824; border-left:1px solid #2c3b50; }
+
+.toggle { border-radius:6px; }
+.toggle:hover { background:#223044; }
+.track { background:#2b3a50; border:1px solid #3f526d; border-radius:10px; }
+.track.on { background:#3fae98; border-color:#74e8ce; }
+.knob { background:#f2f7fc; border-radius:50%; }
+
+.ivory { background:#b4c0cf; }
+.ivory.edge { border-bottom:1px solid #5d6b7f; }
+.seam { background:#5d6b7f; }
+.ebony { background:#17202d; color:#8d9db3; border-radius:0 3px 3px 0; border-bottom:2px solid #0a1019; font-size:9px; padding-left:7px; }
+.pitchName { justify-content:flex-end; color:#5b6a7e; font-size:10px; }
+.pitchName.root { color:#16202d; font-weight:750; }
+.beyond { background:#070c1299; border-left:1px solid #54677f; }
+
+.cell { background:#17222f; border:1px solid #202e40; border-radius:5px; }
+.cell.strong { background:#202e41; border-color:#2b3b51; }
+.cell:hover { background:#2f4760; }
+.stepBeat { justify-content:center; color:#6f829b; font-size:10px; font-variant-numeric:tabular-nums; }
+.stepBeat.whole { color:#dfe9f5; font-size:13px; font-weight:650; }

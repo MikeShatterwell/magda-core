@@ -180,7 +180,13 @@ impl Workspace {
         let mut right = w - 12;
         let mut put = |b: &mut PageMarkup, name: &str, width: i32, label: &str, on: bool| {
             right -= width;
-            b.button(name, (right, 11, width - 6, 31), label, on);
+            b.add(
+                name,
+                if on { "lit" } else { "tab" },
+                (right, 11, width - 6, 31),
+                label,
+                "",
+            );
         };
         let save = if self.external.is_object() {
             "Save As"
@@ -366,7 +372,7 @@ impl Workspace {
                 .filter(|k| !(self.docks.detached && *k == FLOW))
                 .collect();
             let (x, y, w, h) = area(392, kinds.len() as i32 + 1, "winMenu");
-            b.add("winList", "sheet", (x, y, w, h), "", "");
+            b.add("winList", "sheet menu", (x, y, w, h), "", "");
             b.text("cap", (x + 14, y + 5, 170, row), "WINDOWS");
             let open = |k: &usize| {
                 self.board.tree["all"]
@@ -381,6 +387,10 @@ impl Workspace {
                     WINDOWS[*k].0,
                     "",
                 );
+                if open(k) {
+                    let area = (x + 168, y + 5 + (i as i32 + 1) * row, 18, row - 2);
+                    icons::draw(b, area, 12, icons::CHECK, "#83f1d9");
+                }
             }
             let x = x + 202;
             b.text("cap", (x + 7, y + 5, 170, row), "LAYOUTS");
@@ -416,31 +426,45 @@ impl Workspace {
             }
             return;
         }
-        let items = [
-            ("menu", "All commands   Ctrl + K"),
-            ("browse", "Add a device"),
-            ("samples", "Samples   F12"),
-            ("recentOpen", "Capture recent audio"),
-            ("chatOpen", "AI chat"),
-            ("agentProjects", "Agents"),
-            ("ost", "OST Maker"),
-            ("undo", "Undo"),
-            ("redo", "Redo"),
-            ("history", "Edit history"),
-            ("winShow6", "Project"),
-            ("cmd24576", "Preferences"),
-            ("guide", "Help"),
+        // Each group ends with a rule.
+        let groups: [&[(&str, &str, &str)]; 4] = [
+            &[
+                ("menu", "All commands", "Ctrl + K"),
+                ("browse", "Add a device", "F8"),
+                ("samples", "Samples", "F12"),
+                ("recentOpen", "Capture recent audio", ""),
+            ],
+            &[
+                ("chatOpen", "AI chat", ""),
+                ("agentProjects", "Agents", ""),
+                ("ost", "OST Maker", ""),
+            ],
+            &[
+                ("undo", "Undo", "Ctrl + Z"),
+                ("redo", "Redo", "Ctrl + Y"),
+                ("history", "Edit history", ""),
+            ],
+            &[
+                ("winShow6", "Project", ""),
+                ("cmd24576", "Preferences", "Ctrl + ,"),
+                ("guide", "Help", ""),
+            ],
         ];
-        let (x, y, w, h) = area(230, items.len() as i32, "winMore");
-        b.add("winList", "sheet", (x, y, w, h), "", "");
-        for (i, (name, label)) in items.iter().enumerate() {
-            b.add(
-                name,
-                "menuRow",
-                (x + 7, y + 7 + i as i32 * row, w - 14, row - 2),
-                label,
-                "",
-            );
+        let lines: i32 = groups.iter().map(|g| g.len() as i32).sum();
+        let (x, y, w, h) = area(252, lines, "winMore");
+        let gap = if row < 27 { 0 } else { 9 };
+        b.add("winList", "sheet menu", (x, y, w, h + gap * 3), "", "");
+        let mut top = y + 7;
+        for (g, group) in groups.into_iter().enumerate() {
+            if g > 0 && gap > 0 {
+                b.rect("nohit rule", (x + 12, top + 4, w - 24, 1));
+                top += gap;
+            }
+            for (name, label, keys) in group {
+                b.add(name, "menuRow", (x + 7, top, w - 14, row - 2), label, "");
+                b.text("menuKey", (x + w - 106, top, 90, row - 2), keys);
+                top += row;
+            }
         }
     }
 }
@@ -645,6 +669,7 @@ impl Shell {
                 data["kind"] = json!("snapshot");
                 data["transport"] = c.transport.clone();
                 data["meters"] = c.meters.clone();
+                data["mix"] = c.mix.clone();
                 data["external"] = c.external.clone();
                 data["live"] = c.activity.clone();
                 self.send(Some(kind), data, out);

@@ -28,7 +28,7 @@ pub(super) fn example() -> V {
         clips.push(json!({"id":i+12,"name":name,"trackId":i,"type":"midi","view":"arrangement","startBeat":i%3*4,"lengthBeats":8,"notes":notes,"midiEvents":events}));
     }
     json!({"kind":"snapshot","revision":7,"project":{"open":true,"name":"Studio session","path":"demo","sampleRate":48000,"tempo":110,"timeSignatureNumerator":4,"timeSignatureDenominator":4,"loopStartBeats":4,"loopEndBeats":16},
- "transport":{"positionBeats":3.5,"playing":false},"tracks":tracks,"clips":clips,"selection":{"clipId":12},
+ "transport":{"positionBeats":3.5,"playing":false},"mix":{"volume":0.9,"pan":0.0,"muted":false,"click":false,"undo":true,"redo":false},"tracks":tracks,"clips":clips,"selection":{"clipId":12},
  "devices":[{"trackId":0,"name":"Piano","devicePath":{"trackId":0,"topLevelDeviceId":1}}],
  "session":{"scenes":[{"id":40,"sceneIndex":0,"name":"Intro"}],"slots":[{"trackId":0,"sceneIndex":0,"clipId":12}]},
  "lanes":[{"type":"absolute","id":3,"name":"Volume","points":[{"beatPosition":2,"value":0.5,"curve":"linear"},{"beatPosition":8,"value":0.8,"curve":"bezier"}]}]})
@@ -2862,7 +2862,7 @@ fn mixer_accessibility_exposes_values_and_live_ownership_without_moving_faders()
     let fader = item("fader0");
     assert!(yes(&fader["readOnly"]));
     assert_eq!(fader["title"], "Felt piano / Volume -1.4 dB You");
-    assert_eq!(item("pan1")["title"], "Cello ensemble / Pan +12 Agent");
+    assert_eq!(item("pan1")["title"], "Cello ensemble / Pan 12 R Agent");
     assert_eq!(
         item("agentLocate")["title"],
         "Locate agent / Composer / Writing MIDI / Cello ensemble"
@@ -3572,4 +3572,79 @@ fn slot_views_render() {
     check_frame(&mut a, "SlotSmall");
     a.event(json!({"kind":"size","width":1920,"height":1080}));
     check_frame(&mut a, "SlotWide");
+}
+
+#[test]
+fn the_master_strip_edits_the_master_and_never_a_track() {
+    let mut a = ui();
+    click(&mut a, "page2");
+    let fader = center(&a, "masterFader");
+    let drag = gesture(&mut a, fader, 0, 40, 1);
+    assert_eq!(drag["op"], "workspace.mix");
+    assert!(n(&drag["args"]["volume"]) > 0. && n(&drag["args"]["volume"]) < 2.);
+    let pan = center(&a, "masterPan");
+    let args = gesture(&mut a, pan, -35, 0, 1)["args"].clone();
+    assert_eq!(args, json!({"pan":-0.5}));
+    assert_eq!(gesture(&mut a, pan, 0, 0, 2)["args"], json!({"pan":0.0}));
+    assert_eq!(click(&mut a, "masterMute")["args"], json!({"muted":true}));
+    click(&mut a, "masterEntry");
+    a.event(json!({"kind":"key","key":"-","text":"-"}));
+    a.event(json!({"kind":"key","key":"6","text":"6"}));
+    let typed = click(&mut a, "accept");
+    assert_eq!(typed["op"], "workspace.mix");
+    assert!((n(&typed["args"]["volume"]) - 0.501).abs() < 0.001);
+    click(&mut a, "masterSound");
+    assert_eq!(a.page, Sound);
+}
+#[test]
+fn a_host_without_a_master_channel_shows_no_master_strip() {
+    let mut a = Workspace::new();
+    let mut v = example();
+    v.as_object_mut().unwrap().remove("mix");
+    a.event(v);
+    a.event(json!({"kind":"size","width":1280,"height":760}));
+    click(&mut a, "page2");
+    assert!(a.doc.element_by_id("masterFader").is_none());
+    assert_eq!(a.master_width(), 0);
+}
+#[test]
+fn the_display_counts_bars_beats_and_sixteenths_in_the_song_metre() {
+    let mut a = ui();
+    let bar = a.bar();
+    for (beats, text) in [
+        (0., "1.1.1"),
+        (3.5, "1.4.3"),
+        (4., "2.1.1"),
+        (9.75, "3.2.4"),
+    ] {
+        assert_eq!(a.position_text(beats, bar), text);
+    }
+    let mut v = example();
+    v["project"]["timeSignatureNumerator"] = json!(7);
+    v["project"]["timeSignatureDenominator"] = json!(8);
+    a.event(v);
+    let bar = a.bar();
+    for (beats, text) in [(3.5, "2.1.1"), (3.25, "1.7.2"), (0.5, "1.2.1")] {
+        assert_eq!(a.position_text(beats, bar), text);
+    }
+}
+#[test]
+fn transport_icons_send_their_commands_and_say_their_state() {
+    let mut a = ui();
+    assert_eq!(click(&mut a, "click")["args"]["id"], 0x200d);
+    assert_eq!(click(&mut a, "undo")["args"]["id"], 0x1000);
+    let label = |a: &Workspace, name: &str| {
+        let all = a.accessibility();
+        let row = rows(&all["controls"])
+            .iter()
+            .find(|v| v["id"] == name)
+            .cloned();
+        s(&row.unwrap()["title"]).to_owned()
+    };
+    assert!(label(&a, "click").starts_with("Metronome off"));
+    let mut mix = example()["mix"].clone();
+    mix["click"] = json!(true);
+    a.event(json!({"kind":"tick","transport":example()["transport"],"mix":mix}));
+    assert!(label(&a, "click").starts_with("Metronome on"));
+    assert!(label(&a, "play").starts_with("Play"));
 }

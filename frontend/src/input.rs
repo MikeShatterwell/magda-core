@@ -854,7 +854,10 @@ impl Workspace {
                         self.rebuild = true;
                         return V::Null;
                     }
-                    if matches!(what, "fader" | "pan" | "vol" | "mixGain") {
+                    if matches!(
+                        what,
+                        "fader" | "pan" | "vol" | "mixGain" | "masterFader" | "masterPan"
+                    ) {
                         let value = self.mix_drag(p, x, y, yes(&e["shift"]));
                         self.press.as_mut().unwrap().preview = Some(value);
                         self.rebuild = true;
@@ -958,6 +961,8 @@ impl Workspace {
                             | "pan"
                             | "vol"
                             | "mixGain"
+                            | "masterFader"
+                            | "masterPan"
                             | "param"
                     ) {
                         top = y - 5.;
@@ -1547,6 +1552,11 @@ impl Workspace {
                 let value = self.mix_drag(&p, x, y, shift);
                 return op("tracks.update", json!({"trackId":k,(field):value}));
             }
+            "masterFader" | "masterPan" if drag || p.clicks >= 2 => {
+                let field = if what == "masterPan" { "pan" } else { "volume" };
+                let value = self.mix_drag(&p, x, y, shift);
+                return op("workspace.mix", json!({(field):value}));
+            }
             "device" => return self.release_slot(&p, x, y),
             "soundView" if !drag => return self.sound_press(k as usize, x, y, p.clicks),
             "param" if p.clicks >= 2 => return self.rack_action("rackReset", k as usize),
@@ -1580,8 +1590,12 @@ impl Workspace {
 
     fn mix_drag(&self, p: &Press, x: f64, y: f64, shift: bool) -> f64 {
         let (what, k) = split(&p.target);
-        let t = find(&self.model["tracks"], k);
-        if what == "pan" {
+        let t = if what.starts_with("master") {
+            &self.mix
+        } else {
+            find(&self.model["tracks"], k)
+        };
+        if matches!(what, "pan" | "masterPan") {
             if p.clicks >= 2 {
                 return 0.;
             }
@@ -2016,6 +2030,17 @@ impl Workspace {
                     json!({"generation":self.external["generation"]}),
                 );
             }
+            "click" => return cmd(0x200d),
+            "signature" => return project::open("settings"),
+            "masterMute" => {
+                return op("workspace.mix", json!({"muted":!yes(&self.mix["muted"])}));
+            }
+            "masterSound" => return self.action("miniScope"),
+            "masterEntry" => {
+                self.gain_track = Some(MASTER);
+                self.query.clear();
+                self.editing = Some("Master  /  Gain in dB".into());
+            }
             "undo" => return cmd(0x1000),
             "redo" => return cmd(0x1001),
             "home" => {
@@ -2097,7 +2122,7 @@ impl Workspace {
                 match self.editing.take().as_deref() {
                     Some(label) if label.ends_with("  /  Gain in dB") => {
                         if let Some(track) = self.gain_track.take()
-                            && !find(&self.model["tracks"], track).is_null()
+                            && (track == MASTER || !find(&self.model["tracks"], track).is_null())
                             && let Ok(db) = q.parse::<f64>()
                             && (-100.0..=6.021).contains(&db)
                         {
@@ -2106,6 +2131,9 @@ impl Workspace {
                             } else {
                                 10f64.powf(db / 20.).min(2.)
                             };
+                            if track == MASTER {
+                                return op("workspace.mix", json!({"volume":v}));
+                            }
                             return op("tracks.update", json!({"trackId":track,"volume":v}));
                         }
                         self.status = "Enter a gain from -100 to +6 dB.".into();

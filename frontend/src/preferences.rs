@@ -830,12 +830,7 @@ impl Preferences {
                     let item = &self.values[CHANNELS[self.section]][i];
                     let on = yes(&item["enabled"]);
                     b.text("fieldLabel", (l, top, w - 170, 33), s(&item["name"]));
-                    b.button(
-                        &format!("prefChannel{i}"),
-                        (r - 114, top, 114, 33),
-                        if on { "Enabled" } else { "Off" },
-                        on,
-                    );
+                    b.toggle(&format!("prefChannel{i}"), (r - 114, top, 114, 33), on);
                 } else if i == 5 {
                     b.button(
                         "prefDriver",
@@ -880,17 +875,28 @@ impl Preferences {
                     );
                     b.button(&format!("prefPlus{i}"), (r - 36, top, 36, 33), ">", false);
                 } else if step == 0 {
-                    b.button(
-                        &format!("prefValue{i}"),
-                        (r - 96, top, 96, 33),
-                        if yes(v) { "On" } else { "Off" },
-                        yes(v),
-                    );
+                    b.toggle(&format!("prefValue{i}"), (r - 96, top, 96, 33), yes(v));
                 } else {
+                    // A number needs less room than a path or a name.
+                    let middle = if step > 0 {
+                        middle.max(r - 190)
+                    } else {
+                        middle
+                    };
                     let pad = if step > 0 { 40 } else { 0 };
                     if step > 0 {
-                        b.button(&format!("prefMinus{i}"), (middle, top, 36, 33), "-", false);
-                        b.button(&format!("prefPlus{i}"), (r - 36, top, 36, 33), "+", false);
+                        for (name, x, shape, label) in [
+                            ("prefMinus", middle, icons::MINUS, "Less"),
+                            ("prefPlus", r - 36, icons::PLUS, "More"),
+                        ] {
+                            b.icon(
+                                &format!("{name}{i}"),
+                                "control",
+                                (x, top, 36, 33),
+                                (shape, 12, "soft"),
+                                label,
+                            );
+                        }
                     }
                     let edit = self.edit.as_ref().filter(|e| e.index == i);
                     let text = if let Some(e) = edit {
@@ -960,7 +966,11 @@ impl Preferences {
                 self.patch.len()
             )
         } else {
-            format!("{} pending changes", self.patch.len())
+            match self.patch.len() {
+                0 => "No changes yet".into(),
+                1 => "1 change to apply".into(),
+                k => format!("{k} changes to apply"),
+            }
         };
         let live = keys || io;
         b.text(
@@ -1112,14 +1122,21 @@ impl Workspace {
             body,.odd{{background:{base};color:{text}}}
             .row,.bar,.sheet,.transport{{background:{panel};color:{text};border-color:{line}}}
             .item,.entry,.emptySlot{{background:{surface};color:{text};border-color:{line}}}
-            .control,.switch{{background:{button};color:{text};border-color:{line}}}
+            .control,.switch,.cell{{background:{button};color:{text};border-color:{line}}}
             .control:hover,.switch:hover,.item:hover,.tab:hover{{background:{hover};color:{text}}}
             .tab,.muted,.cap,.fieldLabel,.tick{{color:{muted}}}
             .sheetTitle{{color:{text}}}
             .grid,.splitter{{background:{line}}}
-            .homeInk{{background:{text}}}
+            .adder{{color:{text}}}
+            .toggle + .track{{background:{line}}}
+            .toggle + .track.on{{background:#3fae98}}
+            .beat{{opacity:0.5}}.step{{opacity:0.25}}
+            .icon.ink{{color:{text}}}.icon.soft{{color:{muted}}}.icon.dim{{color:{line}}}
+            .level{{background:{surface}}}
+            .stepBeat{{color:{muted}}}.stepBeat.whole{{color:{text}}}
+            .menuKey{{color:{muted}}}
             .brand,.changed{{color:{accent}}}
-            .sel{{background:#193b3b;color:#edfff8}}
+            .sel{{background:#1c3440;color:#edfff8}}
             .sel .muted,.module,.scale,.seq{{color:#dfebf9}}
             .tab.on{{color:#ffbc92}}
             #status{{color:{muted}}}
@@ -1129,7 +1146,7 @@ impl Workspace {
             .unwrap();
             let base = id(&palette["base"]);
             if ((base >> 16) & 255) * 3 + ((base >> 8) & 255) * 6 + (base & 255) > 1400 {
-                css.push_str(".sel{background:#c7ece4;color:#132b2b}.row,.odd,.sel{border-bottom:1px solid #bacbd9}.tick{border-color:#9baaba}.title.agentInfo{color:#f3ebff}.muted.agentInfo{color:#d6c4f3}.agentFind{color:#f1e8ff}.formError{color:#962438}");
+                css.push_str(".sel{background:#c7ece4;color:#132b2b}.row,.odd,.sel{border-bottom:1px solid #bacbd9}.tick{border-color:#9baaba}.title.agentInfo{color:#f3ebff}.muted.agentInfo{color:#d6c4f3}.agentFind{color:#f1e8ff}.formError{color:#962438}.icon.go{color:#12806b}.menuRow{color:#1c2a3a}.menuRow.warn{color:#b3243c}.menuRow:hover{background:#d5e1ec;color:#0d1a26}.masterBed{background:#dde5ee}");
             }
             if theme == "high-contrast" {
                 css.push_str(".agentBadge,.agentFind,.youBadge,.control,.tab,.item,.switch{border:1px solid #bdcde2}.grid{background:#647991}.chosen{border:3px solid #ffffff}");

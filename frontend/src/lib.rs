@@ -24,6 +24,7 @@ mod flow;
 mod gain;
 mod gallery;
 mod graph;
+mod icons;
 mod indexer;
 mod input;
 mod instrument;
@@ -109,6 +110,8 @@ enum Page {
     Sound,
 }
 use Page::*;
+/// The host keeps the master outside the track list, under this id.
+const MASTER: i64 = -2;
 const ROUTES: [(&str, &str); 5] = [
     ("audioInputEndpointId", "Audio in"),
     ("audioOutputEndpointId", "Audio out"),
@@ -165,6 +168,8 @@ pub struct Workspace {
     activity: V,
     projects: agent_projects::Projects,
     meters: V,
+    /// The master channel, metronome and undo state, sent with every frame.
+    mix: V,
     page: Page,
     track: i64,
     clip: i64,
@@ -252,6 +257,7 @@ impl Workspace {
             activity: V::Null,
             projects: Default::default(),
             meters: V::Null,
+            mix: V::Null,
             page: Arrange,
             track: -1,
             clip: -1,
@@ -817,8 +823,13 @@ impl Workspace {
                 let moved = self.transport["positionBeats"] != data["transport"]["positionBeats"];
                 self.transport = data["transport"].take();
                 let levels_changed = matches!(self.page, Arrange | Mix)
-                    && self.meters["tracks"] != data["meters"]["tracks"];
+                    && (self.meters["tracks"] != data["meters"]["tracks"]
+                        || self.page == Mix && self.meters["master"] != data["meters"]["master"]);
                 self.meters = data["meters"].take();
+                if data["mix"].is_object() && self.mix != data["mix"] {
+                    self.mix = data["mix"].take();
+                    self.rebuild |= self.page == Mix || !self.pane();
+                }
                 if !snapshot
                     && !self.dirty
                     && self.nav.hover_ticks < 11
@@ -1155,8 +1166,8 @@ impl Workspace {
                     && let Some((moved, levels, previous)) = live_regions
                 {
                     if moved {
-                        if let Some(r) = self.control_bounds("counter") {
-                            self.strips.push(r);
+                        for name in ["counter", "clock"] {
+                            self.strips.extend(self.control_bounds(name));
                         }
                         let current = self.control_bounds("cursor");
                         self.strips.extend(previous);

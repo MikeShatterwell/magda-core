@@ -535,7 +535,7 @@ impl Workspace {
         }
     }
     pub(super) fn mixer_channels(&self) -> i32 {
-        ((self.w - self.mixer_side() - 8) / 138).max(1)
+        ((self.w - self.mixer_side() - self.master_width() - 8) / 138).max(1)
     }
     fn mixer_slots(&self) -> usize {
         ((self.h - 330) / 2 / ROW).clamp(2, 10) as usize

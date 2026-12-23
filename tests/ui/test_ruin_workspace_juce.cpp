@@ -533,6 +533,7 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/core/UndoManager.hpp"
     #include "magda/daw/ui/windows/MonolithRecorder.hpp"
     #include "magda/daw/ui/windows/RuinCurve.hpp"
+    #include "magda/daw/ui/windows/RuinMaster.hpp"
     #include "magda/daw/ui/windows/RuinMedia.hpp"
     #include "magda/daw/ui/windows/RuinProject.hpp"
     #include "magda/daw/ui/windows/RuinPrompts.hpp"
@@ -724,6 +725,24 @@ class RustDesktopTest final : public juce::UnitTest {
             expectEquals(clips[0]["notes"].size(), 1);
         }
         expect(UndoManager::getInstance().canUndo());
+        beginTest("Master strip edits clamp, leave tracks alone and undo");
+        {
+            auto& tracks = TrackManager::getInstance();
+            const auto before = tracks.getMasterChannel();
+            const auto track = tracks.getTracks().front().volume;
+            ruin_master::change(juce::JSON::parse(R"({"volume":0.5})"));
+            ruin_master::change(juce::JSON::parse(R"({"pan":-3})"));
+            ruin_master::change(juce::JSON::parse(R"({"muted":true})"));
+            expectWithinAbsoluteError(tracks.getMasterChannel().volume, 0.5f, 0.001f);
+            expectWithinAbsoluteError(tracks.getMasterChannel().pan, -1.f, 0.001f);
+            expect(tracks.getMasterChannel().muted);
+            expectEquals(tracks.getTracks().front().volume, track);
+            for (int i = 0; i < 3; ++i)
+                UndoManager::getInstance().undo();
+            expectWithinAbsoluteError(tracks.getMasterChannel().volume, before.volume, 0.001f);
+            expectWithinAbsoluteError(tracks.getMasterChannel().pan, before.pan, 0.001f);
+            expect(tracks.getMasterChannel().muted == before.muted);
+        }
         beginTest("Piano roll duplicates and transposes only the pasted selection");
         event(R"({"kind":"key","key":"a","ctrl":true})");
         auto duplicate = event(R"({"kind":"key","key":"d","ctrl":true})");

@@ -149,7 +149,8 @@ impl Workspace {
             "agentProjects" | "jobsClose" | "jobsOutside" | "jobsPrev" | "jobsNext"
             | "jobsFolder" | "jobsListen" | "jobsStop" | "jobsOpen" | "agentJump"
             | "agentLocate" | "livePause" | "liveStop" | "liveAllow" | "liveResume" | "play"
-            | "home" | "loop" | "scrollTime" | "scrollRows" => true,
+            | "home" | "loop" | "click" | "signature" | "masterFader" | "masterPan"
+            | "masterMute" | "scrollTime" | "scrollRows" => true,
             "page" | "menu" | "tempo" | "newtrack" | "samples" | "ost" | "miniScope"
             | "history" | "layouts" | "guide" | "plus" | "minus" | "step" | "studioTools"
             | "musicOpen" => true,

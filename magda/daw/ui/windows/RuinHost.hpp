@@ -15,6 +15,7 @@
 #include "../../api/track_api.hpp"
 #include "../../audio/AudioThumbnailManager.hpp"
 #include "../../core/AppPaths.hpp"
+#include "../../core/TempoMap.hpp"
 #include "../../core/UndoManager.hpp"
 #include "../../music/ChordEnums.hpp"
 #include "../panels/content/AIChatConsoleContent.hpp"
@@ -34,6 +35,7 @@
 #include "RuinFrameClock.hpp"
 #include "../../engine/host/DesktopLoad.hpp"
 #include "RuinGain.hpp"
+#include "RuinMaster.hpp"
 #include "RuinMedia.hpp"
 #include "RuinModels.hpp"
 #include "RuinParameters.hpp"
@@ -1496,6 +1498,11 @@ class RuinHost final : public juce::Component,
             refreshWorkspace();
             return;
         }
+        if (op == "workspace.mix") {
+            ruin_master::change(action["args"]);
+            refreshWorkspace();
+            return;
+        }
         if (op == "workspace.range") {
             if (displayed == service.currentRevision() &&
                 displayed ==
@@ -1777,6 +1784,19 @@ class RuinHost final : public juce::Component,
         return active;
     }
     RuinFrameClock frameClock{*this, [this] { refreshWorkspace(); }};
+    // The master channel sits outside the track list and the remote API.
+    juce::var masterState() const {
+        const auto& master = TrackManager::getInstance().getMasterChannel();
+        auto& history = UndoManager::getInstance();
+        auto out = ruin_settings::object();
+        ruin_settings::put(out, "volume", master.volume);
+        ruin_settings::put(out, "pan", master.pan);
+        ruin_settings::put(out, "muted", master.muted);
+        ruin_settings::put(out, "click", engine.isMetronomeEnabled());
+        ruin_settings::put(out, "undo", history.canUndo());
+        ruin_settings::put(out, "redo", history.canRedo());
+        return out;
+    }
     double nextPulse = 0.0;
     daw::engine_host::DesktopLoad loadState;
     juce::String lastLoadDetail;
@@ -1965,7 +1985,12 @@ class RuinHost final : public juce::Component,
                 obj.setProperty("live", live);
             }
         }
-        obj.setProperty("transport", h::transportGet(api, {}, context).value);
+        auto transport = h::transportGet(api, {}, context).value;
+        if (const auto* tempo = api.project().tempoMap())
+            ruin_settings::put(transport, "seconds",
+                               tempo->beatToTime(static_cast<double>(transport["positionBeats"])));
+        obj.setProperty("transport", transport);
+        obj.setProperty("mix", masterState());
         obj.setProperty("meters", h::metersRead(api, {}, context).value);
         if (displayed != rev || (pulse && sessionVisible && ++sessionTick >= 5)) {
             sessionTick = 0;
