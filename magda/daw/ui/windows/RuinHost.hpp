@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <map>
+#include <set>
 
 #include "../../api/clip_api.hpp"
 #include "../../api/live_edits.hpp"
@@ -22,6 +23,7 @@
 #include "../state/MarkerEditCommand.hpp"
 #include "../state/TimelineController.hpp"
 #include "../themes/UserTheme.hpp"
+#include "AppShortcuts.hpp"
 #include "MainWindow.hpp"
 #include "MonolithRecorder.hpp"
 #include "PluginThumbnails.hpp"
@@ -59,6 +61,7 @@ namespace magda {
 // No network listener or remote credentials are needed.
 class RuinHost final : public juce::Component,
                        public juce::FileDragAndDropTarget,
+                       public AppCommandLink,
                        private juce::ComponentListener,
                        private juce::KeyListener {
     MainWindow& window;
@@ -708,8 +711,34 @@ class RuinHost final : public juce::Component,
             deliver(reply);
         }
     }
+    // The workspace names every note to hold. Anything it stops naming is released.
+    std::set<int> heldNotes;
+    TrackId heldTrack = INVALID_TRACK_ID;
+    void audition(const juce::var& wanted) {
+        std::map<int, int> notes;
+        if (const auto* list = wanted["notes"].getArray())
+            for (const auto& note : *list)
+                if (const int pitch = note[0]; pitch >= 0 && pitch < 128)
+                    notes[pitch] = juce::jlimit(1, 127, static_cast<int>(note[1]));
+        auto& tracks = TrackManager::getInstance();
+        const TrackId track =
+            wanted["trackId"].isInt() ? static_cast<int>(wanted["trackId"]) : INVALID_TRACK_ID;
+        std::erase_if(heldNotes, [&](int pitch) {
+            if (track == heldTrack && notes.contains(pitch))
+                return false;
+            tracks.previewNote(heldTrack, pitch, 0, false);
+            return true;
+        });
+        if (track == INVALID_TRACK_ID)
+            return;
+        heldTrack = track;
+        for (const auto& [pitch, velocity] : notes)
+            if (heldNotes.insert(pitch).second)
+                tracks.previewNote(track, pitch, velocity, true);
+    }
     void visibilityChanged() override {
         if (!isShowing()) {
+            audition({});
             stopPreview();
             if (auto* stream = remote::LiveEdits::active)
                 stream->editing.erase(this);
@@ -1251,6 +1280,17 @@ class RuinHost final : public juce::Component,
             setTitle(action["focus"].toString());
             if (auto* handler = getAccessibilityHandler())
                 handler->notifyAccessibilityEvent(juce::AccessibilityEvent::titleChanged);
+        }
+        if (action.hasProperty("audition"))
+            audition(action["audition"]);
+        if (action.hasProperty("pointer")) {
+            using Shape = juce::MouseCursor;
+            const auto shape = action["pointer"].toString();
+            setMouseCursor(shape == "sides"   ? Shape::LeftRightResizeCursor
+                           : shape == "rows"  ? Shape::UpDownResizeCursor
+                           : shape == "hand"  ? Shape::PointingHandCursor
+                           : shape == "cross" ? Shape::CrosshairCursor
+                                              : Shape::NormalCursor);
         }
         const auto op = action["op"].toString();
         if (op.isEmpty())
@@ -2300,6 +2340,7 @@ class RuinHost final : public juce::Component,
         juce::Logger::writeToLog("[Ruin] Rust workspace attached");
     }
     ~RuinHost() override {
+        audition({});
         cancelDetection();
         frameClock.stop();
         if (auto* stream = remote::LiveEdits::active) {

@@ -47,6 +47,7 @@ mod preview;
 mod project;
 mod raster;
 mod recent;
+mod roll;
 mod sampler;
 mod scales;
 mod session;
@@ -423,6 +424,12 @@ impl Workspace {
                 p.revision = id(&data["revision"]);
             }
         }
+        // Drawing goes on while an earlier note is still being confirmed.
+        if self.roll_survives(&data)
+            && let Some(p) = self.press.as_mut()
+        {
+            p.revision = id(&data["revision"]);
+        }
         let changed = self.model["project"]["path"] != data["project"]["path"]
             || self.model["project"]["open"] != data["project"]["open"];
         if changed {
@@ -587,6 +594,9 @@ impl Workspace {
             }
             self.notes.selected = valid;
         }
+        let now = find(&self.model["clips"], self.clip).clone();
+        self.notes.added(&now);
+        self.notes.restored(&now);
         // A docked piano roll follows the selection made in other windows.
         let recentre = self.pane()
             && matches!(self.page, Notes | Steps)
@@ -961,6 +971,7 @@ impl Workspace {
                 }
                 if let Some(e) = data["error"].as_str() {
                     self.drop_drafts();
+                    self.notes.give_up();
                     self.status = e.into();
                     self.slots.after = None;
                     if data["op"] == "tracks.create" {
@@ -1077,6 +1088,7 @@ impl Workspace {
             }
             _ => response = self.interact(&data),
         }
+        self.hear(&mut response);
         if hint_visible || (self.rebuild && !self.timeline_ui.reanchor) {
             self.timeline_ui.shift = false;
         }

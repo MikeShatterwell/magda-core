@@ -490,7 +490,8 @@ fn marquee_chords_move_trim_velocity_and_clipboard() {
     settle(&mut a);
     let trim = gesture(&mut a, (first.0 + 4, first.1), 6, 0, 1);
     for e in rows(&trim["args"]["events"]) {
-        assert!((n(&e["lengthBeats"]) - 0.67).abs() < 1e-6);
+        // The held end lands on the grid.
+        assert!((n(&e["lengthBeats"]) - 0.75).abs() < 1e-6);
     }
     assert_eq!(trim["args"]["events"].as_array().unwrap().len(), 2);
     settle(&mut a);
@@ -3865,7 +3866,7 @@ fn a_locked_key_keeps_placed_dragged_and_nudged_notes_in_the_scale() {
     assert!(!a.timeline_ui.scales);
     keyed(&mut a, true, false);
     let place = |a: &mut Workspace, pitch: i32| {
-        let y = view::GRID + (a.top - pitch) * a.key_height() + a.key_height() / 2;
+        let y = a.grid_top() + (a.top - pitch) * a.key_height() + a.key_height() / 2;
         // The last sixteenth of the clip is empty on every row.
         let x = a.at(7.8) as i32;
         assert_eq!(a.target(x as f64, y as f64), format!("pitch{pitch}"));
@@ -3929,4 +3930,254 @@ fn a_locked_key_keeps_placed_dragged_and_nudged_notes_in_the_scale() {
     assert_eq!(place(&mut a, 61), 61);
     keyed(&mut a, true, true);
     assert_eq!(place(&mut a, 61), 61);
+}
+
+/// A piano roll at fixed cells, and points in it by pitch and beat.
+fn roll() -> Workspace {
+    let mut a = ui();
+    let p = center(&a, "clip12");
+    gesture(&mut a, p, 0, 0, 2);
+    a
+}
+fn spot(a: &Workspace, pitch: i32, beat: f64) -> (i32, i32) {
+    let y = a.grid_top() + (a.top - pitch) * a.key_height() + a.key_height() / 2;
+    (a.at(beat).round() as i32 + 1, y)
+}
+/// The host's next snapshot, with these events in the open clip.
+fn confirm(a: &mut Workspace, edit: impl Fn(&mut Vec<V>)) {
+    let mut data = a.model.clone();
+    data["kind"] = json!("snapshot");
+    data["revision"] = json!(id(&data["revision"]) + 1);
+    edit(data["clips"][0]["midiEvents"].as_array_mut().unwrap());
+    a.event(data);
+}
+
+#[test]
+fn keys_play_while_held_and_slide_to_their_neighbours() {
+    let mut a = roll();
+    let (x, y) = center(&a, "key62");
+    let down = a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    assert_eq!(down["audition"]["trackId"], 0);
+    assert_eq!(down["audition"]["notes"][0][0], 62);
+    check_frame(&mut a, "RollKeys");
+    let key = a.key_height();
+    let slide = a.event(json!({"kind":"drag","x":x,"y":y-key}));
+    assert_eq!(slide["audition"]["notes"][0][0], 63);
+    // Holding still sends nothing more.
+    let still = a.event(json!({"kind":"drag","x":x,"y":y-key}));
+    assert!(still.get("audition").is_none());
+    let up = a.event(json!({"kind":"up","x":x,"y":y-key}));
+    assert_eq!(up["audition"]["notes"], json!([]));
+    assert!(up["op"].is_null());
+    // Losing the window releases the note too.
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    assert_eq!(
+        a.event(json!({"kind":"blur"}))["audition"]["notes"],
+        json!([])
+    );
+    // Notes sound as they are picked up, unless Hear is off. Keys always do.
+    let (x, y) = center(&a, "note1");
+    let pick = a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    assert_eq!(pick["audition"]["notes"], json!([[58, 100]]));
+    let moved = a.event(json!({"kind":"drag","x":x,"y":y-2*key}));
+    assert_eq!(moved["audition"]["notes"][0][0], 60);
+    a.event(json!({"kind":"up","x":x,"y":y-2*key}));
+    settle(&mut a);
+    click(&mut a, "hearNotes");
+    let pick = a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    assert!(pick.get("audition").is_none());
+    a.event(json!({"kind":"up","x":x,"y":y}));
+}
+
+#[test]
+fn drawing_fills_the_cell_under_the_pointer_and_keeps_its_length() {
+    let mut a = roll();
+    a.event(json!({"kind":"key","key":"2"}));
+    assert_eq!(a.tool(), 1);
+    // The right half of a cell still belongs to that cell.
+    let (x, y) = spot(&a, 70, 1.0);
+    let half = (a.zoom * 0.2) as i32;
+    a.event(json!({"kind":"down","x":x+half,"y":y,"count":1}));
+    assert_eq!(a.shown_events().len(), 16);
+    let q = a.event(json!({"kind":"up","x":x+half,"y":y}));
+    assert_eq!(q["op"], "clips.addMidiNote");
+    assert_eq!(q["args"]["startBeat"], 1.);
+    assert_eq!(q["args"]["lengthBeats"], 0.25);
+    // A second press survives the first note being confirmed, and is drawn on.
+    let (x, y) = spot(&a, 71, 2.0);
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    confirm(&mut a, |e| {
+        e.push(json!({"type":"note","id":90,"beat":1.,"note":70,"velocity":100,"lengthBeats":0.25}))
+    });
+    assert!(a.press.is_some());
+    assert_eq!(a.notes.selected, std::collections::BTreeSet::from([90]));
+    let to = a.at(2.6) as i32;
+    a.event(json!({"kind":"drag","x":to,"y":y}));
+    let q = a.event(json!({"kind":"up","x":to,"y":y}));
+    assert_eq!(q["args"]["lengthBeats"], 0.75);
+    assert_eq!(q["revision"], 8);
+    settle(&mut a);
+    // The next note repeats that length until the grid changes.
+    let (x, y) = spot(&a, 72, 4.0);
+    let q = gesture(&mut a, (x, y), 0, 0, 1);
+    assert_eq!(q["args"]["lengthBeats"], 0.75);
+    settle(&mut a);
+    click(&mut a, "step");
+    check_frame(&mut a, "RollGrid");
+    click(&mut a, "context_gridTo8");
+    let p = spot(&a, 72, 4.4);
+    let q = gesture(&mut a, p, 0, 0, 1);
+    assert!((n(&q["args"]["startBeat"]) - 13. / 3.).abs() < 1e-9);
+    assert!((n(&q["args"]["lengthBeats"]) - 1. / 3.).abs() < 1e-9);
+}
+
+#[test]
+fn paint_and_erase_are_one_edit_each() {
+    let mut a = roll();
+    click(&mut a, "rollTool4");
+    let (from, to) = (spot(&a, 71, 0.), spot(&a, 71, 2.9));
+    a.event(json!({"kind":"down","x":from.0,"y":from.1,"count":1}));
+    // One long jump still fills every cell on the way.
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1}));
+    check_frame(&mut a, "RollPaint");
+    let q = a.event(json!({"kind":"up","x":to.0,"y":to.1}));
+    assert_eq!(q["op"], "clips.addMidiEvents");
+    let notes = rows(&q["args"]["events"]);
+    assert_eq!(notes.len(), 12);
+    assert!(
+        notes
+            .iter()
+            .all(|e| e["note"] == 71 && e.get("id").is_none())
+    );
+    settle(&mut a);
+    // Painting over a note leaves it alone.
+    let (x, y) = center(&a, "note1");
+    assert!(gesture(&mut a, (x, y), 0, 0, 1)["op"].is_null());
+    // The right button erases from the same tool.
+    let (from, to) = (center(&a, "note1"), center(&a, "note2"));
+    a.event(json!({"kind":"down","right":true,"x":from.0,"y":from.1,"count":1}));
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1}));
+    assert_eq!(a.shown_events().len(), 13);
+    let q = a.event(json!({"kind":"up","x":to.0,"y":to.1}));
+    assert_eq!(q["op"], "clips.deleteMidiEvents");
+    assert_eq!(q["args"]["eventIds"], json!([1, 2]));
+    let kept = a.clip()["midiEvents"].clone();
+    confirm(&mut a, |e| {
+        e.drain(..2);
+    });
+    assert_eq!(a.shown_events().len(), 13);
+    // Undo brings them back selected.
+    confirm(&mut a, |e| e.clone_from(kept.as_array().unwrap()));
+    assert_eq!(a.notes.selected.iter().copied().collect::<Vec<_>>(), [1, 2]);
+    // In Select a double-click deletes the note under it.
+    a.event(json!({"kind":"key","key":"1"}));
+    let p = center(&a, "note3");
+    assert_eq!(gesture(&mut a, p, 0, 0, 2)["args"]["eventIds"], json!([3]));
+}
+
+#[test]
+fn notes_split_join_slice_and_stretch() {
+    let mut a = roll();
+    let first = center(&a, "note1");
+    gesture(&mut a, first, 0, 0, 1);
+    click(&mut a, "rollSplit");
+    check_frame(&mut a, "RollSplit");
+    let q = click(&mut a, "context_chop3");
+    assert_eq!(q["op"], "batch.apply");
+    let steps = rows(&q["args"]["steps"]);
+    assert_eq!(steps[0]["method"], "clips.updateMidiEvents");
+    let tails = rows(&steps[1]["params"]["events"]);
+    assert_eq!(tails.len(), 2);
+    assert!((n(&tails[1]["beat"]) - 0.28).abs() < 1e-9);
+    // Every piece ends up selected, ready to be joined again.
+    let tails = tails.to_vec();
+    confirm(&mut a, |e| {
+        e[0]["lengthBeats"] = json!(0.14);
+        for (i, t) in tails.iter().enumerate() {
+            let mut t = t.clone();
+            t["id"] = json!(50 + i);
+            e.push(t);
+        }
+    });
+    assert_eq!(
+        a.notes.selected.iter().copied().collect::<Vec<_>>(),
+        [1, 50, 51]
+    );
+    let q = a.event(json!({"kind":"key","key":"j","ctrl":true,"command":0x1009}));
+    let steps = rows(&q["args"]["steps"]);
+    assert_eq!(steps[0]["params"]["eventIds"], json!([50, 51]));
+    assert!((n(&steps[1]["params"]["events"][0]["lengthBeats"]) - 0.42).abs() < 1e-9);
+    confirm(&mut a, |e| {
+        e.truncate(15);
+        e[0]["lengthBeats"] = json!(0.42);
+    });
+    // Slice cuts at the grid, or where it was clicked when no line fits.
+    a.event(json!({"kind":"key","key":"4"}));
+    let x = a.at(0.3) as i32;
+    let q = gesture(&mut a, (x, first.1), 0, 0, 1);
+    let cut = &q["args"]["steps"][1]["params"]["events"][0];
+    assert_eq!(cut["beat"], 0.25);
+    settle(&mut a);
+    a.event(json!({"kind":"key","key":"1"}));
+    a.event(json!({"kind":"key","key":"a","ctrl":true}));
+    check_frame(&mut a, "RollStretch");
+    // 7.42 beats of notes dragged in to end at 3.75.
+    let (x, y) = center(&a, "stretch1");
+    let dx = ((3.75 - 7.42) * a.zoom) as i32;
+    let q = gesture(&mut a, (x, y), dx, 0, 1);
+    let notes = rows(&q["args"]["events"]);
+    let last = &notes[14];
+    assert!((n(&last["beat"]) + n(&last["lengthBeats"]) - 3.75).abs() < 1e-6);
+    assert_eq!(notes[0]["beat"], 0.);
+    settle(&mut a);
+    // Legato meets the next note, and the last keeps its length.
+    let q = click(&mut a, "legatonotes");
+    let notes = rows(&q["args"]["events"]);
+    assert_eq!(notes.len(), 14);
+    assert!(notes.iter().all(|e| e["lengthBeats"] == 0.5));
+    settle(&mut a);
+    let q = click(&mut a, "halfnotes");
+    assert_eq!(q["args"]["events"][2]["beat"], 0.5);
+    settle(&mut a);
+    // A group pushed past the end stops there instead of being refused.
+    let p = center(&a, "note1");
+    let q = gesture(&mut a, p, 900, 0, 1);
+    let last = &q["args"]["events"][14];
+    assert!((n(&last["beat"]) + n(&last["lengthBeats"]) - 8.).abs() < 1e-6);
+    settle(&mut a);
+    let q = a.event(json!({"kind":"key","key":"left","shift":true}));
+    assert!((n(&q["args"]["events"][0]["lengthBeats"]) - 0.17).abs() < 1e-6);
+}
+
+#[test]
+fn a_velocity_sweep_draws_a_ramp() {
+    let mut a = roll();
+    let y =
+        |a: &Workspace, v: f64| a.h - 37 - (v / 127. * (a.expression_height() - 12) as f64) as i32;
+    let (from, to) = (a.at(0.) as i32 + 1, a.at(7.) as i32 + 2);
+    a.event(json!({"kind":"down","x":from,"y":y(&a,20.),"count":1}));
+    a.event(json!({"kind":"drag","x":to,"y":y(&a,120.)}));
+    let q = a.event(json!({"kind":"up","x":to,"y":y(&a,120.)}));
+    let values: Vec<_> = rows(&q["args"]["events"])
+        .iter()
+        .map(|e| id(&e["velocity"]))
+        .collect();
+    assert_eq!(values.len(), 15);
+    assert!(values.windows(2).all(|w| w[0] <= w[1]), "{values:?}");
+    assert!(
+        (values[0] - 20).abs() < 3 && (values[14] - 120).abs() < 3,
+        "{values:?}"
+    );
+}
+
+#[test]
+fn the_pointer_shows_what_a_press_would_do() {
+    let a = roll();
+    let k = a.doc.element_by_id("note1").unwrap();
+    let r = a.doc.element_rect(k).unwrap();
+    let y = (r.y + 5.) as f64;
+    assert_eq!(a.point_shape(r.x as f64 + 2., y), "sides");
+    assert_eq!(a.point_shape((r.x + r.w / 2.) as f64, y), "");
+    assert_eq!(a.point_shape((r.x + r.w - 2.) as f64, y), "sides");
+    assert_eq!(a.point_shape(20., y), "hand");
 }

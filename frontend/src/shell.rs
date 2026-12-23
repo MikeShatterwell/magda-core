@@ -512,6 +512,8 @@ pub struct Shell {
     behind: Vec<u8>,
     frame: Vec<u8>,
     all: bool,
+    /// The pointer shape the host was last given.
+    shape: &'static str,
     queue: VecDeque<V>,
     saved: V,
     w: i32,
@@ -566,6 +568,7 @@ impl Shell {
             behind: vec![],
             frame: vec![],
             all: true,
+            shape: "",
             queue: VecDeque::new(),
             saved: V::Null,
             w: 0,
@@ -699,7 +702,7 @@ impl Shell {
         }
         out.flags |= reply.get("soundVisible").is_some();
         out.edits |= reply.get("editingTracks").is_some();
-        for key in ["focus", "startup", "credits"] {
+        for key in ["focus", "startup", "credits", "audition"] {
             if let Some(v) = reply.get(key).filter(|v| !v.is_null()) {
                 out.data[key] = v.clone();
             }
@@ -1022,6 +1025,17 @@ impl Shell {
             _ => {}
         }
         self.point(region, data, out);
+        // A right press only holds the pointer when it began a stroke.
+        if kind == "down" && self.press.is_none() && self.at(region).press.is_some() {
+            self.press = Some(region);
+        }
+        if matches!(kind.as_str(), "move" | "leave") {
+            let shape = self.at(region).nav.shape;
+            if shape != self.shape {
+                self.shape = shape;
+                out.data["pointer"] = json!(shape);
+            }
+        }
     }
     fn drag(&mut self, kind: &str, x: i32, y: i32, out: &mut Reply) {
         let Some(mut grab) = self.grab.take() else {

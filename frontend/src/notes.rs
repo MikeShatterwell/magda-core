@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use std::collections::BTreeSet;
-use view::GRID;
 
 #[derive(Default)]
 pub(super) struct NoteEditor {
@@ -12,7 +11,25 @@ pub(super) struct NoteEditor {
     pub draft: Option<(Vec<V>, bool)>,
     // An add returns the whole clip. Remember existing IDs to select only the
     // new notes, even if they have the same pitch and time as existing ones.
-    adding: Option<(i64, BTreeSet<i64>)>,
+    adding: Option<(i64, BTreeSet<i64>, BTreeSet<i64>)>,
+    pub brush: Option<roll::Brush>,
+    pub menu: Option<roll::Menu>,
+    pub heard: roll::Heard,
+    /// Ctrl is held, so the drag ignores the grid.
+    pub free: bool,
+    /// Length and velocity of the next drawn note, once either was set by hand.
+    pub length: Option<f64>,
+    pub velocity: Option<i64>,
+    /// Deleted notes still in the last snapshot.
+    pub erased: BTreeSet<i64>,
+    /// The last deletion, and whether it was seen to land. Undo selects it again.
+    pub deleted: Option<(i64, BTreeSet<i64>, bool)>,
+}
+fn note_ids(clip: &V) -> impl Iterator<Item = i64> + '_ {
+    rows(&clip["midiEvents"])
+        .iter()
+        .filter(|e| e["type"] == "note")
+        .map(|e| id(&e["id"]))
 }
 impl NoteEditor {
     pub fn reset(&mut self) {
@@ -32,16 +49,45 @@ impl NoteEditor {
         }
         self.paste_at = None;
     }
+    /// Select whatever joins `clip` next, together with `keep`.
+    pub fn expect(&mut self, key: i64, clip: &V, keep: BTreeSet<i64>) {
+        self.adding = Some((key, note_ids(clip).collect(), keep));
+    }
+    pub fn give_up(&mut self) {
+        self.adding = None;
+        self.deleted = None;
+    }
     pub fn added(&mut self, clip: &V) {
-        if let Some((key, existing)) = self.adding.take()
-            && id(&clip["id"]) == key
-        {
-            self.selected = rows(&clip["midiEvents"])
-                .iter()
-                .filter(|e| e["type"] == "note" && !existing.contains(&id(&e["id"])))
-                .map(|e| id(&e["id"]))
-                .collect();
-            self.paste_at = None;
+        let Some((key, existing, keep)) = &self.adding else {
+            return;
+        };
+        if id(&clip["id"]) != *key {
+            return;
+        }
+        let ids: BTreeSet<i64> = note_ids(clip).collect();
+        let fresh = ids.difference(existing);
+        // A join adds nothing, but its missing notes show that it landed.
+        if fresh.clone().next().is_none() && existing.is_subset(&ids) {
+            return;
+        }
+        self.selected = fresh.chain(keep.intersection(&ids)).copied().collect();
+        self.paste_at = None;
+        self.adding = None;
+    }
+    pub fn restored(&mut self, clip: &V) {
+        let Some((key, gone, landed)) = &mut self.deleted else {
+            return;
+        };
+        if id(&clip["id"]) != *key {
+            self.deleted = None;
+            return;
+        }
+        let ids: BTreeSet<i64> = note_ids(clip).collect();
+        if ids.is_disjoint(gone) {
+            *landed = true;
+        } else if *landed && gone.is_subset(&ids) {
+            self.selected = std::mem::take(gone);
+            self.deleted = None;
         }
     }
 }
@@ -49,7 +95,7 @@ impl Workspace {
     pub(super) fn select_rect(&mut self, p: &Press, x: f64, y: f64) {
         let (left, right) = (self.beat(x.min(p.x)), self.beat(x.max(p.x)));
         let (top, bottom) = (
-            y.min(p.y).max(GRID as f64),
+            y.min(p.y).max(self.grid_top() as f64),
             y.max(p.y)
                 .min((self.h - 31 - self.expression_height()) as f64),
         );
@@ -64,7 +110,7 @@ impl Workspace {
                 continue;
             }
             let beat = n(&e["beat"]);
-            let row = (GRID + (self.top - id(&e["note"]) as i32) * key) as f64;
+            let row = (self.grid_top() + (self.top - id(&e["note"]) as i32) * key) as f64;
             if beat < right
                 && beat + n(&e["lengthBeats"]) > left
                 && row < bottom
@@ -109,11 +155,8 @@ impl Workspace {
             }
         }
         if add {
-            let ids = rows(&self.clip()["midiEvents"])
-                .iter()
-                .map(|e| id(&e["id"]))
-                .collect();
-            self.notes.adding = Some((self.clip, ids));
+            let clip = find(&self.model["clips"], self.clip);
+            self.notes.expect(self.clip, clip, BTreeSet::new());
         }
         op(
             if add {
@@ -138,19 +181,22 @@ impl Workspace {
             Some(s) => s.step(p, pitch.signum()),
             None => p + pitch,
         };
-        let events = moved(self.selected_events(), edge, beats, shift, velocity);
+        let length = n(&self.clip()["lengthBeats"]);
+        let events = moved(self.selected_events(), edge, beats, shift, velocity, length);
         self.write_notes(events, copy)
     }
     /// Notes with any drag in progress applied. A copy keeps its original too.
     pub(super) fn shown_events(&self) -> Vec<(&V, bool)> {
-        let stored = rows(&self.clip()["midiEvents"]);
+        let rubbed = self.erasing().unwrap_or(&self.notes.erased);
+        let stored = rows(&self.clip()["midiEvents"])
+            .iter()
+            .filter(|e| !rubbed.contains(&id(&e["id"])));
         let Some((draft, copy)) = &self.notes.draft else {
-            return stored.iter().map(|e| (e, false)).collect();
+            return stored.map(|e| (e, false)).collect();
         };
         let edited: std::collections::HashMap<_, _> =
             draft.iter().map(|e| (id(&e["id"]), e)).collect();
         let mut list: Vec<_> = stored
-            .iter()
             .map(|e| {
                 let moved = edited.get(&id(&e["id"])).filter(|_| !copy);
                 (moved.copied().unwrap_or(e), false)
@@ -182,18 +228,37 @@ impl Workspace {
         };
         if what == "note" {
             let copy = p.alt && !shift && p.edge == 0;
+            if p.edge != 0 && p.alt && events.len() > 1 {
+                return self.stretched(p.edge, dx);
+            }
             let pitch = -(dy / self.key_height() as f64).round() as i64;
+            let ends = events.iter().map(|e| id(&e["note"]));
+            let (low, high) = (ends.clone().min(), ends.max());
+            let pitch = pitch.clamp(-low.unwrap_or(0), 127 - high.unwrap_or(127));
             let velocity = shift.then_some(-(dy as i64));
-            let beats = self.snap(dx / self.zoom);
+            let raw = dx / self.zoom;
+            let start = n(&held["beat"]);
+            let beats = match p.edge {
+                _ if self.notes.free => raw,
+                0 => self.snap(raw),
+                // A trimmed end lands on the grid, wherever it was before.
+                -1 => self.snap(start + raw) - start,
+                _ => {
+                    let end = start + n(&held["lengthBeats"]);
+                    self.snap(end + raw) - end
+                }
+            };
             let from = id(&held["note"]);
             let lock = self.scale_lock();
             let shift = |p: i64| lock.map_or(p + pitch, |s| s.shift(from, pitch, p));
-            return Some((moved(events, p.edge, beats, shift, velocity), copy));
+            let length = n(&self.clip()["lengthBeats"]);
+            let events = moved(events, p.edge, beats, shift, velocity, length);
+            return Some((events, copy));
         }
         let value = self.expression_value(y);
         if self.expression == 0 {
             let by = value.max(1) - id(&held["velocity"]);
-            return Some((moved(events, 0, 0., |p| p, Some(by)), false));
+            return Some((moved(events, 0, 0., |p| p, Some(by), 0.), false));
         }
         let mut event = held.clone();
         event["value"] = json!(value);
@@ -242,7 +307,7 @@ impl Workspace {
             .map(|e| id(&e["note"]) as i32);
         let low = pitches.clone().min().unwrap_or(60);
         let high = pitches.max().unwrap_or(60);
-        let room = self.h - 31 - self.expression_height() - GRID;
+        let room = self.h - 31 - self.expression_height() - self.grid_top();
         let width = (self.end() - self.left() - 54).max(40) as f64;
         self.zoom = (width / length).clamp(least, 192.);
         self.start = 0.;
@@ -259,17 +324,27 @@ fn moved(
     beats: f64,
     pitch: impl Fn(i64) -> i64,
     velocity: Option<i64>,
+    limit: f64,
 ) -> Vec<V> {
-    let first = events
-        .iter()
-        .map(|e| n(&e["beat"]))
-        .fold(f64::INFINITY, f64::min);
-    let delta = beats.max(-first);
+    // The group stops at either end of the clip, and no note trims to nothing.
+    let least = |length: f64| length.min(1. / 32.);
+    let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+    for e in &events {
+        let (beat, length) = (n(&e["beat"]), n(&e["lengthBeats"]));
+        let room = (limit - beat - length).max(0.);
+        let (a, z) = match edge {
+            0 => (-beat, room),
+            -1 => (-beat, length - least(length)),
+            _ => (least(length) - length, room),
+        };
+        (low, high) = (low.max(a), high.min(z));
+    }
+    let delta = beats.min(high).max(low);
     for e in &mut events {
         if let Some(by) = velocity {
             e["velocity"] = json!((id(&e["velocity"]) + by).clamp(1, 127));
         } else if edge == 1 {
-            e["lengthBeats"] = json!(n(&e["lengthBeats"]) + beats);
+            e["lengthBeats"] = json!(n(&e["lengthBeats"]) + delta);
         } else {
             e["beat"] = json!(n(&e["beat"]) + delta);
             if edge == -1 {
@@ -298,17 +373,10 @@ impl Workspace {
                 self.notes.paste_at = None;
             }
             "deletenote" | "cutnotes" if !self.notes.selected.is_empty() => {
-                if self.notes.selected.len() > 4096 {
-                    self.status = "Select at most 4096 notes per edit.".into();
-                    return V::Null;
-                }
                 if name == "cutnotes" {
                     self.notes.clipboard = self.selected_events();
                 }
-                return op(
-                    "clips.deleteMidiEvents",
-                    json!({"clipId":self.clip,"eventIds":self.notes.selected}),
-                );
+                return self.delete_notes(self.notes.selected.clone());
             }
             "copynotes" if !self.notes.selected.is_empty() => {
                 self.notes.clipboard = self.selected_events();
@@ -347,9 +415,11 @@ impl Workspace {
                 return self.write_notes(events, true);
             }
             "snapnotes" => {
-                let mut events = self.selected_events();
+                let mut events = self.chosen_or_all();
+                let limit = n(&self.clip()["lengthBeats"]);
                 for e in &mut events {
-                    e["beat"] = json!(self.snap(n(&e["beat"])));
+                    let last = (limit - n(&e["lengthBeats"])).max(0.);
+                    e["beat"] = json!(self.snap(n(&e["beat"])).min(last));
                 }
                 return self.write_notes(events, false);
             }

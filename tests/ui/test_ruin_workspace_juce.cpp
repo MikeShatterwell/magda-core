@@ -806,6 +806,25 @@ class RustDesktopTest final : public juce::UnitTest {
                 snapshot();
             }
         }
+        beginTest("Deleting and splitting notes each undo in one step");
+        {
+            auto count = [&] { return run("clips.list", empty)[0]["notes"].size(); };
+            const int before = count();
+            for (auto [key, after] :
+                 {std::pair{R"({"kind":"key","key":"delete"})", before - 1},
+                  std::pair{R"({"kind":"key","key":"e","ctrl":true})", before + 1}}) {
+                auto edit = event(key);
+                expect(edit["op"].toString().isNotEmpty(), key);
+                if (edit["op"].toString().isEmpty())
+                    continue;
+                run(edit["op"].toString(), edit["args"]);
+                snapshot();
+                expectEquals(count(), after);
+                expect(UndoManager::getInstance().undo());
+                snapshot();
+                expectEquals(count(), before);
+            }
+        }
         beginTest("An arrangement group duplicates in one undo step");
         event(R"({"kind":"key","key":"F2"})");
         auto copyArgs =

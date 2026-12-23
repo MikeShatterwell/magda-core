@@ -49,8 +49,10 @@ impl Workspace {
             if let Some(e) = events.iter().find(|e| e["type"] == "note") {
                 let beat = n(&e["beat"]);
                 self.top = (id(&e["note"]) as i32
-                    + (self.h - GRID - self.expression_height()) / self.key_height() / 2)
-                    .min(127);
+                    + (self.h - self.grid_top() - self.expression_height())
+                        / self.key_height()
+                        / 2)
+                .min(127);
                 self.start = (beat - self.bar()).floor().max(0.);
             }
             if page == Notes {
@@ -213,10 +215,10 @@ impl Workspace {
             }
             Notes if yes(&e["alt"]) && dy != 0. => {
                 // Keep the key under the pointer where it is.
-                let (y, old) = (n(&e["y"]) - GRID as f64, self.key_height());
+                let (y, old) = (n(&e["y"]) - self.grid_top() as f64, self.key_height());
                 let next = (old + dy.signum() as i32 * 2).clamp(9, 32);
                 let pitch = self.top as f64 - y / old as f64;
-                let shown = (self.h - GRID - 31 - self.expression_height()) / next;
+                let shown = (self.h - self.grid_top() - 31 - self.expression_height()) / next;
                 self.timeline_ui.key = next;
                 self.top = ((pitch + y / next as f64).round() as i32).clamp(shown.min(127), 127);
             }
@@ -230,8 +232,9 @@ impl Workspace {
             }
             Notes => {
                 self.top = (self.top - step(dy) * 2).clamp(
-                    ((self.h - GRID - 31 - self.expression_height()) / self.key_height())
-                        .clamp(0, 127),
+                    ((self.h - self.grid_top() - 31 - self.expression_height())
+                        / self.key_height())
+                    .clamp(0, 127),
                     127,
                 )
             }
@@ -275,7 +278,10 @@ impl Workspace {
         }
         if key == "escape" {
             self.rack.panel.draft = None;
-            if self.timeline_ui.draft.is_some() || self.notes.draft.is_some() {
+            if self.timeline_ui.draft.is_some()
+                || self.notes.draft.is_some()
+                || self.notes.brush.is_some()
+            {
                 self.press = None;
                 self.drop_drafts();
                 self.rebuild = true;
@@ -376,14 +382,32 @@ impl Workspace {
             && (id(&e["command"]) <= 0 || e["command"] == e["defaultCommand"])
         {
             self.rebuild = true;
-            let amount = if yes(&e["shift"]) { 12 } else { 1 };
+            let shift = yes(&e["shift"]);
+            if shift
+                && matches!(
+                    key.as_str(),
+                    "left" | "cursor left" | "right" | "cursor right"
+                )
+            {
+                let by = if key.ends_with("left") {
+                    -self.step
+                } else {
+                    self.step
+                };
+                return self.move_notes(1, by, 0, None, false);
+            }
+            let amount = if shift { 12 } else { 1 };
             let (beat, pitch) = match key.as_str() {
                 "up" | "cursor up" => (0., amount),
                 "down" | "cursor down" => (0., -amount),
                 "left" | "cursor left" => (-self.step, 0),
                 _ => (self.step, 0),
             };
-            return self.move_notes(0, beat, pitch, None, false);
+            let reply = self.move_notes(0, beat, pitch, None, false);
+            if pitch != 0 {
+                self.blip(&reply);
+            }
+            return reply;
         }
         if let Some(reply) = self.slot_key(e) {
             return reply;
@@ -464,6 +488,8 @@ impl Workspace {
                         ][(code - 0x1002) as usize],
                     );
                 }
+                0x1008 if self.page == Notes => return self.reshape("chop", 2),
+                0x1009 if self.page == Notes => return self.reshape("joinnotes", 0),
                 0x1005 if self.page == Arrange => "duplicate",
                 0x1006 if self.page == Arrange && self.clip >= 0 => "deleteclip",
                 0x1007 if self.page == Arrange => {
@@ -499,6 +525,8 @@ impl Workspace {
                 "x" if self.page == Notes => self.note_action("cutnotes"),
                 "v" if self.page == Notes => self.note_action("pastenotes"),
                 "d" if self.page == Notes => self.note_action("duplicatenotes"),
+                "e" if self.page == Notes => self.reshape("chop", 2),
+                "j" if self.page == Notes => self.reshape("joinnotes", 0),
                 "k" => self.action("menu"),
                 "s" => cmd(if yes(&e["shift"]) || self.external.is_object() {
                     4
@@ -523,6 +551,11 @@ impl Workspace {
                 "e" if self.page == Arrange => self.action("split"),
                 _ => V::Null,
             };
+        }
+        if self.page == Notes
+            && let Ok(i @ 1..=5) = key.parse::<usize>()
+        {
+            return self.roll_action("rollTool", roll::ORDER[i - 1] as i64);
         }
         match key.as_str() {
             "spacebar" | "space" => self.action("play"),
@@ -588,6 +621,7 @@ impl Workspace {
                 self.nav.hover_ticks = 0;
                 self.nav.mouse = (x as i32, y as i32);
             }
+            self.nav.shape = self.point_shape(x, y);
         }
         if self.notices.data.is_object() {
             match kind {
@@ -856,6 +890,10 @@ impl Workspace {
                 }
                 if kind == "drag" {
                     self.nav.drag = Some((x, y, yes(&e["shift"])));
+                    self.notes.free = yes(&e["ctrl"]);
+                    if self.roll_drag(x, y, yes(&e["shift"])) {
+                        return V::Null;
+                    }
                 }
                 if kind == "drag"
                     && let Some(p) = &self.press
@@ -985,8 +1023,8 @@ impl Workspace {
                         top = p.y.min(y);
                         height = (y - p.y).abs().max(2.);
                     } else if what == "ruler" {
-                        top = 96.;
-                        height = (self.bottom() - 96) as f64;
+                        top = self.ruler_top() as f64;
+                        height = self.bottom() as f64 - top;
                     } else if matches!(
                         what,
                         "musicOffset"
@@ -1027,7 +1065,17 @@ impl Workspace {
                     if self.editing.is_none() {
                         let target = self.target(x, y);
                         let (what, k) = split(&target);
+                        if self.page == Notes
+                            && matches!(self.tool(), 1 | 4)
+                            && matches!(what, "note" | "pitch")
+                        {
+                            self.context = None;
+                            self.press = Some(self.pressed(target, 0, e));
+                            self.roll_down(x, y, true);
+                            return V::Null;
+                        }
                         self.marker = -1;
+                        self.notes.menu = None;
                         self.timeline_ui.lanes.menu = false;
                         match what {
                             "slot" | "fire" | "launch" if self.page == Session => {
@@ -1074,15 +1122,6 @@ impl Workspace {
                                 self.clip = -1;
                                 self.context = Some((x as i32, y as i32));
                             }
-                            "note"
-                                if self.tool() == 1
-                                    && yes(&self.model["preferences"]["FlStyleNoteEditing"]) =>
-                            {
-                                return op(
-                                    "clips.deleteMidiEvents",
-                                    json!({"clipId":self.clip,"eventIds":[k]}),
-                                );
-                            }
                             "note" => {
                                 self.notes.select(k, false, true);
                                 self.context = Some((x as i32, y as i32));
@@ -1103,40 +1142,9 @@ impl Workspace {
                 let target = self.target(x, y);
                 let (what, k) = split(&target);
                 self.slots.focus = what == "device";
-                let edge = if matches!(what, "clip" | "note" | "autoclip") {
-                    let v = if what == "autoclip" {
-                        find(&self.model["automationClips"], k)
-                    } else if what == "clip" {
-                        find(&self.model["clips"], k)
-                    } else {
-                        find(&self.clip()["midiEvents"], k)
-                    };
-                    let l = self.at(n(&v[if what == "note" { "beat" } else { "startBeat" }]));
-                    let length = n(&v["lengthBeats"]) * self.zoom;
-                    let grip = (length * 0.25).min(6.);
-                    if x - l < grip {
-                        -1
-                    } else if l + length - x < grip {
-                        1
-                    } else {
-                        0
-                    }
-                } else {
-                    0
-                };
-                self.press = Some(Press {
-                    preview: matches!(what, "heightTrack" | "heightAuto")
-                        .then(|| self.timeline_ui.lanes.height(what == "heightAuto", k) as f64),
-                    scrollbar: self.scrollbar(what),
-                    target,
-                    x,
-                    y,
-                    edge,
-                    revision: id(&self.model["revision"]),
-                    clicks: id(&e["count"]),
-                    alt: yes(&e["alt"]),
-                    ctrl: yes(&e["ctrl"]),
-                });
+                let edge = self.edge(what, k, x);
+                self.press = Some(self.pressed(target, edge, e));
+                self.roll_down(x, y, false);
             }
             "up" => {
                 self.rack.panel.draft = None;
@@ -1150,6 +1158,10 @@ impl Workspace {
                     },
                 );
                 self.nav.drag = None;
+                if self.press.is_some() {
+                    self.notes.free = yes(&e["ctrl"]);
+                    self.roll_drag(x, y, yes(&e["shift"]));
+                }
                 if let Some(p) = self.press.take() {
                     self.status.clear();
                     self.rebuild = true;
@@ -1169,11 +1181,30 @@ impl Workspace {
         }
         V::Null
     }
+    fn pressed(&self, target: String, edge: i8, e: &V) -> Press {
+        let (what, k) = split(&target);
+        Press {
+            preview: matches!(what, "heightTrack" | "heightAuto")
+                .then(|| self.timeline_ui.lanes.height(what == "heightAuto", k) as f64),
+            scrollbar: self.scrollbar(what),
+            x: n(&e["x"]),
+            y: n(&e["y"]),
+            edge,
+            revision: id(&self.model["revision"]),
+            clicks: id(&e["count"]),
+            alt: yes(&e["alt"]),
+            ctrl: yes(&e["ctrl"]),
+            target,
+        }
+    }
     fn release(&mut self, p: Press, x: f64, y: f64, shift: bool) -> V {
         let dx = x - p.x;
         let dy = y - p.y;
         let drag = dx.hypot(dy) > 3.;
         let (what, k) = split(&p.target);
+        if let Some(reply) = self.roll_up(&p) {
+            return reply;
+        }
         let b = self.snap(self.beat(x));
         let delta = self.snap(dx / self.zoom);
         match what {
@@ -1392,47 +1423,33 @@ impl Workspace {
                 }
                 return select(Some(k), None);
             }
-            "pitch" if self.tool() == 1 && !p.ctrl => {
-                let at = self.snap(self.beat(p.x));
-                let start = at.min(b);
-                let len = (b - at)
-                    .abs()
-                    .max(self.step)
-                    .min(n(&self.clip()["lengthBeats"]) - start);
-                if len > 0. {
-                    return op(
-                        "clips.addMidiNote",
-                        json!({"clipId":self.clip,"startBeat":start,"lengthBeats":len,"velocity":100,"note":self.placed(k)}),
-                    );
-                }
-            }
             "pitch" => {
                 if drag {
                     self.select_rect(&p, x, y);
                 } else {
                     self.notes.reset();
                     self.notes.paste_at = Some(b);
-                    let len = self.step.min(n(&self.clip()["lengthBeats"]) - b);
-                    if p.clicks >= 2 && len > 0. {
-                        self.notes.paste_at = None;
-                        return op(
-                            "clips.addMidiNote",
-                            json!({"clipId":self.clip,"startBeat":b,"lengthBeats":len,"velocity":100,"note":self.placed(k)}),
-                        );
-                    }
                 }
             }
-            "note" if self.tool() == 2 && !drag => {
-                return op(
-                    "clips.deleteMidiEvents",
-                    json!({"clipId":self.clip,"eventIds":[k]}),
-                );
+            "note" if self.tool() == 0 && p.clicks == 2 && !drag && !p.ctrl => {
+                let ids = std::collections::BTreeSet::from([k]);
+                self.notes.erased = ids.clone();
+                return self.delete_notes(ids);
             }
             "note" => {
                 self.notes.select(k, p.ctrl && !drag, drag);
                 if drag {
                     return match self.note_draft(&p, x, y, shift) {
-                        Some((events, copy)) => self.write_notes(events, copy),
+                        Some((events, copy)) => {
+                            if let Some(e) = events.iter().find(|e| id(&e["id"]) == k) {
+                                if shift {
+                                    self.notes.velocity = e["velocity"].as_i64();
+                                } else if p.edge != 0 {
+                                    self.notes.length = e["lengthBeats"].as_f64();
+                                }
+                            }
+                            self.write_notes(events, copy)
+                        }
                         None => V::Null,
                     };
                 }
@@ -1600,6 +1617,8 @@ impl Workspace {
 
     pub(super) fn drop_drafts(&mut self) {
         self.notes.draft = None;
+        self.notes.brush = None;
+        self.notes.erased.clear();
         self.timeline_ui.draft = None;
         self.nav.drag = None;
     }
@@ -1694,6 +1713,7 @@ impl Workspace {
         self.rebuild = true;
         self.context = None;
         self.slots.menu = None;
+        self.notes.menu = None;
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
         if self.hands_over(name) {
@@ -1780,7 +1800,7 @@ impl Workspace {
         if self.timeline_ui.palette || what == "editTool" {
             if what == "editTool" && (0..=4).contains(&k) {
                 if self.page == Notes {
-                    self.timeline_ui.notes = Some(k.min(2) as usize);
+                    self.timeline_ui.notes = Some(k as usize);
                 } else {
                     self.timeline_ui.arrange = k as usize;
                 }
@@ -1945,6 +1965,13 @@ impl Workspace {
             "deleteclip" => return op("clips.delete", json!({"clipId":self.clip})),
             "deletenote" | "cutnotes" | "copynotes" | "pastenotes" | "duplicatenotes"
             | "allnotes" | "snapnotes" => return self.note_action(what),
+            "chop" | "joinnotes" | "legatonotes" | "halfnotes" | "doublenotes" => {
+                return self.reshape(what, k);
+            }
+            "step" if self.page == Notes => return self.roll_action("rollGrid", 0),
+            "rollTool" | "rollSplit" | "rollEdit" | "gridTo" | "hearNotes" => {
+                return self.roll_action(what, k);
+            }
             "fitNotes" => self.fit_notes(4.),
             "ghostNotes" => {
                 self.timeline_ui.ghosts = !self.timeline_ui.ghosts;

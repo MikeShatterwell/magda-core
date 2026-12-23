@@ -131,13 +131,7 @@ impl Workspace {
             "",
             "background:#04091159",
         );
-        b.add(
-            "toolBox",
-            "sheet",
-            (x, y, 196, if self.page == Arrange { 208 } else { 140 }),
-            "",
-            "",
-        );
+        b.add("toolBox", "sheet", (x, y, 196, 208), "", "");
         b.text("cap", (x + 12, y + 4, 174, 23), "EDIT TOOLS");
         for (i, label) in [
             "Select and move",
@@ -147,14 +141,13 @@ impl Workspace {
             "Slip content",
         ]
         .iter()
-        .take(if self.page == Arrange { 5 } else { 3 })
         .enumerate()
         {
             b.button(
                 &format!("editTool{i}"),
                 (x + 10, y + 29 + 34 * i as i32, 176, 29),
-                if self.page == Notes && i == 1 {
-                    "Draw notes"
+                if self.page == Notes {
+                    ["Select and move", "Draw notes", "Erase", "Slice", "Paint"][i]
                 } else {
                     label
                 },
@@ -192,7 +185,7 @@ impl Workspace {
         let (extent, visible_rows, offset) = if self.page == Notes {
             (
                 128.,
-                ((bottom - GRID - 10) / self.key_height()).max(1) as f64,
+                ((bottom - self.grid_top() - 10) / self.key_height()).max(1) as f64,
                 127 - self.top,
             )
         } else {
@@ -211,7 +204,7 @@ impl Workspace {
         };
         let vertical = Bar::new(
             true,
-            (GRID, bottom - GRID - 11, x),
+            (self.grid_top(), bottom - self.grid_top() - 11, x),
             extent,
             visible_rows,
             offset as f64,

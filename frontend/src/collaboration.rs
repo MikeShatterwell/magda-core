@@ -134,7 +134,7 @@ impl Workspace {
             "clip" => {
                 same("clips", k) && stable_rows() && self.group.iter().all(|&i| same("clips", i))
             }
-            "note" | "pitch" | "value" | "expression" => same("clips", self.clip),
+            "note" | "pitch" | "value" | "expression" | "stretch" => same("clips", self.clip),
             "vol" | "pan" | "fader" | "mute" | "solo" | "arm" | "source" => {
                 same("tracks", k) && stable_rows()
             }

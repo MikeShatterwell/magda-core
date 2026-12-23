@@ -62,6 +62,17 @@ class PopoutWindowShortcutsTest final : public juce::UnitTest {
                                          &origin));
         expectEquals(target.performed, 1);
 
+        beginTest("A linked view beside the main target still reaches its commands");
+        struct Linked final : juce::Component, magda::AppCommandLink {
+        } linked;
+        expect(manager.findTargetForComponent(&origin) == nullptr);
+        auto* first = manager.findTargetForComponent(&linked);
+        expect(first != nullptr);
+        expect(first != nullptr && first->getTargetForCommand(kPlay) == &target);
+        expect(first != nullptr &&
+               first->invoke(juce::ApplicationCommandTarget::InvocationInfo(kPlay), false));
+        expectEquals(target.performed, 2);
+
         magda::setAppShortcuts(nullptr, nullptr);
     }
 };

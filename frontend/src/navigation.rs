@@ -2,6 +2,7 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Navigation {
+    pub shape: &'static str,
     /// Where a drag has reached, and whether Shift frees it from the grid.
     pub drag: Option<(f64, f64, bool)>,
     pub items: Vec<(String, String)>,
@@ -258,7 +259,13 @@ impl Workspace {
             "popout" if !self.docks.detached => "Open this view in its own window".into(),
             "minus" => "Zoom out".into(),
             "plus" => "Zoom in".into(),
-            "step" => "Change grid division".into(),
+            "step" => "Grid".into(),
+            "hearNotes" => "Hear notes while editing".into(),
+            "joinnotes" => "Join notes on one pitch   /   Ctrl + J".into(),
+            "rollSplit" => "Split notes   /   Ctrl + E halves them".into(),
+            "legatonotes" => "Stretch each note to the next".into(),
+            "snapnotes" => "Quantize to the grid   /   Q".into(),
+            "duplicatenotes" => "Duplicate   /   Ctrl + D".into(),
             "tempo" => "Edit tempo".into(),
             "record" => "Record".into(),
             "dockGo0" => "Previous".into(),

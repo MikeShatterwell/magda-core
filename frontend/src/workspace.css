@@ -223,3 +223,10 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .cell:hover { background:#2f4760; }
 .stepBeat { justify-content:center; color:#6f829b; font-size:10px; font-variant-numeric:tabular-nums; }
 .stepBeat.whole { color:#dfe9f5; font-size:13px; font-weight:650; }
+.ivory:hover { background:#d3dce6; }
+.pressed { background:#5fe0c8; color:#0d2620; justify-content:flex-end; padding-right:6px; font-size:10px; font-weight:750; border-radius:0 3px 3px 0; }
+.divider { background:#34435a; }
+.stretchBar { background:#f3bf6c; }
+.stretchGrip { background:#f3bf6c; border:1px solid #0b111a; border-radius:3px; }
+.stretchGrip:hover { background:#fff; }
+.sliceLine { background:#ff9d4d; }

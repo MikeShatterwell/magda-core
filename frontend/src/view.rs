@@ -575,7 +575,7 @@ impl Workspace {
             let chosen = self.notes_chosen();
             b.add("status",if self.status.is_empty(){""}else{"notice"},(if self.roll_tools(){self.roll_end()}else if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{341+self.roll_end()}else{355},31),if !self.status.is_empty(){&self.status}else if !chosen.is_empty(){&chosen}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
-     Notes=>"Alt + drag copies notes. Shift + drag changes velocity. Alt + wheel scales the keys.",
+     Notes=>["Double-click adds or deletes a note. Alt + drag copies. Shift + drag sets velocity.","Click to draw, drag for length. Right-drag erases. Ctrl ignores the grid.","Drag across notes to erase them.","Click a note to slice it. Drag down to slice a chord.","Drag to paint notes. Shift keeps one pitch. Right-drag erases."][self.tool()],
      Mix=>"Drag gain or pan. Double-click a device to open it. Drag to reorder. Right-click for more.",
      Automation=>"Double-click adds a point. Alt + drag bends a curve. Alt + click removes a point. Shift ignores the grid.",
      Devices if self.flow.full=>"Select a node to compare its main input and output. Use Hold to inspect a transient.",
@@ -635,12 +635,18 @@ impl Workspace {
             } else {
                 ["Select", "Pencil", "Erase", "Split", "Slip"][self.tool()]
             };
-            b.button(
-                "studioTools",
-                (8, self.h - 28, 76, 24),
-                label,
-                self.tool() != 0 && label != "Tools",
-            );
+            if self.grid_top() > GRID {
+                let on = !self.notes.heard.off;
+                let class = if on { "lit" } else { "tab" };
+                b.add("hearNotes", class, (8, self.h - 28, 76, 24), "Hear", "");
+            } else {
+                b.button(
+                    "studioTools",
+                    (8, self.h - 28, 76, 24),
+                    label,
+                    self.tool() != 0 && label != "Tools",
+                );
+            }
         }
         b.sheets.clear();
         if self.studio.data.is_object()
@@ -663,6 +669,8 @@ impl Workspace {
             form.draw(&mut b, w, h);
         } else if !self.route.is_null() {
             self.routing(&mut b);
+        } else if let (Some((px, py)), Some(menu)) = (self.context, self.notes.menu) {
+            self.popup(&mut b, px, py, self.roll_menu(menu));
         } else if let (Some((px, py)), Some(k)) = (self.context, self.slots.menu) {
             self.popup(&mut b, px, py, self.slot_menu(k));
         } else if let Some((px, py)) = self.context
@@ -689,6 +697,9 @@ impl Workspace {
                     ("cutnotes", "Cut notes"),
                     ("pastenotes", "Paste at playhead"),
                     ("duplicatenotes", "Duplicate notes"),
+                    ("chop2", "Split in 2"),
+                    ("joinnotes", "Join notes"),
+                    ("legatonotes", "Legato"),
                     ("snapnotes", "Quantize selection"),
                     ("scaleOpen", "Key and scale"),
                     ("deletenote", "Delete notes"),
@@ -931,12 +942,13 @@ impl Workspace {
                 ((pos - self.origin()) * self.zoom).round() as i32 - self.start_px() + self.left();
             let style = if x >= self.left() && x < self.end() {
                 format!(
-                    "left:{}px;top:96px;width:12px;height:{}px",
+                    "left:{}px;top:{}px;width:12px;height:{}px",
                     x - 5,
+                    self.ruler_top(),
                     if self.page == Arrange && self.track().is_null() {
                         32
                     } else {
-                        self.bottom() - 96
+                        self.bottom() - self.ruler_top()
                     }
                 )
             } else {
@@ -1051,7 +1063,9 @@ impl Workspace {
     }
     fn timeline(&self, b: &mut PageMarkup) {
         let (left, end, bottom) = (self.left(), self.end(), self.bottom());
-        b.rect("bar", (0, 96, end, 32));
+        let ruler = self.ruler_top();
+        self.roll_bar(b);
+        b.rect("bar", (0, ruler, end, 32));
         if self.page == Arrange {
             b.adder(
                 "newtrack",
@@ -1070,8 +1084,8 @@ impl Workspace {
         if left >= 78 {
             b.button(
                 "step",
-                (left - 62, 100, 56, 23),
-                &format!("1/{}", (4. / self.step) as i32),
+                (left - 62, ruler + 4, 56, 23),
+                &roll::grid_name(self.step),
                 false,
             );
         }
@@ -1079,12 +1093,12 @@ impl Workspace {
             b.add(
                 "",
                 "youBadge nohit",
-                (5, 103, if left >= 112 { 36 } else { 16 }, 16),
+                (5, ruler + 7, if left >= 112 { 36 } else { 16 }, 16),
                 if left >= 112 { "YOU" } else { "Y" },
                 "",
             );
         }
-        b.add("ruler", "", (left, 96, end - left, 32), "", "");
+        b.add("ruler", "", (left, ruler, end - left, 32), "", "");
         let scrolled = self.page != Notes && bottom > GRID;
         let view_width = end - left;
         let span = self.span();
@@ -1103,7 +1117,7 @@ impl Workspace {
             (self.start / skip).floor() as i32
         };
         let count = ((hi - lo) as f64 / (skip * self.zoom)).ceil() as i32 + 1;
-        let mut top = RULER;
+        let mut top = ruler;
         if scrolled {
             write!(b.html,"<div id='rulerViewport' class='timeArea' style='left:{left}px;top:{RULER}px;width:{view_width}px;height:32px'><div class='nohit' style='position:absolute;height:1px;width:{hi}px'></div>").unwrap();
             top = 0;
@@ -1215,13 +1229,13 @@ impl Workspace {
         let scale = self.song_scale().filter(|_| self.page == Notes);
         let locked = self.scale_lock().is_some();
         let count_rows = if self.page == Notes {
-            ((bottom - GRID + key - 1) / key).max(0)
+            ((bottom - self.grid_top() + key - 1) / key).max(0)
         } else {
             layout.list.len() as i32
         };
         for j in 0..count_rows {
             let (y, row, index, children) = if self.page == Notes {
-                (GRID + j * key, key, 0, 0)
+                (self.grid_top() + j * key, key, 0, 0)
             } else {
                 let line = layout.list[j as usize];
                 if line.y + line.h <= grid_top {
@@ -1262,13 +1276,16 @@ impl Workspace {
                     "",
                 );
                 let keys = left - 1;
-                b.rect(
+                b.add(
+                    &format!("key{pitch}"),
                     if matches!(pitch % 12, 0 | 5) {
-                        "nohit ivory edge"
+                        "ivory edge"
                     } else {
-                        "nohit ivory"
+                        "ivory"
                     },
                     (0, y, keys, row),
+                    "",
+                    "",
                 );
                 if dark {
                     // White keys meet halfway behind the black one.
@@ -1428,7 +1445,7 @@ impl Workspace {
             let left_bound = at(n(&self.model["rangeStart"])).max(lo);
             let right_bound = at(n(&self.model["rangeEnd"])).min(hi);
             if right_bound > left_bound {
-                let top = if retained { grid_top } else { GRID };
+                let top = if retained { grid_top } else { self.grid_top() };
                 b.add("timeRange","nohit",(left_bound,top,right_bound-left_bound,grid_end-top),"","background:#80c9ff27;border-left:1px solid #80c9ff;border-right:1px solid #80c9ff");
             }
             let track_rows: HashMap<_, _> = layout
@@ -1656,21 +1673,22 @@ impl Workspace {
                 b.add(
                     "",
                     "nohit",
-                    (left, GRID, end - left, 3),
+                    (left, self.grid_top(), end - left, 3),
                     "",
                     "background:#bc9aff",
                 );
                 b.add(
                     "",
                     "agentBadge nohit",
-                    (end - 130, 100, 122, 21),
+                    (end - 130, ruler + 4, 122, 21),
                     "AGENT IN CLIP",
                     "",
                 );
             }
             let stop = (self.at(n(&self.clip()["lengthBeats"])) as i32).max(left);
             if stop < end {
-                b.rect("nohit beyond", (stop, GRID, end - stop, bottom - GRID));
+                let grid = self.grid_top();
+                b.rect("nohit beyond", (stop, grid, end - stop, bottom - grid));
             }
             if let Some(beat) = self.notes.paste_at {
                 let x = self.at(beat) as i32;
@@ -1678,17 +1696,18 @@ impl Workspace {
                     b.add(
                         "",
                         "nohit",
-                        (x, GRID, 1, bottom - GRID),
+                        (x, self.grid_top(), 1, bottom - self.grid_top()),
                         "",
                         "background:#a7c7ff",
                     );
                 }
             }
             let place = |start: f64, stop: f64, pitch: i32| {
-                let y = GRID + (self.top - pitch) * key;
+                let grid = self.grid_top();
+                let y = grid + (self.top - pitch) * key;
                 let x = (self.at(start) as i32).max(left);
                 let r = (self.at(stop) as i32).min(end);
-                (y >= GRID && y < bottom && r > x).then_some((x, y + 1, (r - x).max(2), key - 2))
+                (y >= grid && y < bottom && r > x).then_some((x, y + 1, (r - x).max(2), key - 2))
             };
             if self.timeline_ui.ghosts {
                 let origin = self.origin();
@@ -1742,7 +1761,7 @@ impl Workspace {
                         "note"
                     },
                     area,
-                    &if area.2 >= 36 && key >= 14 {
+                    &if area.2 >= 32 && key >= 14 {
                         tone(pitch)
                     } else {
                         String::new()
@@ -1756,6 +1775,18 @@ impl Workspace {
                     },
                 );
             }
+            if let Some((beat, low, high)) = self.slice_line() {
+                let (x, y) = (
+                    self.at(beat) as i32,
+                    self.grid_top() + (self.top - high as i32) * key,
+                );
+                b.rect(
+                    "nohit sliceLine",
+                    (x - 1, y, 2, (high - low + 1) as i32 * key),
+                );
+            }
+            self.stretch_brace(b);
+            self.lit_keys(b);
         }
         if self.page == Arrange || (self.page == Automation && !self.folded) {
             for line in &layout.list {

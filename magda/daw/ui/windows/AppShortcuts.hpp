@@ -47,4 +47,18 @@ inline bool invokeAppShortcut(const juce::KeyPress& key, juce::Component* origin
     return target->invoke(info, false);
 }
 
+/// For a view outside the main component. Commands resolve upwards from the focused view, so
+/// without this Undo, Save and the menus find no target while it has the focus.
+class AppCommandLink : public juce::ApplicationCommandTarget {
+  public:
+    juce::ApplicationCommandTarget* getNextCommandTarget() override {
+        return detail::appShortcutTargets().target;
+    }
+    void getAllCommands(juce::Array<juce::CommandID>&) override {}
+    void getCommandInfo(juce::CommandID, juce::ApplicationCommandInfo&) override {}
+    bool perform(const InvocationInfo&) override {
+        return false;
+    }
+};
+
 }  // namespace magda
