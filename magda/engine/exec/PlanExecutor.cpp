@@ -13,6 +13,7 @@
 
 #include "exec/BlockProfile.hpp"
 #include "exec/SignalTap.hpp"
+#include "exec/TrackTaps.hpp"
 #include "exec/ModulationLiveness.hpp"
 #include "plan/PlanHandoff.hpp"
 
@@ -2745,6 +2746,8 @@ void PlanExecutor::renderOpUntimed(OpId id, const OpValue& published, const Bloc
             // to report.
             if (auto* tap = meterForOp_[i]; tap != nullptr)
                 tap->write(audioOutView(id, 0, numSamples));
+            if (liveSession_ && op.key.role == OpRole::TrackMeter)
+                trackTaps.write(op.key.trackId, context_.sampleRate, out);
             break;
         }
 

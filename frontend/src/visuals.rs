@@ -4,16 +4,16 @@
 use super::*;
 use std::collections::VecDeque;
 
-type Ink = [f32; 3];
-const ICE: Ink = [100., 178., 255.];
-const MINT: Ink = [94., 245., 208.];
-const GOLD: Ink = [255., 171., 103.];
-const ROSE: Ink = [255., 108., 144.];
+pub(super) type Ink = [f32; 3];
+pub(super) const ICE: Ink = [100., 178., 255.];
+pub(super) const MINT: Ink = [94., 245., 208.];
+pub(super) const GOLD: Ink = [255., 171., 103.];
+pub(super) const ROSE: Ink = [255., 108., 144.];
 
-fn mix(a: Ink, b: Ink, t: f32) -> Ink {
+pub(super) fn mix(a: Ink, b: Ink, t: f32) -> Ink {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
-fn sample<const N: usize>(line: &[f32; N], u: f32) -> f32 {
+pub(super) fn sample<const N: usize>(line: &[f32; N], u: f32) -> f32 {
     let pos = u.clamp(0., 1.) * (N - 1) as f32;
     let i = pos as usize;
     let t = pos - i as f32;
@@ -30,18 +30,9 @@ pub(super) struct Visuals {
     samples: Vec<[f32; 256]>,
     peaks: VecDeque<[f32; 2]>,
     pub dirty: bool,
-    pub dim: bool,
-    pub scope: bool,
     pub style: usize,
-    pub focus: bool,
 }
 impl Visuals {
-    pub fn new() -> Self {
-        Self {
-            scope: true,
-            ..Default::default()
-        }
-    }
     pub fn meter(&mut self, master: &V) {
         let pair = ["peakL", "peakR"].map(|k| {
             if master["available"] == false {
@@ -65,7 +56,11 @@ impl Visuals {
     pub fn active(&self) -> bool {
         !self.history.is_empty()
     }
-    pub fn read(&mut self, data: &V) {
+    /// The newest master spectrum, silent when nothing is playing.
+    pub fn line(&self) -> [f32; 96] {
+        self.history.front().copied().unwrap_or([0.; 96])
+    }
+    pub fn read(&mut self, data: &V, pulse: bool) {
         let mut line = [0.; 96];
         for (v, d) in line.iter_mut().zip(rows(&data["values"])) {
             *v = ((d.as_f64().unwrap_or(-90.) + 90.) / 90.).clamp(0., 1.) as f32;
@@ -84,7 +79,7 @@ impl Visuals {
             }
         }
         // Keep the newest spectrum live between 24 Hz history samples.
-        if data["uiPulse"] == false && !self.history.is_empty() {
+        if !pulse && !self.history.is_empty() {
             self.history.pop_front();
         }
         self.history.push_front(line);
@@ -186,21 +181,15 @@ impl Visuals {
             }
         }
     }
-    fn panorama(&self, c: &mut Canvas) {
+    pub fn panorama(&self, c: &mut Canvas) {
         c.ground(true);
-        let strength = if self.dim { 0.48 } else { 1. };
-        let floor = if self.scope { 0.70 } else { 0.94 };
-        match self.style {
-            1 => self.halo(c, floor, strength),
-            2 => self.heatmap(c, floor, strength),
-            3 => self.phase(c, floor, strength),
-            _ => self.trails(c, floor, strength),
-        }
-        if self.scope {
-            self.stereo(c, strength);
+        if self.style == 2 {
+            self.halo(c, 0.94);
+        } else {
+            self.trails(c, 0.94);
         }
     }
-    fn trails(&self, c: &mut Canvas, floor: f32, strength: f32) {
+    fn trails(&self, c: &mut Canvas, floor: f32) {
         let (width, h) = (c.w as f32, c.h as f32);
         for (age, row) in self.history.iter().enumerate().rev() {
             let depth = age as f32 / 32.;
@@ -218,11 +207,11 @@ impl Visuals {
                     mix(MINT, GOLD, (u - 0.53) / 0.47)
                 };
                 let ink = mix(ink, ROSE, ((v - 0.87) * 6.).clamp(0., 1.));
-                let a = strength * (1. - 0.87 * depth) * (0.27 + 0.73 * v);
+                let a = (1. - 0.87 * depth) * (0.27 + 0.73 * v);
                 if age == 0 {
                     for iy in y as i32..=base as i32 {
                         let fall = (iy as f32 - y) / (base - y).max(1.);
-                        c.blend(x, iy, ink, (0.23 + energy * 0.28) * (1. - fall) * strength);
+                        c.blend(x, iy, ink, (0.23 + energy * 0.28) * (1. - fall));
                     }
                 }
                 c.trace(
@@ -237,20 +226,19 @@ impl Visuals {
             }
         }
     }
-    fn stereo(&self, c: &mut Canvas, strength: f32) {
-        let (width, h) = (c.w as f32, c.h as f32);
-        let mid = h * 0.856;
+    pub fn stereo(&self, c: &mut Canvas, mid: f32, reach: f32) {
+        let width = c.w as f32;
         for (i, ch) in self.samples.iter().enumerate() {
             let mut prev = None;
             for x in 0..c.w {
                 let v = sample(ch, x as f32 / (width - 1.)).clamp(-1., 1.);
-                let y = mid - v * h * 0.119;
+                let y = mid - v * reach;
                 c.trace(
                     x,
                     prev.unwrap_or(y),
                     y,
                     if i == 0 { MINT } else { GOLD },
-                    strength * 0.9,
+                    0.9,
                     6,
                 );
                 prev = Some(y);
@@ -258,14 +246,14 @@ impl Visuals {
         }
     }
 }
-struct Canvas<'a> {
+pub(super) struct Canvas<'a> {
     frame: &'a mut [u8],
     stride: usize,
-    w: i32,
-    h: i32,
+    pub w: i32,
+    pub h: i32,
 }
 impl Canvas<'_> {
-    fn ground(&mut self, grid: bool) {
+    pub fn ground(&mut self, grid: bool) {
         for y in 0..self.h {
             let t = y as f32 / self.h as f32;
             let light = 1. - (2. * t - 1.).powi(2);
@@ -289,7 +277,12 @@ impl Canvas<'_> {
         }
     }
     #[inline]
-    fn blend(&mut self, x: i32, y: i32, ink: Ink, a: f32) {
+    pub fn set(&mut self, x: i32, y: i32, ink: Ink) {
+        let idx = y as usize * self.stride + x as usize * 4;
+        self.frame[idx..idx + 3].copy_from_slice(&[ink[2] as u8, ink[1] as u8, ink[0] as u8]);
+    }
+    #[inline]
+    pub fn blend(&mut self, x: i32, y: i32, ink: Ink, a: f32) {
         if x < 0 || y < 0 || x >= self.w || y >= self.h {
             return;
         }
@@ -301,7 +294,7 @@ impl Canvas<'_> {
             *p = (*p as f32 + (v - *p as f32) * a) as u8;
         }
     }
-    fn trace(&mut self, x: i32, from: f32, to: f32, ink: Ink, a: f32, halo: i32) {
+    pub fn trace(&mut self, x: i32, from: f32, to: f32, ink: Ink, a: f32, halo: i32) {
         let lo = from.min(to);
         let hi = from.max(to);
         for y in (lo as i32 - halo).max(0)..=(hi as i32 + halo).min(self.h - 1) {
@@ -317,30 +310,55 @@ impl Canvas<'_> {
     }
 }
 
+type Bounds = (i32, i32, i32, i32);
 impl Workspace {
-    pub(super) fn shade(&mut self) {
-        let large = self.monitor.as_ref().is_some_and(|m| m.mode == 3);
-        let name = if large { "visualCanvas" } else { "miniScope" };
-        let Some(r) = self
-            .doc
-            .element_by_id(name)
-            .and_then(|k| self.doc.element_rect(k))
-        else {
+    pub(super) fn area(&self, name: &str) -> Option<Bounds> {
+        let r = self.doc.element_rect(self.doc.element_by_id(name)?)?;
+        (r.w > 0. && r.h > 0.).then(|| {
+            (
+                r.x.round() as i32,
+                r.y.round() as i32,
+                r.w.round() as i32,
+                r.h.round() as i32,
+            )
+        })
+    }
+    /// Shaders paint over the finished document, so whatever floats above a
+    /// panel is put back afterwards. A dialog in front stops the panel.
+    fn paint_over(&mut self, name: &str, inset: Bounds, draw: impl FnOnce(&Self, &mut Canvas)) {
+        let Some((x, y, w, h)) = self.area(name) else {
             return;
         };
-        let (mut x, y, mut w, h) = (
-            r.x.round() as i32 + 3,
-            r.y.round() as i32 + 3,
-            r.w.round() as i32 - 6,
-            r.h.round() as i32 - 6,
-        );
-        if !large {
-            if !self.visible_control(name) {
-                return;
-            }
-            x += 48;
-            w -= 48;
+        let holes: Vec<_> = ["popup", "hint", "loadingToggle"]
+            .iter()
+            .filter_map(|n| self.area(n))
+            .filter(|b| b.0 < x + w && b.1 < y + h && b.0 + b.2 > x && b.1 + b.3 > y)
+            .map(|(l, t, w, h)| {
+                let (l, t) = (l.clamp(0, self.w), t.clamp(0, self.h));
+                (l, t, w.min(self.w - l), h.min(self.h - t))
+            })
+            .collect();
+        let covered = |px: i32, py: i32| {
+            self.context.is_none()
+                && !matches!(self.target(px as f64, py as f64), t if t == name || t == "winShut")
+                && !holes
+                    .iter()
+                    .any(|b| px >= b.0 && py >= b.1 && px < b.0 + b.2 && py < b.1 + b.3)
+        };
+        let (r, b) = (x + w - 2, y + h - 2);
+        if [
+            (x + w / 2, y + h / 2),
+            (x + 1, y + 1),
+            (r, y + 1),
+            (x + 1, b),
+            (r, b),
+        ]
+        .into_iter()
+        .any(|p| covered(p.0, p.1))
+        {
+            return;
         }
+        let (x, y, w, h) = (x + inset.0, y + inset.1, w - inset.2, h - inset.3);
         if w < 20
             || h < 8
             || x < 0
@@ -351,31 +369,39 @@ impl Workspace {
         {
             return;
         }
-        if let Some(t) = self
-            .doc
-            .element_by_id("hint")
-            .and_then(|k| self.doc.element_rect(k))
-            && t.w > 0.
-            && t.h > 0.
-            && t.x < r.x + r.w
-            && t.y < r.y + r.h
-            && t.x + t.w > r.x
-            && t.y + t.h > r.y
-        {
-            return;
-        }
+        let mut frame = std::mem::take(&mut self.frame);
         let stride = self.w as usize * 4;
+        let saved: Vec<_> = holes
+            .iter()
+            .flat_map(|&(l, t, w, h)| (t..t + h).map(move |y| (l, y, w)))
+            .map(|(l, y, w)| {
+                let at = y as usize * stride + l as usize * 4;
+                (at, frame[at..at + w as usize * 4].to_vec())
+            })
+            .collect();
         let offset = y as usize * stride + x as usize * 4;
-        let mut c = Canvas {
-            frame: &mut self.frame[offset..],
-            stride,
-            w,
-            h,
-        };
-        if large {
-            self.visuals.panorama(&mut c);
-        } else {
-            self.visuals.miniature(&mut c);
+        draw(
+            self,
+            &mut Canvas {
+                frame: &mut frame[offset..],
+                stride,
+                w,
+                h,
+            },
+        );
+        for (at, pixels) in saved {
+            frame[at..at + pixels.len()].copy_from_slice(&pixels);
+        }
+        self.frame = frame;
+    }
+    pub(super) fn shade(&mut self) {
+        self.paint_over("miniScope", (51, 3, 54, 6), |a, c| a.visuals.miniature(c));
+        if self.page == Sound {
+            for k in 0..8 {
+                self.paint_over(&format!("soundView{k}"), (0, 0, 0, 0), |a, c| {
+                    a.paint_sound(k, c);
+                });
+            }
         }
     }
 }
@@ -489,7 +515,7 @@ impl Workspace {
 }
 
 impl Visuals {
-    fn halo(&self, c: &mut Canvas, floor: f32, strength: f32) {
+    fn halo(&self, c: &mut Canvas, floor: f32) {
         let cy = c.h as f32 * (floor + 0.03) * 0.5;
         let radius = (c.w as f32 * 0.47).min(cy * 0.93);
         let cx = c.w as f32 * 0.5;
@@ -517,7 +543,7 @@ impl Visuals {
                             (cx + (r - d) * sin) as i32,
                             (cy - (r - d) * cos) as i32,
                             tone,
-                            strength * (0.35 - 0.29 * d / (r - start).max(1.)),
+                            0.35 - 0.29 * d / (r - start).max(1.),
                         );
                     }
                 }
@@ -526,86 +552,26 @@ impl Visuals {
                     y - 0.7,
                     y + 0.7,
                     tone,
-                    strength * fade * (0.27 + 0.73 * level),
+                    fade * (0.27 + 0.73 * level),
                     if age == 0 { 8 } else { 2 },
                 );
             }
         }
     }
-    fn heatmap(&self, c: &mut Canvas, floor: f32, strength: f32) {
-        let height = (c.h as f32 * floor) as i32;
-        let palette: [Ink; 256] = std::array::from_fn(|i| {
-            let stops = [
-                [10., 18., 34.],
-                [38., 47., 105.],
-                [48., 144., 183.],
-                MINT,
-                GOLD,
-                ROSE,
-            ];
-            let t = i as f32 / 255. * 5.;
-            let band = (t as usize).min(4);
-            mix(stops[band], stops[band + 1], t - band as f32)
-        });
-        // Interpolate the 96 measured bins across each column once per captured spectrum.
-        for x in 0..c.w {
-            let u = x as f32 / (c.w - 1).max(1) as f32;
-            let mut last = None;
-            for (age, line) in self.history.iter().enumerate() {
-                let value = sample(line, u).clamp(0., 1.);
-                let prior = last.unwrap_or(value);
-                let start = height - age as i32 * height / 32;
-                let end = height - (age + 1) as i32 * height / 32;
-                for y in end..start {
-                    let t = (start - y) as f32 / (start - end).max(1) as f32;
-                    let v = prior + (value - prior) * t;
-                    c.blend(x, y, palette[(v * 255.) as usize], strength);
-                }
-                last = Some(value);
-            }
-        }
-    }
-    fn phase(&self, c: &mut Canvas, floor: f32, strength: f32) {
-        let [left, right] = self.samples.as_slice() else {
-            return;
-        };
-        let (cx, cy) = (c.w as f32 * 0.5, c.h as f32 * floor * 0.5);
-        let r = cx.min(cy) * 0.94;
-        for j in -(r as i32)..=r as i32 {
-            c.blend(cx as i32 + j, cy as i32, ICE, 0.22);
-            c.blend(cx as i32, cy as i32 + j, ICE, 0.22);
-        }
-        for n in 1..=4 {
-            for j in 0..900 {
-                let (s, t) = (j as f32 * std::f32::consts::TAU / 900.).sin_cos();
-                let rr = r * n as f32 / 4.;
-                c.blend((cx + rr * s) as i32, (cy + rr * t) as i32, ICE, 0.17);
-            }
-        }
-        let mut prior: Option<(f32, f32)> = None;
-        for (i, (&l, &rgt)) in left.iter().zip(right).enumerate() {
-            let x = cx + (l - rgt) * 0.5 * r;
-            let y = cy - (l + rgt) * 0.5 * r;
-            if let Some((x0, y0)) = prior {
-                let count = ((x - x0).abs().max((y - y0).abs()).ceil() as i32).clamp(1, 512);
-                let tone = mix(MINT, ROSE, (l - rgt).abs().min(1.));
-                let a = strength * (0.19 + 0.78 * i as f32 / 256.);
-                for j in 0..count {
-                    let t = j as f32 / count as f32;
-                    let (px, py) = ((x0 + (x - x0) * t) as i32, (y0 + (y - y0) * t) as i32);
-                    for dx in -2i32..=2 {
-                        c.trace(
-                            px + dx,
-                            py as f32,
-                            py as f32,
-                            tone,
-                            if dx == 0 { a } else { a * 0.16 },
-                            5,
-                        );
-                    }
-                }
-            }
-            prior = Some((x, y));
-        }
-    }
+}
+/// Waterfall colours from silence to full scale.
+pub(super) fn heat() -> [Ink; 256] {
+    std::array::from_fn(|i| {
+        let stops = [
+            [10., 17., 27.],
+            [38., 47., 105.],
+            [48., 144., 183.],
+            MINT,
+            GOLD,
+            ROSE,
+        ];
+        let t = i as f32 / 255. * 5.;
+        let band = (t as usize).min(4);
+        mix(stops[band], stops[band + 1], t - band as f32)
+    })
 }

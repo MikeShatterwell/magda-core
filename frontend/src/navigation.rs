@@ -233,7 +233,7 @@ impl Workspace {
             "gainOpen" => "Measure device peaks and review output trims".into(),
             "cfgOpen" => "Configure visible, Mini FX and agent parameters".into(),
             "libScan" => "Index this folder and its subfolders".into(),
-            "miniScope" => "Master peaks   /   Open monitor".into(),
+            "miniScope" => "Master peaks   /   Open Sound   /   V".into(),
             "samples" => "Browse samples   /   F12".into(),
             "ost" => "Open Samurai OST Maker".into(),
             "popout" if !self.docks.detached => "Open this view in its own window".into(),

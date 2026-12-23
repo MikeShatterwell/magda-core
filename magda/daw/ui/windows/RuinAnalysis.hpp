@@ -7,6 +7,7 @@
 #include "../components/chain/custom_ui/DeviceTelemetrySources.hpp"
 #include "../components/mixer/MasterAnalyzerPanel.hpp"
 #include "../components/mixer/SpectrogramHistory.hpp"
+#include "RuinExplore.hpp"
 #include "RuinPrompts.hpp"
 #include "RuinSettings.hpp"
 
@@ -32,7 +33,8 @@ class Reader {
     RenderLoadShares shares;
     ProcessCpuMeter cpu;
     bool measuring = false;
-    size_t visualWrite = 0;
+    size_t lastWrite = 0;
+    ruin_explore::Reader explorer;
     int check = 0;
     void load(juce::var& msg, AudioEngine& engine) {
         using namespace ruin_settings;
@@ -73,17 +75,17 @@ class Reader {
     }
     void reset() {
         history.clear();
-        visualWrite = 0;
+        lastWrite = 0;
         levels.requestReset();
     }
-    juce::var read(AudioEngine& engine, int mode, int seconds) {
+    // Everything the Sound page shows about the master, in one packet.
+    juce::var read(AudioEngine& engine, bool loads) {
         using namespace ruin_settings;
         auto msg = object();
-        put(msg, "kind", "analysis");
-        put(msg, "mode", mode);
-        if (mode == 2) {
-            load(msg, engine);
-            return msg;
+        if (loads) {
+            auto shared = object();
+            load(shared, engine);
+            put(msg, "load", shared);
         }
         if (++check == 1)
             MasterAnalyzerPanel::ensureDevices();
@@ -111,75 +113,64 @@ class Reader {
             return msg;
         if (previous.lock() != stereo) {
             history.clear();
-            visualWrite = 0;
+            lastWrite = 0;
             previous = stereo;
         }
-        history.setSeconds(seconds);
+        // The shortest history has the finest hop, about one per display frame.
+        history.setSeconds(4);
         const auto written = stereo->readLatestFrames(samples.data(), History::frames);
-        if (!written)
+        // A stopped audio device can keep the last block indefinitely.
+        if (!written || lastWrite == written)
             return msg;
-        if (mode == 3) {
-            // A stopped audio device can keep the last block indefinitely.
-            if (visualWrite == written)
-                return msg;
-            visualWrite = written;
-            // Phase-lock the scope to a rising mid-channel crossing, keeping
-            // both channels aligned. Send a bounded slice on the UI thread.
-            constexpr size_t count = 256;
-            size_t start = samples.size() - 2 * count;
-            for (size_t i = start; i > start - 1024; i -= 2) {
-                if (samples[i] + samples[i + 1] >= 0 && samples[i - 2] + samples[i - 1] < 0) {
-                    start = i;
-                    break;
-                }
+        lastWrite = written;
+        const auto rate = spectrum.sampleRate();
+        // Phase-lock the scope to a rising mid-channel crossing, keeping
+        // both channels aligned. Send a bounded slice on the UI thread.
+        constexpr size_t count = 256;
+        size_t start = samples.size() - 2 * count;
+        for (size_t i = start; i > start - 1024; i -= 2) {
+            if (samples[i] + samples[i + 1] >= 0 && samples[i - 2] + samples[i - 1] < 0) {
+                start = i;
+                break;
             }
-            juce::Array<Value> wave;
-            wave.ensureStorageAllocated(count * 2);
-            for (size_t i = start; i < start + 2 * count; ++i)
-                wave.add(juce::roundToInt(juce::jlimit(-1.f, 1.f, samples[i]) * 32767.f));
-            put(msg, "wave", wave);
-        } else {
-            visualWrite = 0;
         }
-        history.update(samples.data(), written / 2, spectrum.sampleRate());
-        put(msg, "high", history.frequency(0));
-        juce::Array<Value> values;
-        if (mode == 1) {
-            // Peak per frequency/time cell, oldest column first.
-            for (int x = 0; x < History::columns; x += 4)
-                for (int y = 0; y < History::rows; y += 8) {
-                    float db = History::floorDb;
-                    for (int dx = 0; dx < 4; ++dx)
-                        for (int dy = 0; dy < 8; ++dy)
-                            db = std::max(db, history.level(x + dx, y + dy));
-                    values.add(juce::roundToInt(db));
-                }
-        } else {
-            for (int y = History::rows - 1; y > 0; y -= 2)
-                values.add(std::max(history.level(History::columns - 1, y),
-                                    history.level(History::columns - 1, y - 1)));
-            if (mode == 3) {
-                put(msg, "values", values);
-                return msg;
+        auto fixed = [](float v) {
+            return juce::roundToInt(juce::jlimit(-1.f, 1.f, v) * 32767.f);
+        };
+        juce::Array<Value> wave, dots, values;
+        for (size_t i = start; i < start + 2 * count; ++i)
+            wave.add(fixed(samples[i]));
+        double ll = 0, lr = 0, rr = 0;
+        for (size_t i = samples.size() - 2048; i < samples.size(); i += 2) {
+            const double l = samples[i], r = samples[i + 1];
+            ll += l * l;
+            rr += r * r;
+            lr += l * r;
+            if (i % 8 == 0) {
+                dots.add(fixed(samples[i]));
+                dots.add(fixed(samples[i + 1]));
             }
-            double ll = 0, lr = 0, rr = 0;
-            juce::Array<Value> dots;
-            for (size_t i = samples.size() - 2048; i < samples.size(); i += 2) {
-                const double l = samples[i], r = samples[i + 1];
-                ll += l * l;
-                rr += r * r;
-                lr += l * r;
-                if (i % 16 == 0) {
-                    dots.add(l - r);
-                    dots.add(l + r);
-                }
-            }
-            if (ll * rr > 1.e-15)
-                put(msg, "correlation", lr / std::sqrt(ll * rr));
-            put(msg, "dots", dots);
         }
+        if (ll * rr > 1.e-15)
+            put(msg, "correlation", lr / std::sqrt(ll * rr));
+        history.update(samples.data(), written / 2, rate);
+        for (int y = History::rows - 1; y > 0; y -= 2)
+            values.add(std::max(history.level(History::columns - 1, y),
+                                history.level(History::columns - 1, y - 1)));
+        put(msg, "wave", wave);
+        put(msg, "dots", dots);
         put(msg, "values", values);
+        put(msg, "high", history.frequency(0));
+        explorer.listen(samples.data() + samples.size() - 2 * engine::TrackTaps::frames, rate);
         return msg;
+    }
+    juce::var tracks() {
+        std::vector<int> ids;
+        for (const auto& track : TrackManager::getInstance().getTracks())
+            if (track.id != MASTER_TRACK_ID)
+                ids.push_back(track.id);
+        explorer.watch(std::move(ids));
+        return explorer.poll();
     }
 };
 }  // namespace magda::ruin_analysis

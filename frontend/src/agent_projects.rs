@@ -331,7 +331,8 @@ impl Workspace {
     fn job_count(&self) -> usize {
         self.projects.jobs.iter().filter(|v| active(v)).count() + usize::from(self.editing_live())
     }
-    pub(super) fn projects_button(&self, b: &mut PageMarkup, x: i32, w: i32) {
+    pub(super) fn projects_button(&self, b: &mut PageMarkup, area: (i32, i32, i32, i32)) {
+        let w = area.2;
         let count = self.job_count();
         let label = if count > 0 && w >= 170 {
             let title = self
@@ -353,7 +354,7 @@ impl Workspace {
         b.add(
             "agentProjects",
             if count > 0 { "agentFind" } else { "control" },
-            (x, 60, w, 28),
+            area,
             &label,
             "",
         );

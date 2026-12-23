@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-fn example() -> V {
+pub(super) fn example() -> V {
     let mut tracks = vec![];
     let mut clips = vec![];
     for (i, name) in [
@@ -57,6 +57,27 @@ fn gesture(a: &mut Workspace, (x, y): (i32, i32), dx: i32, dy: i32, count: i32) 
     a.event(json!({"kind":"up","x":x+dx,"y":y+dy}))
 }
 fn click(a: &mut Workspace, name: &str) -> V {
+    // Views and tools open from the frame around a view, which has no buttons here.
+    if a.doc.element_by_id(name).is_none()
+        && matches!(
+            input::split(name).0,
+            "page"
+                | "flowOpen"
+                | "history"
+                | "layouts"
+                | "guide"
+                | "recentOpen"
+                | "chatOpen"
+                | "ost"
+                | "samples"
+                | "agentProjects"
+                | "undo"
+                | "redo"
+                | "monoOpen"
+        )
+    {
+        return a.event(json!({"kind":"act","name":name}));
+    }
     let p = center(a, name);
     gesture(a, p, 0, 0, 1)
 }
@@ -81,9 +102,7 @@ fn render_views() {
     check_frame(&mut a, "SmallProject");
     click(&mut a, "formCancel");
     click(&mut a, "page6");
-    for name in [
-        "save", "tempo", "ost", "cmd24577", "cmd4", "recover", "cmd11",
-    ] {
+    for name in ["save", "tempo", "cmd24577", "cmd4", "recover", "cmd11"] {
         center(&a, name);
     }
     check_frame(&mut a, "SmallPage");
@@ -227,7 +246,6 @@ fn resize_and_playback() {
         assert_ne!(a.render().unwrap(), before.as_slice());
         assert!(a.event(tick).is_null());
         a.event(json!({"kind":"tick","transport":{"positionBeats":3.5,"playing":false}}));
-        center(&a, "page7");
         center(&a, "play");
         center(&a, "save");
     }
@@ -1238,49 +1256,102 @@ fn timeline_tools_are_scoped_and_bars_respond_to_position_preferences() {
 }
 
 #[test]
-fn analyzer_and_load_views_use_only_passive_engine_data() {
+fn sound_reads_one_frequency_across_every_panel() {
     let mut a = ui();
-    click(&mut a, "page2");
-    assert_eq!(click(&mut a, "monitorOpen")["args"]["mode"], 0);
-    let req = a.event(json!({"kind":"detached","page":8}));
-    assert_eq!(req["op"], "workspace.analysis");
-    assert_eq!(req["args"]["mode"], 0);
-    a.event(json!({"kind":"size","width":830,"height":495}));
-    let values = (0..96)
-        .map(|i| -18. - 0.47 * i as f64 + 10. * (i as f64 * 0.4).sin())
-        .collect::<Vec<_>>();
-    let dots = (0..128)
-        .flat_map(|i| [(i as f64 * 0.9).cos() * 0.6, (i as f64 * 0.25).sin() * 1.2])
-        .collect::<Vec<_>>();
-    a.event(json!({"kind":"analysis","mode":0,"short":-17.5,"momentary":-14.3,"integrated":-16.7,"peak":-2.2,"truePeak":true,"values":values,"dots":dots,"correlation":0.54,"high":20000.}));
-    check_frame(&mut a, "Monitor");
-    for control in [
-        "monitorTrail",
-        "monitorPeak",
-        "monitorGrid",
-        "monitorRange",
-        "monitorScale",
-        "monitorStereo",
-    ] {
-        assert!(click(&mut a, control)["op"].is_null());
+    let mut v = example();
+    v["tracks"][2]["soloed"] = json!(false);
+    a.event(v.clone());
+    click(&mut a, "page8");
+    a.event(json!({"kind":"size","width":1600,"height":900}));
+    check_frame(&mut a, "SoundIdle");
+    for i in 0..60 {
+        a.event(sound_frame(i));
     }
-    a.event(json!({"kind":"size","width":640,"height":410}));
-    check_frame(&mut a, "SmallMonitor");
-    a.event(json!({"kind":"size","width":830,"height":495}));
-    assert_eq!(click(&mut a, "monitorHold")["args"]["hold"], true);
-    assert_eq!(click(&mut a, "monitorTab1")["args"]["mode"], 1);
-    assert_eq!(click(&mut a, "monitorSpan")["args"]["seconds"], 16);
-    let grid = (0..1440)
-        .map(|i| -85. + (i % 24) as f64 * 2.3 + (i / 24 % 8) as f64 * 2.)
-        .collect::<Vec<_>>();
-    a.event(json!({"kind":"analysis","mode":1,"values":grid,"high":20000.}));
-    check_frame(&mut a, "SpectrumHistory");
-    assert_eq!(click(&mut a, "monitorTab2")["args"]["mode"], 2);
-    a.event(json!({"kind":"size","width":640,"height":410}));
-    a.event(json!({"kind":"analysis","mode":2,"health":{"callbackLoad":0.32,"xrunCount":2},"cpu":0.25,"entries":[{"track":1,"name":"Piano","ahead":0.1,"callback":0.08},{"track":1,"child":true,"name":"Reverb","ahead":0.05,"callback":0.03}]}));
-    click(&mut a, "monitorTrack0");
-    check_frame(&mut a, "SmallLoad");
-    assert_eq!(click(&mut a, "monitorClose")["op"], "workspace.detach");
+    check_frame(&mut a, "Sound");
+    // Track 1 alone holds this band, so pointing there names it.
+    let (x, y, w, _) = a.area("soundView0").unwrap();
+    let at = x + w * 3 / 10;
+    a.event(json!({"kind":"move","x":at,"y":y+30}));
+    let text = |a: &Workspace| a.sound.shown["soundReadout"].clone();
+    let read = text(&a);
+    assert!(read.contains("Loudest: Cello ensemble"), "{read}");
+    let hz = read.split(" \u{b7} ").next().unwrap().to_owned();
+    let (_, y, _, _) = a.area("soundView2").unwrap();
+    a.event(json!({"kind":"move","x":at,"y":y+30}));
+    assert!(text(&a).starts_with(&hz));
+    check_frame(&mut a, "SoundPointer");
+    let (_, y, _, _) = a.area("soundView0").unwrap();
+    assert_eq!(gesture(&mut a, (at, y + 30), 0, 0, 1)["args"]["trackId"], 1);
+
+    // Muted tracks are not heard, so they own nothing.
+    v["tracks"][1]["muted"] = json!(true);
+    a.event(v);
+    a.event(json!({"kind":"move","x":at,"y":y+30}));
+    assert!(!text(&a).contains("Cello ensemble"));
+
+    let (x, y, w, h) = a.area("soundView7").unwrap();
+    let seek = gesture(&mut a, (x + w / 2, y + h / 2), 0, 0, 1);
+    assert_eq!(seek["op"], "transport.seek");
+    for k in 0..7 {
+        a.event(json!({"kind":"act","name":format!("soundLarge{k}")}));
+        check_frame(&mut a, &format!("SoundLarge{k}"));
+        a.event(json!({"kind":"key","key":"escape"}));
+        assert!(a.sound.large.is_none());
+    }
+    click(&mut a, "soundLoads");
+    let mut data = sound_frame(61);
+    data["sound"]["load"] = json!({"cpu":0.25,"entries":[{"track":1,"name":"Piano","ahead":0.1,"callback":0.08},{"track":1,"child":true,"name":"Reverb","ahead":0.05,"callback":0.03}]});
+    data["sound"]["health"] = json!({"callbackLoad":0.32,"xrunCount":2});
+    assert_eq!(a.event(data)["loadsVisible"], true);
+    check_frame(&mut a, "SoundLoad");
+}
+pub(super) fn sound_frame(i: usize) -> V {
+    let mut sound = analysis_packet(i);
+    let time = i as f64 * 0.11;
+    let dots: Vec<_> = (0..256)
+        .flat_map(|k| {
+            let t = k as f64 * 0.23 + time;
+            [(t.sin() * 14000.) as i32, ((t + 0.5).sin() * 12000.) as i32]
+        })
+        .collect();
+    sound["dots"] = json!(dots);
+    for (key, v) in [
+        ("momentary", -14.3 + 4. * time.sin()),
+        ("short", -15.5 + time.cos()),
+        ("integrated", -16.1),
+        ("peak", -1.4),
+        ("correlation", 0.62),
+    ] {
+        sound[key] = json!(v);
+    }
+    let tracks: Vec<_> = (0..12)
+        .map(|t| {
+            let bands: Vec<_> = (0..64)
+                .map(|b| {
+                    let centre = [44., 19., 30., 50., 36., 58., 40., 7., 11., 54., 60., 25.][t];
+                    let d = (b as f64 - centre) / 4.5;
+                    -90. + (64. + 7. * (time * 2. + t as f64).sin()) * (-d * d).exp()
+                })
+                .collect();
+            json!({"id":t,"bands":bands})
+        })
+        .collect();
+    let stereo: Vec<_> = (0..20)
+        .map(|k| {
+            if k == 19 {
+                V::Null
+            } else {
+                json!(0.9 - (k as f64 * 0.5).sin().abs() * 1.2)
+            }
+        })
+        .collect();
+    let level = |k: f64| json!((time * 3. + k).sin().abs() * 0.8);
+    let meters: Vec<_> = (0..12)
+        .map(|t| json!({"trackId":t,"peakL":level(t as f64),"peakR":level(t as f64 + 0.3)}))
+        .collect();
+    json!({"kind":"tick","uiPulse":i.is_multiple_of(2),"transport":{"positionBeats":3.5+time,"playing":true},
+        "meters":{"master":{"peakL":level(0.),"peakR":level(0.4)},"tracks":meters},
+        "sound":sound,"spectra":{"kind":"spectra","tracks":tracks,"stereo":stereo}})
 }
 
 #[test]
@@ -1849,7 +1920,7 @@ fn live_background_writes_preserve_local_selection_and_safe_edits() {
     assert_eq!(click(&mut a, "liveAllow")["args"]["command"], "allow");
 }
 
-fn analysis_packet(i: usize) -> V {
+pub(super) fn analysis_packet(i: usize) -> V {
     let time = i as f64 * 0.19;
     let values = (0..96)
         .map(|k| {
@@ -1869,7 +1940,7 @@ fn analysis_packet(i: usize) -> V {
             (16000. * t.sin() + 5400. * (2. * t).sin() + 2200. * (5. * t).sin()) as i32
         })
         .collect::<Vec<_>>();
-    json!({"kind":"analysis","mode":3,"values":values,"wave":wave})
+    json!({"kind":"tick","values":values,"wave":wave})
 }
 #[test]
 fn master_visuals_use_only_live_data_and_respect_hold_and_reset() {
@@ -1884,37 +1955,26 @@ fn master_visuals_use_only_live_data_and_respect_hold_and_reset() {
     click(&mut a, "page2");
     a.event(json!({"kind":"tick","transport":example()["transport"],"meters":{"tracks":(0..10).map(|i|json!({"trackId":i,"peakL":0.99/(1.+i as f64),"peakR":0.5/(1.+i as f64)})).collect::<Vec<_>>()}}));
     check_frame(&mut a, "MeterMix");
-    assert_eq!(click(&mut a, "miniScope")["args"]["mode"], 0);
-    a.event(json!({"kind":"detached","page":8}));
-    assert_eq!(click(&mut a, "monitorTab3")["args"]["mode"], 3);
-    check_frame(&mut a, "VisualIdle");
+    assert_eq!(click(&mut a, "miniScope")["soundVisible"], true);
+    assert_eq!(a.page, Sound);
     for i in 0..32 {
-        a.event(analysis_packet(i));
+        a.event(sound_frame(i));
     }
-    check_frame(&mut a, "Visuals");
     let before = a.render().unwrap().to_vec();
-    assert_eq!(a.event(analysis_packet(40))["paint"], true);
-    assert!(!a.dirty);
+    assert_eq!(a.event(sound_frame(40))["paint"], true);
     assert_ne!(a.render().unwrap(), before);
-    assert_eq!(click(&mut a, "monitorHold")["args"]["hold"], true);
-    let held = a.render().unwrap().to_vec();
-    a.event(analysis_packet(41));
-    assert_eq!(a.render().unwrap(), held);
-    click(&mut a, "visualDim");
-    click(&mut a, "visualWave");
-    a.event(json!({"kind":"size","width":640,"height":410}));
-    check_frame(&mut a, "SmallVisuals");
-    assert_eq!(click(&mut a, "monitorReset")["args"]["reset"], true);
+    click(&mut a, "soundHold");
+    let line = a.visuals.line();
+    a.event(sound_frame(41));
+    assert_eq!(a.visuals.line(), line);
+    assert_eq!(click(&mut a, "soundReset")["args"]["reset"], true);
     assert!(!a.visuals.active());
-    a.render().unwrap();
-    assert_ne!(a.event(json!({"kind":"analysis","mode":3}))["paint"], true);
-    a.event(analysis_packet(7));
-    for _ in 0..32 {
-        a.event(json!({"kind":"analysis","mode":3}));
+    a.event(sound_frame(7));
+    for _ in 0..33 {
+        a.event(json!({"kind":"tick","transport":example()["transport"],"sound":{"values":[]}}));
     }
     assert!(!a.visuals.active());
 }
-
 #[test]
 fn retained_midi_survives_agent_updates_reorder_and_replacement() {
     let mut a = ui();
@@ -2391,8 +2451,7 @@ fn measure_streamed_frames() {
             .collect(),
     );
     a.event(json!({"kind":"detached","page":8}));
-    click(&mut a, "monitorTab3");
-    measure(&mut a, "Monitor", (0..90).map(analysis_packet).collect());
+    measure(&mut a, "Sound", (0..90).map(sound_frame).collect());
 }
 
 #[test]
@@ -2974,30 +3033,21 @@ fn arrangement_slip_tools_and_mixer_gain() {
     assert_eq!((a.start, a.zoom), (6., 40.));
 }
 #[test]
-fn master_visualizer_modes_and_focus() {
+fn spectrum_styles_draw_the_same_history_differently() {
     let mut a = ui();
-    assert_eq!(click(&mut a, "visualOpen")["args"]["mode"], 3);
-    assert_eq!(
-        a.event(json!({"kind":"detached","page":8,"visuals":true}))["args"]["mode"],
-        3
-    );
-    a.event(json!({"kind":"size","width":860,"height":535}));
+    click(&mut a, "page8");
     for i in 0..32 {
-        a.event(analysis_packet(i));
+        a.event(sound_frame(i));
     }
     let mut previous = vec![];
-    for (i, name) in ["Trails", "Halo", "Heatmap", "Phase"].iter().enumerate() {
-        click(&mut a, &format!("visualStyle{i}"));
-        assert_eq!(a.visuals.style, i);
-        check_frame(&mut a, name);
+    for name in ["Lines", "Trails", "Halo"] {
+        check_frame(&mut a, &format!("Sound{name}"));
         let frame = a.render().unwrap().to_vec();
         assert_ne!(previous, frame);
         previous = frame;
+        click(&mut a, "soundStyle");
     }
-    click(&mut a, "visualFocus");
-    assert!(a.visuals.focus);
-    a.event(json!({"kind":"key","key":"escape"}));
-    assert!(!a.visuals.focus);
+    assert_eq!(a.visuals.style, 0);
 }
 #[test]
 fn empty_studio_and_compact_controls() {
@@ -3264,12 +3314,7 @@ fn signal_flow_tracks_taps_routing_hold_and_docked_mixing() {
     assert_eq!(gain["args"]["trackId"], 1);
     assert!(n(&gain["args"]["volume"]) > 0.85);
     assert_eq!(click(&mut a, "dockMute1")["args"]["trackId"], 1);
-    assert_eq!(click(&mut a, "visualOpen")["op"], "workspace.analysis");
-    a.event(analysis_packet(1));
     check_frame(&mut a, "ChainInline");
-    assert_eq!(click(&mut a, "play")["monitorVisible"], true);
-    assert_eq!(click(&mut a, "page2")["monitorVisible"], false);
-    assert_eq!(a.page, Mix);
     assert!(!a.docks.detached);
 }
 

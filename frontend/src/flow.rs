@@ -165,7 +165,6 @@ impl Workspace {
     }
     pub(super) fn flow_watch(&self) -> V {
         if self.docks.detached
-            || self.monitor.is_some()
             || (self.flow.hold && self.flow.frame["source"] == self.flow_source())
             || self.startup.is_object()
         {
@@ -438,12 +437,14 @@ impl Workspace {
                 );
             }
             b.text("title", (x, y, w - 296, 30), s(&self.track()["name"]));
-            b.button(
-                "flowDock",
-                (x + w - 289, y, 121, 28),
-                "Dock in Arrange",
-                false,
-            );
+            if !self.pane() {
+                b.button(
+                    "flowDock",
+                    (x + w - 289, y, 121, 28),
+                    "Dock in Arrange",
+                    false,
+                );
+            }
             b.button(
                 "flowHold",
                 (x + w - 161, y, 73, 28),

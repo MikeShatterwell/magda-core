@@ -149,8 +149,8 @@ impl Workspace {
             | "agentLocate" | "livePause" | "liveStop" | "liveAllow" | "liveResume" | "play"
             | "home" | "loop" | "scrollTime" | "scrollRows" => true,
             "page" | "menu" | "tempo" | "newtrack" | "samples" | "ost" | "miniScope"
-            | "monitorOpen" | "history" | "layouts" | "guide" | "plus" | "minus" | "step"
-            | "studioTools" | "musicOpen" => true,
+            | "history" | "layouts" | "guide" | "plus" | "minus" | "step" | "studioTools"
+            | "musicOpen" => true,
             "rename" => same("tracks", self.track),
             "renameclip" => same("clips", self.clip),
             "accept" | "cancelEdit" => self.compatible_field(next),
@@ -334,7 +334,7 @@ impl Workspace {
             2 => ("STOPPED", "liveAllow", "Allow edits"),
             _ => ("PROTECTED", "liveAllow", "Allow edits"),
         };
-        let x = if matches!(self.page, Arrange | Notes) {
+        let x = if matches!(self.page, Arrange | Notes) && !self.chrome() {
             170
         } else {
             12

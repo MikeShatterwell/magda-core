@@ -12,6 +12,7 @@
 #include "magda/daw/ui/windows/RuinMedia.hpp"
 #include "magda/daw/ui/windows/RuinParameters.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
+#include "magda/daw/ui/windows/RuinExplore.hpp"
 #include "magda/daw/ui/windows/RuinFlow.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
 #include "magda/daw/ui/windows/RuinScan.hpp"
@@ -101,6 +102,61 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             expect(double(packet["after"]["rms"]) < -30.);
             reader->watch({});
             expect(engine::signalTap.target.load() == Tap::off);
+        }
+        beginTest("Track spectra separate watched tracks and mono safety finds cancelled bands");
+        {
+            using Tap = magda::engine::TrackTaps;
+            auto tap = std::make_unique<Tap>();
+            const int ids[] = {3, 9};
+            tap->watch(ids);
+            constexpr double rate = 48000;
+            juce::AudioBuffer<float> low(2, 512), high(2, 512);
+            juce::dsp::AudioBlock<float> lows(low), highs(high);
+            auto sine = [](double hz, int i) {
+                return float(std::sin(juce::MathConstants<double>::twoPi * hz * i / rate));
+            };
+            auto window = std::make_unique<std::array<float, 2 * Tap::frames>>();
+            int id = 0;
+            expectEquals(int(tap->read(0, id, *window)), 0);
+            // 100 Hz in phase and 5 kHz inverted, so only the top cancels in mono.
+            for (int b = 0; b < 20; ++b) {
+                for (int i = 0; i < 512; ++i)
+                    for (int c = 0; c < 2; ++c) {
+                        low.setSample(c, i, sine(100, b * 512 + i));
+                        high.setSample(c, i, .1f * sine(5000, b * 512 + i) * (c ? -1.f : 1.f));
+                    }
+                tap->write(3, rate, lows);
+                tap->write(9, rate, highs);
+                tap->write(4, rate, highs);
+            }
+            auto analysis = std::make_unique<magda::ruin_explore::Analysis>();
+            auto loudest = [](const juce::var& bands) {
+                int best = 0;
+                for (int i = 0; i < bands.size(); ++i)
+                    if (int(bands[i]) > int(bands[best]))
+                        best = i;
+                return best;
+            };
+            auto band = [](double hz) { return int(std::log(hz / 20) / std::log(1000.) * 64); };
+            expectEquals(int(tap->read(0, id, *window)), 20 * 512);
+            auto one = analysis->track(id, *window, rate);
+            expectEquals(int(one["id"]), 3);
+            expect(std::abs(loudest(one["bands"]) - band(100)) <= 1);
+            expect(std::abs(int(one["bands"][loudest(one["bands"])])) <= 2);
+            const auto mono = analysis->stereo(*window, rate);
+            expect(double(mono[band(100) * 20 / 64]) > .99);
+            expect(tap->read(1, id, *window) > 0);
+            auto two = analysis->track(id, *window, rate);
+            expectEquals(int(two["id"]), 9);
+            expect(std::abs(loudest(two["bands"]) - band(5000)) <= 1);
+            expect(std::abs(int(two["bands"][loudest(two["bands"])]) + 20) <= 2);
+            const auto wide = analysis->stereo(*window, rate);
+            expect(double(wide[band(5000) * 20 / 64]) < -.99);
+            // A track that leaves the list keeps nothing for its replacement.
+            const int next[] = {3, 4};
+            tap->watch(next);
+            expect(tap->read(0, id, *window) > 0);
+            expectEquals(int(tap->read(1, id, *window)), 0);
         }
         beginTest("Chain summaries prioritize pinned slots without querying live plug-ins");
         {
@@ -584,14 +640,14 @@ class RustDesktopTest final : public juce::UnitTest {
                     R"({"kind":"snapshot","revision":1,"project":{"open":true,"path":"demo","name":"Test","tempo":100},"tracks":[],"clips":[]})"));
                 surface.post(juce::JSON::parse(R"({"kind":"size","width":1280,"height":760})"));
                 expect(!surface.canSample());
-                surface.post(juce::JSON::parse(R"({"kind":"down","x":340,"y":26,"count":1})"));
-                surface.post(juce::JSON::parse(R"({"kind":"up","x":340,"y":26,"count":1})"));
+                surface.post(juce::JSON::parse(R"({"kind":"down","x":450,"y":26,"count":1})"));
+                surface.post(juce::JSON::parse(R"({"kind":"up","x":450,"y":26,"count":1})"));
                 expectEquals(callbacks, 0);
                 for (int i = 0; i < 200 && callbacks < 4; ++i)
                     loop->runDispatchLoopUntil(10);
                 expectEquals(callbacks, 4);
                 expect(frames > 0);
-                expectEquals(lastOperation, juce::String("workspace.analysis"));
+                expectEquals(lastOperation, juce::String("transport.play"));
                 expect(surface.canSample());
                 for (int i = 0; i < 100; ++i)
                     surface.post(juce::JSON::parse(R"({"kind":"move","x":100,"y":22})"));
@@ -650,15 +706,17 @@ class RustDesktopTest final : public juce::UnitTest {
         };
         TrackManager::getInstance().clearAllTracks();
         run("tracks.create", juce::JSON::parse(R"({"name":"Desktop","type":"audio"})"));
+        // Arrange fills the frame, with the piano roll stacked behind it.
+        event(R"({"kind":"dock","layout":{"tabs":[0,3]}})");
         snapshot();
         event(R"({"kind":"size","width":1280,"height":760})");
         expect(pixels(ui.get(), 1280, 760) != nullptr);
         expect(pixels(ui.get(), 1279, 760) == nullptr);
-        gesture(24, 169, 0, 1, "tracks.update");
-        gesture(258, 149, 0, 2, "clips.createMidi");
-        gesture(286, 150, 24, 1, "clips.move");
-        gesture(304, 150, 0, 2, "selection.set");
-        gesture(126, 197, 0, 2, "clips.addMidiNote");
+        gesture(30, 157, 0, 1, "tracks.update");
+        gesture(264, 137, 0, 2, "clips.createMidi");
+        gesture(292, 138, 24, 1, "clips.move");
+        gesture(310, 138, 0, 2, "selection.set");
+        gesture(132, 185, 0, 2, "clips.addMidiNote");
         auto clips = run("clips.list", empty);
         expectEquals(clips.size(), 1);
         if (clips.size() == 1) {

@@ -91,8 +91,8 @@ class RuinHost final : public juce::Component,
                 });
             });
     }
-    int analysisMode = -1, analysisTick = 0, analysisSeconds = 8;
-    bool analysisHold = false;
+    bool exploring = false, loadsVisible = false;
+    int spectraTick = 0, loadTick = 0;
     std::unique_ptr<MonolithRecorder> recorder;
     bool recorderVisible = false, recorderPolling = false;
     int recorderTick = 0;
@@ -727,9 +727,12 @@ class RuinHost final : public juce::Component,
     };
     FloatingPanel* floating = nullptr;
     std::map<int, std::unique_ptr<FloatingPanel>> panels;
+    static juce::File dockFile() {
+        return paths::dataDir().getChildFile("Workspaces").getChildFile("Ruin-current.json");
+    }
     void openPanel(const juce::var& args) {
         const int page = args["page"];
-        if (floating || page < 0 || page > 8)
+        if (floating || page < 0 || page > 14)
             return;
         auto& panel = panels[page];
         if (!panel) {
@@ -755,7 +758,6 @@ class RuinHost final : public juce::Component,
         child->refreshWorkspace();
         auto msg = message("detached");
         msg.getDynamicObject()->setProperty("page", page);
-        msg.getDynamicObject()->setProperty("visuals", args["visuals"]);
         child->deliver(msg);
         child->grabKeyboardFocus();
     }
@@ -1221,10 +1223,11 @@ class RuinHost final : public juce::Component,
             if (!consoleVisible)
                 lastConsole.clear();
         }
-        if (!floating && action.hasProperty("monitorVisible") && !bool(action["monitorVisible"]) &&
-            analysisMode >= 0) {
-            analysisMode = -1;
-            analyzer.reset();
+        if (action.hasProperty("soundVisible")) {
+            exploring = action["soundVisible"];
+            loadsVisible = action["loadsVisible"];
+            if (!exploring)
+                analyzer.reset();
         }
         if (!floating && action.hasProperty("flowWatch")) {
             const auto& watch = action["flowWatch"];
@@ -1232,6 +1235,12 @@ class RuinHost final : public juce::Component,
                 flow = std::make_unique<ruin_flow::Reader>();
             if (flow)
                 flow->watch(watch);
+        }
+        if (!floating && action["dock"].isObject()) {
+            const auto file = dockFile();
+            if (file.getParentDirectory().createDirectory().failed() ||
+                !file.replaceWithText(juce::JSON::toString(action["dock"], true)))
+                juce::Logger::writeToLog("[Ruin] Could not save the window layout");
         }
         if (action.hasProperty("sessionVisible"))
             sessionVisible = action["sessionVisible"];
@@ -1434,13 +1443,8 @@ class RuinHost final : public juce::Component,
             return;
         }
         if (op == "workspace.analysis") {
-            const auto& args = action["args"];
-            if (args["reset"] && analyzer)
+            if (analyzer)
                 analyzer->reset();
-            analysisMode = juce::jlimit(0, 3, static_cast<int>(args["mode"]));
-            analysisSeconds = args["seconds"];
-            analysisHold = args["hold"];
-            analysisTick = 12;
             return;
         }
         if (op == "workspace.detach") {
@@ -1850,22 +1854,21 @@ class RuinHost final : public juce::Component,
             if (auto data = flow->poll(); data.isObject())
                 deliver(data);
         }
-        if (analysisMode >= 0) {
-            constexpr int intervals[] = {2, 6, 12, 1};
-            const int interval = intervals[analysisMode];
-            if (!analysisHold && (analysisMode == 3 || pulse) && ++analysisTick >= interval) {
-                analysisTick = 0;
-                if (!analyzer)
-                    analyzer = std::make_unique<ruin_analysis::Reader>();
-                auto data = analyzer->read(engine, analysisMode, analysisSeconds);
-                if (analysisMode == 3 && data.isObject())
-                    ruin_settings::put(data, "uiPulse", pulse);
-                if (analysisMode == 2)
-                    ruin_settings::put(data, "health", diagnostics->health());
-                deliver(data);
+        // Carried on the frame below, so the page paints once for both.
+        juce::var sound, spectra;
+        if (exploring) {
+            if (!analyzer)
+                analyzer = std::make_unique<ruin_analysis::Reader>();
+            const bool loads = loadsVisible && pulse && ++loadTick >= 12;
+            sound = analyzer->read(engine, loads);
+            if (loads) {
+                loadTick = 0;
+                ruin_settings::put(sound, "health", diagnostics->health());
             }
-            if (floating)
-                return;
+            if (pulse && ++spectraTick >= 2) {
+                spectraTick = 0;
+                spectra = analyzer->tracks();
+            }
         }
         if (pulse && ++scanPoll >= 6) {
             scanPoll = 0;
@@ -1915,6 +1918,10 @@ class RuinHost final : public juce::Component,
             sampleDisk();
         auto frame = message(displayed == rev ? "tick" : "snapshot");
         ruin_settings::put(frame, "uiPulse", pulse);
+        if (sound.isObject())
+            ruin_settings::put(frame, "sound", sound);
+        if (spectra.isObject())
+            ruin_settings::put(frame, "spectra", spectra);
         if (agentPreview.isNotEmpty()) {
             ruin_settings::put(frame, "agentPreview", agentPreview);
             if (preview) {
@@ -2213,6 +2220,11 @@ class RuinHost final : public juce::Component,
         if (floating) {
             frameClock.start();
             return;
+        }
+        if (const auto file = dockFile(); file.existsAsFile() && file.getSize() < 8192) {
+            auto msg = message("dock");
+            msg.getDynamicObject()->setProperty("layout", juce::JSON::parse(file));
+            surface->post(msg);
         }
         daw::engine_host::DesktopLoad::current = &loadState;
         ruin_prompts::waitForChoice =

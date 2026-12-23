@@ -127,3 +127,27 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .gap { justify-content:center; color:#8296b0; border-radius:4px; font-size:14px; }
 .gap:hover { background:#233f49; color:#83f1d9; }
 .reading { justify-content:flex-end; font-size:11px; color:#83f1d9; }
+
+.key { border-radius:4px; }
+.key:hover { color:#83f1d9; }
+.mapName { font-size:11px; color:#c9d6e6; padding:0 0 0 6px; background:#141d2a; }
+.mapName:hover { background:#263850; color:white; }
+.mapName.on { background:#23414a; color:#f1f8ff; font-weight:650; }
+.mapKey { justify-content:center; font-size:10px; font-weight:700; color:#8295ad; background:#1a2534; border-radius:3px; }
+.mapKey:hover { background:#3b4f68; color:white; }
+.mapKey.muted { background:#ffba7f; color:#432510; }
+.mapKey.solo { background:#74e8ce; color:#102822; }
+
+.paneFrame { border:1px solid #2a384c; border-radius:7px; background:#111b28; }
+.paneFrame.lit { border:1px solid #4d8f86; background:#111b28; }
+.paneHead { background:#172231; border-radius:6px 6px 0 0; }
+.paneTab { justify-content:center; font-size:12px; font-weight:600; color:#8fa1b8; border-radius:4px; padding:0 6px; }
+.paneTab:hover { background:#2d4056; color:white; }
+.paneTab.on { color:#e8f1fb; background:#22334a; }
+.paneKey { border-radius:4px; }
+.paneKey:hover { background:#34495f; }
+.paneBar { border-radius:3px; }
+.paneBar:hover,.paneBar:active { background:#74e8ce; }
+.menuRow { border-radius:4px; padding:0 9px; font-size:12px; color:#c9d6e6; }
+.menuRow:hover { background:#2d4056; color:white; }
+.menuRow.on { color:#83f1d9; background:#163833; }

@@ -29,7 +29,7 @@ impl Workspace {
     }
     fn layout(&self) -> V {
         let p = &self.model["preferences"];
-        json!({"page":self.page as usize,"tab":self.docks.tab,"headers":p["ShowLeftPanel"]!=false,"inspector":p["ShowRightPanel"]!=false,"lower":yes(&p["ShowBottomPanel"]),"left":self.model["leftWidth"].as_i64().unwrap_or(210),"right":self.model["rightWidth"].as_i64().unwrap_or(238),"bottom":self.model["lowerHeight"].as_i64().unwrap_or(166)})
+        json!({"windows":self.board.tree["root"],"page":self.page as usize,"tab":self.docks.tab,"headers":p["ShowLeftPanel"]!=false,"inspector":p["ShowRightPanel"]!=false,"lower":yes(&p["ShowBottomPanel"]),"left":self.model["leftWidth"].as_i64().unwrap_or(210),"right":self.model["rightWidth"].as_i64().unwrap_or(238),"bottom":self.model["lowerHeight"].as_i64().unwrap_or(166)})
     }
     fn restore(&mut self, layout: V) -> V {
         let Some((page, _)) = PAGES.get(id(&layout["page"]) as usize) else {
@@ -46,6 +46,14 @@ impl Workspace {
         }
         self.studio.previous = self.layout();
         self.studio.data = V::Null;
+        if self.chrome() {
+            // Layouts saved before windows could dock name a single page.
+            self.board.wanted = if layout["windows"].is_object() {
+                layout["windows"].clone()
+            } else {
+                json!({"tabs":[layout["page"]]})
+            };
+        }
         if self.page != *page {
             self.switch(*page);
         }
@@ -56,6 +64,7 @@ impl Workspace {
     }
     pub(super) fn studio_action(&mut self, action: &str, i: usize) -> V {
         self.rebuild = true;
+        let docked = self.chrome();
         let state = &mut self.studio;
         let entries = rows(&state.data["entries"]);
         let current = entries
@@ -101,6 +110,11 @@ impl Workspace {
                         json!({"mode":"layouts","slot":i,"replace":replace,"layout":self.layout()}),
                     );
                 }
+            }
+            "studioPreset" if docked => {
+                self.studio.previous = self.layout();
+                self.studio.data = V::Null;
+                self.board.forward.push(format!("winPreset{i}"));
             }
             "studioPreset" => {
                 let mut v = self.layout();
@@ -289,17 +303,7 @@ impl Workspace {
             "layouts" => {
                 b.text("cap", (left, y + 52, w - 42, 24), "OPEN A WORKSPACE");
                 let cw = (w - 32) / 3;
-                for (i, title) in [
-                    "Arrange",
-                    "Compose",
-                    "Beats",
-                    "Mix",
-                    "Devices",
-                    "Automation",
-                ]
-                .iter()
-                .enumerate()
-                {
+                for (i, title) in board::PRESETS.iter().enumerate() {
                     b.button(
                         &format!("studioPreset{i}"),
                         (
@@ -316,10 +320,19 @@ impl Workspace {
                 for i in 0..3 {
                     let cy = y + 185 + i as i32 * 40;
                     let slot = &data["entries"][i];
-                    let title = PAGES
-                        .get(id(&slot["page"]) as usize)
-                        .map(|(_, t)| *t)
-                        .unwrap_or("Empty");
+                    let names = board::Node::parse(&slot["windows"]).map(|tree| {
+                        tree.kinds()
+                            .iter()
+                            .map(|k| board::WINDOWS[*k].0)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    });
+                    let title = names.unwrap_or_else(|| {
+                        PAGES
+                            .get(id(&slot["page"]) as usize)
+                            .map_or("Empty", |(_, t)| *t)
+                            .into()
+                    });
                     b.text(
                         "title",
                         (left, cy, w - 329, 32),
@@ -391,7 +404,7 @@ impl Workspace {
                     ),
                     (
                         "Workspace",
-                        "Drag panel edges to resize. Pop out opens another view.",
+                        "Windows opens views. Drag a title to dock it, an edge to resize.",
                     ),
                 ]
                 .iter()

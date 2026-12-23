@@ -20,7 +20,7 @@ impl Recorder {
         }
         self.data = data;
     }
-    pub fn button(&self, b: &mut PageMarkup, w: i32) {
+    pub fn button(&self, b: &mut PageMarkup, area: (i32, i32, i32, i32)) {
         b.add(
             "monoOpen",
             if yes(&self.data["recording"]) {
@@ -28,7 +28,7 @@ impl Recorder {
             } else {
                 "lit"
             },
-            (w - 108, 60, 92, 28),
+            area,
             if yes(&self.data["recording"]) {
                 "Recording"
             } else {

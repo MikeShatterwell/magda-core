@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::tests::{analysis_packet, example, sound_frame};
+
+fn shell(w: i32, h: i32) -> Shell {
+    let mut a = Shell::new();
+    a.event(example());
+    a.event(json!({"kind":"size","width":w,"height":h}));
+    a.render().unwrap();
+    a
+}
+/// Centre of a control in frame coordinates.
+fn spot(a: &mut Shell, region: Region, name: &str) -> (i32, i32) {
+    let (dx, dy) = a.local(region);
+    let (x, y, w, h) = a
+        .at(region)
+        .area(name)
+        .unwrap_or_else(|| panic!("missing {name}"));
+    (x + dx + w / 2, y + dy + h / 2)
+}
+fn drag(a: &mut Shell, (x, y): (i32, i32), (tx, ty): (i32, i32), count: i32) -> V {
+    a.event(json!({"kind":"down","x":x,"y":y,"count":count}));
+    if (x, y) != (tx, ty) {
+        a.event(json!({"kind":"drag","x":(x+tx)/2,"y":(y+ty)/2}));
+        a.event(json!({"kind":"drag","x":tx,"y":ty}));
+    }
+    a.event(json!({"kind":"up","x":tx,"y":ty}))
+}
+fn click(a: &mut Shell, region: Region, name: &str) -> V {
+    let p = spot(a, region, name);
+    drag(a, p, p, 1)
+}
+fn head(a: &Shell, kind: usize) -> Bounds {
+    a.chrome
+        .board
+        .heads
+        .iter()
+        .find(|h| h.kind() == kind)
+        .unwrap()
+        .area
+}
+fn save(a: &mut Shell, name: &str) {
+    for region in [None]
+        .into_iter()
+        .chain(a.fed.clone().into_iter().map(Some))
+    {
+        let found = a.at(region).doc.diagnostics();
+        assert!(found.is_empty(), "{region:?} {:?}", found.first());
+    }
+    let (w, h) = a.size();
+    let mut rgba = a.render().unwrap().to_vec();
+    assert!(rgba.chunks_exact(4).all(|p| p[3] == 255));
+    let Ok(dir) = std::env::var("MAGDA_RUST_SNAPSHOTS") else {
+        return;
+    };
+    for p in rgba.chunks_exact_mut(4) {
+        p.swap(0, 2);
+    }
+    let file = std::fs::File::create(format!("{dir}/{name}.png")).unwrap();
+    let mut enc = png::Encoder::new(file, w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+}
+fn play(a: &mut Shell, count: usize) {
+    for i in 0..count {
+        a.event(sound_frame(i));
+    }
+}
+
+#[test]
+fn the_first_layout_shows_the_song_and_its_sound_together() {
+    let mut a = shell(1920, 1080);
+    assert_eq!(
+        a.visible().iter().map(|v| v.0).collect::<Vec<_>>(),
+        [ARRANGE, SOUND, MIXER, CHAIN]
+    );
+    play(&mut a, 60);
+    save(&mut a, "DockOverview");
+    // No view selector is left in the frame.
+    for i in 0..PAGES.len() {
+        assert!(a.chrome.area(&format!("page{i}")).is_none());
+    }
+    for (w, h) in [(1280, 760), (640, 410)] {
+        a.event(json!({"kind":"size","width":w,"height":h}));
+        save(&mut a, &format!("Dock{w}"));
+        for name in ["play", "tempo", "winMenu", "winMore", "save"] {
+            assert!(a.chrome.visible_control(name), "{name} at {w}");
+        }
+    }
+}
+#[test]
+fn a_title_dragged_to_an_edge_splits_and_to_the_middle_stacks() {
+    let mut a = shell(1920, 1080);
+    let from = spot(&mut a, None, "winTab2");
+    let (x, y, w, h) = head(&a, ARRANGE);
+    a.event(json!({"kind":"down","x":from.0,"y":from.1,"count":1}));
+    a.event(json!({"kind":"drag","x":x+w/2,"y":y+h/2}));
+    a.event(json!({"kind":"drag","x":x+w-40,"y":y+h/2}));
+    assert_eq!(a.drop.unwrap().side, Side::Right);
+    save(&mut a, "DockDrag");
+    let reply = a.event(json!({"kind":"up","x":x+w-40,"y":y+h/2}));
+    assert!(reply["dock"].is_object());
+    assert_eq!(head(&a, MIXER).1, head(&a, ARRANGE).1);
+    assert!(head(&a, MIXER).0 > head(&a, ARRANGE).0);
+    // The device chain took the space the mixer left.
+    assert!(head(&a, CHAIN).2 > 1800);
+
+    let from = spot(&mut a, None, "winTab10");
+    let (x, y, w, h) = head(&a, SOUND);
+    drag(&mut a, from, (x + w / 2, y + h / 2), 1);
+    assert!(!a.fed.contains(&SOUND));
+    assert_eq!(a.chrome.board.heads.last().unwrap().tabs, [SOUND, CHAIN]);
+    click(&mut a, None, "winTab8");
+    assert!(a.fed.contains(&SOUND) && !a.fed.contains(&CHAIN));
+
+    // Dropped where it already is, or cancelled, nothing moves.
+    let tree = a.tree.clone();
+    let from = spot(&mut a, None, "winTab0");
+    let (x, y, w, h) = head(&a, ARRANGE);
+    drag(&mut a, from, (x + w / 2, y + h / 2), 1);
+    a.event(json!({"kind":"down","x":from.0,"y":from.1,"count":1}));
+    a.event(json!({"kind":"drag","x":1900,"y":500}));
+    a.event(json!({"kind":"key","key":"escape"}));
+    a.event(json!({"kind":"up","x":1900,"y":500}));
+    assert_eq!(a.tree, tree);
+}
+#[test]
+fn splitters_resize_and_the_layout_is_stored_once_released() {
+    let mut a = shell(1920, 1080);
+    let bar = a.chrome.board.bars.iter().position(|b| b.across).unwrap();
+    let (x, y, _, h) = a.chrome.board.bars[bar].area;
+    let wide = head(&a, SOUND).2;
+    a.event(json!({"kind":"down","x":x+3,"y":y+h/2,"count":1}));
+    let held = a.event(json!({"kind":"drag","x":x-197,"y":y+h/2}));
+    assert!(held["dock"].is_null());
+    let stored = a.event(json!({"kind":"up","x":x-197,"y":y+h/2}))["dock"].clone();
+    assert!((head(&a, SOUND).2 - wide - 200).abs() < 4);
+    assert!(a.event(json!({"kind":"move","x":300,"y":300}))["dock"].is_null());
+
+    let mut b = Shell::new();
+    b.event(json!({"kind":"dock","layout":stored}));
+    b.event(example());
+    b.event(json!({"kind":"size","width":1920,"height":1080}));
+    // The file rounds shares to a thousandth.
+    assert!((head(&b, SOUND).2 - head(&a, SOUND).2).abs() < 3);
+}
+#[test]
+fn windows_open_close_maximize_and_pop_out() {
+    let mut a = shell(1600, 900);
+    click(&mut a, None, "winMenu");
+    save(&mut a, "DockWindows");
+    click(&mut a, None, "winShow3");
+    assert_eq!(a.focus, NOTES);
+    assert!(a.chrome.board.menu == 0 && a.fed.contains(&NOTES));
+    save(&mut a, "DockNotes");
+    click(&mut a, None, "winMore");
+    save(&mut a, "DockMore");
+    assert_eq!(click(&mut a, None, "history")["args"]["mode"], "history");
+
+    let p = spot(&mut a, None, "winTab0");
+    drag(&mut a, p, p, 2);
+    assert_eq!(a.visible().len(), 1);
+    drag(&mut a, spot(&mut shell(1600, 900), None, "winTab0"), p, 2);
+    let p = spot(&mut a, None, "winTab0");
+    if a.maximized.is_some() {
+        drag(&mut a, p, p, 2);
+    }
+    assert!(a.visible().len() > 2);
+
+    let out = click(&mut a, None, "winPop8");
+    assert_eq!(out["op"], "workspace.detach");
+    assert_eq!(out["args"]["page"], SOUND);
+    assert!(!a.tree.as_ref().unwrap().has(SOUND));
+
+    let mut own = Shell::new();
+    own.event(example());
+    own.event(json!({"kind":"detached","page":SOUND}));
+    own.event(json!({"kind":"size","width":900,"height":600}));
+    assert_eq!(own.visible().len(), 1);
+    assert!(own.event(json!({"kind":"move","x":3,"y":3}))["dock"].is_null());
+    save(&mut own, "DockOwnWindow");
+
+    while let Some(k) = a.visible().first().map(|v| v.0) {
+        click(&mut a, None, &format!("winClose{k}"));
+    }
+    save(&mut a, "DockEmpty");
+    click(&mut a, None, "winShow0");
+    assert_eq!(a.visible().len(), 1);
+}
+#[test]
+fn every_action_reaches_the_window_that_owns_it() {
+    let mut a = shell(1920, 1080);
+    // A clip opened from the arrangement brings the piano roll up beside it.
+    let p = spot(&mut a, Some(ARRANGE), "clip13");
+    let reply = drag(&mut a, p, p, 2);
+    assert_eq!(reply["op"], "selection.set");
+    assert_eq!(a.focus, NOTES);
+    assert!(a.fed.contains(&ARRANGE));
+    let mut next = example();
+    next["selection"] = json!({"clipId":13});
+    a.event(next);
+    assert_eq!(a.panes[&NOTES].clip, 13);
+    let note = spot(&mut a, Some(NOTES), "note1");
+    let edit = drag(&mut a, note, (note.0 + 48, note.1), 1);
+    assert_eq!(edit["op"], "clips.updateMidiEvents");
+    assert_eq!(edit["args"]["clipId"], 13);
+
+    a.event(json!({"kind":"key","key":"f3"}));
+    assert_eq!(click(&mut a, Some(MIXER), "mute3")["args"]["trackId"], 3);
+    assert_eq!(click(&mut a, None, "play")["op"], "transport.play");
+    for (key, kind) in [("f1", 1), ("v", SOUND), ("a", AUTOMATION), ("f2", ARRANGE)] {
+        a.event(json!({"kind":"key","key":key}));
+        assert_eq!(a.focus, kind, "{key}");
+        assert!(a.fed.contains(&kind));
+    }
+    // Replies return to the window that asked.
+    a.event(json!({"kind":"key","key":"f3"}));
+    a.event(json!({"kind":"key","key":"f8"}));
+    a.event(json!({"kind":"reply","op":"devices.catalog","value":[]}));
+    assert_eq!(a.dialog, Some(MIXER));
+    save(&mut a, "DockGallery");
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert_eq!(a.dialog, None);
+    let menu = json!([{"id":337,"title":"Automation","group":"View"},{"id":305,"title":"Device chain","group":"View"}]);
+    a.event(json!({"kind":"menu","entries":menu}));
+    save(&mut a, "DockCommands");
+    a.event(json!({"kind":"key","key":"return"}));
+    assert_eq!(a.focus, AUTOMATION);
+    assert!(a.chrome.editing.is_none());
+}
+#[test]
+fn a_context_menu_too_tall_for_its_window_keeps_every_option() {
+    let mut a = shell(1280, 760);
+    let (x, y) = spot(&mut a, Some(ARRANGE), "clip12");
+    for h in [760, 420] {
+        a.event(json!({"kind":"size","width":1280,"height":h}));
+        a.event(json!({"kind":"down","x":x,"y":y,"right":true}));
+        let region = a.region(x, y);
+        let name = "context_deleteclip";
+        let p = spot(&mut a, region, name);
+        assert!(p.0 > 0 && p.1 > 0 && p.1 < h, "{p:?} at {h}");
+        save(&mut a, &format!("DockContext{h}"));
+        a.event(json!({"kind":"key","key":"escape"}));
+        assert_eq!(a.dialog, None);
+    }
+}
+#[test]
+fn keyboard_and_screen_reader_reach_every_window() {
+    let mut a = shell(1920, 1080);
+    let all = a.event(json!({"kind":"accessibility"}));
+    let items = rows(&all["controls"]).to_vec();
+    let find = |name: &str| items.iter().find(|v| v["id"] == name).cloned();
+    assert!(find("play").is_some() && find("winClose8").is_some());
+    let mute = find("2~mute3").unwrap();
+    let (x, y, w, h) = a.body(MIXER).unwrap();
+    assert!(inside(
+        (x, y, w, h),
+        id(&mute["x"]) as i32,
+        id(&mute["y"]) as i32
+    ));
+    let press = a.event(json!({"kind":"accessPress","control":mute}));
+    assert_eq!(press["op"], "tracks.update");
+    assert_eq!(press["args"]["trackId"], 3);
+
+    let tab = json!({"kind":"key","key":"tab","ctrl":true});
+    let mut seen = BTreeSet::new();
+    for _ in 0..5 {
+        a.event(tab.clone());
+        let held: Vec<_> = a
+            .fed
+            .iter()
+            .filter(|k| a.panes[k].nav.current.is_some())
+            .copied()
+            .collect();
+        assert!(held.len() + usize::from(a.chrome.nav.current.is_some()) == 1);
+        seen.insert(held.first().copied());
+    }
+    assert_eq!(seen.len(), 5);
+}
+#[test]
+fn stored_and_preset_layouts_replace_the_tree() {
+    let mut a = shell(1600, 900);
+    for (i, name) in PRESETS.iter().enumerate() {
+        click(&mut a, None, "winMenu");
+        click(&mut a, None, &format!("winPreset{i}"));
+        play(&mut a, 40);
+        save(&mut a, &format!("Layout{name}"));
+    }
+    a.event(json!({"kind":"studio","mode":"layouts","entries":[
+        {"page":2,"headers":true,"inspector":false,"lower":true,"left":234,"right":245,"bottom":168},
+        {"page":0,"windows":board::preset(4,true).json(),"headers":true,"inspector":true,"lower":false,"left":234,"right":245,"bottom":168},null]}));
+    save(&mut a, "DockLayouts");
+    let stored = click(&mut a, None, "studioSave2");
+    assert!(stored["args"]["layout"]["windows"]["split"].is_string());
+    assert_eq!(
+        click(&mut a, None, "studioRecall1")["op"],
+        "workspace.layout"
+    );
+    assert_eq!(a.tree, Some(board::preset(4, true)));
+}
+#[test]
+fn telemetry_repaints_match_a_complete_frame() {
+    let mut a = shell(1600, 900);
+    play(&mut a, 12);
+    a.render().unwrap();
+    for i in 12..20 {
+        a.event(sound_frame(i));
+        let quick = a.render().unwrap().to_vec();
+        a.all = true;
+        for k in a.fed.clone() {
+            let pane = a.panes.get_mut(&k).unwrap();
+            pane.dirty = true;
+            pane.damage = Damage::Full;
+            pane.strips.clear();
+        }
+        assert!(a.render().unwrap() == quick.as_slice(), "frame {i}");
+    }
+}
+#[test]
+fn any_window_survives_any_small_size() {
+    for kind in 0..WINDOWS.len() {
+        let mut a = Shell::new();
+        a.event(json!({"kind":"dock","layout":{"tabs":[kind]}}));
+        a.event(example());
+        for (w, h) in [
+            (1500, 900),
+            (640, 410),
+            (420, 300),
+            (300, 210),
+            (180, 120),
+            (40, 90),
+        ] {
+            a.event(json!({"kind":"size","width":w,"height":h}));
+            a.event(sound_frame(3));
+            save(&mut a, &format!("Window{kind}_{w}"));
+            for (fx, fy) in [(1, 1), (1, 2), (3, 2), (1, 3)] {
+                let (x, y) = (w * fx / 4, h * fy / 4);
+                for e in ["move", "wheel", "down", "drag", "up"] {
+                    a.event(json!({"kind":e,"x":x,"y":y,"dy":-0.2,"count":1}));
+                }
+                a.event(json!({"kind":"key","key":"escape"}));
+            }
+            assert!(a.render().is_some());
+        }
+    }
+}
+#[test]
+fn an_idle_window_does_no_painting() {
+    let mut a = shell(1600, 900);
+    let mut tick = analysis_packet(0);
+    tick["sound"] = V::Null;
+    tick["transport"] = example()["transport"].clone();
+    a.event(tick.clone());
+    a.render().unwrap();
+    assert_ne!(a.event(tick)["paint"], true);
+}
+/// Run with `cargo test --release measure_dock -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn measure_dock_frames() {
+    for (w, h) in [(1920, 1080), (3840, 2160)] {
+        let mut a = shell(w, h);
+        play(&mut a, 90);
+        a.render().unwrap();
+        let mut spent = [0.; 2];
+        for i in 0..120 {
+            let at = std::time::Instant::now();
+            a.event(sound_frame(90 + i));
+            spent[0] += at.elapsed().as_secs_f64();
+            let at = std::time::Instant::now();
+            a.render().unwrap();
+            spent[1] += at.elapsed().as_secs_f64();
+        }
+        let ms = spent.map(|v| v * 1000. / 120.);
+        println!("{w}x{h}: event {:.2} ms, render {:.2} ms", ms[0], ms[1]);
+        let at = std::time::Instant::now();
+        for i in 0..20 {
+            a.event(json!({"kind":"size","width":w-i%2,"height":h}));
+            a.render().unwrap();
+        }
+        println!("full repaint {:.2} ms", at.elapsed().as_secs_f64() * 50.);
+    }
+}

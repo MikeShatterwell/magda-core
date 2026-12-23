@@ -19,6 +19,11 @@ pub(super) fn select(track: Option<i64>, clip: Option<i64>) -> V {
 }
 impl Workspace {
     pub(super) fn switch(&mut self, page: Page) {
+        if !self.leaves(page) {
+            self.enter(page);
+        }
+    }
+    pub(super) fn enter(&mut self, page: Page) {
         self.context = None;
         self.docks.manager = false;
         self.timeline_ui.palette = false;
@@ -69,6 +74,7 @@ impl Workspace {
                 .position(|v| id(&v["id"]) == self.track)
                 .unwrap_or(0) as i32;
         }
+        self.settle_kind();
     }
     fn zoom_at(&mut self, x: f64, f: f64) {
         let key = if f > 1. {
@@ -179,6 +185,7 @@ impl Workspace {
             }
             Steps => self.top = (self.top - step(dy)).clamp(0, 127),
             Project => return,
+            Sound => self.sound_wheel(step(dy).signum()),
             Mix | Devices | Session => {
                 let count = tracks
                     + if self.page == Devices {
@@ -270,6 +277,9 @@ impl Workspace {
                 && self.press.is_none()
             {
                 self.notes.reset();
+            }
+            if self.page == Sound && self.context.is_none() && !self.sound.pinned {
+                self.sound.large = None;
             }
             self.route = V::Null;
             self.press = None;
@@ -492,6 +502,7 @@ impl Workspace {
         match key.as_str() {
             "spacebar" | "space" => self.action("play"),
             "home" => self.action("home"),
+            "v" => self.action("miniScope"),
             "f1" => self.action("page1"),
             "f2" => self.action("page0"),
             "f3" => self.action("page2"),
@@ -683,34 +694,6 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
-        } else if let Some(m) = self.monitor.as_mut() {
-            match kind {
-                "wheel" => {
-                    m.wheel(n(&e["dy"]));
-                    self.rebuild = true;
-                    return V::Null;
-                }
-                "key" if s(&e["key"]).eq_ignore_ascii_case("escape") => {
-                    if m.mode == 3 && self.visuals.focus {
-                        self.visuals.focus = false;
-                        self.rebuild = true;
-                        return V::Null;
-                    }
-                    return self.action("monitorClose");
-                }
-                "key"
-                    if !self.docks.detached
-                        && matches!(
-                            s(&e["key"]).to_ascii_lowercase().as_str(),
-                            "space" | "spacebar"
-                        ) =>
-                {
-                    return self.action("play");
-                }
-                "key" | "paste" | "drop" => return V::Null,
-                "down" if yes(&e["right"]) => return V::Null,
-                _ => {}
-            }
         } else if self.timeline_ui.palette {
             match kind {
                 "key" => {
@@ -832,12 +815,18 @@ impl Workspace {
             }
             "leave" => {
                 self.doc.input(u, Input::PointerLeave(pt));
+                if self.page == Sound {
+                    self.sound_move(None);
+                }
             }
             "wheel" if self.context.is_none() && self.press.is_none() && self.editing.is_none() => {
                 self.wheel(e)
             }
             "move" | "drag" => {
                 self.doc.input(u, Input::PointerMove(pt));
+                if self.page == Sound {
+                    self.sound_move(Some((x as i32, y as i32)));
+                }
                 if kind == "drag"
                     && let Some(p) = &self.press
                 {
@@ -1559,6 +1548,7 @@ impl Workspace {
                 return op("tracks.update", json!({"trackId":k,(field):value}));
             }
             "device" => return self.release_slot(&p, x, y),
+            "soundView" if !drag => return self.sound_press(k as usize, x, y, p.clicks),
             "param" if p.clicks >= 2 => return self.rack_action("rackReset", k as usize),
             "param" if !drag && self.params[k as usize]["scale"] == "boolean" => {
                 let v = &self.params[k as usize];
@@ -1620,22 +1610,12 @@ impl Workspace {
         self.slots.menu = None;
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
+        if self.hands_over(name) {
+            return V::Null;
+        }
         if what == "loadingToggle" && !self.notices.data.is_object() {
             self.loading.compact = !self.loading.compact;
             return V::Null;
-        }
-        if self.monitor.is_some()
-            && !self.docks.detached
-            && (what == "monitorClose"
-                || (!what.starts_with("monitor")
-                    && !what.starts_with("visual")
-                    && !matches!(what, "play" | "home" | "loop" | "record" | "undo" | "redo")))
-        {
-            self.monitor = None;
-            self.visuals.focus = false;
-            if what == "monitorClose" {
-                return V::Null;
-            }
         }
         if self.notices.data.is_object() {
             return self.notice_action(name);
@@ -1698,34 +1678,12 @@ impl Workspace {
         if self.music.open || what == "musicOpen" {
             return self.music_action(what, k as usize);
         }
-        if let Some(m) = self.monitor.as_mut()
-            && (self.docks.detached || what.starts_with("monitor") || what.starts_with("visual"))
-        {
-            match what {
-                "visualStyle" if (0..4).contains(&k) => {
-                    self.visuals.style = k as usize;
-                    return V::Null;
-                }
-                "visualFocus" => {
-                    self.visuals.focus = !self.visuals.focus;
-                    return V::Null;
-                }
-                "visualWave" => self.visuals.scope = !self.visuals.scope,
-                "visualDim" => self.visuals.dim = !self.visuals.dim,
-                "monitorReset" | "monitorTab" => self.visuals.clear(),
-                _ => {}
-            }
-            return m.action(what, k as usize);
+        if what.starts_with("sound") {
+            return self.sound_action(what, k);
         }
-        if matches!(what, "visualOpen" | "monitorOpen" | "miniScope") {
-            let mut monitor = monitor::Monitor::new();
-            if what == "visualOpen" || (self.w < 950 && what == "monitorOpen") {
-                monitor.mode = 3;
-            }
-            self.visuals.focus = false;
-            let request = monitor.request(false);
-            self.monitor = Some(monitor);
-            return request;
+        if what == "miniScope" {
+            self.switch(Sound);
+            return V::Null;
         }
         if what.starts_with("flow") {
             return self.flow_action(what, k);

@@ -38,7 +38,9 @@ impl Workspace {
         if self.docks.manager {
             return 96;
         }
-        if self.track().is_null()
+        // Docked windows replace the lower panel.
+        if self.pane()
+            || self.track().is_null()
             || self.h < 460
             || !yes(&self.model["preferences"]["ShowBottomPanel"])
         {
@@ -169,18 +171,92 @@ impl Workspace {
             }
         }
     }
+    fn dock_chain(&self, b: &mut PageMarkup, top: i32, bottom: i32) {
+        b.text("title", (16, top, 132, 26), s(&self.track()["name"]));
+        b.button("dockAdd", (16, top + 29, 116, 27), "+ Device", false);
+        if bottom - top >= 125 {
+            b.button(
+                "dockInstrument",
+                (16, top + 62, 126, 27),
+                if self.instrument_slot().is_some() {
+                    "Swap instrument"
+                } else {
+                    "+ Instrument"
+                },
+                true,
+            );
+            b.button("dockEffect", (16, top + 95, 126, 27), "+ Effect", false);
+        }
+        let devices = self.track_devices(self.track);
+        // Hold this space open, so selecting a device never moves the others.
+        let height = (bottom - top).min(128);
+        // A tall window has room for the controls under the chain.
+        let below = self.pane() && bottom - top >= height + 120;
+        let pane = if self.w >= 900 && !below {
+            (self.w * 27 / 100).min(520)
+        } else {
+            0
+        };
+        let end = self.w - pane - 14;
+        let offset = self.docks.scroll.min(devices.len().saturating_sub(1));
+        let mut x = 170;
+        for (i, d) in devices.into_iter().skip(offset) {
+            if x + 160 > end {
+                break;
+            }
+            if d["devicePath"]["section"] != "postFx" && !yes(&d["postFx"]) {
+                self.slot_key_button(
+                    b,
+                    &format!("slotBefore{i}_dock"),
+                    "gap",
+                    (x - 17, top, 15, height),
+                    "+",
+                    &format!("Insert before {}", s(&d["name"])),
+                );
+            }
+            self.device_module(b, i, (x, top, 160, height));
+            x += 178;
+        }
+        if x + 28 <= end {
+            self.slot_key_button(
+                b,
+                &format!("slotAdd{}_dock", self.track),
+                "emptySlot",
+                (x - 1, top, (end - x).min(74), height),
+                "+",
+                "Add a device at the end",
+            );
+        }
+        if below {
+            let top = top + height + 14;
+            self.slot_controls(b, (18, top, self.w - 36, bottom - top));
+        }
+        if pane > 0 {
+            b.add(
+                "",
+                "nohit",
+                (end + 6, top, 1, height),
+                "",
+                "background:#314053",
+            );
+            self.slot_controls(b, (end + 18, top, pane - 18, bottom - top));
+        }
+    }
     pub(super) fn draw_docks(&self, b: &mut PageMarkup) {
         let footer = self.h - 28;
-        b.button(
-            "popout",
-            (self.w - 98, footer, 88, 24),
-            if self.docks.detached {
-                "Close view"
-            } else {
-                "Pop out"
-            },
-            false,
-        );
+        let pane = self.pane();
+        if !pane {
+            b.button(
+                "popout",
+                (self.w - 98, footer, 88, 24),
+                if self.docks.detached {
+                    "Close view"
+                } else {
+                    "Pop out"
+                },
+                false,
+            );
+        }
         if self.page != Arrange {
             return;
         }
@@ -192,7 +268,10 @@ impl Workspace {
         .into_iter()
         .enumerate()
         {
-            if (self.activity.is_object() || self.external.is_object()) && self.w < 965 {
+            if !pane && (self.activity.is_object() || self.external.is_object()) && self.w < 965 {
+                continue;
+            }
+            if pane && (i == 2 || self.w < 560 || self.docks.manager) {
                 continue;
             }
             if i > 0 && self.track().is_null() {
@@ -204,7 +283,12 @@ impl Workspace {
             b.add(
                 &format!("dockShow{i}"),
                 if enabled { "lit" } else { "control" },
-                (self.w - 362 + i as i32 * 87, footer, 82, 24),
+                (
+                    self.w - if pane { 182 } else { 362 } + i as i32 * 87,
+                    footer,
+                    82,
+                    24,
+                ),
                 label,
                 "",
             );
@@ -236,6 +320,9 @@ impl Workspace {
         );
         if !self.docks.manager {
             b.add("sizeBottom", "splitter", (0, y, self.w, 5), "", "");
+        }
+        if pane {
+            return self.dock_chain(b, y + 8, self.h - 34);
         }
         let tab_width = ((self.w - 212) / 5).clamp(60, 105);
         for (i, name) in [
@@ -334,69 +421,7 @@ impl Workspace {
                 );
             }
         } else if self.docks.tab == 0 {
-            b.text("title", (16, top, 132, 26), s(&self.track()["name"]));
-            b.button("dockAdd", (16, top + 29, 116, 27), "+ Device", false);
-            if bottom - top >= 125 {
-                b.button(
-                    "dockInstrument",
-                    (16, top + 62, 126, 27),
-                    if self.instrument_slot().is_some() {
-                        "Swap instrument"
-                    } else {
-                        "+ Instrument"
-                    },
-                    true,
-                );
-                b.button("dockEffect", (16, top + 95, 126, 27), "+ Effect", false);
-            }
-            let devices = self.track_devices(self.track);
-            // Hold this space open, so selecting a device never moves the others.
-            let pane = if self.w >= 900 {
-                (self.w * 27 / 100).min(520)
-            } else {
-                0
-            };
-            let end = self.w - pane - 14;
-            let height = (bottom - top).min(128);
-            let offset = self.docks.scroll.min(devices.len().saturating_sub(1));
-            let mut x = 170;
-            for (i, d) in devices.into_iter().skip(offset) {
-                if x + 160 > end {
-                    break;
-                }
-                if d["devicePath"]["section"] != "postFx" && !yes(&d["postFx"]) {
-                    self.slot_key_button(
-                        b,
-                        &format!("slotBefore{i}_dock"),
-                        "gap",
-                        (x - 17, top, 15, height),
-                        "+",
-                        &format!("Insert before {}", s(&d["name"])),
-                    );
-                }
-                self.device_module(b, i, (x, top, 160, height));
-                x += 178;
-            }
-            if x + 28 <= end {
-                self.slot_key_button(
-                    b,
-                    &format!("slotAdd{}_dock", self.track),
-                    "emptySlot",
-                    (x - 1, top, (end - x).min(74), height),
-                    "+",
-                    "Add a device at the end",
-                );
-            }
-            if pane > 0 {
-                b.add(
-                    "",
-                    "nohit",
-                    (end + 6, top, 1, height),
-                    "",
-                    "background:#314053",
-                );
-                self.slot_controls(b, (end + 18, top, pane - 18, bottom - top));
-            }
+            self.dock_chain(b, top, bottom);
         } else if self.clip >= 0 {
             let clip = self.clip();
             b.text("title", (18, top, self.w - 44, 26), s(&clip["name"]));

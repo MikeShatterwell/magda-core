@@ -296,7 +296,13 @@ class RuinWindowTest final : public juce::UnitTest {
         };
         until([&] { return ui.getNumChildComponents() > 10; });
         // Check the same key descriptions JUCE forwards to the Rust document.
-        ui.keyPressed(juce::KeyPress(juce::KeyPress::tabKey, juce::ModifierKeys::ctrlModifier, 0));
+        // Ctrl+Tab walks the windows and reaches the transport last.
+        for (int i = 0; i < 8 && !ui.getTitle().contains("Search commands"); ++i) {
+            ui.keyPressed(
+                juce::KeyPress(juce::KeyPress::tabKey, juce::ModifierKeys::ctrlModifier, 0));
+            pump(150);
+            logMessage(ui.getTitle());
+        }
         until([&] { return ui.getTitle().contains("Search commands"); });
         ui.keyPressed(juce::KeyPress(juce::KeyPress::returnKey));
         until([&] { return ui.menus == 1 && ui.getNumChildComponents() == 2; });

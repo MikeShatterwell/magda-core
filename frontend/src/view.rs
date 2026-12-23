@@ -14,6 +14,8 @@ pub(super) struct PageMarkup {
     pub targets: Vec<String>,
     pub controls: Vec<(String, String)>,
     pub dials: Vec<visuals::Dial>,
+    /// Areas of whatever floats over the page.
+    pub sheets: Vec<Bounds>,
 }
 type Bounds = (i32, i32, i32, i32);
 // Horizontal positions, either on screen or inside the scrolled time area.
@@ -44,6 +46,11 @@ impl PageMarkup {
             return;
         }
         let y = y + self.offset;
+        if class.split(' ').any(|c| c == "sheet")
+            || matches!(name, "popup" | "modal" | "loadingToggle")
+        {
+            self.sheets.push((x, y, w, h));
+        }
         let mut attr = String::new();
         if !name.is_empty() {
             attr = format!("id='{name}'");
@@ -125,51 +132,45 @@ fn tone(pitch: i32) -> String {
     )
 }
 impl Workspace {
-    pub(super) fn page_markup(&self) -> PageMarkup {
-        let mut b = PageMarkup {
-            offset: 0,
-            html: format!(
-                "<style>{}{}</style><body>",
-                include_str!("workspace.css"),
-                self.workspace_style()
-            ),
-            targets: vec![],
-            controls: vec![],
-            dials: vec![],
-            previews: vec![],
-            labels: vec![],
-        };
-        let (w, h) = (self.w, self.h);
-        if self.startup.is_object() {
-            self.startup_view(&mut b);
-            return b;
-        }
-        if let Some(m) = &self.monitor
-            && (self.docks.detached || (m.mode == 3 && self.visuals.focus))
-        {
-            m.draw(&mut b, w, h, &self.visuals);
-            b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
-            return b;
-        }
+    /// Draws the transport and reports whether the song scope fitted in it.
+    fn transport_bar(&self, b: &mut PageMarkup, scope: &str, scoped: bool) -> bool {
+        let w = self.w;
         let p = &self.model["project"];
         let t = &self.transport;
         b.rect("bar transport", (0, 0, w, 54));
-        b.add("menu", "brand", (15, 0, 108, 54), "MAGDA", "");
-        for i in 0..3 {
-            b.add(
-                "",
-                "nohit",
-                (94, 22 + i * 4, 12, 2),
-                "",
-                "background:#65eed1",
-            );
+        let edge = self.top_buttons(b);
+        let last = b.controls.len();
+        let small = w < 765;
+        let roomy = w >= 1000;
+        let core = if roomy {
+            562
+        } else if small {
+            409
+        } else {
+            447
+        };
+        let start = if small {
+            (edge - core - 4).max(4)
+        } else {
+            (edge - core - 12).clamp(115, 445)
+        };
+        let space = edge - start - core;
+        if start >= 115 {
+            b.add("menu", "brand", (15, 0, 108, 54), "MAGDA", "");
+            for i in 0..3 {
+                b.add(
+                    "",
+                    "nohit",
+                    (94, 22 + i * 4, 12, 2),
+                    "",
+                    "background:#65eed1",
+                );
+            }
         }
-        let start = (w - 660).clamp(115, 445);
-        let space = w - start - 562 - 338;
         let mut title_end = start;
         if w >= 1050 && !self.docks.detached {
-            let (x, width) = if space >= 205 {
-                (start + 578, (space - 32).min(450))
+            let (x, width) = if space >= 175 {
+                (start + core + 12, (space - 24).min(450))
             } else {
                 title_end -= 165;
                 (title_end, 154)
@@ -182,8 +183,6 @@ impl Workspace {
                 "justify-content:flex-start;padding-left:7px;font-size:11px;color:#a8bed4",
             );
         }
-        let scope = s(&self.model["ost"]["title"]);
-        let scoped = !scope.is_empty() && !self.docks.detached;
         let wide_scope = scoped && title_end >= 254;
         if wide_scope {
             b.add(
@@ -284,138 +283,40 @@ impl Workspace {
             &format!("{} BPM", p["tempo"].as_f64().unwrap_or(120.)),
             false,
         );
-        if w >= 765 {
+        if roomy {
             b.button("undo", (start + 453, 11, 52, 31), "Undo", false);
             b.button("redo", (start + 510, 11, 52, 31), "Redo", false);
         }
-        if w - start >= 766 {
-            b.button("history", (w - 168, 11, 78, 31), "History", false);
-        }
-        if w - start >= 868 {
-            b.button("layouts", (w - 273, 11, 97, 31), "Layouts", false);
-        }
-        if w - start >= 936 {
-            b.button("guide", (w - 338, 11, 57, 31), "Help", false);
-        }
-        b.button(
-            "save",
-            (w - 82, 11, 66, 31),
-            if self.external.is_object() {
-                "Save As"
-            } else {
-                "Save"
-            },
-            self.external.is_object(),
-        );
-        b.rect("bar", (0, 54, w, 42));
-        let mut x = 10;
-        // Page identifiers are stable for the host and shortcuts. Put the
-        // arrangement, channel strips and device chain together in the tab bar.
-        for i in [0, 2, 5, 3, 4, 1, 7, 6] {
-            let (page, title) = &PAGES[i];
-            let width = if w < 950 {
-                ((w - if w >= 780 { 330 } else { 230 }) / 8).clamp(38, 79)
-            } else {
-                (title.len() as i32 * 7 + 23).max(66)
-            };
-            b.add(
-                &format!("page{i}"),
-                if self.page == *page && self.monitor.is_none() && !self.flow.full {
-                    "tab on"
-                } else {
-                    "tab"
-                },
-                (x, 60, width, 29),
-                if width < 76 {
-                    match *page {
-                        Notes => "Notes",
-                        Automation => "Auto",
-                        Devices => "Devices",
-                        _ => title,
-                    }
-                } else {
-                    title
-                },
-                "",
-            );
-            x += width + 3;
-        }
-        if !self.docks.detached && w - x >= 226 {
-            b.add(
-                "flowOpen",
-                if self.flow.full && self.monitor.is_none() {
-                    "tab on"
-                } else {
-                    "tab"
-                },
-                (x, 60, 54, 29),
-                "Flow",
-                "",
-            );
-            x += 57;
-        }
-        if !self.docks.detached {
-            let width =
-                if w - x >= 670 && (self.activity.is_object() || !self.projects.jobs.is_empty()) {
-                    (w - x - 500).min(362)
-                } else {
-                    (w - x - 114).clamp(58, 82)
-                };
-            self.projects_button(&mut b, x, width);
-            x += width + 6;
-        }
-        if !self.docks.detached && w >= x + 305 {
-            let offset = if w >= x + 491 {
-                489
-            } else if w >= x + 391 {
-                388
-            } else {
-                302
-            };
-            b.add(
-                "visualOpen",
-                "visualOpen",
-                (w - offset, 60, 86, 28),
-                "Visuals",
-                "",
-            );
-        }
-        if w >= x + 491 || (self.docks.detached && w >= x + 397) {
-            b.button(
-                "recentOpen",
-                (w - 394, 60, 94, 28),
-                "Capture",
-                self.recent.data.is_object(),
-            );
-        }
-        if w >= x + 391 || (self.docks.detached && w >= x + 296) {
-            b.button(
-                "chatOpen",
-                (w - 292, 60, 77, 28),
-                "AI Chat",
-                self.console.data.is_object(),
-            );
-        }
-        if self.recorder.active() {
-            self.recorder.button(&mut b, w);
-        } else if w >= x + 208 {
-            b.button("ost", (w - 207, 60, 91, 28), "OST Maker", false);
-            b.button(
-                "samples",
-                (w - 108, 60, 92, 28),
-                "Samples",
-                self.library.open,
-            );
-        } else {
-            b.button("ost", (w - 108, 60, 92, 28), "OST Maker", false);
-        }
-        if let Some(m) = &self.monitor {
-            b.offset = 96;
-            m.draw(&mut b, w, h - 96, &self.visuals);
-            b.offset = 0;
-            self.draw_loading(&mut b);
-            b.html.push_str("<div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
+        // Tab reaches the transport before the buttons on the right.
+        b.controls.rotate_left(last);
+        wide_scope
+    }
+    pub(super) fn page_markup(&self) -> PageMarkup {
+        let mut b = PageMarkup {
+            offset: 0,
+            html: format!(
+                "<style>{}{}</style><body>",
+                include_str!("workspace.css"),
+                self.workspace_style()
+            ),
+            targets: vec![],
+            controls: vec![],
+            dials: vec![],
+            previews: vec![],
+            labels: vec![],
+            sheets: vec![],
+        };
+        let (w, h) = (self.w, self.h);
+        if self.startup.is_object() {
+            self.startup_view(&mut b);
             return b;
+        }
+        let p = &self.model["project"];
+        let scope = s(&self.model["ost"]["title"]);
+        let scoped = !scope.is_empty() && !self.docks.detached;
+        let mut wide_scope = false;
+        if !self.pane() {
+            wide_scope = self.transport_bar(&mut b, scope, scoped);
         }
         match self.page {
             Devices if self.flow.full => self.draw_flow(&mut b, false),
@@ -424,13 +325,18 @@ impl Workspace {
             Mix => self.mixer(&mut b),
             Devices => self.devices(&mut b),
             Session => self.session(&mut b),
+            Project if self.chrome() => {}
             Project => self.project(&mut b),
             Steps => self.steps(&mut b),
+            Sound => self.draw_sound(&mut b),
         }
-        b.rect("bar", (0, h - 31, w, 31));
-        if self.activity.is_object() {
+        let docked = self.pane();
+        if !self.chrome() || self.activity.is_object() || self.external.is_object() {
+            b.rect("bar", (0, h - 31, w, 31));
+        }
+        if self.activity.is_object() && !docked {
             self.draw_activity(&mut b);
-        } else if self.external.is_object() {
+        } else if self.external.is_object() && !docked {
             let start = if matches!(self.page, Arrange | Notes) {
                 170
             } else {
@@ -462,7 +368,8 @@ impl Workspace {
                 if reload { "Reload" } else { "Save As" },
                 false,
             );
-        } else if scoped && !wide_scope && self.status.is_empty() {
+        } else if self.chrome() {
+        } else if scoped && !wide_scope && !docked && self.status.is_empty() {
             let x = if matches!(self.page, Arrange | Notes) {
                 171
             } else {
@@ -518,10 +425,15 @@ impl Workspace {
      Devices=>"Double-click a device to open it. Drag to reorder. Right-click for more. Delete removes it.",
      Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",
      Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
+     Sound=>"Click to select the loudest track at that frequency. Double-click a panel to enlarge it.",
      Project=>"Ctrl + K opens commands. F12 opens Samples.",
     }},"");
         }
-        if self.page != Arrange && !self.activity.is_object() && !self.external.is_object() {
+        if self.page != Arrange
+            && self.board.role == shell::Role::Whole
+            && !self.activity.is_object()
+            && !self.external.is_object()
+        {
             b.text(
                 "muted",
                 (w - 331, h - 31, 220, 31),
@@ -533,8 +445,12 @@ impl Workspace {
                 ),
             );
         }
-        self.draw_bars(&mut b);
-        self.draw_docks(&mut b);
+        if self.chrome() {
+            self.draw_board(&mut b);
+        } else {
+            self.draw_bars(&mut b);
+            self.draw_docks(&mut b);
+        }
         if matches!(self.page, Arrange | Notes) && !self.docks.manager {
             b.button("musicOpen", (90, self.h - 28, 72, 24), "Music", false);
             let label = if self.page == Arrange && w >= 805 {
@@ -549,6 +465,7 @@ impl Workspace {
                 self.tool() != 0 && label != "Tools",
             );
         }
+        b.sheets.clear();
         if self.studio.data.is_object()
             || self.library.open
             || self.prefs.is_some()
@@ -741,7 +658,12 @@ impl Workspace {
             b.add(
                 "",
                 "sheet nohit",
-                (self.w - width - 18, 103, width, 42),
+                (
+                    self.w - width - 18,
+                    if self.chrome() { 62 } else { 103 },
+                    width,
+                    42,
+                ),
                 &self.toast,
                 "padding-left:15px;color:#aaf1df;border-left:3px solid #74e8ce",
             );
@@ -780,6 +702,7 @@ impl Workspace {
         if self.projects.open {
             self.draw_projects(&mut b);
         }
+        self.draw_board_menu(&mut b);
         self.draw_loading(&mut b);
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
@@ -1981,22 +1904,10 @@ impl Workspace {
         );
         b.button(
             "gainOpen",
-            (self.w - 397, 100, 132, 24),
+            (self.w - 245, 100, 132, 24),
             self.gain.caption(),
             self.gain.caption() != "Gain staging",
         );
-        if !self.docks.detached {
-            b.button(
-                "monitorOpen",
-                (self.w - 257, 100, 144, 24),
-                if self.w < 950 {
-                    "Visuals / monitor"
-                } else {
-                    "Master monitor"
-                },
-                false,
-            );
-        }
         b.button("newtrack", (self.w - 104, 100, 90, 24), "+ Track", false);
         let h = self.mixer_height();
         for (j, t) in rows(&self.model["tracks"])

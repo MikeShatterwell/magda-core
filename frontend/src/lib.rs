@@ -11,6 +11,7 @@ use std::{
 mod agent_projects;
 mod arrangement;
 mod automation;
+mod board;
 mod chain;
 mod clients;
 mod collaboration;
@@ -31,7 +32,6 @@ mod library;
 mod loading;
 mod models;
 mod modulation;
-mod monitor;
 mod monolith;
 mod music;
 mod navigation;
@@ -47,7 +47,9 @@ mod raster;
 mod recent;
 mod sampler;
 mod session;
+mod shell;
 mod slots;
+mod sound;
 mod startup;
 mod studio;
 #[cfg(test)]
@@ -103,6 +105,7 @@ enum Page {
     Devices,
     Project,
     Steps,
+    Sound,
 }
 use Page::*;
 const ROUTES: [(&str, &str); 5] = [
@@ -112,7 +115,7 @@ const ROUTES: [(&str, &str); 5] = [
     ("midiOutputEndpointId", "MIDI out"),
     ("send", "Add send"),
 ];
-const PAGES: [(Page, &str); 8] = [
+const PAGES: [(Page, &str); 9] = [
     (Arrange, "Arrange"),
     (Session, "Session"),
     (Mix, "Mixer"),
@@ -121,6 +124,7 @@ const PAGES: [(Page, &str); 8] = [
     (Devices, "Devices"),
     (Project, "Project"),
     (Steps, "Steps"),
+    (Sound, "Sound"),
 ];
 #[derive(Clone)]
 struct Press {
@@ -137,7 +141,8 @@ struct Press {
 }
 pub struct Workspace {
     music: music::Music,
-    monitor: Option<monitor::Monitor>,
+    sound: sound::Sound,
+    board: shell::Board,
     flow: flow::Flow,
     timeline_ui: timeline::Timeline,
     performance: session::SessionTarget,
@@ -218,13 +223,13 @@ pub struct Workspace {
     damage: Damage,
     strips: Vec<(i32, i32, i32, i32)>,
     frame: Vec<u8>,
-    result: CString,
 }
 impl Workspace {
     fn new() -> Self {
         Self {
             music: Default::default(),
-            monitor: None,
+            sound: Default::default(),
+            board: Default::default(),
             flow: Default::default(),
             timeline_ui: Default::default(),
             performance: Default::default(),
@@ -240,7 +245,7 @@ impl Workspace {
             model: V::Null,
             song_pending: false,
             transport: V::Null,
-            visuals: visuals::Visuals::new(),
+            visuals: Default::default(),
             dials: Vec::new(),
             external: V::Null,
             activity: V::Null,
@@ -305,7 +310,6 @@ impl Workspace {
             damage: Damage::Full,
             strips: vec![],
             frame: vec![],
-            result: CString::default(),
         }
     }
     fn clip(&self) -> &V {
@@ -420,7 +424,10 @@ impl Workspace {
             self.rack = Default::default();
             self.slots = Default::default();
             self.notes.reset();
-            self.switch(Arrange);
+            self.enter(match self.board.role {
+                shell::Role::Whole => Arrange,
+                _ => self.page,
+            });
             self.timeline_ui.position = None;
             self.marker = -1;
             self.graph = Default::default();
@@ -520,6 +527,7 @@ impl Workspace {
             self.reveal_track(index);
             self.timeline_ui.lanes.reveal = None;
         }
+        let shown = self.clip;
         let sel = &self.model["selection"];
         let mut cid = id(&sel["clipId"]);
         let previous_group = self.group.len() > 1;
@@ -564,6 +572,11 @@ impl Workspace {
             }
             self.notes.selected = valid;
         }
+        // A docked piano roll follows the selection made in other windows.
+        let recentre = self.pane()
+            && matches!(self.page, Notes | Steps)
+            && self.clip != shown
+            && self.press.is_none();
         let tid = id(&sel["trackId"]);
         if tid >= 0 {
             self.track = tid;
@@ -585,7 +598,12 @@ impl Workspace {
         }
         if new_scope {
             let track = id(&self.model["ost"]["track"]);
-            if track >= 0 && self.track == track && self.editing.is_none() && self.press.is_none() {
+            if self.board.role == shell::Role::Whole
+                && track >= 0
+                && self.track == track
+                && self.editing.is_none()
+                && self.press.is_none()
+            {
                 self.switch(Devices);
             }
         }
@@ -598,6 +616,9 @@ impl Workspace {
             self.rack = Default::default();
             self.params = V::Null;
             self.device = V::Null;
+        }
+        if recentre {
+            self.enter(self.page);
         }
         self.rebuild = true;
     }
@@ -745,22 +766,6 @@ impl Workspace {
                     return V::Null;
                 }
             }
-            "analysis" => {
-                if let Some(m) = self.monitor.as_mut()
-                    && data["mode"] == m.mode
-                {
-                    if m.mode == 3 {
-                        if !m.hold {
-                            let had_signal = self.visuals.active();
-                            self.visuals.read(&data);
-                            self.rebuild |= had_signal != self.visuals.active();
-                        }
-                    } else {
-                        m.receive(data);
-                        self.rebuild = true;
-                    }
-                }
-            }
             "detached" => {
                 self.form = None;
                 self.prefs = None;
@@ -775,15 +780,6 @@ impl Workspace {
                 self.docks.detached = true;
                 if let Some((page, _)) = PAGES.get(id(&data["page"]) as usize) {
                     self.switch(*page);
-                } else if data["page"] == 8 {
-                    let mut monitor = monitor::Monitor::new();
-                    if yes(&data["visuals"]) {
-                        monitor.mode = 3;
-                    }
-                    response = monitor.request(false);
-                    self.monitor = Some(monitor);
-                    self.rebuild = true;
-                    self.press = None;
                 }
             }
             "size" => {
@@ -799,6 +795,8 @@ impl Workspace {
                 self.rebuild = true;
                 self.press = None;
             }
+            "act" => response = self.action(s(&data["name"])),
+            "refresh" => {}
             "agentError" => self.project_error(s(&data["error"])),
             "agentLocate" => {
                 self.projects.open = false;
@@ -808,7 +806,7 @@ impl Workspace {
             "snapshot" | "tick" => {
                 self.project_status(&data);
                 self.refresh_gallery();
-                if pulse && !self.docks.detached && self.press.is_none() {
+                if pulse && !self.docks.detached && !self.pane() && self.press.is_none() {
                     self.rebuild |= self.projects.refresh();
                 }
                 let snapshot = data["kind"] == "snapshot";
@@ -828,7 +826,9 @@ impl Workspace {
                 {
                     live_regions = Some((moved, levels_changed, self.control_bounds("cursor")));
                 }
-                if pulse && self.monitor.is_none() && !self.docks.detached && self.w >= 1050 {
+                let (sound, spectra) = (data["sound"].take(), data["spectra"].take());
+                self.sound_read(&sound, &spectra, pulse);
+                if pulse && !self.docks.detached && !self.pane() && self.w >= 1050 {
                     self.visuals.meter(&self.meters["master"]);
                 }
                 if self.external != data["external"] {
@@ -1079,8 +1079,9 @@ impl Workspace {
                 self.refresh_gallery();
                 let page = self.page_markup();
                 response["consoleVisible"] = json!(self.console.data.is_object());
-                response["sessionVisible"] = json!(self.page == Session && self.monitor.is_none());
-                response["monitorVisible"] = json!(self.monitor.is_some());
+                response["sessionVisible"] = json!(self.page == Session);
+                response["soundVisible"] = json!(self.page == Sound);
+                response["loadsVisible"] = json!(self.sound.loads);
                 response["flowWatch"] = self.flow_watch();
                 if !streaming
                     || !self.nav.current.as_ref().is_some_and(|name| {
@@ -1091,6 +1092,7 @@ impl Workspace {
                 {
                     self.nav.current = None;
                 }
+                self.board.sheets = page.sheets;
                 self.dials = page.dials;
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
@@ -1118,8 +1120,12 @@ impl Workspace {
                     .collect();
                 self.rebuild = false;
                 self.dirty = true;
+                self.sound_fresh();
             }
-            if update_live && (self.monitor.is_none() || !self.docks.detached) {
+            if self.page == Sound && self.board.sheets.is_empty() && update_live {
+                self.sound_text(self.dirty);
+            }
+            if update_live {
                 self.live();
             }
             if new_timeline {
@@ -1165,6 +1171,14 @@ impl Workspace {
                             self.bottom() - view::GRID,
                         ));
                     }
+                }
+                if !self.dirty
+                    && self.page == Sound
+                    && telemetry
+                    && self.nav.hover_ticks < 11
+                    && self.nav.current.is_none()
+                {
+                    self.sound_strips();
                 }
                 self.damage = if self.dirty {
                     Damage::Full
@@ -1268,13 +1282,13 @@ impl Workspace {
 
 // A null return means failure. Never let an unwind cross a native stack frame.
 #[unsafe(no_mangle)]
-pub extern "C" fn magda_ui_create(version: i32) -> *mut Workspace {
+pub extern "C" fn magda_ui_create(version: i32) -> *mut shell::Shell {
     if version != 2 {
         return std::ptr::null_mut();
     }
     catch_unwind(|| {
-        let mut ui = Box::new(Workspace::new());
-        ui.projects.start();
+        let mut ui = Box::new(shell::Shell::new());
+        ui.start();
         Box::into_raw(ui)
     })
     .unwrap_or_default()
@@ -1282,7 +1296,7 @@ pub extern "C" fn magda_ui_create(version: i32) -> *mut Workspace {
 /// # Safety
 /// State must be a live handle returned by create, exclusively held until return.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn magda_ui_destroy(state: *mut Workspace) {
+pub unsafe extern "C" fn magda_ui_destroy(state: *mut shell::Shell) {
     if !state.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(state) })));
     }
@@ -1291,7 +1305,7 @@ pub unsafe extern "C" fn magda_ui_destroy(state: *mut Workspace) {
 /// State is exclusive and input is NUL-terminated UTF-8. Copy the result before the next call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn magda_ui_event(
-    state: *mut Workspace,
+    state: *mut shell::Shell,
     input: *const c_char,
 ) -> *const c_char {
     catch_unwind(AssertUnwindSafe(|| {
@@ -1315,10 +1329,10 @@ pub unsafe extern "C" fn magda_ui_event(
 /// # Safety
 /// Borrow the opaque BGRA pixels only until the next call on this exclusive handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn magda_ui_pixels(state: *mut Workspace, w: i32, h: i32) -> *const u8 {
+pub unsafe extern "C" fn magda_ui_pixels(state: *mut shell::Shell, w: i32, h: i32) -> *const u8 {
     catch_unwind(AssertUnwindSafe(|| {
         let ui = unsafe { state.as_mut() }?;
-        if w <= 0 || h <= 0 || w != ui.w || h != ui.h {
+        if w <= 0 || h <= 0 || (w, h) != ui.size() {
             return None;
         }
         let frame = ui.render()?;
