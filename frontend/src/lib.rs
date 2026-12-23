@@ -50,6 +50,7 @@ mod session;
 mod shell;
 mod slots;
 mod sound;
+mod source;
 mod startup;
 mod studio;
 #[cfg(test)]

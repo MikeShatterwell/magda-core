@@ -94,7 +94,7 @@ impl Workspace {
             "page" => return self.leaves(PAGES.get(k as usize).map_or(Arrange, |p| p.0)),
             "miniScope" | "studioFocus" | "popout" => true,
             "open" => self.model["devices"][k as usize]["format"] == "internal" && !here(DEVICES),
-            "chain" | "slotFull" | "slotPresets" | "slotMods" => !here(DEVICES),
+            "chain" | "slotFull" | "slotPresets" | "slotMods" | "slotPads" => !here(DEVICES),
             "fold" | "expandLane" => !here(AUTOMATION),
             "songScope" | "agentLocate" | "agentJump" | "dockShow" | "dockManager" => {
                 !here(ARRANGE)
@@ -821,9 +821,8 @@ impl Shell {
                     0
                 };
                 let to = match what {
-                    "open" | "chain" | "slotFull" | "slotPresets" | "slotMods" | "device" => {
-                        DEVICES
-                    }
+                    "open" | "chain" | "slotFull" | "slotPresets" | "slotMods" | "slotPads"
+                    | "device" => DEVICES,
                     "fold" | "expandLane" => AUTOMATION,
                     "songScope" | "agentLocate" | "agentJump" | "dockShow" => ARRANGE,
                     "studioTools" if !matches!(self.focus, ARRANGE | NOTES) => ARRANGE,

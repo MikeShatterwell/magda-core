@@ -191,6 +191,9 @@ impl Workspace {
                     .into();
             }
         }
+        if let ("source", track) = input::split(name) {
+            return self.source_label(track);
+        }
         match name {
             "menu" => "Search commands   /   Ctrl + K".into(),
             "home" => "Return to start".into(),

@@ -1082,13 +1082,16 @@ impl Workspace {
                     if left < 100 {
                         continue;
                     }
-                    let reserve = self.presence(
-                        b,
-                        k,
-                        left - 9,
-                        y + 8,
-                        left < 175 || (self.agent_track(k) && self.track == k && left < 246),
-                    );
+                    let button = self.source_button(b, k, (left - 12, y + 5), left >= 300);
+                    let button = if button > 0 { button + 4 } else { 0 };
+                    let reserve = button
+                        + self.presence(
+                            b,
+                            k,
+                            left - 9 - button,
+                            y + 8,
+                            left < 175 || (self.agent_track(k) && self.track == k && left < 278),
+                        );
                     let title = if children > 0 { 54 } else { 38 };
                     b.text(
                         "title",

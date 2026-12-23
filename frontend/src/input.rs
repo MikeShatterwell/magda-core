@@ -2224,6 +2224,7 @@ impl Workspace {
                 self.device = V::Null;
                 return select(Some(k), None);
             }
+            "source" => return self.open_source(k),
             "mute" | "arm" | "solo" => {
                 let field = match what {
                     "mute" => "muted",

@@ -68,6 +68,93 @@ fn play(a: &mut Shell, count: usize) {
 }
 
 #[test]
+fn every_track_header_opens_what_it_plays() {
+    let mut a = shell(1920, 1080);
+    let mut v = example();
+    let device = |track: i64, k: i64, name: &str, format: &str, instrument: bool| {
+        json!({"name":name,"format":format,"instrument":instrument,"trackId":track,
+            "devicePath":{"trackId":track,"topLevelDeviceId":k,"steps":[]}})
+    };
+    v["devices"] = json!([
+        device(0, 1, "Pro-Q 4", "VST3", false),
+        device(0, 2, "Serum 2", "VST3", true),
+        device(1, 3, "Poly Synth", "internal", true),
+        device(2, 4, "Drum Grid", "internal", true),
+        device(4, 5, "ValhallaRoom", "VST3", false),
+        device(5, 6, "Tape", "VST3", false),
+        device(5, 7, "Echo", "VST3", false),
+    ]);
+    v["pads"] = json!([{"gridPath":v["devices"][3]["devicePath"],"index":0,"name":"Kick","populated":true}]);
+    v["tracks"][7]["sourceTrack"] = json!(0);
+    v["tracks"][8]["type"] = json!("separator");
+    let clip = |k: i64, start: i64| {
+        json!({"id":k,"name":format!("Rain {k}"),"trackId":3,"type":"audio","view":"arrangement",
+            "startBeat":start,"lengthBeats":4,"audio":{"source":{"path":"D:/Rain.wav"},"sourceLengthSeconds":4}})
+    };
+    v["clips"]
+        .as_array_mut()
+        .unwrap()
+        .extend([clip(90, 40), clip(91, 0)]);
+    a.event(v.clone());
+    save(&mut a, "SourceKeys");
+
+    let vst = click(&mut a, Some(ARRANGE), "source0");
+    assert_eq!(vst["op"], "devices.openEditor");
+    assert_eq!(vst["args"]["devicePath"]["topLevelDeviceId"], 2);
+    let output = click(&mut a, Some(ARRANGE), "source7");
+    assert_eq!(output["args"]["devicePath"]["topLevelDeviceId"], 2);
+    let effect = click(&mut a, Some(ARRANGE), "source4");
+    assert_eq!(effect["args"]["devicePath"]["topLevelDeviceId"], 5);
+    assert!(a.at(Some(ARRANGE)).area("source8").is_none());
+    let label = a.panes[&ARRANGE].source_label(5);
+    assert!(label.ends_with("Show 2 effects"), "{label}");
+
+    // The sample under the playhead opens, not the first one listed.
+    let sample = click(&mut a, Some(ARRANGE), "source3");
+    assert_eq!(sample["args"]["clipId"], 91);
+    assert_eq!(a.panes[&ARRANGE].wave.clip, Some(91));
+    save(&mut a, "SourceSample");
+    a.event(json!({"kind":"key","key":"escape"}));
+
+    // MAGDA's own instruments open in Devices once their track is selected.
+    let mut select = |a: &mut Shell, track: i64| {
+        v["selection"] = json!({"trackId":track});
+        v["revision"] = json!(id(&v["revision"]) + 1);
+        a.event(v.clone())
+    };
+    assert_eq!(
+        click(&mut a, Some(ARRANGE), "source1")["args"]["trackId"],
+        1
+    );
+    assert_eq!(select(&mut a, 1)["op"], "devices.listParameters");
+    assert!(a.panes[&DEVICES].rack.panel.open);
+    assert_eq!(
+        click(&mut a, Some(ARRANGE), "source2")["args"]["trackId"],
+        2
+    );
+    assert_eq!(select(&mut a, 2)["op"], "devices.listParameters");
+    assert_eq!(a.panes[&DEVICES].rack.tab, 3);
+    save(&mut a, "SourcePads");
+
+    // An empty track offers instruments for itself, not for the old selection.
+    assert_eq!(
+        click(&mut a, Some(ARRANGE), "source6")["args"]["trackId"],
+        6
+    );
+    assert_eq!(select(&mut a, 6)["op"], "devices.catalog");
+    assert_eq!(a.panes[&ARRANGE].gallery.track, Some(6));
+}
+#[test]
+fn track_headers_name_the_source_when_they_are_wide() {
+    let mut a = shell(1920, 1080);
+    let mut v = example();
+    v["leftWidth"] = json!(340);
+    v["devices"][0]["instrument"] = json!(true);
+    a.event(v);
+    save(&mut a, "SourceNames");
+}
+
+#[test]
 fn the_first_layout_shows_the_song_and_its_sound_together() {
     let mut a = shell(1920, 1080);
     assert_eq!(

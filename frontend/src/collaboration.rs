@@ -135,7 +135,9 @@ impl Workspace {
                 same("clips", k) && stable_rows() && self.group.iter().all(|&i| same("clips", i))
             }
             "note" | "pitch" | "value" | "expression" => same("clips", self.clip),
-            "vol" | "pan" | "fader" | "mute" | "solo" | "arm" => same("tracks", k) && stable_rows(),
+            "vol" | "pan" | "fader" | "mute" | "solo" | "arm" | "source" => {
+                same("tracks", k) && stable_rows()
+            }
             "point" | "curve" => {
                 stable_rows() && same("lanes", k) && self.model["lanes"] == next["lanes"]
             }

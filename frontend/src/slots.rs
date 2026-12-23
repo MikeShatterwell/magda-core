@@ -236,6 +236,17 @@ impl Workspace {
             }
             "slotSwap" if d.is_object() => return self.request_gallery(0, Some(k as usize)),
             "slotEarlier" | "slotLater" => return self.shift_slot(&d, what == "slotLater"),
+            // A grid can sit on another track. Select that first.
+            "slotPads" if d.is_object() => {
+                self.switch(Devices);
+                let track = id(&d["trackId"]);
+                if track != self.track {
+                    return self.choose_track(track, Then::Action(format!("slotPads{k}")));
+                }
+                let request = self.action(&format!("device{k}"));
+                self.action("rackTab3");
+                return request;
+            }
             "slotFull" | "slotPresets" | "slotMods" if d.is_object() => {
                 self.switch(Devices);
                 // Selecting again would drop controls that are already loaded.

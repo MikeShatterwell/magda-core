@@ -2002,6 +2002,8 @@ class RuinHost final : public juce::Component,
                 for (auto& row : *list)
                     if (auto* track = TrackManager::getInstance().getTrack(int(row["id"]))) {
                         ruin_settings::put(row, "flowOutput", track->audioOutputDevice);
+                        if (track->multiOutLink)
+                            ruin_settings::put(row, "sourceTrack", track->multiOutLink->sourceTrackId);
                         juce::Array<juce::var> sends;
                         for (const auto& send : track->sends)
                             if (send.enabled && send.destTrackId != INVALID_TRACK_ID) {
