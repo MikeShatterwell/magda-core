@@ -47,6 +47,7 @@ mod raster;
 mod recent;
 mod sampler;
 mod session;
+mod slots;
 mod startup;
 mod studio;
 #[cfg(test)]
@@ -190,6 +191,7 @@ pub struct Workspace {
     docks: docks::Docks,
     graph: graph::Graph,
     rack: devices::Rack,
+    slots: slots::Slots,
     clients: clients::Clients,
     controllers: controllers::Controllers,
     models: models::Models,
@@ -276,6 +278,7 @@ impl Workspace {
             docks: Default::default(),
             graph: Default::default(),
             rack: Default::default(),
+            slots: Default::default(),
             clients: Default::default(),
             controllers: Default::default(),
             models: Default::default(),
@@ -415,6 +418,7 @@ impl Workspace {
             self.studio.data = V::Null;
             self.close_gallery();
             self.rack = Default::default();
+            self.slots = Default::default();
             self.notes.reset();
             self.switch(Arrange);
             self.timeline_ui.position = None;
@@ -454,7 +458,6 @@ impl Workspace {
         }
         if self.model["revision"] != data["revision"] {
             self.context = None;
-            self.rack.confirm = None;
             self.graph.remove = false;
             self.route = V::Null;
             if self.music.open {
@@ -846,6 +849,9 @@ impl Workspace {
                             response = self.action("quickInstrument");
                         }
                     }
+                    if response.is_null() {
+                        response = self.slot_ready();
+                    }
                 } else if data["session"].is_object() {
                     for field in ["session", "recordings", "capture"] {
                         if data[field] != self.model[field] {
@@ -927,6 +933,7 @@ impl Workspace {
                 }
                 if let Some(e) = data["error"].as_str() {
                     self.status = e.into();
+                    self.slots.after = None;
                     if data["op"] == "tracks.create" {
                         self.timeline_ui.after_create = None;
                     }
@@ -972,6 +979,10 @@ impl Workspace {
                             {
                                 *item = data["value"].take();
                             }
+                        }
+                        "devices.openEditor" if data["value"]["accepted"] == false => {
+                            self.status =
+                                "No window opened. The plug-in may still be loading.".into();
                         }
                         "devicePresets.list" => self.rack.data = data["value"].take(),
                         "sidechains.get" | "sidechains.set" => {
@@ -1021,7 +1032,7 @@ impl Workspace {
                             }
                             let count = rows(&self.model["tracks"]).len() as i32;
                             let capacity = match self.page {
-                                Mix => ((self.w - 8) / 138).max(1),
+                                Mix => self.mixer_channels(),
                                 Arrange => {
                                     self.timeline_ui.lanes.reveal = Some(self.track);
                                     count + 1

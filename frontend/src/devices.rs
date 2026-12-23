@@ -7,7 +7,6 @@ pub(super) struct Rack {
     pub panel: instrument::Panel,
     pub tab: usize,
     pub data: V,
-    pub confirm: Option<V>,
     pub source: usize,
     pub param: usize,
     pub pad: usize,
@@ -23,21 +22,6 @@ impl Workspace {
             2 => rows(&self.model["tracks"]).len(),
             _ => rows(&self.params).len(),
         }
-    }
-    fn device_index(&self) -> Option<(usize, usize)> {
-        let d = rows(&self.model["devices"]);
-        let selected = d.iter().find(|v| v["devicePath"] == self.device)?;
-        let mut siblings = d
-            .iter()
-            .filter(|v| {
-                v["trackId"] == selected["trackId"]
-                    && v["chainId"] == selected["chainId"]
-                    && v["rackId"] == selected["rackId"]
-                    && v["devicePath"]["section"] == self.device["section"]
-            })
-            .peekable();
-        let index = siblings.position(|v| v["devicePath"] == self.device)?;
-        Some((index, index + 1 + siblings.count()))
     }
     fn pad(&self, k: usize) -> &V {
         rows(&self.model["pads"])
@@ -99,16 +83,13 @@ impl Workspace {
                 }
             }
             "rackRemove" => {
-                self.rack.confirm = Some(op("devices.remove", json!({"devicePath":path})))
+                if let Some(i) = self.selected_device() {
+                    return self.remove_slot(i);
+                }
             }
-            "rackConfirm" => return self.rack.confirm.take().unwrap_or(V::Null),
-            "rackCancel" => self.rack.confirm = None,
             "rackUp" | "rackDown" => {
-                if let Some(i) = self.device_index().and_then(|(i, count)| {
-                    i.checked_add_signed(if what == "rackUp" { -1 } else { 1 })
-                        .filter(|n| *n < count)
-                }) {
-                    return op("devices.move", json!({"devicePath":path,"toIndex":i}));
+                if let Some(i) = self.selected_device() {
+                    return self.shift_slot(&self.model["devices"][i], what == "rackDown");
                 }
             }
             "rackReset" => return self.param_value(k, n(&self.params[k]["defaultValue"])),
@@ -239,7 +220,7 @@ impl Workspace {
                 b.button(key, (x + i as i32 * width, y, width - 4, 27), title, false);
             }
             y += 39;
-            if tab == 0 && self.rack.confirm.is_none() {
+            if tab == 0 {
                 b.button("panelOpen", (x, y, w / 2 - 3, 27), "Expand controls", false);
                 b.button(
                     "cfgOpen",
@@ -249,18 +230,6 @@ impl Workspace {
                 );
                 y += 35;
             }
-        }
-        if self.rack.confirm.is_some() {
-            b.text("title", (x, y, w, 36), "Remove this device from the chain?");
-            b.button("rackCancel", (x, y + 46, 105, 32), "Cancel", false);
-            b.add(
-                "rackConfirm",
-                "danger",
-                (x + 115, y + 46, 115, 32),
-                "Remove",
-                "",
-            );
-            return;
         }
         if tab == 3 {
             let width = (w + 4) / 4;

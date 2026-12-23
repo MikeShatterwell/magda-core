@@ -77,7 +77,7 @@ fn group(name: &str) -> usize {
     }
     6
 }
-fn display(v: &V, value: f64, preview: bool) -> String {
+pub(super) fn display(v: &V, value: f64, preview: bool) -> String {
     if !preview && !s(&v["displayValue"]).is_empty() {
         return s(&v["displayValue"]).into();
     }
@@ -104,6 +104,18 @@ fn display(v: &V, value: f64, preview: bool) -> String {
         text.trim_end_matches('0').trim_end_matches('.'),
         s(&v["unit"])
     )
+}
+/// Where a control sits in its range, using the engine's own curve until a drag begins.
+pub(super) fn position(v: &V, draft: Option<f64>) -> f64 {
+    let Some(value) = draft else {
+        return n(&v["normalizedValue"]);
+    };
+    let (a, z) = (n(&v["minValue"]), n(&v["maxValue"]));
+    if v["scale"] == "logarithmic" && a > 0. {
+        (value / a).ln() / (z / a).ln()
+    } else {
+        (value - a) / (z - a)
+    }
 }
 impl Workspace {
     pub(super) fn drag_value(&self, k: usize, delta: f64, shift: bool) -> Option<f64> {
@@ -168,6 +180,10 @@ impl Workspace {
         self.rack.panel.draft = None;
         match key {
             "panelClose" => {
+                if let Some(page) = self.slots.back.take() {
+                    self.switch(page);
+                    return V::Null;
+                }
                 self.rack.panel = Default::default();
                 self.side_scroll = 0;
             }
@@ -220,7 +236,16 @@ impl Workspace {
         };
         let r = self.w - 14;
         let compact = self.w < 850;
-        b.button("panelClose", (14, 106, 88, 30), "Chain", false);
+        b.button(
+            "panelClose",
+            (14, 106, 88, 30),
+            if self.slots.back.is_some() {
+                "Back"
+            } else {
+                "Chain"
+            },
+            false,
+        );
         b.text(
             "sheetTitle",
             (114, 103, r - 114 - if compact { 293 } else { 395 }, 35),
@@ -320,14 +345,7 @@ impl Workspace {
                 .filter(|(i, _)| *i == k)
                 .map(|(_, v)| v);
             let value = draft.unwrap_or_else(|| n(&v["currentValue"]));
-            let (a, z) = (n(&v["minValue"]), n(&v["maxValue"]));
-            let norm = if draft.is_none() {
-                n(&v["normalizedValue"])
-            } else if v["scale"] == "logarithmic" && a > 0. {
-                (value / a).ln() / (z / a).ln()
-            } else {
-                (value - a) / (z - a)
-            };
+            let norm = position(v, draft);
             let ww = w - 34;
             let style = s(&d["controlStyle"]);
             let dial = !matches!(style, "text" | "sliders");

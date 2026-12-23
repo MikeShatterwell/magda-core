@@ -134,6 +134,9 @@ class Editor {
                 put(item, "controlStyle", device->controlStyle);
                 put(item, "flowId", path->getDeviceId());
                 put(item, "postFx", path->isPostFx());
+                // Racks share the numbering, so the frontend cannot count this itself.
+                if (const int at = TrackManager::getInstance().getChainElementIndex(*path); at >= 0)
+                    put(item, "chainIndex", at);
                 put(item, "nested", path->steps.size() > 2);
                 ruin_chain::summarize(item, *device);
                 if (device->format != PluginFormat::Internal)

@@ -15,6 +15,8 @@ pub(super) struct Gallery {
     first: usize,
     replacing: Option<(V, String)>,
     pending: Option<usize>,
+    /// Insert next to this device, after it when true.
+    pub beside: Option<(V, bool)>,
     pub pictures: thumbnails::Thumbnails,
 }
 const KINDS: [&str; 5] = ["All", "Instruments", "Effects", "MIDI", "Analysis"];
@@ -112,6 +114,7 @@ impl Workspace {
         }
         self.gallery.track = Some(self.track);
         self.gallery.pending = None;
+        self.gallery.beside = None;
         self.gallery.query.clear();
         self.gallery.kind = filter;
         self.gallery.source = 0;
@@ -119,7 +122,6 @@ impl Workspace {
             let d = &self.model["devices"][i];
             (d["devicePath"].clone(), s(&d["name"]).to_owned())
         });
-        self.rack.confirm = None;
         self.catalog = V::Null;
         op("devices.catalog", json!({}))
     }
@@ -168,6 +170,7 @@ impl Workspace {
         self.gallery.index.clear();
         self.gallery.pending = None;
         self.gallery.replacing = None;
+        self.gallery.beside = None;
         self.gallery.pictures.reset(vec![]);
         if self.graph.parent.is_object() {
             self.graph.active = true;
@@ -314,6 +317,12 @@ impl Workspace {
                 } else {
                     let args = if self.graph.parent.is_object() {
                         json!({"parentPath":self.graph.parent,"catalogId":cid})
+                    } else if let Some(args) = g
+                        .beside
+                        .as_ref()
+                        .and_then(|(path, after)| self.insert_args(path, *after, cid))
+                    {
+                        args
                     } else {
                         json!({"trackId":self.track,"catalogId":cid})
                     };
@@ -397,6 +406,17 @@ impl Workspace {
                 "{}   /   {}",
                 s(&self.track()["name"]),
                 chain.map_or("Rack chain", |v| s(&v["name"]))
+            )
+        } else if let Some((path, after)) = &g.beside
+            && let Some(d) = rows(&self.model["devices"])
+                .iter()
+                .find(|d| d["devicePath"] == *path)
+        {
+            format!(
+                "{}   /   {} {}",
+                s(&self.track()["name"]),
+                if *after { "after" } else { "before" },
+                s(&d["name"])
             )
         } else {
             s(&self.track()["name"]).to_owned()

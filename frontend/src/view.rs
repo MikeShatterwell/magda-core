@@ -509,13 +509,13 @@ impl Workspace {
             b.add("status",if self.status.is_empty(){""}else{"notice"},(if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{512}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
-     Mix=>"Drag gain or pan. Shift for fine control. Click dB to type. Double-click to reset.",
+     Mix=>"Drag gain or pan. Double-click a device to open it. Drag to reorder. Right-click for more.",
      Automation=>"Double-click to add points or regions. Drag a divider to resize. Alt + wheel scales lanes.",
      Devices if self.flow.full=>"Select a node to compare its main input and output. Use Hold to inspect a transient.",
      Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
      Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
      Devices if self.rack.panel.open=>"Double-click a control to reset it.",
-     Devices=>"Drag a parameter to adjust it. Click its value to type or choose Auto to add an automation lane.",
+     Devices=>"Double-click a device to open it. Drag to reorder. Right-click for more. Delete removes it.",
      Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",
      Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
      Project=>"Ctrl + K opens commands. F12 opens Samples.",
@@ -569,6 +569,8 @@ impl Workspace {
             form.draw(&mut b, w, h);
         } else if !self.route.is_null() {
             self.routing(&mut b);
+        } else if let (Some((px, py)), Some(k)) = (self.context, self.slots.menu) {
+            self.popup(&mut b, px, py, self.slot_menu(k));
         } else if let Some((px, py)) = self.context
             && self.page == Session
         {
@@ -639,24 +641,11 @@ impl Workspace {
                     ("newtrack", "Add track"),
                 ]);
             }
-            let height = options.len() as i32 * 33 + 12;
-            let x = px.min(w - 212).max(0);
-            let y = py.min(h - height - 6).max(0);
-            b.add("dismiss", "", (0, 0, w, h), "", "background:#080d142c");
-            b.add(
-                "popup",
-                "item",
-                (x, y, 208, height),
-                "",
-                "background:#283344",
-            );
-            for (i, (key, title)) in options.into_iter().enumerate() {
-                b.item(
-                    &format!("context_{key}"),
-                    (x + 6, y + 6 + i as i32 * 33, 196, 32),
-                    title,
-                );
-            }
+            let options = options
+                .into_iter()
+                .map(|(key, title)| (key.to_owned(), title))
+                .collect();
+            self.popup(&mut b, px, py, options);
         } else if self.editing.as_deref() == Some("Commands") {
             self.commands(&mut b);
         } else if self.editing.as_deref() == Some("New track") {
@@ -798,6 +787,37 @@ impl Workspace {
         b.html
             .push_str("<div id='ghost' style='display:none'></div><div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
         b
+    }
+    fn popup(&self, b: &mut PageMarkup, px: i32, py: i32, options: Vec<(String, &str)>) {
+        let row = if options.len() as i32 * 33 + 18 > self.h {
+            27
+        } else {
+            33
+        };
+        let height = options.len() as i32 * row + 12;
+        let x = px.min(self.w - 212).max(0);
+        let y = py.min(self.h - height - 6).max(0);
+        b.add(
+            "dismiss",
+            "",
+            (0, 0, self.w, self.h),
+            "",
+            "background:#080d142c",
+        );
+        b.add(
+            "popup",
+            "item",
+            (x, y, 208, height),
+            "",
+            "background:#283344",
+        );
+        for (i, (key, title)) in options.into_iter().enumerate() {
+            b.item(
+                &format!("context_{key}"),
+                (x + 6, y + 6 + i as i32 * row, 196, row - 1),
+                title,
+            );
+        }
     }
     pub(super) fn place_cursor(&mut self) {
         let pos = n(&self.transport["positionBeats"]);
@@ -1920,16 +1940,22 @@ impl Workspace {
         y += 28;
         self.chain_buttons(b, x, y, 206);
         y += 40;
-        for (i, d) in rows(&self.model["devices"])
-            .iter()
-            .enumerate()
-            .filter(|(_, d)| id(&d["trackId"]) == self.track)
-        {
-            if y + 43 > self.bottom() {
+        let devices = self.track_devices(self.track);
+        for (slot, (i, _)) in devices.iter().enumerate() {
+            if y + 28 > self.bottom() {
                 break;
             }
-            self.device_card(b, &format!("open{i}"), d, (x, y, self.side() - 30, 43));
-            y += 48;
+            if y + 59 > self.bottom() && slot + 1 < devices.len() {
+                b.button(
+                    "slotRest",
+                    (x, y, self.side() - 30, 26),
+                    &format!("{} more", devices.len() - slot),
+                    false,
+                );
+                break;
+            }
+            self.slot_row(b, *i, "_side", (x, y, self.side() - 30));
+            y += 31;
         }
     }
 
@@ -1979,7 +2005,7 @@ impl Workspace {
             .enumerate()
         {
             let x = 11 + j as i32 * 138;
-            if x >= self.w {
+            if x >= self.w - self.mixer_side() {
                 break;
             }
             let k = id(&t["id"]);
@@ -2099,18 +2125,28 @@ impl Workspace {
                 false,
             );
             let count = self.mixer_fx() as usize;
-            for (slot, (i, device)) in rows(&self.model["devices"])
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| id(&d["trackId"]) == k)
-                .take(count)
-                .enumerate()
-            {
-                self.device_card(
+            let devices = self.track_devices(k);
+            for (slot, (i, _)) in devices.iter().take(count).enumerate() {
+                let y = 314 + h + slot as i32 * 27;
+                if slot + 1 == count && devices.len() > count {
+                    b.button(
+                        &format!("slotMore{k}"),
+                        (x + 7, y, 118, 24),
+                        &format!("{} more", devices.len() - slot),
+                        false,
+                    );
+                } else {
+                    self.slot_row(b, *i, "_mix", (x + 7, y, 118));
+                }
+            }
+            if devices.len() < count {
+                self.slot_key_button(
                     b,
-                    &format!("mixDevice{i}"),
-                    device,
-                    (x + 7, 314 + h + slot as i32 * 27, 118, 24),
+                    &format!("slotAdd{k}"),
+                    "emptySlot",
+                    (x + 7, 314 + h + devices.len() as i32 * 27, 118, 24),
+                    "+",
+                    &format!("Add a device to {}", s(&t["name"])),
                 );
             }
             b.button(
@@ -2126,6 +2162,7 @@ impl Workspace {
                 false,
             );
         }
+        self.mixer_chain(b);
     }
     fn routing(&self, b: &mut PageMarkup) {
         let width = (self.w - 40).min(780);
@@ -2279,13 +2316,16 @@ impl Workspace {
                         }
                         self.device_card(b, &format!("device{i}"), d, (29, y, mid - 179, height));
                         let by = y + (height - 30) / 2;
-                        b.button(
-                            &format!("bypass{i}"),
-                            (mid - 145, by, 73, 30),
-                            "Bypass",
-                            yes(&d["bypassed"]),
+                        self.slot_power(b, i, "", mid - 145, by + 3);
+                        b.button(&format!("open{i}"), (mid - 113, by, 68, 30), "Open", false);
+                        self.slot_key_button(
+                            b,
+                            &format!("slotDrop{i}"),
+                            "slotKey remove",
+                            (mid - 38, by + 3, 24, 24),
+                            "\u{d7}",
+                            &format!("Remove {}", s(&d["name"])),
                         );
-                        b.button(&format!("open{i}"), (mid - 67, by, 57, 30), "Open", false);
                         y += height + 5;
                     }
                     index += 1;

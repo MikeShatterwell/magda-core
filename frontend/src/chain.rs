@@ -63,6 +63,11 @@ fn accent(d: &V) -> [u8; 3] {
     }
 }
 
+pub(super) fn ink(d: &V) -> String {
+    let [r, g, b] = accent(d);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
 // One non-interactive image per card keeps graph detail out of layout and hit testing.
 pub(super) struct Plot {
     pub(super) w: i32,
@@ -187,6 +192,65 @@ impl Plot {
 }
 
 impl Workspace {
+    /// A dock module: power, name and remove on top, readings, then Open.
+    pub(super) fn device_module(
+        &self,
+        b: &mut PageMarkup,
+        i: usize,
+        (x, y, w, h): (i32, i32, i32, i32),
+    ) {
+        let d = &self.model["devices"][i];
+        let name = s(&d["name"]);
+        self.slot_base(b, i, "_dock", (x, y, w, h), 28);
+        self.slot_power(b, i, "_dock", x + 4, y + 2);
+        self.slot_key_button(
+            b,
+            &format!("slotDrop{i}_dock"),
+            "slotKey remove",
+            (x + w - 25, y + 3, 22, 22),
+            "\u{d7}",
+            &format!("Remove {name}"),
+        );
+        let body = h - 62;
+        if body >= 18 {
+            let summary: Vec<_> = rows(&d["summary"]).iter().take(4).collect();
+            Plot::attach(b, d, &summary, (x + 9, y + 30, 46, body));
+            let mut lines: Vec<_> = summary.iter().map(|p| caption(p)).collect();
+            if lines.is_empty() {
+                lines.push(if !s(&d["preset"]).is_empty() {
+                    s(&d["preset"]).into()
+                } else if yes(&d["instrument"]) {
+                    "Instrument".into()
+                } else {
+                    "Effect".into()
+                });
+            }
+            if yes(&d["sidechain"]["enabled"]) {
+                lines.insert(0, "Sidechain on".into());
+            }
+            for (j, text) in lines.iter().take((body / 16) as usize).enumerate() {
+                b.add(
+                    "",
+                    "nohit",
+                    (x + 62, y + 30 + j as i32 * 16, w - 68, 16),
+                    text,
+                    "color:#afbed2;font-size:11px",
+                );
+            }
+        }
+        self.slot_key_button(
+            b,
+            &format!("open{i}_dock"),
+            "control",
+            (x + 9, y + h - 28, w - 17, 23),
+            if d["format"] == "internal" {
+                "Open controls"
+            } else {
+                "Open window"
+            },
+            &format!("Open {name}"),
+        );
+    }
     pub(super) fn device_card(
         &self,
         b: &mut PageMarkup,
@@ -197,8 +261,7 @@ impl Workspace {
         let selected =
             self.page == Devices && self.device.is_object() && self.device == d["devicePath"];
         let bypass = yes(&d["bypassed"]);
-        let [r, g, blue] = accent(d);
-        let ink = format!("#{r:02x}{g:02x}{blue:02x}");
+        let ink = ink(d);
         let summary = rows(&d["summary"]);
         let settings: Vec<_> = if summary.is_empty() && selected {
             rows(&self.params)

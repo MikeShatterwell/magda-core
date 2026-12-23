@@ -1680,6 +1680,7 @@ class RuinHost final : public juce::Component,
                        op == "sidechains.set" || op == "pads.list" || op == "devices.replace" ||
                        op == "devices.applyPreset" || op == "devices.setParameter" ||
                        op == "devices.listParameters" || op == "devices.catalog" ||
+                       op == "devices.openEditor" ||
                        op == "clips.loadSample" || op == "clips.createMidi" ||
                        op == "clips.addMidiEvents" || op == "tracks.create" ||
                        op == "clips.duplicate")

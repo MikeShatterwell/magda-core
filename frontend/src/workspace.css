@@ -1,6 +1,6 @@
 /* Logical pixels. Match OST Maker's Ruin studio controls. Mint marks
    playback and toggles, amber marks navigation and primary actions. */
-body { width:100vw; height:100vh; overflow:hidden; margin:0; background:#0d141f; color:#e4ebf5; font:13px Inter; }
+body { user-select:none; width:100vw; height:100vh; overflow:hidden; margin:0; background:#0d141f; color:#e4ebf5; font:13px Inter; }
 div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .box { position:absolute; display:flex; align-items:center; }
 .bar { background:#172231; border-bottom:1px solid #314053; }
@@ -114,3 +114,16 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .visualOpen:hover { background:#2b585e; color:white; }
 
 .rowGrip:hover { background:#74e8ce77; border-radius:3px; }
+
+.slot { background:#1d2b3e; color:#e6edf8; border-radius:5px; align-items:flex-start; padding:6px 0 0 30px; font-size:12px; font-weight:650; }
+.slot:hover { background:#28394f; }
+.slot.off { background:#19222f; color:#96a2b2; }
+.chosenSlot { background:#283e4d; }
+.slotKey { justify-content:center; border-radius:5px; color:#9fb0c5; font-size:16px; }
+.slotKey:hover { background:#3b4f68; color:white; }
+.slotKey.remove:hover { background:#ff8293; color:#41151d; }
+.power { border-radius:50%; border:2px solid #62748b; }
+.power.on { background:#74e8ce; border-color:#74e8ce; }
+.gap { justify-content:center; color:#8296b0; border-radius:4px; font-size:14px; }
+.gap:hover { background:#233f49; color:#83f1d9; }
+.reading { justify-content:flex-end; font-size:11px; color:#83f1d9; }

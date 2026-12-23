@@ -96,10 +96,6 @@ impl Workspace {
                 self.docks.tab = 1;
                 self.docks.scroll = 0;
             }
-            "dockChain" => {
-                self.switch(Devices);
-                return self.action(&format!("device{k}"));
-            }
             "dockAdd" => return self.action("browse"),
             "dockInstrument" => return self.action("quickInstrument"),
             "dockEffect" => return self.action("quickEffect"),
@@ -113,7 +109,6 @@ impl Workspace {
             "dockMute" => return self.action(&format!("mute{k}")),
             "dockSolo" => return self.action(&format!("solo{k}")),
             "dockArm" => return self.action(&format!("arm{k}")),
-            "dockBypass" => return self.action(&format!("bypass{k}")),
             _ => {}
         }
         V::Null
@@ -354,31 +349,53 @@ impl Workspace {
                 );
                 b.button("dockEffect", (16, top + 95, 126, 27), "+ Effect", false);
             }
-            let devices: Vec<_> = rows(&self.model["devices"])
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| d["trackId"] == self.track)
-                .collect();
+            let devices = self.track_devices(self.track);
+            // Hold this space open, so selecting a device never moves the others.
+            let pane = if self.w >= 900 {
+                (self.w * 27 / 100).min(520)
+            } else {
+                0
+            };
+            let end = self.w - pane - 14;
+            let height = (bottom - top).min(128);
             let offset = self.docks.scroll.min(devices.len().saturating_sub(1));
-            for (j, (i, d)) in devices.into_iter().skip(offset).enumerate() {
-                let x = 152 + j as i32 * 177;
-                if x + 167 > self.w {
+            let mut x = 170;
+            for (i, d) in devices.into_iter().skip(offset) {
+                if x + 160 > end {
                     break;
                 }
-                let height = (bottom - top - 29).clamp(24, 82);
-                self.device_card(b, &format!("dockChain{i}"), d, (x, top, 167, height));
-                b.button(
-                    &format!("dockBypass{i}"),
-                    (x, top + height + 4, 80, 25),
-                    "Bypass",
-                    yes(&d["bypassed"]),
+                if d["devicePath"]["section"] != "postFx" && !yes(&d["postFx"]) {
+                    self.slot_key_button(
+                        b,
+                        &format!("slotBefore{i}_dock"),
+                        "gap",
+                        (x - 17, top, 15, height),
+                        "+",
+                        &format!("Insert before {}", s(&d["name"])),
+                    );
+                }
+                self.device_module(b, i, (x, top, 160, height));
+                x += 178;
+            }
+            if x + 28 <= end {
+                self.slot_key_button(
+                    b,
+                    &format!("slotAdd{}_dock", self.track),
+                    "emptySlot",
+                    (x - 1, top, (end - x).min(74), height),
+                    "+",
+                    "Add a device at the end",
                 );
-                b.button(
-                    &format!("dockChain{i}_edit"),
-                    (x + 84, top + height + 4, 83, 25),
-                    "Controls",
-                    false,
+            }
+            if pane > 0 {
+                b.add(
+                    "",
+                    "nohit",
+                    (end + 6, top, 1, height),
+                    "",
+                    "background:#314053",
                 );
+                self.slot_controls(b, (end + 18, top, pane - 18, bottom - top));
             }
         } else if self.clip >= 0 {
             let clip = self.clip();

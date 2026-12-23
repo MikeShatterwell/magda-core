@@ -712,6 +712,50 @@ class RustDesktopTest final : public juce::UnitTest {
                 expectEquals(run("clips.list", empty).size(), 2);
             }
         }
+        beginTest("Chain positions count racks, and a move index names a gap");
+        {
+            auto& tm = TrackManager::getInstance();
+            const auto track = tm.createTrack("Chain");
+            auto device = [&](const char* name) {
+                DeviceInfo info;
+                info.name = name;
+                info.pluginId = "utility";
+                info.format = PluginFormat::Internal;
+                return tm.addDeviceToTrack(track, info);
+            };
+            const auto first = device("A");
+            tm.addRackToTrack(track, "Rack");
+            device("B");
+            const auto last = device("C");
+            magda::ruin_pattern::Editor patterns;
+            auto order = [&] {
+                auto list = run("devices.list", empty)["devices"];
+                patterns.annotate(list);
+                juce::StringArray out;
+                for (const auto& d : *list.getArray())
+                    if (int(d["devicePath"]["trackId"]) == track)
+                        out.add(d["name"].toString() + d["chainIndex"].toString());
+                return out.joinIntoString(" ");
+            };
+            auto move = [&](DeviceId id, int gap) {
+                auto args = juce::JSON::parse("{}");
+                const auto path = ChainNodePath::topLevelDevice(track, id);
+                args.getDynamicObject()->setProperty(
+                    "devicePath", remote::toJson(remote::makeDevicePathDto(path)));
+                args.getDynamicObject()->setProperty("toIndex", gap);
+                ctx.expectedRevision.reset();
+                run("devices.move", args);
+            };
+            expectEquals(order(), juce::String("A0 B2 C3"));
+            move(first, 3);
+            expectEquals(order(), juce::String("B1 A2 C3"));
+            move(last, 1);
+            expectEquals(order(), juce::String("C1 B2 A3"));
+            expect(UndoManager::getInstance().undo());
+            expectEquals(order(), juce::String("B1 A2 C3"));
+            tm.deleteTrack(track);
+            snapshot();
+        }
         beginTest("Recorder session exposes only idle controls before a capture");
         {
             MonolithRecorder recorder;

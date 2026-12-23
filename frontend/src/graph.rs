@@ -131,7 +131,6 @@ impl Workspace {
                 };
                 self.catalog = V::Null;
                 self.side_scroll = 0;
-                self.rack.confirm = None;
             }
             "nodeBack" => {
                 self.graph.active = true;

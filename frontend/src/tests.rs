@@ -666,9 +666,12 @@ fn visual_chain_preserves_addresses_and_exposes_settings() {
     a.event(v);
     check_frame(&mut a, "ChainOverview");
     assert_eq!(
-        click(&mut a, "dockChain2")["args"]["devicePath"],
+        click(&mut a, "device2_dock")["args"]["devicePath"],
         devices[2]["devicePath"]
     );
+    assert_eq!(a.page, Arrange);
+    click(&mut a, "slotFull2_pane");
+    assert_eq!(a.page, Devices);
     check_frame(&mut a, "ChainControls");
     for (i, token) in [
         (0, "1.85 kHz"),
@@ -725,8 +728,7 @@ fn device_controls_and_routing() {
         clear["args"],
         json!({"ownerPath":a.device,"sourceEndpointId":null})
     );
-    assert!(click(&mut a, "rackRemove")["op"].is_null());
-    assert_eq!(click(&mut a, "rackConfirm")["op"], "devices.remove");
+    assert_eq!(click(&mut a, "rackRemove")["op"], "devices.remove");
 }
 #[test]
 fn panels_share_arrangement_geometry() {
@@ -1222,8 +1224,8 @@ fn timeline_tools_are_scoped_and_bars_respond_to_position_preferences() {
     assert_eq!(add["op"], "clips.addMidiNote");
     click(&mut a, "page2");
     check_frame(&mut a, "MixerFx");
-    assert_eq!(click(&mut a, "mixDevice0")["op"], "devices.listParameters");
-    assert_eq!(a.page, Devices);
+    assert_eq!(click(&mut a, "device0_mix")["op"], "devices.listParameters");
+    assert_eq!(a.page, Mix);
     data["preferences"]["MainViewScrollbarsAutoHide"] = json!(true);
     a.event(data);
     click(&mut a, "page0");
@@ -1486,6 +1488,8 @@ fn internal_instruments_open_grouped_controls_and_preview_drags() {
     center(&a, "param8");
     assert_eq!(a.side_scroll, 0);
     click(&mut a, "panelClose");
+    assert_eq!(a.page, Arrange);
+    click(&mut a, "page5");
     center(&a, "panelOpen");
 }
 
@@ -3323,4 +3327,204 @@ fn loading_card_stays_fixed_over_scrolling_tracks() {
             "loading card moved at {dx} {dy}"
         );
     }
+}
+
+fn chain_example() -> V {
+    let mut v = example();
+    v["preferences"] =
+        json!({"ShowBottomPanel":true,"ShowRightPanel":true,"MixerShowFxChain":true});
+    v["lowerHeight"] = json!(200);
+    let device = |track: i64, k: i64, name: &str, format: &str, index: i64| {
+        json!({"name":name,"type":"effect","format":format,"instrument":k==1,"trackId":track,"bypassed":k==4,
+            "chainIndex":index,"devicePath":{"trackId":track,"section":"fx","topLevelDeviceId":k,"steps":[]},
+            "summary":[{"name":"Mix","index":2,"currentValue":0.4,"normalizedValue":0.4,"unit":"%","fraction":true}]})
+    };
+    // A rack sits at index 2, so the last two devices are numbered past it.
+    v["devices"] = json!([
+        device(0, 1, "Serum 2", "VST3", 0),
+        device(0, 2, "Pro-Q 4", "VST3", 1),
+        device(0, 3, "Compressor", "internal", 3),
+        device(0, 4, "ValhallaRoom", "VST3", 4),
+        device(1, 5, "Kontakt 8", "VST3", 0),
+        device(1, 6, "Tape Saturator", "internal", 1),
+    ]);
+    v
+}
+fn right(a: &mut Workspace, name: &str) -> V {
+    let (x, y) = center(a, name);
+    a.event(json!({"kind":"down","x":x,"y":y,"right":true}))
+}
+fn controls() -> V {
+    let row = |i: usize, name: &str, value: f64| json!({"index":i,"name":name,"minValue":0,"maxValue":1,"currentValue":value,"normalizedValue":value,"defaultValue":0.5,"unit":"","scale":"linear"});
+    let list: Vec<_> = [
+        "Threshold",
+        "Ratio",
+        "Attack",
+        "Release",
+        "Knee",
+        "Makeup",
+        "Mix",
+        "Lookahead",
+        "Range",
+        "Hold",
+        "Stereo link",
+        "Output",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, name)| row(i, name, 0.1 + i as f64 * 0.07))
+    .collect();
+    json!({"kind":"reply","op":"devices.listParameters","value":list})
+}
+#[test]
+fn slots_open_toggle_and_remove_without_leaving_the_page() {
+    let mut a = ui();
+    a.event(chain_example());
+    a.event(json!({"kind":"size","width":1280,"height":1000}));
+    for (page, list) in [("page0", "_dock"), ("page0", "_side"), ("page2", "_fx")] {
+        click(&mut a, page);
+        let shown = a.page;
+        let open = click(&mut a, &format!("open1{list}"));
+        assert_eq!(open["op"], "devices.openEditor");
+        assert_eq!(open["args"]["devicePath"]["topLevelDeviceId"], 2);
+        let p = center(&a, &format!("device1{list}"));
+        assert_eq!(gesture(&mut a, p, 0, 0, 1)["op"], "devices.listParameters");
+        assert_eq!(gesture(&mut a, p, 0, 0, 2)["op"], "devices.openEditor");
+        let power = click(&mut a, &format!("bypass1{list}"));
+        assert_eq!(power["args"]["bypassed"], true);
+        let gone = click(&mut a, &format!("slotDrop1{list}"));
+        assert_eq!(gone["op"], "devices.remove");
+        assert_eq!(gone["args"]["devicePath"]["topLevelDeviceId"], 2);
+        assert_eq!(a.page, shown);
+        a.slots.after = None;
+    }
+    a.event(json!({"kind":"reply","op":"devices.openEditor","value":{"accepted":false}}));
+    assert!(a.status.contains("still be loading"));
+}
+#[test]
+fn slots_drag_to_reorder_around_racks() {
+    let mut a = ui();
+    a.event(chain_example());
+    let from = center(&a, "device0_dock");
+    let to = center(&a, "device2_dock");
+    let r = gesture(&mut a, from, to.0 - from.0 + 30, 0, 1);
+    assert_eq!(r["op"], "devices.move");
+    assert_eq!(r["args"]["devicePath"]["topLevelDeviceId"], 1);
+    assert_eq!(r["args"]["toIndex"], 4);
+    let r = gesture(&mut a, from, to.0 - from.0 - 30, 0, 1);
+    assert_eq!(r["args"]["toIndex"], 3);
+    // A drop beside itself, or away from the chain, changes nothing.
+    assert!(gesture(&mut a, from, 40, 0, 1)["op"].is_null());
+    assert!(gesture(&mut a, from, 0, -400, 1)["op"].is_null());
+    click(&mut a, "page2");
+    let from = center(&a, "device3_fx");
+    let to = center(&a, "device1_fx");
+    let r = gesture(&mut a, from, 0, to.1 - from.1 - 6, 1);
+    assert_eq!(r["args"]["toIndex"], 1);
+    // The engine reads the index as a gap, so moving later skips past the neighbour.
+    click(&mut a, "page5");
+    click(&mut a, "device0");
+    assert_eq!(click(&mut a, "rackDown")["args"]["toIndex"], 2);
+    click(&mut a, "device1");
+    assert_eq!(click(&mut a, "rackUp")["args"]["toIndex"], 0);
+}
+#[test]
+fn slots_insert_beside_a_device_and_follow_nested_chains() {
+    let mut a = ui();
+    let mut v = chain_example();
+    a.event(v.clone());
+    let catalog = json!({"kind":"reply","op":"devices.catalog","value":[{"name":"Limiter","catalogId":"lim","format":"internal","type":"effect"}]});
+    assert_eq!(click(&mut a, "slotBefore2_dock")["op"], "devices.catalog");
+    a.event(catalog.clone());
+    let added = a.event(json!({"kind":"key","key":"return"}));
+    assert_eq!(
+        added["args"],
+        json!({"trackId":0,"catalogId":"lim","index":3})
+    );
+    a.close_gallery();
+    v["devices"][1]["devicePath"] = json!({"trackId":0,"section":"fx","topLevelDeviceId":null,"steps":[{"type":"rack","id":9},{"type":"chain","id":4},{"type":"device","id":2}]});
+    v["devices"][1]["chainIndex"] = json!(0);
+    a.event(v);
+    right(&mut a, "device1_dock");
+    check_frame(&mut a, "SlotMenu");
+    click(&mut a, "context_slotAfter1_menu");
+    a.event(catalog);
+    let added = a.event(json!({"kind":"key","key":"return"}));
+    assert_eq!(added["args"]["index"], 1);
+    assert_eq!(
+        added["args"]["parentPath"]["steps"],
+        json!([{"type":"rack","id":9},{"type":"chain","id":4}])
+    );
+}
+#[test]
+fn slot_keys_never_reach_the_selected_clip() {
+    let mut a = ui();
+    let mut v = chain_example();
+    a.event(v.clone());
+    click(&mut a, "device3_dock");
+    let gone = a.event(json!({"kind":"key","key":"delete","command":0x1006}));
+    assert_eq!(gone["op"], "devices.remove");
+    v["devices"].as_array_mut().unwrap().remove(3);
+    v["revision"] = json!(8);
+    let next = a.event(v.clone());
+    assert_eq!(next["op"], "devices.listParameters");
+    assert_eq!(a.device["topLevelDeviceId"], 3);
+    v["devices"] = json!([]);
+    v["revision"] = json!(9);
+    a.event(v);
+    assert!(a.event(json!({"kind":"key","key":"delete"}))["op"].is_null());
+    click(&mut a, "clip12");
+    assert_eq!(
+        a.event(json!({"kind":"key","key":"delete"}))["op"],
+        "clips.delete"
+    );
+}
+#[test]
+fn mixer_slots_select_their_own_track_first() {
+    let mut a = ui();
+    let mut v = chain_example();
+    a.event(v.clone());
+    click(&mut a, "page2");
+    let pick = click(&mut a, "device5_mix");
+    assert_eq!(pick["op"], "selection.set");
+    assert_eq!(pick["args"]["trackId"], 1);
+    v["selection"] = json!({"trackId":1});
+    v["revision"] = json!(8);
+    let load = a.event(v.clone());
+    assert_eq!(load["op"], "devices.listParameters");
+    assert_eq!(load["args"]["devicePath"]["topLevelDeviceId"], 6);
+    a.event(controls());
+    check_frame(&mut a, "SlotMixer");
+    let p = center(&a, "param0");
+    assert_eq!(gesture(&mut a, p, 26, 0, 1)["op"], "devices.setParameter");
+    // An internal device opens its faceplate and Back returns to the mixer.
+    click(&mut a, "open5_fx");
+    assert_eq!(a.page, Devices);
+    click(&mut a, "panelClose");
+    assert_eq!(a.page, Mix);
+    assert_eq!(click(&mut a, "slotAdd2")["args"]["trackId"], 2);
+    v["selection"] = json!({"trackId":2});
+    v["revision"] = json!(9);
+    assert_eq!(a.event(v)["op"], "devices.catalog");
+}
+#[test]
+fn slot_views_render() {
+    let mut a = ui();
+    a.event(chain_example());
+    check_frame(&mut a, "SlotIdle");
+    click(&mut a, "device2_dock");
+    a.event(controls());
+    check_frame(&mut a, "SlotDock");
+    click(&mut a, "page5");
+    check_frame(&mut a, "SlotDevices");
+    click(&mut a, "page0");
+    let (x, y) = center(&a, "device0_dock");
+    a.event(json!({"kind":"down","x":x,"y":y}));
+    a.event(json!({"kind":"drag","x":x+400,"y":y}));
+    check_frame(&mut a, "SlotDrag");
+    a.event(json!({"kind":"up","x":x,"y":y}));
+    a.event(json!({"kind":"size","width":820,"height":520}));
+    check_frame(&mut a, "SlotSmall");
+    a.event(json!({"kind":"size","width":1920,"height":1080}));
+    check_frame(&mut a, "SlotWide");
 }

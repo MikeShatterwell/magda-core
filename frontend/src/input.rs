@@ -11,7 +11,7 @@ pub(super) fn split(t: &str) -> (&str, i64) {
 fn place(t: i64, b: f64) -> V {
     json!({"view":"arrangement","trackId":t,"startBeat":b})
 }
-fn select(track: Option<i64>, clip: Option<i64>) -> V {
+pub(super) fn select(track: Option<i64>, clip: Option<i64>) -> V {
     op(
         "selection.set",
         json!({"trackId":track,"clipId":clip,"clipIds":clip.into_iter().collect::<Vec<_>>(),"automationLaneId":null,"automationClipId":null,"noteClipId":null,"noteIndices":[]}),
@@ -27,6 +27,7 @@ impl Workspace {
         }
         self.flow.full = false;
         self.page = page;
+        self.slots.back = None;
         self.rack.panel = Default::default();
         self.rebuild = true;
         self.scroll = 0;
@@ -59,7 +60,7 @@ impl Workspace {
                 .iter()
                 .position(|v| id(&v["id"]) == self.track)
                 .unwrap_or(0) as i32;
-            let channels = ((self.w - 8) / 138).max(1);
+            let channels = self.mixer_channels();
             self.scroll = (index - channels + 1).max(0);
         }
         if page == Devices {
@@ -148,6 +149,9 @@ impl Workspace {
                 .min(count.saturating_sub(1));
             self.rebuild = true;
             return;
+        }
+        if self.page == Mix && x >= (self.w - self.mixer_side()) as f64 {
+            return self.slot_scroll(step(if dy != 0. { dy } else { dx }).signum());
         }
         let side = x > (self.w * 44 / 100).max(346) as f64;
         let tracks = rows(&self.model["tracks"]).len() as i32;
@@ -345,6 +349,9 @@ impl Workspace {
                 _ => (self.step, 0),
             };
             return self.move_notes(0, beat, pitch, None, false);
+        }
+        if let Some(reply) = self.slot_key(e) {
+            return reply;
         }
         if id(&e["command"]) == 0 && id(&e["defaultCommand"]) > 0 {
             return V::Null;
@@ -876,7 +883,17 @@ impl Workspace {
                         self.rebuild = true;
                         return V::Null;
                     }
-                    if what == "param" && self.rack.panel.open {
+                    if what == "device" {
+                        let drop = self.slot_drop(&p.target, x, y);
+                        if let Some(node) = self.doc.element_by_id("ghost") {
+                            let style = drop.map_or("display:none".into(), |(_, (l, t, w, h))| {
+                                format!("left:{l}px;top:{t}px;width:{w}px;height:{h}px;background:#74e8ce")
+                            });
+                            self.doc.set_attr(node, "style", Some(&style));
+                        }
+                        return V::Null;
+                    }
+                    if what == "param" && (self.rack.panel.open || self.page != Devices) {
                         self.rack.panel.draft = self
                             .drag_value(k as usize, (x - p.x) - (y - p.y), yes(&e["shift"]))
                             .map(|v| (k as usize, v));
@@ -976,6 +993,7 @@ impl Workspace {
             "down" => {
                 if yes(&e["right"]) {
                     self.press = None;
+                    self.slots.menu = None;
                     if self.editing.is_none() {
                         let target = self.target(x, y);
                         let (what, k) = split(&target);
@@ -994,6 +1012,22 @@ impl Workspace {
                                 self.marker = if what == "marker" { k } else { 0 };
                                 self.marker_beat = self.snap(self.beat(x));
                                 self.context = Some((x as i32, y as i32));
+                            }
+                            "device" | "open" | "bypass" | "slotDrop"
+                                if self.model["devices"][k.max(0) as usize].is_object() =>
+                            {
+                                let d = &self.model["devices"][k as usize];
+                                let request = if d["devicePath"] != self.device
+                                    && id(&d["trackId"]) == self.track
+                                {
+                                    self.action(&format!("device{k}"))
+                                } else {
+                                    V::Null
+                                };
+                                self.slots.menu = Some(k as usize);
+                                self.context = Some((x as i32, y as i32));
+                                self.rebuild = true;
+                                return request;
                             }
                             "clip" => {
                                 if !self.group.contains(&k) {
@@ -1038,6 +1072,7 @@ impl Workspace {
                 );
                 let target = self.target(x, y);
                 let (what, k) = split(&target);
+                self.slots.focus = what == "device";
                 let edge = if matches!(what, "clip" | "note" | "autoclip") {
                     let v = if what == "autoclip" {
                         find(&self.model["automationClips"], k)
@@ -1523,6 +1558,7 @@ impl Workspace {
                 let value = self.mix_drag(&p, x, y, shift);
                 return op("tracks.update", json!({"trackId":k,(field):value}));
             }
+            "device" => return self.release_slot(&p, x, y),
             "param" if p.clicks >= 2 => return self.rack_action("rackReset", k as usize),
             "param" if !drag && self.params[k as usize]["scale"] == "boolean" => {
                 let v = &self.params[k as usize];
@@ -1581,6 +1617,7 @@ impl Workspace {
     pub(super) fn action(&mut self, name: &str) -> V {
         self.rebuild = true;
         self.context = None;
+        self.slots.menu = None;
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
         if what == "loadingToggle" && !self.notices.data.is_object() {
@@ -1756,6 +1793,9 @@ impl Workspace {
         if what.starts_with("lane") && what != "lane" {
             return self.lane_action(what, k);
         }
+        if what.starts_with("slot") && what != "slot" {
+            return self.slot_action(what, k);
+        }
         if what.starts_with("perf") {
             return self.performance_action(what);
         }
@@ -1791,6 +1831,13 @@ impl Workspace {
         }
         let t = find(&self.model["tracks"], k);
         let d = &self.model["devices"][k as usize];
+        if d.is_object()
+            && id(&d["trackId"]) != self.track
+            && (what == "device" || (what == "open" && d["format"] == "internal"))
+        {
+            let then = slots::Then::Action(format!("{what}{k}"));
+            return self.choose_track(id(&d["trackId"]), then);
+        }
         match what {
             "page" => {
                 if let Some((page, _)) = PAGES.get(k as usize) {
@@ -2277,8 +2324,10 @@ impl Workspace {
                 self.status = "Select a track with an instrument.".into();
             }
             "open" if d["format"] == "internal" => {
-                if self.page != Devices {
+                let from = self.page;
+                if from != Devices {
                     self.switch(Devices);
+                    self.slots.back = Some(from);
                 }
                 let request = self.action(&format!("device{k}"));
                 self.rack.panel.open = true;
@@ -2291,17 +2340,12 @@ impl Workspace {
                     json!({"devicePath":d["devicePath"],"bypassed":!yes(&d["bypassed"])}),
                 );
             }
-            "mixDevice" => {
-                self.track = id(&d["trackId"]);
-                self.switch(Devices);
-                return self.action(&format!("device{k}"));
-            }
             "device" => {
                 self.graph = Default::default();
                 self.catalog = V::Null;
                 self.rack = Default::default();
                 self.side_scroll = 0;
-                self.catalog = V::Null;
+                self.slots.page = 0;
                 self.params = V::Null;
                 self.device = d["devicePath"].clone();
                 return op(
