@@ -28,6 +28,7 @@
 #include "../../project/AutosaveActivity.hpp"
 #include "RuinAccessibility.hpp"
 #include "RuinAnalysis.hpp"
+#include "RuinAutomation.hpp"
 #include "RuinFlow.hpp"
 #include "RuinClips.hpp"
 #include "RuinControllers.hpp"
@@ -1503,6 +1504,16 @@ class RuinHost final : public juce::Component,
             refreshWorkspace();
             return;
         }
+        if (op == "workspace.points") {
+            const auto revision =
+                static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
+            if (displayed != service.currentRevision() || displayed != revision ||
+                !ruin_automation::write(action["args"]))
+                ruin_prompts::toast("The automation changed first. Try the edit again.", 3000);
+            displayed.reset();
+            refreshWorkspace();
+            return;
+        }
         if (op == "workspace.range") {
             if (displayed == service.currentRevision() &&
                 displayed ==
@@ -2066,11 +2077,18 @@ class RuinHost final : public juce::Component,
             const auto graph = h::devicesList(api, {}, context).value;
             samplerMap.annotate(graph["devices"]);
             patterns.annotate(graph["devices"]);
+            if (const auto* devices = graph["devices"].getArray())
+                for (auto device : *devices)
+                    if (device["format"].toString() != "internal")
+                        if (const auto file = plugin_thumbs::fileFor(device["name"].toString());
+                            file.existsAsFile())
+                            ruin_settings::put(device, "picture", file.getFullPathName());
             for (auto key : {"devices", "racks", "chains", "pads"})
                 obj.setProperty(key, graph[key]);
             obj.setProperty("markers", markers());
             obj.setProperty("lanes", h::automationListLanes(api, {}, context).value);
             obj.setProperty("automationClips", h::automationListClips(api, {}, context).value);
+            ruin_automation::annotate(frame["lanes"], frame["automationClips"]);
             displayed = rev;
         }
         deliver(frame);

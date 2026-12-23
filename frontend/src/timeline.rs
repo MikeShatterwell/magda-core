@@ -93,8 +93,22 @@ pub(super) struct Timeline {
     pub track_type: usize,
     pub after_create: Option<i64>,
     pub notes: Option<usize>,
+    /// Piano roll row height, or 0 for the default.
+    pub key: i32,
+    /// Show what other tracks play behind the notes.
+    pub ghosts: bool,
+    pub draft: Option<curves::Draft>,
+    /// Lane readings that changed since the last paint.
+    pub read: Vec<String>,
+    pub now: std::collections::HashMap<i64, String>,
 }
 impl Workspace {
+    pub(super) fn key_height(&self) -> i32 {
+        match self.timeline_ui.key {
+            0 => KEY,
+            h => h,
+        }
+    }
     pub(super) fn tool(&self) -> usize {
         match self.page {
             Notes => self.timeline_ui.notes.unwrap_or(usize::from(yes(
@@ -176,7 +190,7 @@ impl Workspace {
         let (extent, visible_rows, offset) = if self.page == Notes {
             (
                 128.,
-                ((bottom - GRID - 10) / KEY).max(1) as f64,
+                ((bottom - GRID - 10) / self.key_height()).max(1) as f64,
                 127 - self.top,
             )
         } else {

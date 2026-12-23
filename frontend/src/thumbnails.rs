@@ -112,6 +112,12 @@ impl Thumbnails {
         }
         self.queued = false;
     }
+    /// Keep what is decoded while the same files are asked for.
+    pub fn follow(&mut self, files: Vec<String>) {
+        if self.files != files {
+            self.reset(files);
+        }
+    }
     pub fn reset(&mut self, files: Vec<String>) {
         self.cancel();
         self.visible.clear();
@@ -163,10 +169,10 @@ impl Thumbnails {
     pub fn has(&self, i: usize) -> bool {
         self.cache.get(&i).is_some_and(Option::is_some)
     }
-    pub fn attach(&self, doc: &mut ruin::Document) {
+    pub fn attach(&self, doc: &mut ruin::Document, name: &str) {
         for i in &self.visible {
             if let Some(Some(image)) = self.cache.get(i) {
-                doc.set_image(&format!("editor{i}.png"), image.clone());
+                doc.set_image(&format!("{name}{i}.png"), image.clone());
             }
         }
     }

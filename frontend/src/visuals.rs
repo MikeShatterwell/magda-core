@@ -406,6 +406,9 @@ impl Workspace {
     }
 }
 
+fn touches(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    a.2 > 0 && a.3 > 0 && a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+}
 pub(super) struct Dial {
     pub key: String,
     pub x: i32,
@@ -465,14 +468,29 @@ impl Canvas<'_> {
     }
 }
 impl Workspace {
-    pub(super) fn shade_dials(&mut self) {
+    /// Dials blend onto fresh pixels, so a strip that touches one repaints all of it.
+    pub(super) fn cover_dials(&mut self) -> Vec<(i32, i32, i32, i32)> {
+        if self.strips.is_empty() {
+            return vec![];
+        }
+        for d in &self.dials {
+            let area = (d.x, d.y, d.size, d.size);
+            let inside = d.x >= 0 && d.y >= 0 && d.x + d.size <= self.w && d.y + d.size <= self.h;
+            if inside && self.strips.iter().any(|s| touches(*s, area)) {
+                self.strips.push(area);
+            }
+        }
+        self.strips.clone()
+    }
+    /// Shade every dial, or only those in the areas just painted.
+    pub(super) fn shade_dials(&mut self, painted: &[(i32, i32, i32, i32)]) {
         if self.frame.len() != self.w as usize * self.h as usize * 4 {
             return;
         }
-        let hint = self
-            .doc
-            .element_by_id("hint")
-            .and_then(|k| self.doc.element_rect(k));
+        let cards = ["hint", "readout"].map(|name| {
+            let k = self.doc.element_by_id(name)?;
+            self.doc.element_rect(k)
+        });
         for d in &self.dials {
             let (x, y, w) = (d.x, d.y, d.size);
             if x < 0
@@ -481,13 +499,10 @@ impl Workspace {
                 || y + w > self.h
                 || !d.value.is_finite()
                 || self.target((x + w / 2) as f64, (y + w / 2) as f64) != d.key
-                || hint.is_some_and(|r| {
-                    r.w > 0.
-                        && r.h > 0.
-                        && r.x < (x + w) as f32
-                        && r.x + r.w > x as f32
-                        && r.y < (y + w) as f32
-                        && r.y + r.h > y as f32
+                || !painted.is_empty() && !painted.iter().any(|s| touches(*s, (x, y, w, w)))
+                || cards.iter().flatten().any(|r| {
+                    let area = (r.x as i32, r.y as i32, r.w.ceil() as i32, r.h.ceil() as i32);
+                    touches(area, (x, y, w, w))
                 })
             {
                 continue;

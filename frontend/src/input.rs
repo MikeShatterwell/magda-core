@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use view::{GRID, KEY, LANE, TRACK};
+use view::{GRID, LANE, TRACK};
 pub(super) fn split(t: &str) -> (&str, i64) {
     let i = t.find(|c: char| c.is_ascii_digit()).unwrap_or(t.len());
     (
@@ -48,10 +48,18 @@ impl Workspace {
             if let Some(e) = events.iter().find(|e| e["type"] == "note") {
                 let beat = n(&e["beat"]);
                 self.top = (id(&e["note"]) as i32
-                    + (self.h - GRID - self.expression_height()) / KEY / 2)
+                    + (self.h - GRID - self.expression_height()) / self.key_height() / 2)
                     .min(127);
                 self.start = (beat - self.bar()).floor().max(0.);
             }
+            if page == Notes {
+                self.fit_notes(24.);
+            }
+        }
+        if page == Automation
+            && let Some((_, zoom, _)) = self.timeline_ui.position
+        {
+            self.zoom = zoom;
         }
         if page == Arrange
             && let Some((start, zoom, scroll)) = self.timeline_ui.position.take()
@@ -202,6 +210,15 @@ impl Workspace {
             Arrange | Automation if yes(&e["alt"]) && dy != 0. => {
                 self.scale_rows(n(&e["y"]), -step(dy) * 8)
             }
+            Notes if yes(&e["alt"]) && dy != 0. => {
+                // Keep the key under the pointer where it is.
+                let (y, old) = (n(&e["y"]) - GRID as f64, self.key_height());
+                let next = (old + dy.signum() as i32 * 2).clamp(9, 32);
+                let pitch = self.top as f64 - y / old as f64;
+                let shown = (self.h - GRID - 31 - self.expression_height()) / next;
+                self.timeline_ui.key = next;
+                self.top = ((pitch + y / next as f64).round() as i32).clamp(shown.min(127), 127);
+            }
             _ if yes(&e["ctrl"]) => self.zoom_at(x.max(self.left() as f64), 2f64.powf(dy * 1.5)),
             _ if shift || dx != 0. => {
                 let travel = 500. * if dx != 0. { dx } else { dy };
@@ -212,7 +229,8 @@ impl Workspace {
             }
             Notes => {
                 self.top = (self.top - step(dy) * 2).clamp(
-                    ((self.h - GRID - 31 - self.expression_height()) / KEY).clamp(0, 127),
+                    ((self.h - GRID - 31 - self.expression_height()) / self.key_height())
+                        .clamp(0, 127),
                     127,
                 )
             }
@@ -256,6 +274,12 @@ impl Workspace {
         }
         if key == "escape" {
             self.rack.panel.draft = None;
+            if self.timeline_ui.draft.is_some() || self.notes.draft.is_some() {
+                self.press = None;
+                self.drop_drafts();
+                self.rebuild = true;
+                return V::Null;
+            }
             if self.page == Devices
                 && self.rack.panel.open
                 && self.editing.is_none()
@@ -811,6 +835,7 @@ impl Workspace {
                 self.rack.panel.map.preview = None;
                 self.rack.panel.seq.preview = None;
                 self.press = None;
+                self.drop_drafts();
                 self.rebuild = true;
             }
             "leave" => {
@@ -826,6 +851,9 @@ impl Workspace {
                 self.doc.input(u, Input::PointerMove(pt));
                 if self.page == Sound {
                     self.sound_move(Some((x as i32, y as i32)));
+                }
+                if kind == "drag" {
+                    self.nav.drag = Some((x, y, yes(&e["shift"])));
                 }
                 if kind == "drag"
                     && let Some(p) = &self.press
@@ -892,6 +920,22 @@ impl Workspace {
                         self.rebuild = true;
                         return V::Null;
                     }
+                    let free = yes(&e["shift"]);
+                    if matches!(what, "note" | "value") {
+                        self.notes.draft = self.note_draft(p, x, y, free);
+                        self.rebuild = true;
+                        return V::Null;
+                    }
+                    if what.ends_with("point") && what != "wavePoint"
+                        || p.alt && matches!(what, "curve" | "autoclip")
+                    {
+                        self.timeline_ui.draft = self.curve_draft(p, x, y, free);
+                        if (y - p.y).abs() > 3. {
+                            self.press.as_mut().unwrap().preview = Some(0.);
+                        }
+                        self.rebuild = true;
+                        return V::Null;
+                    }
                     let mut left = p.x.min(x);
                     let top;
                     let mut width = (p.x - x).abs();
@@ -910,16 +954,13 @@ impl Workspace {
                         top = y;
                         width = self.w as f64;
                         height = 4.;
-                    } else if matches!(what, "clip" | "note" | "autoclip") {
+                    } else if matches!(what, "clip" | "autoclip") {
                         let v = if what == "autoclip" {
                             find(&self.model["automationClips"], k)
-                        } else if what == "clip" {
-                            find(&self.model["clips"], k)
                         } else {
-                            find(&self.clip()["midiEvents"], k)
+                            find(&self.model["clips"], k)
                         };
-                        let at = n(&v[if what == "note" { "beat" } else { "startBeat" }]);
-                        left = self.at(at);
+                        left = self.at(n(&v["startBeat"]));
                         width = n(&v["lengthBeats"]) * self.zoom;
                         let dx = self.snap((x - p.x) / self.zoom) * self.zoom;
                         match p.edge {
@@ -930,19 +971,14 @@ impl Workspace {
                             1 => width += dx,
                             _ => left += dx,
                         }
-                        if what == "note" {
-                            height = KEY as f64;
-                            top = GRID as f64 + ((y - GRID as f64) / height).floor() * height;
-                        } else {
-                            let pinned = what == "autoclip" || p.edge != 0;
-                            let row = self.row_layout().at(if pinned { p.y } else { y });
-                            let Some(row) = row.filter(|r| pinned || r.lane.is_none()) else {
-                                self.rebuild = true;
-                                return V::Null;
-                            };
-                            height = row.h as f64;
-                            top = row.y as f64;
-                        }
+                        let pinned = what == "autoclip" || p.edge != 0;
+                        let row = self.row_layout().at(if pinned { p.y } else { y });
+                        let Some(row) = row.filter(|r| pinned || r.lane.is_none()) else {
+                            self.rebuild = true;
+                            return V::Null;
+                        };
+                        height = row.h as f64;
+                        top = row.y as f64;
                     } else if matches!(what, "pitch" | "lane") {
                         top = p.y.min(y);
                         height = (y - p.y).abs().max(2.);
@@ -951,11 +987,8 @@ impl Workspace {
                         height = (self.bottom() - 96) as f64;
                     } else if matches!(
                         what,
-                        "value"
-                            | "musicOffset"
+                        "musicOffset"
                             | "wavePoint"
-                            | "localpoint"
-                            | "point"
                             | "sendlevel"
                             | "fader"
                             | "pan"
@@ -985,6 +1018,7 @@ impl Workspace {
                 }
             }
             "down" => {
+                self.drop_drafts();
                 if yes(&e["right"]) {
                     self.press = None;
                     self.slots.menu = None;
@@ -1113,12 +1147,20 @@ impl Workspace {
                         button: Button::Primary,
                     },
                 );
+                self.nav.drag = None;
                 if let Some(p) = self.press.take() {
                     self.status.clear();
                     self.rebuild = true;
-                    if p.revision == id(&self.model["revision"]) {
-                        return self.release(p, x, y, yes(&e["shift"]));
+                    let reply = if p.revision == id(&self.model["revision"]) {
+                        self.release(p, x, y, yes(&e["shift"]))
+                    } else {
+                        V::Null
+                    };
+                    // An accepted edit stays drawn until the host confirms it.
+                    if reply["op"].is_null() {
+                        self.drop_drafts();
                     }
+                    return reply;
                 }
             }
             _ => {}
@@ -1390,7 +1432,7 @@ impl Workspace {
                     return self.move_notes(
                         p.edge,
                         delta,
-                        -(dy / KEY as f64).round() as i64,
+                        -(dy / self.key_height() as f64).round() as i64,
                         shift.then_some(-(dy as i64)),
                         p.alt && !shift && p.edge == 0,
                     );
@@ -1400,9 +1442,7 @@ impl Workspace {
                 if self.expression_height() == 0 || x < self.left() as f64 {
                     return V::Null;
                 }
-                let max = if self.expression == 2 { 16383. } else { 127. };
-                let ratio = ((self.h - 37) as f64 - y) / (self.expression_height() - 12) as f64;
-                let value = (ratio.clamp(0., 1.) * max).round() as i64;
+                let value = self.expression_value(y);
                 if what == "value" {
                     let mut event = find(&self.clip()["midiEvents"], k).clone();
                     if !self.expression_event(&event) {
@@ -1457,11 +1497,24 @@ impl Workspace {
                     json!({"sendId":snd["id"],"level":(n(&snd["level"])-dy/100.).clamp(0.,1.)}),
                 );
             }
-            "autoclip" | "localpoint" => {
+            "point" | "localpoint" | "curve" | "autoclip"
+                if drag && (p.alt || what.ends_with("point")) =>
+            {
+                return self
+                    .curve_draft(&p, x, y, shift)
+                    .map_or(V::Null, |d| self.write_curve(d.region, d.key, d.points));
+            }
+            "point" | "localpoint" if p.alt || p.clicks >= 2 => {
+                self.lane_menu(what, k, &p.target, x as i32, y as i32);
+                self.context = None;
+                self.timeline_ui.lanes.menu = false;
+                return self.lane_action(if p.alt { "laneDrop" } else { "laneValue" }, 0);
+            }
+            "autoclip" => {
                 let clip = find(&self.model["automationClips"], k);
                 let start = n(&clip["startBeat"]);
                 let len = n(&clip["lengthBeats"]);
-                if what == "autoclip" && drag {
+                if drag {
                     if p.edge != 0 {
                         let length = if p.edge < 0 {
                             (len - delta).min(start + len)
@@ -1481,70 +1534,28 @@ impl Workspace {
                         json!({"clipId":k,"startBeat":(start+delta).max(0.)}),
                     );
                 }
-                if (what == "autoclip" && p.clicks >= 2) || (what == "localpoint" && drag) {
-                    let Some(value) = self.point_value(id(&clip["laneId"]), y) else {
-                        return V::Null;
-                    };
-                    let mut points:Vec<_>=rows(&clip["points"]).iter().map(|v|json!({"beatPosition":v["beatPosition"],"value":v["value"],"curve":v["curve"]})).collect();
+                if p.clicks >= 2
+                    && let Some(value) = self.point_value(id(&clip["laneId"]), y)
+                {
+                    let mut points = self.curve_points(true, k);
                     let local = (b - start).clamp(0., len);
-                    if what == "localpoint" {
-                        let Some(i) = p
-                            .target
-                            .split('_')
-                            .nth(1)
-                            .and_then(|v| v.parse::<usize>().ok())
-                        else {
-                            return V::Null;
-                        };
-                        if i >= points.len() {
-                            return V::Null;
-                        }
-                        points[i]["beatPosition"] = json!(local);
-                        points[i]["value"] = json!(value);
-                    } else {
-                        points.push(json!({"beatPosition":local,"value":value,"curve":"linear"}));
-                    }
-                    points.sort_by(|a, b| n(&a["beatPosition"]).total_cmp(&n(&b["beatPosition"])));
-                    return op("automation.updateClip", json!({"clipId":k,"points":points}));
+                    points.push(json!({"beatPosition":local,"value":value,"curve":"linear"}));
+                    return self.write_curve(true, k, points);
                 }
             }
-            "curve" | "point" => {
-                let lane = find(&self.model["lanes"], k);
-                if lane["type"] != "absolute" {
-                    if what == "curve" && p.clicks >= 2 && !drag {
-                        return op(
-                            "automation.createClip",
-                            json!({"laneId":k,"startBeat":b,"lengthBeats":self.bar()}),
-                        );
-                    }
-                    return V::Null;
-                }
-                let Some(value) = self.point_value(k, y) else {
-                    return V::Null;
-                };
-                if what == "curve" && p.clicks >= 2 && !drag {
+            "curve" if p.clicks >= 2 && !drag => {
+                if find(&self.model["lanes"], k)["type"] != "absolute" {
                     return op(
-                        "automation.addPoint",
-                        json!({"laneId":k,"beatPosition":b,"value":value,"curve":"linear"}),
+                        "automation.createClip",
+                        json!({"laneId":k,"startBeat":b,"lengthBeats":self.bar()}),
                     );
                 }
-                if what == "point" && drag {
-                    let Some(i) = p
-                        .target
-                        .split('_')
-                        .nth(1)
-                        .and_then(|v| v.parse::<usize>().ok())
-                    else {
-                        return V::Null;
-                    };
-                    let mut points:Vec<_>=rows(&lane["points"]).iter().map(|v|json!({"beatPosition":v["beatPosition"],"value":v["value"],"curve":v["curve"]})).collect();
-                    if i >= points.len() {
-                        return V::Null;
-                    }
-                    points[i]["beatPosition"] = json!(b);
-                    points[i]["value"] = json!(value);
-                    points.sort_by(|a, b| n(&a["beatPosition"]).total_cmp(&n(&b["beatPosition"])));
-                    return op("automation.setPoints", json!({"laneId":k,"points":points}));
+                let at = if shift { self.beat(x) } else { b };
+                if let Some(value) = self.point_value(k, y) {
+                    return op(
+                        "automation.addPoint",
+                        json!({"laneId":k,"beatPosition":at,"value":value,"curve":"linear"}),
+                    );
                 }
             }
             "vol" | "mixGain" | "fader" | "pan" if drag || p.clicks >= 2 => {
@@ -1588,6 +1599,68 @@ impl Workspace {
         V::Null
     }
 
+    pub(super) fn drop_drafts(&mut self) {
+        self.notes.draft = None;
+        self.timeline_ui.draft = None;
+        self.nav.drag = None;
+    }
+    /// What a drag in progress would set, for the readout beside the pointer.
+    pub(super) fn drag_note(&self) -> Option<String> {
+        let (x, y, shift) = self.nav.drag?;
+        let p = self.press.as_ref()?;
+        if (x - p.x).hypot(y - p.y) <= 3. {
+            return None;
+        }
+        let (what, k) = split(&p.target);
+        let at = |beat: f64| self.position_text(beat, self.bar());
+        let beats = |v: f64| format!("{} beats", (v * 1000.).round() / 1000.);
+        let delta = self.snap((x - p.x) / self.zoom);
+        match what {
+            "point" | "localpoint" | "curve" | "autoclip" if self.timeline_ui.draft.is_some() => {
+                Some(self.timeline_ui.draft.as_ref()?.note.clone())
+            }
+            "clip" | "autoclip" if self.tool() != 4 && !(p.alt && p.ctrl) => {
+                let v = find(
+                    &self.model[if what == "clip" {
+                        "clips"
+                    } else {
+                        "automationClips"
+                    }],
+                    k,
+                );
+                let (start, length) = (n(&v["startBeat"]), n(&v["lengthBeats"]));
+                Some(match p.edge {
+                    0 => at((start + delta).max(0.)),
+                    -1 => format!(
+                        "{}   {}",
+                        at((start + delta).max(0.)),
+                        beats(length - delta)
+                    ),
+                    _ => beats((length + delta).max(0.)),
+                })
+            }
+            "note" | "value" => {
+                let (events, _) = self.notes.draft.as_ref()?;
+                let e = events.iter().find(|e| id(&e["id"]) == k)?;
+                Some(if what == "value" && self.expression > 0 {
+                    let value = id(&e["value"]) - if self.expression == 2 { 8192 } else { 0 };
+                    format!("{value}   {}", at(self.origin() + n(&e["beat"])))
+                } else if what == "value" || shift {
+                    format!("Velocity {}", id(&e["velocity"]))
+                } else if p.edge != 0 {
+                    beats(n(&e["lengthBeats"]))
+                } else {
+                    let name = view::tone(id(&e["note"]).clamp(0, 127) as i32);
+                    format!("{name}   {}", at(self.origin() + n(&e["beat"])))
+                })
+            }
+            "ruler" => {
+                let (a, z) = (self.snap(self.beat(p.x)), self.snap(self.beat(x)));
+                Some(format!("{} to {}", at(a.min(z)), at(a.max(z))))
+            }
+            _ => None,
+        }
+    }
     fn mix_drag(&self, p: &Press, x: f64, y: f64, shift: bool) -> f64 {
         let (what, k) = split(&p.target);
         let t = if what.starts_with("master") {
@@ -1870,6 +1943,11 @@ impl Workspace {
             "deleteclip" => return op("clips.delete", json!({"clipId":self.clip})),
             "deletenote" | "cutnotes" | "copynotes" | "pastenotes" | "duplicatenotes"
             | "allnotes" | "snapnotes" => return self.note_action(what),
+            "fitNotes" => self.fit_notes(4.),
+            "ghostNotes" => {
+                self.timeline_ui.ghosts = !self.timeline_ui.ghosts;
+                self.rebuild = true;
+            }
             "freeze" => {
                 return op(
                     if yes(&self.track()["frozen"]) {

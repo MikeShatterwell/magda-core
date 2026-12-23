@@ -56,6 +56,20 @@ fn gesture(a: &mut Workspace, (x, y): (i32, i32), dx: i32, dy: i32, count: i32) 
     }
     a.event(json!({"kind":"up","x":x+dx,"y":y+dy}))
 }
+/// Back to fixed cells after the piano roll frames its clip.
+fn plain_cells(a: &mut Workspace) {
+    let shown = (a.h - view::GRID - a.expression_height()) / view::KEY;
+    a.zoom = 24.;
+    a.timeline_ui.key = view::KEY;
+    a.top = 60 + shown / 2;
+    settle(a);
+}
+/// The host's answer to an accepted edit, here with nothing changed.
+fn settle(a: &mut Workspace) {
+    let mut data = a.model.clone();
+    data["kind"] = json!("snapshot");
+    a.event(data);
+}
 fn click(a: &mut Workspace, name: &str) -> V {
     // Views and tools open from the frame around a view, which has no buttons here.
     if a.doc.element_by_id(name).is_none()
@@ -140,6 +154,7 @@ fn move_trim_select() {
     );
     assert_eq!(gesture(&mut a, p, 0, 0, 2)["op"], "selection.set");
     assert_eq!(a.page, Notes);
+    plain_cells(&mut a);
     let pt = center(&a, "note1");
     let r = gesture(&mut a, pt, 24, -19, 1);
     assert_eq!(r["op"], "clips.updateMidiEvents");
@@ -255,6 +270,7 @@ fn resize_and_playback() {
 fn controllers_and_pitch_bend() {
     let mut a = ui();
     click(&mut a, "page3");
+    plain_cells(&mut a);
     click(&mut a, "express1");
     let cc = gesture(&mut a, (126, 671), 0, 0, 2);
     assert_eq!(cc["op"], "clips.addMidiEvents");
@@ -459,6 +475,7 @@ fn marquee_chords_move_trim_velocity_and_clipboard() {
     let mut a = ui();
     let p = center(&a, "clip12");
     gesture(&mut a, p, 0, 0, 2);
+    plain_cells(&mut a);
     let first = center(&a, "note1");
     let second = center(&a, "note2");
     let start = (first.0 - 4, second.1 - 20);
@@ -470,11 +487,13 @@ fn marquee_chords_move_trim_velocity_and_clipboard() {
     assert_eq!(notes[0]["beat"], 1.);
     assert_eq!(notes[1]["beat"], 1.5);
     assert_eq!(notes[1]["note"], 66);
+    settle(&mut a);
     let trim = gesture(&mut a, (first.0 + 4, first.1), 6, 0, 1);
     for e in rows(&trim["args"]["events"]) {
         assert!((n(&e["lengthBeats"]) - 0.67).abs() < 1e-6);
     }
     assert_eq!(trim["args"]["events"].as_array().unwrap().len(), 2);
+    settle(&mut a);
     a.event(json!({"kind":"down","x":first.0,"y":first.1}));
     let velocity = a.event(json!({"kind":"up","x":first.0,"y":first.1-8,"shift":true}));
     assert_eq!(velocity["args"]["events"][1]["velocity"], 108);
@@ -2790,6 +2809,12 @@ fn appearance_uses_installed_theme_ids_and_preserves_the_draft() {
     model["preferences"] = json!({"Theme":"light","FontPercent":105,"DensityPercent":100,"FullTrackColour":true,"CycleClipColour":false});
     a.event(model.clone());
     check_frame(&mut a, "LightArrange");
+    a.timeline_ui.ghosts = true;
+    click(&mut a, "page3");
+    check_frame(&mut a, "LightNotes");
+    click(&mut a, "page4");
+    check_frame(&mut a, "LightAutomation");
+    click(&mut a, "page0");
     a.event(json!({"kind":"size","width":640,"height":410}));
     a.event(json!({"kind":"preferences","mode":"general","values":model["preferences"]}));
     a.event(json!({"kind":"themeChoices","options":{"dark":"Studio dark","light":"Light","high-contrast":"High contrast"}}));
@@ -3101,6 +3126,7 @@ fn vertical_lanes_resize_nest_and_edit_in_place() {
     let q = gesture(&mut a, p, 0, -23, 1);
     assert_eq!(q["op"], "automation.updateClip");
     assert!((n(&q["args"]["points"][0]["value"]) - 0.5).abs() < 0.02);
+    settle(&mut a);
     check_frame(&mut a, "NestedArrange");
     a.event(json!({"kind":"down","right":true,"x":p.0,"y":p.1}));
     assert_eq!(click(&mut a, "laneStep")["args"]["clipId"], 9);
@@ -3647,4 +3673,167 @@ fn transport_icons_send_their_commands_and_say_their_state() {
     a.event(json!({"kind":"tick","transport":example()["transport"],"mix":mix}));
     assert!(label(&a, "click").starts_with("Metronome on"));
     assert!(label(&a, "play").starts_with("Play"));
+}
+
+#[test]
+fn shaped_curves_keep_their_bends_and_alt_edits_them() {
+    let mut a = nested_timeline();
+    let mut v = a.model.clone();
+    v["kind"] = json!("snapshot");
+    v["lanes"][0]["unit"] = json!("dB");
+    v["lanes"][0]["minValue"] = json!(-60.);
+    v["lanes"][0]["maxValue"] = json!(6.);
+    v["lanes"][0]["scale"] = json!("fader_db");
+    v["lanes"][0]["points"] = json!([
+        {"beatPosition":2.,"value":0.2,"curve":"linear","tension":1.2},
+        {"beatPosition":8.,"value":0.8,"curve":"bezier","shape":[-1.,0.,2.,0.1]},
+        {"beatPosition":16.,"value":0.4,"curve":"linear"}]);
+    a.event(v.clone());
+    click(&mut a, "autoGroup0");
+    let p = center(&a, "point3_1");
+    a.event(json!({"kind":"down","x":p.0,"y":p.1}));
+    a.event(json!({"kind":"drag","x":p.0+24,"y":p.1+20}));
+    let shown = a.drag_note().unwrap();
+    assert!(shown.contains("dB") && shown.contains("3.2.1"), "{shown}");
+    check_frame(&mut a, "CurveDrag");
+    let q = a.event(json!({"kind":"up","x":p.0+24,"y":p.1+20}));
+    assert_eq!(q["op"], "workspace.points");
+    let points = &q["args"]["points"];
+    assert_eq!(points[0]["tension"], 1.2);
+    assert_eq!(points[1]["shape"], json!([-1., 0., 2., 0.1]));
+    assert_eq!(points[1]["beatPosition"], 9.);
+    a.event(v.clone());
+    // Alt and a drag on the line bends the run it lands on.
+    let (x, y) = (p.0 - 60, center(&a, "point3_1").1 + 36);
+    assert_eq!(a.target(x as f64, y as f64), "curve3");
+    a.event(json!({"kind":"down","x":x,"y":y,"alt":true}));
+    a.event(json!({"kind":"drag","x":x,"y":y-45,"alt":true}));
+    check_frame(&mut a, "CurveBend");
+    let q = a.event(json!({"kind":"up","x":x,"y":y-45,"alt":true}));
+    let bend = n(&q["args"]["points"][0]["tension"]);
+    assert!((bend - 0.2).abs() < 1e-6, "{bend}");
+    a.event(v.clone());
+    // Escape leaves the stored curve alone.
+    a.event(json!({"kind":"down","x":p.0,"y":p.1}));
+    a.event(json!({"kind":"drag","x":p.0,"y":p.1+20}));
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert!(a.timeline_ui.draft.is_none());
+    assert!(a.event(json!({"kind":"up","x":p.0,"y":p.1+20}))["op"].is_null());
+    // Alt and a click removes the point. The others keep their shapes.
+    a.event(json!({"kind":"down","x":p.0,"y":p.1,"alt":true}));
+    let q = a.event(json!({"kind":"up","x":p.0,"y":p.1,"alt":true}));
+    assert_eq!(q["args"]["points"].as_array().unwrap().len(), 2);
+    assert_eq!(q["args"]["points"][0]["tension"], 1.2);
+    a.event(v);
+    a.event(json!({"kind":"down","right":true,"x":p.0,"y":p.1}));
+    check_frame(&mut a, "CurveMenu");
+    a.event(json!({"kind":"key","key":"escape"}));
+    // A double-click takes the value in the target's own unit.
+    a.event(json!({"kind":"down","x":p.0,"y":p.1,"count":2}));
+    a.event(json!({"kind":"up","x":p.0,"y":p.1,"count":2}));
+    assert_eq!(a.editing.as_deref(), Some("Point value (-60 to 6 dB)"));
+    check_frame(&mut a, "CurveValue");
+}
+
+#[test]
+fn piano_roll_scales_keys_shows_other_parts_and_previews_the_group() {
+    let mut a = ui();
+    let p = center(&a, "clip12");
+    gesture(&mut a, p, 0, 0, 2);
+    // The whole clip and all it plays are in view on arrival.
+    for e in rows(&a.clip()["midiEvents"]) {
+        center(&a, &format!("note{}", id(&e["id"])));
+    }
+    let first = center(&a, "note1");
+    let pitch = |a: &Workspace| a.top - (first.1 - view::GRID) / a.key_height();
+    let (before, key) = (pitch(&a), a.key_height());
+    a.event(json!({"kind":"wheel","alt":true,"dy":0.1,"x":first.0,"y":first.1}));
+    assert_eq!(a.key_height(), key + 2);
+    assert!((pitch(&a) - before).abs() <= 1);
+    click(&mut a, "ghostNotes");
+    assert!(a.page_markup().html.contains("ghostNote"));
+    click(&mut a, "fitNotes");
+    assert_eq!(a.key_height(), key);
+    a.event(json!({"kind":"key","key":"a","ctrl":true}));
+    assert!(a.notes_chosen().starts_with("15 notes"));
+    let (x, y) = center(&a, "note1");
+    a.event(json!({"kind":"down","x":x,"y":y}));
+    a.event(json!({"kind":"drag","x":x,"y":y-2*key}));
+    let moved = |a: &Workspace| -> Vec<i64> {
+        a.shown_events()
+            .iter()
+            .map(|(e, _)| id(&e["note"]))
+            .collect()
+    };
+    let drawn = moved(&a);
+    assert_eq!(drawn[0], id(&a.clip()["midiEvents"][0]["note"]) + 2);
+    check_frame(&mut a, "NotesDrag");
+    let q = a.event(json!({"kind":"up","x":x,"y":y-2*key}));
+    let sent: Vec<_> = rows(&q["args"]["events"])
+        .iter()
+        .map(|e| id(&e["note"]))
+        .collect();
+    assert_eq!(sent, drawn);
+}
+
+#[test]
+fn a_captured_window_replaces_the_drawn_settings() {
+    let mut a = ui();
+    let mut v = chain_example();
+    let kept = std::env::var("MAGDA_PLUGIN_PICTURE").ok();
+    let file = std::env::temp_dir().join(format!("magda-chain-{}.png", std::process::id()));
+    if let Some(from) = &kept {
+        std::fs::copy(from, &file).unwrap();
+    } else {
+        let mut enc = png::Encoder::new(std::fs::File::create(&file).unwrap(), 64, 40);
+        enc.set_color(png::ColorType::Rgb);
+        enc.write_header()
+            .unwrap()
+            .write_image_data(&[191, 44, 224].repeat(64 * 40))
+            .unwrap();
+    }
+    v["devices"][0]["picture"] = json!(file);
+    a.event(v);
+    for _ in 0..200 {
+        if a.slots.pictures.has(0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        a.event(json!({"kind":"tick"}));
+    }
+    std::fs::remove_file(file).unwrap();
+    assert!(a.slots.pictures.has(0));
+    check_frame(&mut a, "SlotPicture");
+    if kept.is_none() {
+        let paint = a
+            .frame
+            .chunks_exact(4)
+            .filter(|p| p[..3] == [224, 44, 191] || p[..3] == [191, 44, 224]);
+        assert!(paint.count() > 1000);
+    }
+}
+
+#[test]
+fn a_tooltip_shows_its_words() {
+    let mut a = nested_timeline();
+    click(&mut a, "autoGroup0");
+    let (x, y) = center(&a, "point3_0");
+    a.event(json!({"kind":"tick","transport":{"positionBeats":1.}}));
+    a.event(json!({"kind":"move","x":x,"y":y}));
+    for i in 0..14 {
+        a.event(json!({"kind":"tick","transport":{"positionBeats":i as f64 * 0.01}}));
+    }
+    let r = a
+        .doc
+        .element_rect(a.doc.element_by_id("hint").unwrap())
+        .unwrap();
+    assert!(r.w > 40.);
+    check_frame(&mut a, "Tooltip");
+    let mut inks = std::collections::BTreeSet::new();
+    for yy in r.y as usize + 4..(r.y + r.h) as usize - 4 {
+        for xx in r.x as usize + 8..(r.x + r.w) as usize - 8 {
+            inks.insert(a.frame[(yy * a.w as usize + xx) * 4]);
+        }
+    }
+    assert!(inks.len() > 8, "a blank card: {inks:?}");
 }

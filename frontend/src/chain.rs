@@ -4,7 +4,7 @@ use super::*;
 use std::{fmt::Write, sync::Arc};
 use view::PageMarkup;
 
-fn reading(p: &V) -> String {
+pub(super) fn reading(p: &V) -> String {
     if !s(&p["displayValue"]).is_empty() {
         return s(&p["displayValue"]).into();
     }
@@ -35,17 +35,19 @@ fn reading(p: &V) -> String {
 }
 
 fn caption(p: &V) -> String {
+    format!("{}  {}", short(p), reading(p))
+}
+fn short(p: &V) -> String {
     let name = s(&p["name"]);
     let short = match name {
         "Threshold" => "Thresh",
         "Frequency" => "Freq",
         _ => name,
     };
-    let short = short
+    short
         .strip_prefix("Band ")
         .map(|v| format!("B{v}"))
-        .unwrap_or_else(|| short.into());
-    format!("{short}  {}", reading(p))
+        .unwrap_or_else(|| short.into())
 }
 
 fn accent(d: &V) -> [u8; 3] {
@@ -192,7 +194,7 @@ impl Plot {
 }
 
 impl Workspace {
-    /// A dock module: power, name and remove on top, readings, then Open.
+    /// A dock module: power, name and remove on top, then what it looks like and reads.
     pub(super) fn device_module(
         &self,
         b: &mut PageMarkup,
@@ -211,45 +213,63 @@ impl Workspace {
             "\u{d7}",
             &format!("Remove {name}"),
         );
-        let body = h - 62;
-        if body >= 18 {
-            let summary: Vec<_> = rows(&d["summary"]).iter().take(4).collect();
-            Plot::attach(b, d, &summary, (x + 9, y + 30, 46, body));
-            let mut lines: Vec<_> = summary.iter().map(|p| caption(p)).collect();
-            if lines.is_empty() {
-                lines.push(if !s(&d["preset"]).is_empty() {
-                    s(&d["preset"]).into()
-                } else if yes(&d["instrument"]) {
-                    "Instrument".into()
-                } else {
-                    "Effect".into()
-                });
-            }
-            if yes(&d["sidechain"]["enabled"]) {
-                lines.insert(0, "Sidechain on".into());
-            }
-            for (j, text) in lines.iter().take((body / 16) as usize).enumerate() {
-                b.add(
-                    "",
-                    "nohit",
-                    (x + 62, y + 30 + j as i32 * 16, w - 68, 16),
-                    text,
-                    "color:#afbed2;font-size:11px",
-                );
-            }
-        }
-        self.slot_key_button(
-            b,
-            &format!("open{i}_dock"),
-            "control",
-            (x + 9, y + h - 28, w - 17, 23),
-            if d["format"] == "internal" {
-                "Open controls"
+        let summary: Vec<_> = rows(&d["summary"]).iter().take(4).collect();
+        let mut lines: Vec<_> = summary.iter().map(|p| (short(p), reading(p))).collect();
+        if lines.is_empty() {
+            let kind = if yes(&d["instrument"]) {
+                "Instrument"
             } else {
-                "Open window"
-            },
+                "Effect"
+            };
+            let preset = s(&d["preset"]);
+            lines.push((
+                if preset.is_empty() { kind } else { preset }.into(),
+                "".into(),
+            ));
+        }
+        if yes(&d["sidechain"]["enabled"]) {
+            lines.insert(0, ("Sidechain".into(), "On".into()));
+        }
+        let count = ((h - 78) / 16).clamp(0, lines.len().min(3) as i32);
+        let plot = (x + 9, y + 30, w - 17, h - 37 - count * 16);
+        if plot.3 >= 18 {
+            self.device_picture(b, i, &summary, plot);
+        }
+        for (j, (name, value)) in lines.iter().take(count as usize).enumerate() {
+            let y = plot.1 + plot.3 + 3 + j as i32 * 16;
+            let half = if value.is_empty() { 0 } else { (w - 17) / 2 };
+            b.text("nohit moduleName", (x + 10, y, w - 19 - half, 16), name);
+            b.text("nohit reading", (x + w - 9 - half, y, half, 16), value);
+        }
+        let open = format!("open{i}_dock");
+        let place = (x + w - 36, plot.1 + plot.3 - 26, 25, 23);
+        b.icon(
+            &open,
+            "control",
+            place,
+            (icons::OPEN, 14, "soft"),
             &format!("Open {name}"),
         );
+    }
+    /// The plug-in's own window when one was captured, else its settings drawn.
+    fn device_picture(
+        &self,
+        b: &mut PageMarkup,
+        i: usize,
+        settings: &[&V],
+        (x, y, w, h): (i32, i32, i32, i32),
+    ) {
+        let d = &self.model["devices"][i];
+        if s(&d["picture"]).is_empty() {
+            return Plot::attach(b, d, settings, (x, y, w, h));
+        }
+        b.framed.push(i);
+        if !self.slots.pictures.has(i) {
+            return Plot::attach(b, d, settings, (x, y, w, h));
+        }
+        let dim = if yes(&d["bypassed"]) { 0.35 } else { 1. };
+        let y = y + b.offset();
+        write!(b.html,"<img class='nohit' src='chain{i}.png' style='position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;object-fit:cover;background:#0b1623;border-radius:4px;opacity:{dim}'>").unwrap();
     }
     pub(super) fn device_card(
         &self,
@@ -292,12 +312,15 @@ impl Workspace {
         let pad = plot + if tiny { 8 } else { 16 };
         b.add(key,"item",(x,y,w,h),name,&format!("background:{bg};border-left:3px solid {ink};padding:0 4px 0 {pad}px;color:{fg};font-size:{}px;{}",if tiny {11}else{13},if tiny {""}else{"align-items:flex-start;padding-top:5px;font-weight:650"}));
         let inset = if tiny { 3 } else { 6 };
-        Plot::attach(
-            b,
-            d,
-            &settings,
-            (x + inset + 2, y + inset, plot, h - 2 * inset),
-        );
+        let area = (x + inset + 2, y + inset, plot, h - 2 * inset);
+        // Racks and pads list their own devices, which have no captures here.
+        match rows(&self.model["devices"])
+            .iter()
+            .position(|v| std::ptr::eq(v, d))
+        {
+            Some(i) if !tiny => self.device_picture(b, i, &settings, area),
+            _ => Plot::attach(b, d, &settings, area),
+        }
         let fallback = if !s(&d["preset"]).is_empty() {
             s(&d["preset"]).into()
         } else if let Some(gain) = d["gainDb"].as_f64() {

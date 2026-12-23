@@ -878,6 +878,8 @@ endif()
 # info in each .obj and /DEBUG links it into MAGDA.pdb; /Zi's shared compile-time
 # PDB fails with C1041 under sccache on the self-hosted runner.
 if(MSVC)
+    # The desktop host is header-only, so this file outgrows the default section limit.
+    set_source_files_properties(magda_daw_main.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
     target_compile_options(magda_daw_app PRIVATE $<$<CONFIG:Release>:/Z7>)
     target_link_options(magda_daw_app PRIVATE $<$<CONFIG:Release>:/DEBUG /OPT:REF /OPT:ICF>)
 endif()

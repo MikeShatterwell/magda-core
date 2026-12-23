@@ -4,9 +4,12 @@ use std::fmt::Write;
 use timeline::RULER;
 pub(super) const GRID: i32 = 128;
 pub(super) const TRACK: i32 = 62;
+/// The piano roll row height before Alt + wheel scales it.
 pub(super) const KEY: i32 = 19;
 pub(super) const LANE: i32 = 105;
 pub(super) struct PageMarkup {
+    /// Devices whose captured window this page wants.
+    pub framed: Vec<usize>,
     pub html: String,
     offset: i32,
     pub previews: Vec<std::sync::Arc<ruin::image::Image>>,
@@ -28,17 +31,17 @@ struct Channel {
     balance: f64,
 }
 // Horizontal positions, either on screen or inside the scrolled time area.
-struct Span {
+pub(super) struct Span {
     shift: f64,
-    zoom: f64,
-    lo: i32,
-    hi: i32,
+    pub zoom: f64,
+    pub lo: i32,
+    pub hi: i32,
 }
 impl Span {
-    fn at(&self, beat: f64) -> f64 {
+    pub fn at(&self, beat: f64) -> f64 {
         beat * self.zoom + self.shift + 1e-6
     }
-    fn beat(&self, x: f64) -> f64 {
+    pub fn beat(&self, x: f64) -> f64 {
         (x - self.shift) / self.zoom
     }
 }
@@ -161,19 +164,33 @@ pub(super) fn tint(v: &V) -> String {
     let c = |shift: u32| ((rgb >> shift) & 255) * 2 / 3 + 81;
     format!("#{:02x}{:02x}{:02x}", c(16), c(8), c(0))
 }
-// Keep the track hue while separating the clip title from its performance.
-fn clip_ink(base: &str) -> String {
+/// The title keeps the track colour. The body sinks towards the page, so the
+/// notes or waveform on it can carry that colour at full strength.
+struct ClipInk {
+    body: String,
+    content: [u8; 3],
+}
+fn clip_ink(base: &str, light: bool) -> ClipInk {
     let rgb = u32::from_str_radix(base.trim_start_matches('#'), 16).unwrap_or(0x80d4ba);
-    let shade = |gain: u32, lift: u32| {
-        let channel = |shift: u32| ((((rgb >> shift) & 255) * gain / 100) + lift).min(255);
-        format!("#{:02x}{:02x}{:02x}", channel(16), channel(8), channel(0))
+    let mix = |towards: [u32; 3], part: u32| {
+        [16, 8, 0].map(|shift: u32| {
+            let i = (2 - shift / 8) as usize;
+            ((((rgb >> shift) & 255) * (100 - part) + towards[i] * part) / 100) as u8
+        })
     };
-    format!(
-        "linear-gradient(180deg,{} 0%,{} 32%,{base} 33%,{} 100%)",
-        shade(75, 62),
-        shade(84, 38),
-        shade(84, 4)
-    )
+    let [r, g, b] = if light {
+        mix([255; 3], 62)
+    } else {
+        mix([15, 24, 36], 70)
+    };
+    ClipInk {
+        body: format!("#{r:02x}{g:02x}{b:02x}"),
+        content: if light {
+            mix([12, 20, 32], 55)
+        } else {
+            mix([255; 3], 22)
+        },
+    }
 }
 /// Quiet notes sink towards the background and loud ones glow.
 fn velocity_ink(velocity: f64) -> String {
@@ -208,7 +225,38 @@ fn shortcut(action: &str) -> &'static str {
         _ => "",
     }
 }
-fn tone(pitch: i32) -> String {
+/// The notes a clip sounds between two beats, loops unrolled: start, end, note.
+fn played(c: &V, shifted: f64, seen: (f64, f64), least: f64) -> Vec<(f64, f64, &V)> {
+    let (beat, period, base) = (n(&c["startBeat"]), n(&c["periodBeats"]), n(&c["loopBase"]));
+    let trim = n(&c["trimBeats"]);
+    let stop = (beat + n(&c["lengthBeats"])).min(seen.1);
+    let mut out = vec![];
+    for note in rows(&c["notes"]) {
+        let (at, length) = (n(&note["startBeat"]), n(&note["lengthBeats"]));
+        if period <= 0. {
+            let from = beat + at - (trim - shifted).max(0.);
+            if from < stop && from + length > seen.0.max(beat) {
+                out.push((from, from + length, note));
+            }
+            continue;
+        }
+        if !(0.0..period).contains(&(at - base)) {
+            continue;
+        }
+        let origin = beat + (at - base - trim + shifted).rem_euclid(period);
+        let cycle = period.max(least);
+        let first = ((seen.0 - origin) / cycle).floor().max(0.);
+        for turn in 0..512 {
+            let from = origin + (first + turn as f64) * cycle;
+            if from >= stop {
+                break;
+            }
+            out.push((from, from + length, note));
+        }
+    }
+    out
+}
+pub(super) fn tone(pitch: i32) -> String {
     format!(
         "{}{}",
         [
@@ -401,6 +449,7 @@ impl Workspace {
     }
     pub(super) fn page_markup(&self) -> PageMarkup {
         let mut b = PageMarkup {
+            framed: vec![],
             offset: 0,
             html: format!(
                 "<style>{}{}</style><body>",
@@ -478,7 +527,9 @@ impl Workspace {
             );
         } else if self.chrome() {
         } else if scoped && !wide_scope && !docked && self.status.is_empty() {
-            let x = if matches!(self.page, Arrange | Notes) {
+            let x = if self.page == Notes {
+                306
+            } else if self.page == Arrange {
                 171
             } else {
                 14
@@ -521,11 +572,12 @@ impl Workspace {
                 );
             }
         } else if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
-            b.add("status",if self.status.is_empty(){""}else{"notice"},(if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{512}else{355},31),if !self.status.is_empty(){&self.status}else{match self.page{
+            let chosen = self.notes_chosen();
+            b.add("status",if self.status.is_empty(){""}else{"notice"},(if self.roll_tools(){306}else if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{647}else{355},31),if !self.status.is_empty(){&self.status}else if !chosen.is_empty(){&chosen}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
-     Notes=>"Drag empty space to select notes. Ctrl + click toggles a note. Alt + drag copies. Shift + drag changes velocity.",
+     Notes=>"Alt + drag copies notes. Shift + drag changes velocity. Alt + wheel scales the keys.",
      Mix=>"Drag gain or pan. Double-click a device to open it. Drag to reorder. Right-click for more.",
-     Automation=>"Double-click to add points or regions. Drag a divider to resize. Alt + wheel scales lanes.",
+     Automation=>"Double-click adds a point. Alt + drag bends a curve. Alt + click removes a point. Shift ignores the grid.",
      Devices if self.flow.full=>"Select a node to compare its main input and output. Use Hold to inspect a transient.",
      Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
      Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
@@ -561,6 +613,20 @@ impl Workspace {
         }
         if matches!(self.page, Arrange | Notes) && !self.docks.manager {
             b.button("musicOpen", (90, self.h - 28, 72, 24), "Music", false);
+            if self.roll_tools() {
+                b.add("fitNotes", "tab", (168, self.h - 28, 46, 24), "Fit", "");
+                b.add(
+                    "ghostNotes",
+                    if self.timeline_ui.ghosts {
+                        "lit"
+                    } else {
+                        "tab"
+                    },
+                    (218, self.h - 28, 82, 24),
+                    "Other parts",
+                    "",
+                );
+            }
             let label = if self.page == Arrange && w >= 805 {
                 "Tools"
             } else {
@@ -815,8 +881,9 @@ impl Workspace {
         if self.notices.data.is_object() {
             self.draw_notice(&mut b);
         }
+        // Text can only be set later on an element that starts with some.
         b.html
-            .push_str("<div id='ghost' style='display:none'></div><div id='focusRing' style='display:none'></div><div id='hint' class='box nohit' style='display:none'></div></body>");
+            .push_str("<div id='ghost' style='display:none'></div><div id='focusRing' style='display:none'></div><div id='readout' class='box nohit' style='display:none'>-</div><div id='hint' class='box nohit' style='display:none'>-</div></body>");
         b
     }
     fn popup(&self, b: &mut PageMarkup, px: i32, py: i32, options: Vec<(String, &str)>) {
@@ -902,6 +969,20 @@ impl Workspace {
             );
         }
         self.place_cursor();
+        if matches!(self.page, Arrange | Automation) {
+            for lane in rows(&self.model["lanes"]) {
+                let name = format!("laneNow{}", id(&lane["id"]));
+                if let Some(k) = self.doc.element_by_id(&name)
+                    && let Some(value) = self.lane_value(lane, pos)
+                {
+                    let text = curves::reading(lane, value);
+                    self.doc.set_text(k, &text);
+                    if self.timeline_ui.now.insert(id(&lane["id"]), text.clone()) != Some(text) {
+                        self.timeline_ui.read.push(name);
+                    }
+                }
+            }
+        }
         if matches!(self.page, Mix | Arrange) {
             let meters: std::collections::HashMap<_, _> = rows(&self.meters["tracks"])
                 .iter()
@@ -1024,13 +1105,31 @@ impl Workspace {
             let p = &self.model["project"];
             let l = at(n(&p["loopStartBeats"])).max(lo);
             let r = at(n(&p["loopEndBeats"])).min(hi);
-            b.add(
-                "",
-                "nohit",
-                (l, top + 28, r - l, 3),
-                "",
-                "background:#65eed1",
-            );
+            let live = yes(&self.transport["loopEnabled"]);
+            let brace = if live { "loopBrace on" } else { "loopBrace" };
+            b.rect(&format!("nohit {brace}"), (l, top + 27, r - l, 4));
+            for x in [l, r - 2] {
+                if r - l > 8 {
+                    b.rect(&format!("nohit {brace}"), (x, top + 21, 2, 8));
+                }
+            }
+        }
+        let beat = 4. / n(&self.model["project"]["timeSignatureDenominator"]).max(1.);
+        if skip == bar && beat * self.zoom >= 13. {
+            for i in first..first + count {
+                for q in 1..(bar / beat - 1e-6).ceil() as i32 {
+                    let x = at(i as f64 * bar + q as f64 * beat);
+                    if x < lo || x + 30 >= hi {
+                        continue;
+                    }
+                    if beat * self.zoom >= 46. {
+                        let label = format!("{}.{}", i + 1, q + 1);
+                        b.text("tick minor", (x, top + 9, 40, 17), &label);
+                    } else {
+                        b.rect("nohit beat", (x, top + 20, 1, 7));
+                    }
+                }
+            }
         }
         for i in first..first + count {
             let x = at(i as f64 * skip);
@@ -1105,14 +1204,15 @@ impl Workspace {
                 line.y += self.scroll - GRID;
             }
         }
+        let key = self.key_height();
         let count_rows = if self.page == Notes {
-            ((bottom - GRID + KEY - 1) / KEY).max(0)
+            ((bottom - GRID + key - 1) / key).max(0)
         } else {
             layout.list.len() as i32
         };
         for j in 0..count_rows {
             let (y, row, index, children) = if self.page == Notes {
-                (GRID + j * KEY, KEY, 0, 0)
+                (GRID + j * key, key, 0, 0)
             } else {
                 let line = layout.list[j as usize];
                 if line.y + line.h <= grid_top {
@@ -1122,7 +1222,7 @@ impl Workspace {
                     break;
                 }
                 if let Some(i) = line.lane {
-                    self.draw_lane(b, &lanes[i], line);
+                    self.draw_lane(b, &lanes[i], &line);
                     continue;
                 }
                 (line.y, line.h, line.track.unwrap(), line.count)
@@ -1136,7 +1236,11 @@ impl Workspace {
                 let dark = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
                 b.add(
                     &format!("pitch{pitch}"),
-                    if dark { "odd" } else { "row" },
+                    match (dark, pitch % 12) {
+                        (true, _) => "odd",
+                        (_, 0) => "row octave",
+                        _ => "row",
+                    },
                     (left, y, end - left, row),
                     "",
                     "",
@@ -1153,8 +1257,13 @@ impl Workspace {
                 if dark {
                     // White keys meet halfway behind the black one.
                     b.rect("nohit seam", (0, y + row / 2, keys, 1));
-                    b.text("ebony", (0, y, keys * 5 / 8, row), &tone(pitch));
-                } else {
+                    let name = if row >= 14 {
+                        tone(pitch)
+                    } else {
+                        String::new()
+                    };
+                    b.text("ebony", (0, y, keys * 5 / 8, row), &name);
+                } else if row >= 12 || pitch % 12 == 0 {
                     b.text(
                         if pitch % 12 == 0 {
                             "pitchName root"
@@ -1312,6 +1421,8 @@ impl Workspace {
                     (id(&data[i]["id"]), (i, r.y + 3, r.h))
                 })
                 .collect();
+            let light = self.light();
+            let tempo = self.model["project"]["tempo"].as_f64().unwrap_or(120.);
             for c in rows(&self.model["clips"]) {
                 if c["view"] == "session" {
                     continue;
@@ -1332,6 +1443,9 @@ impl Workspace {
                 } else {
                     c
                 });
+                let ink = clip_ink(&color, light);
+                // Chosen clips have a thicker frame above the title.
+                let title = 19;
                 b.add(
                     &format!("clip{k}"),
                     if self.clip == k || self.group.contains(&k) {
@@ -1342,9 +1456,15 @@ impl Workspace {
                     (l, y, (r - l - 1).max(2), height - 7),
                     if sticky { "" } else { s(&c["name"]) },
                     &format!(
-                        "background:{};opacity:{};padding-right:{}px",
-                        clip_ink(&color),
-                        if c["enabled"] == false { "0.42" } else { "1" },
+                        "background:linear-gradient(180deg,{color} 0px,{color} {title}px,{0} {title}px,{0} 100%);border-color:{color}99;opacity:{1};padding-right:{2}px",
+                        ink.body,
+                        if c["enabled"] == false {
+                            "0.38"
+                        } else if yes(&data[index]["muted"]) {
+                            "0.55"
+                        } else {
+                            "1"
+                        },
                         if self.agent_clip(k) && r - l >= 89 {
                             55
                         } else {
@@ -1414,73 +1534,90 @@ impl Workspace {
                                 (area - 1) / 2 - height / 2,
                                 stride,
                                 height.max(1),
-                                preview::WAVE,
+                                [ink.content[0], ink.content[1], ink.content[2], 215],
                             );
                         }
                     }
                 }
                 // Preserve chords and adapt the preview to this clip's actual pitch range.
                 let notes = rows(&c["notes"]);
-                let (lo, hi) = notes.iter().fold((127, 0), |(lo, hi), v| {
+                let (low, high) = notes.iter().fold((127, 0), |(low, high), v| {
                     let pitch = id(&v["note"]);
-                    (lo.min(pitch), hi.max(pitch))
+                    (low.min(pitch), high.max(pitch))
                 });
                 let mut occupied = std::collections::HashSet::new();
-                for note in notes {
+                let seen = (span.beat(l as f64), span.beat(r as f64));
+                for (a, z, note) in played(c, shifted, seen, 1. / self.zoom) {
+                    let x = at(a).max(l);
+                    let stop = (span.at(z).ceil() as i32).min(r);
+                    if stop <= x {
+                        continue;
+                    }
+                    let row = if low == high {
+                        (area - 2) / 2
+                    } else {
+                        ((high - id(&note["note"])) * (area - 6) as i64 / (high - low)) as i32
+                    };
+                    if !occupied.insert((x, row)) {
+                        continue;
+                    }
+                    let loud = note["velocity"].as_i64().unwrap_or(88).clamp(0, 127);
+                    let [red, green, blue] = ink.content;
+                    preview.bar(
+                        x,
+                        row,
+                        stop - x,
+                        (area / 16).clamp(2, 6),
+                        [red, green, blue, (118 + loud) as u8],
+                    );
+                }
+                if n(&c["periodBeats"]) * self.zoom >= 8. {
                     let period = n(&c["periodBeats"]);
-                    let local = n(&note["startBeat"]) - n(&c["trimBeats"]) - n(&c["loopBase"]);
-                    let origin = if period > 0. {
-                        if !(0.0..period).contains(&(n(&note["startBeat"]) - n(&c["loopBase"]))) {
-                            continue;
+                    let mut turn =
+                        beat + period - (n(&c["trimBeats"]) + shifted).rem_euclid(period);
+                    turn += ((seen.0 - turn) / period).ceil().max(0.) * period;
+                    while turn < seen.1 {
+                        let x = at(turn);
+                        if x > l + 1 && x < r - 2 {
+                            b.add(
+                                "",
+                                "nohit",
+                                (x, y, 1, height - 7),
+                                "",
+                                "background:#0b142080",
+                            );
                         }
-                        beat + (local + shifted).rem_euclid(period)
-                    } else {
-                        beat + n(&note["startBeat"]) - (n(&c["trimBeats"]) - shifted).max(0.)
-                    };
-                    let cycle = if period > 0. {
-                        period.max(1. / self.zoom)
-                    } else {
-                        n(&c["lengthBeats"]).max(1.)
-                    };
-                    let first = if period > 0. {
-                        ((span.beat(l as f64) - origin) / cycle).floor().max(0.)
-                    } else {
-                        0.
-                    };
-                    let repeats = if period > 0. {
-                        ((r - l) as f64 / (cycle * self.zoom)).ceil() as usize + 2
-                    } else {
-                        1
-                    };
-                    for rep in 0..repeats.min(512) {
-                        let a = origin + (first + rep as f64) * cycle;
-                        if span.at(a) >= r as f64 {
-                            break;
-                        }
-                        let x = at(a).max(l);
-                        let stop = (span.at(a + n(&note["lengthBeats"])).ceil() as i32).min(r);
-                        if stop <= x {
-                            continue;
-                        }
-                        let row = if lo == hi {
-                            (area - 2) / 2
-                        } else {
-                            ((hi - id(&note["note"])) * (area - 6) as i64 / (hi - lo)) as i32
-                        };
-                        if !occupied.insert((x, row)) {
-                            continue;
-                        }
-                        let alpha = 80 + note["velocity"].as_i64().unwrap_or(88).clamp(0, 127);
-                        preview.bar(
-                            x,
-                            row,
-                            stop - x,
-                            (area / 16).clamp(2, 6),
-                            [16, 37, 56, alpha as u8],
-                        );
+                        turn += period;
                     }
                 }
                 preview.attach(b, y + 22);
+                for (field, rising) in [("fadeInSeconds", true), ("fadeOutSeconds", false)] {
+                    let wide = n(&c["audio"][field]) * tempo / 60. * self.zoom;
+                    let whole = n(&c["lengthBeats"]) * self.zoom;
+                    let edge = span.at(if rising {
+                        beat
+                    } else {
+                        beat + n(&c["lengthBeats"])
+                    });
+                    let from = if rising { edge } else { edge - wide.min(whole) };
+                    let wide = wide.min(whole).round();
+                    if wide < 4. || area < 8 || from as i32 >= r || from + wide < l as f64 {
+                        continue;
+                    }
+                    // Shade what the fade takes away, under its line.
+                    let (gone, line) = if rising {
+                        (
+                            format!("M0 0L{wide} 0L0 {area}Z"),
+                            format!("M0 {area}L{wide} 0"),
+                        )
+                    } else {
+                        (
+                            format!("M0 0L{wide} 0L{wide} {area}Z"),
+                            format!("M0 0L{wide} {area}"),
+                        )
+                    };
+                    write!(b.html,"<svg class='nohit' viewBox='0 0 {wide} {area}' style='position:absolute;left:{}px;top:{}px;width:{wide}px;height:{area}px'><path d='{gone}' fill='#0b1420' fill-opacity='0.55' stroke='none'/><path d='{line}' fill='none' stroke='{color}' stroke-width='1.5'/></svg>",from.round(),y+20).unwrap();
+                }
                 let width = (r - l - 1).max(2);
                 if self.agent_clip(k) {
                     b.rect("agentFrame nohit", (l, y, width, height - 7));
@@ -1528,27 +1665,66 @@ impl Workspace {
                     );
                 }
             }
-            for e in rows(&self.clip()["midiEvents"]) {
+            let place = |start: f64, stop: f64, pitch: i32| {
+                let y = GRID + (self.top - pitch) * key;
+                let x = (self.at(start) as i32).max(left);
+                let r = (self.at(stop) as i32).min(end);
+                (y >= GRID && y < bottom && r > x).then_some((x, y + 1, (r - x).max(2), key - 2))
+            };
+            if self.timeline_ui.ghosts {
+                let origin = self.origin();
+                let seen = (
+                    origin + self.start,
+                    origin + self.beat(end as f64).min(n(&self.clip()["lengthBeats"])),
+                );
+                let others = rows(&self.model["clips"]).iter().filter(|c| {
+                    c["type"] == "midi"
+                        && c["view"] != "session"
+                        && c["enabled"] != false
+                        && c["trackId"] != self.clip()["trackId"]
+                });
+                for c in others {
+                    let ink = tint(find(&self.model["tracks"], id(&c["trackId"])));
+                    for (a, z, note) in played(c, 0., seen, 1. / self.zoom) {
+                        if let Some(area) = place(a - origin, z - origin, id(&note["note"]) as i32)
+                        {
+                            b.add(
+                                "",
+                                "nohit ghostNote",
+                                area,
+                                "",
+                                &format!("background:{ink}"),
+                            );
+                        }
+                    }
+                }
+            }
+            for (e, copy) in self.shown_events() {
                 if e["type"] != "note" {
                     continue;
                 }
                 let k = id(&e["id"]);
-                let y = GRID + (self.top - id(&e["note"]) as i32) * KEY;
-                let x = (self.at(n(&e["beat"])) as i32).max(left);
-                let r = (self.at(n(&e["beat"]) + n(&e["lengthBeats"])) as i32).min(end);
-                if y < GRID || y >= bottom || r <= x {
+                let pitch = id(&e["note"]) as i32;
+                let beat = n(&e["beat"]);
+                let Some(area) = place(beat, beat + n(&e["lengthBeats"]), pitch) else {
                     continue;
-                }
+                };
                 b.add(
-                    &format!("note{k}"),
-                    if self.notes.selected.contains(&k) {
+                    &if copy {
+                        String::new()
+                    } else {
+                        format!("note{k}")
+                    },
+                    if copy {
+                        "nohit note chosen"
+                    } else if self.notes.selected.contains(&k) {
                         "note chosen"
                     } else {
                         "note"
                     },
-                    (x, y + 1, (r - x).max(2), KEY - 2),
-                    &if r - x >= 36 {
-                        tone(id(&e["note"]) as i32)
+                    area,
+                    &if area.2 >= 36 && key >= 14 {
+                        tone(pitch)
                     } else {
                         String::new()
                     },
@@ -1564,7 +1740,8 @@ impl Workspace {
                 if y + line.h <= grid_top || y >= grid_end {
                     continue;
                 }
-                self.automation_points(b, t, y, line.h, 0., false, &span);
+                let ink = self.lane_ink(line);
+                self.draw_curve(b, t, (y, line.h), false, &span, &ink);
                 for c in rows(&self.model["automationClips"])
                     .iter()
                     .filter(|c| c["laneId"] == t["id"])
@@ -1575,16 +1752,15 @@ impl Workspace {
                     if r <= x {
                         continue;
                     }
-                    let k = id(&c["id"]);
                     b.add(
-                        &format!("autoclip{k}"),
-                        "row",
+                        &format!("autoclip{}", id(&c["id"])),
+                        "region",
                         (x, y + 2, r - x, line.h - 4),
                         "",
-                        "background:#253a46;border:1px solid #4b8179;border-radius:5px",
+                        &format!("background:{ink}1c;border-color:{ink}88"),
                     );
-                    b.text("muted", (x + 5, y + 4, r - x - 10, 20), s(&c["name"]));
-                    self.automation_points(b, c, y, line.h, start, true, &span);
+                    b.text("muted", (x + 6, y + 3, r - x - 12, 17), s(&c["name"]));
+                    self.draw_curve(b, c, (y, line.h), true, &span, &ink);
                 }
             }
         }
@@ -1706,14 +1882,15 @@ impl Workspace {
             "bar",
             (0, y, self.w, h),
             "",
-            "background:#151d28;border-top:1px solid #435068",
+            "border-top:1px solid #435068",
         );
         for (i, title) in ["Velocity", "CC", "Bend", "Pressure"].iter().enumerate() {
-            b.button(
+            b.add(
                 &format!("express{i}"),
+                if self.expression == i { "lit" } else { "tab" },
                 (5, y + 5 + i as i32 * 29, left - 10, 25),
                 if i == 1 { "" } else { title },
-                self.expression == i,
+                "",
             );
             if i == 1 {
                 b.add(
@@ -1722,50 +1899,87 @@ impl Workspace {
                     (5, y + 34, left - 10, 25),
                     &format!("CC {}", self.cc),
                     if self.expression == 1 {
-                        "color:#142923"
+                        "color:#83f1d9"
+                    } else if self.light() {
+                        "color:#405974"
                     } else {
                         "color:#c9dae8"
                     },
                 );
             }
         }
-        if self.expression == 2 {
-            b.rect("grid", (left, y + h / 2, self.w - left, 1));
+        let full = if self.expression == 2 { 16383. } else { 127. };
+        let level = |v: f64| y + 6 + ((1. - v / full) * (h - 12) as f64) as i32;
+        for q in 0..=4 {
+            let class = if q == 2 {
+                "nohit guide mid"
+            } else {
+                "nohit guide"
+            };
+            let line = y + 6 + (h - 12) * q / 4;
+            b.rect(class, (left, line, self.w - left, 1));
         }
-        for e in rows(&self.clip()["midiEvents"])
-            .iter()
+        let length = n(&self.clip()["lengthBeats"]);
+        let bar = self.bar();
+        let mut beat = (self.start / bar).ceil() * bar;
+        while self.at(beat) < self.w as f64 && beat <= length && bar * self.zoom >= 6. {
+            b.rect("grid", (self.at(beat) as i32, y + 1, 1, h - 1));
+            beat += bar;
+        }
+        let stop = (self.at(length) as i32).max(left);
+        if stop < self.w {
+            b.rect("nohit beyond", (stop, y + 1, self.w - stop, h - 1));
+        }
+        let mut events: Vec<_> = self
+            .shown_events()
+            .into_iter()
+            .map(|(e, _)| e)
             .filter(|e| self.expression_event(e))
-        {
+            .collect();
+        events.sort_by(|a, b| n(&a["beat"]).total_cmp(&n(&b["beat"])));
+        for (i, e) in events.iter().enumerate() {
             let x = self.at(n(&e["beat"])) as i32;
+            let notes = self.expression == 0;
+            let value = n(&e[if notes { "velocity" } else { "value" }]);
+            let top = level(value);
+            let k = id(&e["id"]);
+            let chosen = notes && self.notes.selected.contains(&k);
+            if !notes {
+                // A controller holds its value until the next event.
+                let next = events.get(i + 1).map_or(length, |v| n(&v["beat"]));
+                let (l, r) = (x.max(left), (self.at(next) as i32).min(self.w));
+                let rest = level(if self.expression == 2 { 8192. } else { 0. });
+                let (from, to) = (top.min(rest), top.max(rest));
+                b.rect("nohit held", (l, from, r - l, to - from));
+                b.rect("nohit heldTop", (l, top, r - l, 2));
+            }
             if x < left || x >= self.w {
                 continue;
             }
-            let value = if self.expression == 0 {
-                n(&e["velocity"])
+            let ink = if chosen {
+                "background:#f3bf6c".into()
             } else {
-                n(&e["value"])
+                velocity_ink(if notes { value } else { 100. })
             };
-            let level = value / if self.expression == 2 { 16383. } else { 127. };
-            let top = y + 6 + ((1. - level) * (h - 12) as f64) as i32;
-            let k = id(&e["id"]);
-            b.add(
-                "",
-                "nohit",
-                (x, top, 2, y + h - 3 - top),
-                "",
-                "background:#477f7c",
-            );
+            if notes {
+                b.add("", "nohit", (x, top, 3, y + h - 3 - top), "", &ink);
+            }
             b.add(
                 &format!("value{k}"),
                 "dot",
-                (x - 4, top - 4, 9, 9),
+                (x - 3, top - 4, 9, 9),
                 "",
-                if self.notes.selected.contains(&k) {
-                    "background:#f3bf6c"
-                } else {
-                    ""
-                },
+                if chosen { "background:#f3bf6c" } else { "" },
             );
+        }
+        // Each lane names its own ends.
+        let ends = match self.expression {
+            2 => ["+8191", "0", "-8192"],
+            _ => ["127", "64", "0"],
+        };
+        for (i, text) in ends.iter().enumerate() {
+            let line = y + 1 + (h - 16) * i as i32 / 2;
+            b.text("laneScale", (self.w - 50, line, 38, 14), text);
         }
     }
     fn height_grip(&self, b: &mut PageMarkup, auto: bool, k: i64, y: i32, h: i32) {
@@ -1787,11 +2001,27 @@ impl Workspace {
         );
     }
 
-    fn draw_lane(&self, b: &mut PageMarkup, t: &V, line: lane_layout::Row) {
+    /// Fit and Other parts, where an agent's strip leaves them room.
+    pub(super) fn roll_tools(&self) -> bool {
+        self.page == Notes
+            && self.w >= if self.activity.is_object() { 900 } else { 420 }
+            && self.clip()["type"] == "midi"
+    }
+    fn lane_ink(&self, line: &lane_layout::Row) -> String {
+        let ink = line
+            .track
+            .map_or_else(|| "#75e1ce".into(), |i| tint(&self.model["tracks"][i]));
+        if !self.light() {
+            return ink;
+        }
+        let [r, g, b] = clip_ink(&ink, true).content;
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+    fn draw_lane(&self, b: &mut PageMarkup, t: &V, line: &lane_layout::Row) {
         let (left, end) = (self.left(), self.end());
         let (y, h, k) = (line.y, line.h, id(&t["id"]));
         let parent = line.track.map(|i| &self.model["tracks"][i]);
-        let color = parent.map(tint).unwrap_or_else(|| "#75e1ce".into());
+        let color = self.lane_ink(line);
         let inset = if parent.is_some() { 28 } else { 12 };
         let folded = self.page == Automation && self.folded;
         b.add(
@@ -1803,9 +2033,26 @@ impl Workspace {
                 (left, y, end - left, h)
             },
             "",
-            "background:#101924;border-bottom:1px solid #273543",
+            if self.light() {
+                "border-bottom:1px solid #bacbd9"
+            } else {
+                "background:#101924;border-bottom:1px solid #273543"
+            },
         );
-        b.add("","nohit",(0,y,left-1,h),"",&format!("background:linear-gradient(90deg,{color}16,#131d29);border-bottom:1px solid #293341"));
+        let (bed, edge) = if self.light() {
+            ("#eef3f8", "#bacbd9")
+        } else {
+            ("#131d29", "#293341")
+        };
+        b.add(
+            "",
+            "nohit",
+            (0, y, left - 1, h),
+            "",
+            &format!(
+                "background:linear-gradient(90deg,{color}16,{bed});border-bottom:1px solid {edge}"
+            ),
+        );
         if parent.is_some() {
             b.add(
                 "",
@@ -1825,7 +2072,8 @@ impl Workspace {
         let name = s(&t["name"]);
         let kind = s(&t["target"]["kind"]).replace('_', " ");
         let label = if name.is_empty() { &kind } else { name };
-        b.text("title", (inset, y + 4, left - inset - 7, 22), label);
+        let room = left - inset - if folded { 7 } else { 60 };
+        b.text("title", (inset, y + 4, room.max(20), 21), label);
         if folded {
             b.text(
                 "muted",
@@ -1837,14 +2085,18 @@ impl Workspace {
             );
             return;
         }
-        b.add(
-            "",
-            "nohit",
-            (left, y + h / 2, end - left, 1),
-            "",
-            "background:#263647",
-        );
-        if h >= 80 && left >= 100 {
+        for q in 1..4 {
+            b.rect(
+                if q == 2 {
+                    "nohit guide mid"
+                } else {
+                    "nohit guide"
+                },
+                (left, y + 6 + (h - 12) * q / 4, end - left, 1),
+            );
+        }
+        let wide = left >= 100;
+        if h >= 80 && wide {
             let detail = if parent.is_none() && kind == "tempo" {
                 "Project"
             } else if self.page == Arrange {
@@ -1855,89 +2107,47 @@ impl Workspace {
             b.add(
                 "",
                 "nohit",
-                (inset, y + 26, left - inset - 8, 19),
+                (inset, y + 25, left - inset - 50, 17),
                 detail,
-                &format!("color:{color};font-size:11px"),
+                "color:#93a5bb;font-size:11px",
             );
         }
-        b.button(
-            &format!("laneOptions{k}"),
-            (inset, y + h - 29, left - inset - 10, 21),
-            if left < 100 {
-                "..."
-            } else if t["type"] == "absolute" {
-                "Points   /   Options"
-            } else {
-                "Regions   /   Options"
-            },
-            false,
+        let foot = y + h - 29;
+        if wide {
+            // The scale the curve is drawn on, at its top, middle and bottom.
+            for (value, top) in [(1., y + 1), (0.5, y + h / 2 - 7), (0., y + h - 16)] {
+                b.text(
+                    "laneScale",
+                    (left - 58, top, 52, 14),
+                    &curves::reading(t, value),
+                );
+            }
+            b.add(
+                &format!("laneNow{k}"),
+                "nohit laneNow",
+                (inset, foot, left - inset - 92, 22),
+                &self
+                    .lane_value(t, n(&self.transport["positionBeats"]))
+                    .map_or(String::new(), |v| curves::reading(t, v)),
+                &format!("color:{color}"),
+            );
+        }
+        let options = format!("laneOptions{k}");
+        let place = if wide {
+            (left - 88, foot, 26, 21)
+        } else {
+            (inset, foot, left - inset - 8, 21)
+        };
+        b.icon(
+            &options,
+            "tab",
+            place,
+            (icons::MORE, 14, "soft"),
+            "Lane options",
         );
         self.height_grip(b, true, k, y, h);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn automation_points(
-        &self,
-        b: &mut PageMarkup,
-        t: &V,
-        y: i32,
-        h: i32,
-        start: f64,
-        clip: bool,
-        span: &Span,
-    ) {
-        let mut prev: Option<(i32, i32, &str)> = None;
-        for (i, p) in rows(&t["points"]).iter().enumerate() {
-            let x = span.at(start + n(&p["beatPosition"])).floor() as i32;
-            let py = y + 6 + ((1. - n(&p["value"])) * (h - 12) as f64) as i32;
-            if let Some((px, yy, curve)) = prev {
-                let a = px.max(span.lo);
-                let z = x.min(span.hi);
-                if a < z {
-                    let gradient = if curve == "step" {
-                        0.
-                    } else {
-                        (py - yy) as f64 / (x - px) as f64
-                    };
-                    let ay = yy as f64 + (a - px) as f64 * gradient;
-                    let width = (z - a) as f64;
-                    b.add(
-                        "",
-                        "nohit",
-                        (a, ay as i32, width.hypot(width * gradient) as i32, 2),
-                        "",
-                        &format!(
-                            "background:#699f98;transform-origin:0 0;transform:rotate({}deg)",
-                            gradient.atan().to_degrees()
-                        ),
-                    );
-                    if curve == "step" && x <= span.hi {
-                        b.add(
-                            "",
-                            "nohit",
-                            (x, yy.min(py), 2, (py - yy).abs()),
-                            "",
-                            "background:#699f98",
-                        );
-                    }
-                }
-            }
-            prev = Some((x, py, s(&p["curve"])));
-            if x >= span.lo && x < span.hi {
-                b.add(
-                    &format!(
-                        "{}{}_{i}",
-                        if clip { "localpoint" } else { "point" },
-                        id(&t["id"])
-                    ),
-                    "dot",
-                    (x - 5, py - 5, 11, 11),
-                    "",
-                    "",
-                );
-            }
-        }
-    }
     fn switches(&self, b: &mut PageMarkup, t: &V, x: i32, y: i32) {
         for (j, (key, field, label)) in [
             ("mute", "muted", "M"),
@@ -2466,8 +2676,16 @@ impl Workspace {
                     if self.track == k { "lit" } else { "item" },
                     (14, y, mid - 24, 30),
                     s(&t["name"]),
-                    if self.agent_track(k){"background:linear-gradient(90deg,#342a50,#252139);border-left:3px solid #b69aff;padding-right:103px"}else{""},
+                    &if self.agent_track(k) {
+                        "background:linear-gradient(90deg,#342a50,#252139);border-left:3px solid #b69aff;padding-right:103px".into()
+                    } else {
+                        format!("justify-content:flex-start;padding-left:12px;border-left:4px solid {}", tint(t))
+                    },
                 );
+                let count = self.track_devices(k).len();
+                if count > 0 && !self.agent_track(k) {
+                    b.text("laneScale", (mid - 70, y, 48, 30), &count.to_string());
+                }
                 self.presence(b, k, mid - 18, y + 7, false);
                 y += 34;
             }

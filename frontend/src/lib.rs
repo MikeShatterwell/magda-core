@@ -18,6 +18,7 @@ mod collaboration;
 mod console;
 mod controllers;
 mod curve;
+mod curves;
 mod devices;
 mod docks;
 mod flow;
@@ -330,6 +331,12 @@ impl Workspace {
         (n(&p["timeSignatureNumerator"]).max(1.) * 4. / n(&p["timeSignatureDenominator"]).max(1.))
             .max(0.125)
     }
+    /// Whether the page is light enough to need dark ink on it.
+    fn light(&self) -> bool {
+        let base = id(&self.model["appearance"]["base"]);
+        !matches!(s(&self.model["preferences"]["Theme"]), "" | "dark")
+            && ((base >> 16) & 255) * 3 + ((base >> 8) & 255) * 6 + (base & 255) > 1400
+    }
     fn expression_height(&self) -> i32 {
         if self.page == Notes && self.h >= 460 {
             125
@@ -616,6 +623,10 @@ impl Workspace {
         }
         self.check_gallery();
         self.validate_graph();
+        let pictures = rows(&self.model["devices"]).iter();
+        self.slots
+            .pictures
+            .follow(pictures.map(|d| s(&d["picture"]).to_owned()).collect());
         if !rows(&self.model["devices"])
             .iter()
             .any(|d| d["devicePath"] == self.device && id(&d["trackId"]) == self.track)
@@ -626,6 +637,9 @@ impl Workspace {
         }
         if recentre {
             self.enter(self.page);
+        }
+        if self.press.is_none() {
+            self.drop_drafts();
         }
         self.rebuild = true;
     }
@@ -813,6 +827,7 @@ impl Workspace {
             "snapshot" | "tick" => {
                 self.project_status(&data);
                 self.refresh_gallery();
+                self.rebuild |= self.slots.pictures.update(&self.slots.framed);
                 if pulse && !self.docks.detached && !self.pane() && self.press.is_none() {
                     self.rebuild |= self.projects.refresh();
                 }
@@ -944,6 +959,7 @@ impl Workspace {
                     self.notes.added(&data["value"]);
                 }
                 if let Some(e) = data["error"].as_str() {
+                    self.drop_drafts();
                     self.status = e.into();
                     self.slots.after = None;
                     if data["op"] == "tracks.create" {
@@ -1106,6 +1122,7 @@ impl Workspace {
                 }
                 self.board.sheets = page.sheets;
                 self.dials = page.dials;
+                self.slots.framed = page.framed;
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
                 self.doc = Document::from_html("workspace.html", &page.html);
@@ -1115,8 +1132,9 @@ impl Workspace {
                 self.refresh_flow();
                 self.update_loading();
                 if self.catalog.is_array() {
-                    self.gallery.pictures.attach(&mut self.doc);
+                    self.gallery.pictures.attach(&mut self.doc, "editor");
                 }
+                self.slots.pictures.attach(&mut self.doc, "chain");
                 self.targets = page
                     .targets
                     .into_iter()
@@ -1131,6 +1149,7 @@ impl Workspace {
                     })
                     .collect();
                 self.rebuild = false;
+                self.timeline_ui.now.clear();
                 self.dirty = true;
                 self.sound_fresh();
             }
@@ -1174,6 +1193,9 @@ impl Workspace {
                         if current != previous {
                             self.strips.extend(current);
                         }
+                    }
+                    for name in std::mem::take(&mut self.timeline_ui.read) {
+                        self.strips.extend(self.control_bounds(&name));
                     }
                     if levels && self.page == Arrange {
                         self.strips.push((
@@ -1220,6 +1242,7 @@ impl Workspace {
         (end > x && bottom > y).then_some((x, y, end - x, bottom - y))
     }
     fn render(&mut self) -> Option<&[u8]> {
+        let mut painted = vec![];
         if self.dirty {
             let dy = self.scroll - self.timeline_ui.painted_scroll;
             let dx = self.start_px() - self.timeline_ui.painted_start;
@@ -1250,6 +1273,7 @@ impl Workspace {
                 self.reuse_frame(dx, dy);
             }
             self.timeline_ui.unhovered.clear();
+            painted = self.cover_dials();
             let (frame, engine) = self.doc.current_with_engine()?;
             self.renderer.set_backdrop(ruin::style::values::Color::rgba(
                 16. / 255.,
@@ -1281,7 +1305,7 @@ impl Workspace {
             }
         }
         if self.dirty && !self.dials.is_empty() {
-            self.shade_dials();
+            self.shade_dials(&painted);
         }
         if self.dirty || self.visuals.dirty {
             self.shade();

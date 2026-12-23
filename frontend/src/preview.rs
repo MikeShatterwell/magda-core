@@ -5,7 +5,6 @@ use crate::view::PageMarkup;
 use ruin::image::Image;
 use std::{fmt::Write, sync::Arc};
 
-pub(super) const WAVE: [u8; 4] = [24, 41, 59, 158];
 struct Bar {
     x: i32,
     y: i32,
@@ -51,11 +50,10 @@ impl Preview {
         // a long, mostly transparent image. Keep isolated notes rounded.
         if self.bars.len() <= 6 || self.width > self.bars.len() * 24 {
             for Bar { x, y, w, h, ink } in self.bars {
-                let style = if ink == WAVE {
-                    "background:#18293b9e".to_owned()
-                } else {
-                    format!("background:#102538{:02x};border-radius:1px", ink[3])
-                };
+                let [red, green, blue, alpha] = ink;
+                let style = format!(
+                    "background:#{red:02x}{green:02x}{blue:02x}{alpha:02x};border-radius:1px"
+                );
                 page.add("", "nohit", (self.left + x, top + y, w, h), "", &style);
             }
             return;

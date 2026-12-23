@@ -15,6 +15,8 @@ pub(super) const PLUS: &str = "<path d='M8 3v10M3 8h10'/>";
 pub(super) const MINUS: &str = "<path d='M3 8h10'/>";
 pub(super) const LEFT: &str = "<path d='M10 3.5L5.5 8l4.5 4.5'/>";
 pub(super) const RIGHT: &str = "<path d='M6 3.5L10.5 8 6 12.5'/>";
+pub(super) const MORE: &str = "<circle class='f' cx='3.5' cy='8' r='0.8'/><circle class='f' cx='8' cy='8' r='0.8'/><circle class='f' cx='12.5' cy='8' r='0.8'/>";
+pub(super) const OPEN: &str = "<path d='M9.5 3H13v3.5M13 3L7.5 8.5M7 4H3.5v8.5H12V9'/>";
 pub(super) const CHECK: &str = "<path d='M3 8.5l3.2 3.2L13 4.8'/>";
 
 /// Draws `shape` centred in `area`, over whatever takes the clicks. `ink` is

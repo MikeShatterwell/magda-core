@@ -66,7 +66,7 @@ impl Workspace {
                     ("laneValue", "Enter exact value"),
                     ("laneLinear", "Linear"),
                     ("laneStep", "Step"),
-                    ("laneBezier", "Bezier"),
+                    ("laneBezier", "Smooth (bezier)"),
                     ("laneCorner", "Hard corner"),
                     ("laneDrop", "Delete point"),
                 ]),
@@ -88,51 +88,63 @@ impl Workspace {
                 }
             }
         }
-        let h = choices.len() as i32 * 34 + 12;
+        let warns = |key: &str| {
+            matches!(
+                key,
+                "laneDrop" | "laneRemove" | "laneClear" | "laneDelete" | "laneConfirm"
+            )
+        };
+        let first_warning = choices.iter().position(|(key, _)| warns(key));
+        let h = choices.len() as i32 * 29 + 12 + if first_warning.is_some() { 9 } else { 0 };
+        let curve = matches!(m.kind.as_str(), "point" | "localpoint")
+            .then(|| self.curve_points(m.kind == "localpoint", m.id))
+            .and_then(|points| points.get(m.point).map(|p| s(&p["curve"]).to_owned()));
+        let current = curve.map(|curve| match curve.as_str() {
+            "step" => "laneStep",
+            "bezier" => "laneBezier",
+            "hard_corner" => "laneCorner",
+            _ => "laneLinear",
+        });
         let left = x.clamp(4, (self.w - 244).max(4));
         let top = y.clamp(4, (self.h - h - 6).max(4));
-        b.add(
-            "dismiss",
-            "",
-            (0, 0, self.w, self.h),
-            "",
-            "background:#080d1455",
-        );
-        b.add("laneMenu", "sheet", (left, top, 238, h), "", "");
+        b.add("dismiss", "", (0, 0, self.w, self.h), "", "");
+        b.add("laneMenu", "sheet menu", (left, top, 238, h), "", "");
         for (i, (key, title)) in choices.iter().enumerate() {
+            let below = first_warning.is_some_and(|k| i >= k);
+            let y = top + 6 + i as i32 * 29 + if below { 9 } else { 0 };
+            if first_warning == Some(i) && i > 0 {
+                b.rect("nohit rule", (left + 10, y - 5, 218, 1));
+            }
+            let on = current == Some(*key);
             b.add(
                 key,
-                if *key == "laneConfirm" {
-                    "danger"
+                if warns(key) {
+                    "menuRow warn"
+                } else if on {
+                    "menuRow on"
                 } else {
-                    "item"
+                    "menuRow"
                 },
-                (left + 6, top + 6 + i as i32 * 34, 226, 31),
+                (left + 6, y, 226, 28),
                 title,
                 "",
             );
+            let hint = match *key {
+                "laneDrop" => "Alt + click",
+                "laneValue" => "Double-click",
+                _ => "",
+            };
+            b.text("menuKey", (left + 130, y, 95, 28), hint);
         }
     }
     fn edit_point(&self, key: &str, value: Option<f64>) -> V {
         let m = &self.lane_menu;
-        let local = m.kind == "localpoint";
-        let data = find(
-            &self.model[if local { "automationClips" } else { "lanes" }],
-            m.id,
-        );
-        let mut points: Vec<_> = rows(&data["points"])
-            .iter()
-            .map(
-                |p| json!({"beatPosition":p["beatPosition"],"value":p["value"],"curve":p["curve"]}),
-            )
-            .collect();
+        let region = m.kind == "localpoint";
+        let mut points = self.curve_points(region, m.id);
         let Some(point) = points.get_mut(m.point) else {
             return V::Null;
         };
         if let Some(value) = value {
-            if !(0.0..=1.0).contains(&value) {
-                return V::Null;
-            }
             point["value"] = json!(value);
         } else if key == "laneDrop" {
             points.remove(m.point);
@@ -143,18 +155,34 @@ impl Workspace {
                 "laneCorner" => "hard_corner",
                 _ => "linear",
             });
+            // Choosing a plain line straightens one that was bent.
+            if key == "laneLinear" {
+                point.as_object_mut().unwrap().remove("tension");
+                if point["shape"].is_array() {
+                    point["shape"][2] = json!(0.);
+                    point["shape"][3] = json!(0.);
+                }
+            }
         }
-        if local {
-            op(
-                "automation.updateClip",
-                json!({"clipId":m.id,"points":points}),
-            )
+        self.write_curve(region, m.id, points)
+    }
+    /// The point under the pointer, read in its target's units.
+    pub(super) fn point_hint(&self) -> Option<String> {
+        let (what, key) = input::split(&self.nav.hover);
+        let region = what == "localpoint";
+        let i: usize = self.nav.hover.split('_').nth(1)?.parse().ok()?;
+        let points = self.curve_points(region, key);
+        let point = points.get(i)?;
+        let start = if region {
+            n(&find(&self.model["automationClips"], key)["startBeat"])
         } else {
-            op(
-                "automation.setPoints",
-                json!({"laneId":m.id,"points":points}),
-            )
-        }
+            0.
+        };
+        Some(format!(
+            "{}   {}",
+            curves::reading(self.curve_lane(region, key), n(&point["value"])),
+            self.position_text(start + n(&point["beatPosition"]), self.bar())
+        ))
     }
     pub(super) fn lane_submit(&self, field: &str, text: &str) -> V {
         let k = self.lane_menu.id;
@@ -172,10 +200,10 @@ impl Workspace {
                         json!({"clipId":k,"loopLengthBeats":x}),
                     )
                 }),
-            "Point value (0 - 1)" => text
-                .parse()
-                .ok()
-                .map_or(V::Null, |v| self.edit_point("", Some(v))),
+            _ if field.starts_with("Point value") => {
+                let lane = self.curve_lane(self.lane_menu.kind == "localpoint", k);
+                curves::typed(lane, text).map_or(V::Null, |v| self.edit_point("", Some(v)))
+            }
             _ => V::Null,
         }
     }
@@ -230,14 +258,12 @@ impl Workspace {
                 );
             }
             "laneValue" | "laneLength" | "laneRename" => {
-                self.editing = Some(
-                    match key {
-                        "laneValue" => "Point value (0 - 1)",
-                        "laneLength" => "Loop length (beats)",
-                        _ => "Region name",
-                    }
-                    .into(),
-                );
+                let lane = self.curve_lane(self.lane_menu.kind == "localpoint", k);
+                self.editing = Some(match key {
+                    "laneValue" => format!("Point value ({})", curves::range(lane)),
+                    "laneLength" => "Loop length (beats)".into(),
+                    _ => "Region name".into(),
+                });
                 self.query.clear();
             }
             "laneLinear" | "laneStep" | "laneBezier" | "laneCorner" | "laneDrop" => {

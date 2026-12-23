@@ -19,6 +19,9 @@ pub(super) struct Slots {
     pub back: Option<Page>,
     pub first: usize,
     pub page: usize,
+    /// Captures of the plug-in windows in view, by device index.
+    pub pictures: thumbnails::Thumbnails,
+    pub framed: Vec<usize>,
 }
 type Bounds = (i32, i32, i32, i32);
 const ROW: i32 = 31;
@@ -429,8 +432,14 @@ impl Workspace {
             );
             return;
         };
-        let columns = (w / 165).clamp(1, 3);
-        let lines = ((h - 32) / 28).max(0);
+        // Knobs where a whole row of them fits, bars in a shallower strip.
+        let knobs = h >= 122 && w >= 240;
+        let columns = if knobs {
+            (w / 78).min(12)
+        } else {
+            (w / 165).clamp(1, 3)
+        };
+        let lines = ((h - 32) / if knobs { 90 } else { 28 }).max(0);
         let all = rows(&self.params);
         let mut shown: Vec<_> = (0..all.len())
             .filter(|k| yes(&all[*k]["visible"]))
@@ -488,6 +497,16 @@ impl Workspace {
             let p = &all[k];
             let draft = self.rack.panel.draft.filter(|v| v.0 == k).map(|v| v.1);
             let value = draft.unwrap_or_else(|| n(&p["currentValue"]));
+            if knobs {
+                let area = (
+                    x + j as i32 % columns * cell,
+                    y + 32 + j as i32 / columns * 90,
+                    cell - 6,
+                    86,
+                );
+                self.slot_knob(b, k, value, draft, area);
+                continue;
+            }
             let (px, py) = (
                 x + j as i32 / lines.max(1) * cell,
                 y + 32 + j as i32 % lines.max(1) * 28,
@@ -526,6 +545,46 @@ impl Workspace {
                 &format!("background:{}", chain::ink(&self.model["devices"][i])),
             );
         }
+    }
+    fn slot_knob(
+        &self,
+        b: &mut PageMarkup,
+        k: usize,
+        value: f64,
+        draft: Option<f64>,
+        (x, y, w, h): Bounds,
+    ) {
+        let (p, d) = (&self.params[k], &self.model["devices"]);
+        let device = self.selected_device().map_or(&V::Null, |i| &d[i]);
+        let name = s(&p["name"]);
+        let key = format!("param{k}");
+        b.add(&key, "knobCell", (x, y, w, h), "", "");
+        b.controls.push((
+            key.clone(),
+            format!("{name} {}", instrument::display(p, value, draft.is_some())),
+        ));
+        let size = 46;
+        b.dials.push(visuals::Dial {
+            key,
+            x: x + (w - size) / 2,
+            y: y + 3,
+            size,
+            value: instrument::position(p, draft).clamp(0., 1.) as f32,
+            group: if yes(&device["bypassed"]) {
+                6
+            } else if yes(&device["instrument"]) {
+                4
+            } else {
+                0
+            },
+        });
+        b.text("nohit knobName", (x + 1, y + 50, w - 2, 16), name);
+        let reading = if draft.is_some() {
+            instrument::display(p, value, true)
+        } else {
+            chain::reading(p)
+        };
+        b.text("nohit knobValue", (x + 1, y + 66, w - 2, 16), &reading);
     }
     pub(super) fn mixer_side(&self) -> i32 {
         if self.w >= 1000 && !self.track().is_null() {

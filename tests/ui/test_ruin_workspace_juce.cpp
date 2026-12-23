@@ -532,6 +532,7 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/core/TrackManager.hpp"
     #include "magda/daw/core/UndoManager.hpp"
     #include "magda/daw/ui/windows/MonolithRecorder.hpp"
+    #include "magda/daw/ui/windows/RuinAutomation.hpp"
     #include "magda/daw/ui/windows/RuinCurve.hpp"
     #include "magda/daw/ui/windows/RuinMaster.hpp"
     #include "magda/daw/ui/windows/RuinMedia.hpp"
@@ -742,6 +743,47 @@ class RustDesktopTest final : public juce::UnitTest {
             expectWithinAbsoluteError(tracks.getMasterChannel().volume, before.volume, 0.001f);
             expectWithinAbsoluteError(tracks.getMasterChannel().pan, before.pan, 0.001f);
             expect(tracks.getMasterChannel().muted == before.muted);
+        }
+        beginTest("Desktop curve edits keep bends and handles and undo in one step");
+        {
+            auto& automation = AutomationManager::getInstance();
+            const auto lane = automation.createLane(
+                AutomationTarget::trackPan(TrackManager::getInstance().getTracks().front().id),
+                AutomationLaneType::Absolute);
+            automation.addPoint(lane, 1.0, 0.35);
+            const auto before = automation.getLane(lane)->absolutePoints;
+            const auto edit = [&](const juce::String& points) {
+                return ruin_automation::write(juce::JSON::parse(
+                    "{\"laneId\":" + juce::String(lane) + ",\"points\":" + points + "}"));
+            };
+            expect(edit(R"([{"beatPosition":4,"value":0.9,"curve":"bezier","shape":[-1,-0.2,0,0]},
+                            {"beatPosition":2,"value":0.2,"curve":"linear","tension":1.2}])"));
+            const auto& points = automation.getLane(lane)->absolutePoints;
+            expectEquals(static_cast<int>(points.size()), 2);
+            if (points.size() == 2) {
+                expectWithinAbsoluteError(points[0].tension, 1.2, 1.0e-9);
+                expect(points[1].curveType == AutomationCurveType::Bezier);
+                expectWithinAbsoluteError(points[1].inHandle.beatOffset, -1.0, 1.0e-9);
+            }
+            // What the desktop reads back is what it sent.
+            auto row = juce::JSON::parse(R"({"points":[{},{}]})");
+            row.getDynamicObject()->setProperty("id", lane);
+            ruin_automation::annotate(juce::Array<juce::var>{row}, {});
+            expectWithinAbsoluteError(static_cast<double>(row["points"][0]["tension"]), 1.2,
+                                      1.0e-9);
+            expectWithinAbsoluteError(static_cast<double>(row["points"][1]["shape"][1]), -0.2,
+                                      1.0e-9);
+            expect(!edit(R"([{"beatPosition":-1,"value":0.5}])"));
+            expect(!edit(R"([{"beatPosition":1,"value":1.5}])"));
+            expect(!edit("7"));
+            UndoManager::getInstance().undo();
+            const auto& restored = automation.getLane(lane)->absolutePoints;
+            expectEquals(restored.size(), before.size());
+            expect(std::ranges::equal(restored, before, [](const auto& a, const auto& b) {
+                return a.id == b.id && a.beatPosition == b.beatPosition && a.value == b.value &&
+                       a.tension == b.tension;
+            }));
+            automation.deleteLane(lane);
         }
         beginTest("Piano roll duplicates and transposes only the pasted selection");
         event(R"({"kind":"key","key":"a","ctrl":true})");

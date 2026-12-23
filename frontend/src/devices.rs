@@ -407,7 +407,7 @@ impl Workspace {
                 }
                 let pw = if small { w } else { w - 208 };
                 let display = if s(&v["displayValue"]).is_empty() {
-                    format!("{:.3} {}", n(&v["currentValue"]), s(&v["unit"]))
+                    chain::reading(v)
                 } else {
                     s(&v["displayValue"]).to_owned()
                 };
@@ -429,17 +429,19 @@ impl Workspace {
                     &display,
                     false,
                 );
-                b.button(
+                b.add(
                     &format!("rackReset{i}"),
+                    "tab",
                     (x + w - 101, y, 50, 30),
                     "Reset",
-                    false,
+                    "",
                 );
-                b.button(
+                b.add(
                     &format!("rackAuto{i}"),
+                    "tab",
                     (x + w - 47, y, 47, 30),
                     "Auto",
-                    false,
+                    "",
                 );
                 y += 40;
             }

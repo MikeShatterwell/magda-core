@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use std::collections::BTreeSet;
-use view::{GRID, KEY};
+use view::GRID;
 
 #[derive(Default)]
 pub(super) struct NoteEditor {
     pub selected: BTreeSet<i64>,
     pub paste_at: Option<f64>,
     clipboard: Vec<V>,
+    /// Events as a drag would leave them, and whether they are copies.
+    pub draft: Option<(Vec<V>, bool)>,
     // An add returns the whole clip. Remember existing IDs to select only the
     // new notes, even if they have the same pitch and time as existing ones.
     adding: Option<(i64, BTreeSet<i64>)>,
@@ -17,6 +19,7 @@ impl NoteEditor {
         self.selected.clear();
         self.paste_at = None;
         self.adding = None;
+        self.draft = None;
     }
     pub fn select(&mut self, k: i64, extend: bool, keep_group: bool) {
         if extend {
@@ -55,16 +58,17 @@ impl Workspace {
         } else {
             BTreeSet::new()
         };
+        let key = self.key_height();
         for e in rows(&self.clip()["midiEvents"]) {
             if e["type"] != "note" {
                 continue;
             }
             let beat = n(&e["beat"]);
-            let row = (GRID + (self.top - id(&e["note"]) as i32) * KEY) as f64;
+            let row = (GRID + (self.top - id(&e["note"]) as i32) * key) as f64;
             if beat < right
                 && beat + n(&e["lengthBeats"]) > left
                 && row < bottom
-                && row + KEY as f64 > top
+                && row + key as f64 > top
             {
                 selected.insert(id(&e["id"]));
             }
@@ -128,28 +132,141 @@ impl Workspace {
         velocity: Option<i64>,
         copy: bool,
     ) -> V {
-        let mut events = self.selected_events();
-        let first = events
-            .iter()
-            .map(|e| n(&e["beat"]))
-            .fold(f64::INFINITY, f64::min);
-        let delta = beats.max(-first);
-        for e in &mut events {
-            if let Some(by) = velocity {
-                e["velocity"] = json!((id(&e["velocity"]) + by).clamp(1, 127));
-            } else if edge == 1 {
-                e["lengthBeats"] = json!(n(&e["lengthBeats"]) + beats);
-            } else {
-                e["beat"] = json!(n(&e["beat"]) + delta);
-                if edge == -1 {
-                    e["lengthBeats"] = json!(n(&e["lengthBeats"]) - delta);
-                } else {
-                    e["note"] = json!(id(&e["note"]) + pitch);
-                }
-            }
-        }
+        let events = moved(self.selected_events(), edge, beats, pitch, velocity);
         self.write_notes(events, copy)
     }
+    /// Notes with any drag in progress applied. A copy keeps its original too.
+    pub(super) fn shown_events(&self) -> Vec<(&V, bool)> {
+        let stored = rows(&self.clip()["midiEvents"]);
+        let Some((draft, copy)) = &self.notes.draft else {
+            return stored.iter().map(|e| (e, false)).collect();
+        };
+        let edited: std::collections::HashMap<_, _> =
+            draft.iter().map(|e| (id(&e["id"]), e)).collect();
+        let mut list: Vec<_> = stored
+            .iter()
+            .map(|e| {
+                let moved = edited.get(&id(&e["id"])).filter(|_| !copy);
+                (moved.copied().unwrap_or(e), false)
+            })
+            .collect();
+        if *copy {
+            list.extend(draft.iter().map(|e| (e, true)));
+        }
+        list
+    }
+    /// What releasing this note or controller drag would write.
+    pub(super) fn note_draft(
+        &self,
+        p: &Press,
+        x: f64,
+        y: f64,
+        shift: bool,
+    ) -> Option<(Vec<V>, bool)> {
+        let (what, k) = input::split(&p.target);
+        let (dx, dy) = (x - p.x, y - p.y);
+        if dx.hypot(dy) <= 3. {
+            return None;
+        }
+        let held = find(&self.clip()["midiEvents"], k);
+        let events = if self.notes.selected.contains(&k) {
+            self.selected_events()
+        } else {
+            vec![held.clone()]
+        };
+        if what == "note" {
+            let copy = p.alt && !shift && p.edge == 0;
+            let pitch = -(dy / self.key_height() as f64).round() as i64;
+            let velocity = shift.then_some(-(dy as i64));
+            let beats = self.snap(dx / self.zoom);
+            return Some((moved(events, p.edge, beats, pitch, velocity), copy));
+        }
+        let value = self.expression_value(y);
+        if self.expression == 0 {
+            let by = value.max(1) - id(&held["velocity"]);
+            return Some((moved(events, 0, 0., 0, Some(by)), false));
+        }
+        let mut event = held.clone();
+        event["value"] = json!(value);
+        if dx.abs() > 3. {
+            let beat = self.snap(self.beat(x));
+            event["beat"] = json!(beat.min(n(&self.clip()["lengthBeats"])));
+        }
+        Some((vec![event], false))
+    }
+    pub(super) fn expression_value(&self, y: f64) -> i64 {
+        let max = if self.expression == 2 { 16383. } else { 127. };
+        let ratio = ((self.h - 37) as f64 - y) / (self.expression_height() - 12) as f64;
+        (ratio.clamp(0., 1.) * max).round() as i64
+    }
+    /// The selection in one line, for the footer.
+    pub(super) fn notes_chosen(&self) -> String {
+        if self.page != Notes || self.notes.selected.is_empty() {
+            return String::new();
+        }
+        let events = self.selected_events();
+        let ends = |key: &str| {
+            let all = events.iter().map(|e| id(&e[key]));
+            (all.clone().min().unwrap_or(0), all.max().unwrap_or(0))
+        };
+        let span = |a: String, z: String| if a == z { a } else { format!("{a} to {z}") };
+        let (low, high) = ends("note");
+        let (soft, loud) = ends("velocity");
+        format!(
+            "{} {}  ·  {}  ·  Velocity {}",
+            events.len(),
+            if events.len() == 1 { "note" } else { "notes" },
+            span(view::tone(low as i32), view::tone(high as i32)),
+            span(soft.to_string(), loud.to_string())
+        )
+    }
+    /// Frame the clip: its whole length, and every pitch it plays.
+    pub(super) fn fit_notes(&mut self, least: f64) {
+        let clip = self.clip();
+        let length = n(&clip["lengthBeats"]);
+        if clip["type"] != "midi" || length <= 0. {
+            return;
+        }
+        let pitches = rows(&clip["midiEvents"])
+            .iter()
+            .filter(|e| e["type"] == "note")
+            .map(|e| id(&e["note"]) as i32);
+        let low = pitches.clone().min().unwrap_or(60);
+        let high = pitches.max().unwrap_or(60);
+        let room = self.h - 31 - self.expression_height() - GRID;
+        let width = (self.end() - self.left() - 54).max(40) as f64;
+        self.zoom = (width / length).clamp(least, 192.);
+        self.start = 0.;
+        let rows = high - low + 5;
+        self.timeline_ui.key = (room / rows.max(1)).clamp(10, view::KEY);
+        let shown = room / self.key_height();
+        self.top = ((low + high + shown) / 2).clamp(shown.min(127), 127);
+        self.rebuild = true;
+    }
+}
+fn moved(mut events: Vec<V>, edge: i8, beats: f64, pitch: i64, velocity: Option<i64>) -> Vec<V> {
+    let first = events
+        .iter()
+        .map(|e| n(&e["beat"]))
+        .fold(f64::INFINITY, f64::min);
+    let delta = beats.max(-first);
+    for e in &mut events {
+        if let Some(by) = velocity {
+            e["velocity"] = json!((id(&e["velocity"]) + by).clamp(1, 127));
+        } else if edge == 1 {
+            e["lengthBeats"] = json!(n(&e["lengthBeats"]) + beats);
+        } else {
+            e["beat"] = json!(n(&e["beat"]) + delta);
+            if edge == -1 {
+                e["lengthBeats"] = json!(n(&e["lengthBeats"]) - delta);
+            } else {
+                e["note"] = json!(id(&e["note"]) + pitch);
+            }
+        }
+    }
+    events
+}
+impl Workspace {
     pub(super) fn note_action(&mut self, name: &str) -> V {
         self.rebuild = true;
         self.status.clear();

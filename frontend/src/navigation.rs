@@ -2,6 +2,8 @@
 use super::*;
 #[derive(Default)]
 pub(super) struct Navigation {
+    /// Where a drag has reached, and whether Shift frees it from the grid.
+    pub drag: Option<(f64, f64, bool)>,
     pub items: Vec<(String, String)>,
     pub current: Option<String>,
     pub hover: String,
@@ -265,6 +267,22 @@ impl Workspace {
         }
     }
     pub(super) fn draw_navigation(&mut self) {
+        if let Some(k) = self.doc.element_by_id("readout") {
+            let style = if let (Some(text), Some((x, y, _))) = (self.drag_note(), self.nav.drag) {
+                let width = text.chars().count() as i32 * 7 + 22;
+                let x = (x as i32 + 14).min(self.w - width - 6).max(0);
+                let y = if y > 175. {
+                    y as i32 - 36
+                } else {
+                    y as i32 + 20
+                };
+                self.doc.set_text(k, &text);
+                format!("left:{x}px;top:{y}px;width:{width}px;height:25px")
+            } else {
+                "display:none".into()
+            };
+            self.doc.set_attr(k, "style", Some(&style));
+        }
         if let Some(k) = self.doc.element_by_id("focusRing") {
             let rect = self
                 .nav
@@ -295,6 +313,7 @@ impl Workspace {
                     "heightTrack" | "heightAuto" => {
                         Some("Drag to resize / Double-click to reset".into())
                     }
+                    "point" | "localpoint" => self.point_hint(),
                     _ => self
                         .nav
                         .items
