@@ -266,6 +266,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "profiling"
+version = "1.0.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -305,8 +311,8 @@ dependencies = [
 
 [[package]]
 name = "ruin"
-version = "0.185.1"
-source = "git+https://github.com/Azazel-Labs/Ruin.git?rev=5423bc18f19992c1ce69d5bcfdc6d842a300a064#5423bc18f19992c1ce69d5bcfdc6d842a300a064"
+version = "0.205.0"
+source = "git+https://github.com/Azazel-Labs/Ruin.git?rev=e3c03f38138c67e973fa854232170b6e6b4a4186#e3c03f38138c67e973fa854232170b6e6b4a4186"
 dependencies = [
  "brotli-decompressor",
  "bytemuck",
@@ -314,6 +320,7 @@ dependencies = [
  "glyphux-gpu",
  "image-webp",
  "png",
+ "profiling",
  "smallvec",
  "zune-jpeg",
 ]
