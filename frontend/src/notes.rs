@@ -76,14 +76,14 @@ impl Workspace {
         self.notes.selected = selected;
         self.notes.paste_at = None;
     }
-    fn selected_events(&self) -> Vec<V> {
+    pub(super) fn selected_events(&self) -> Vec<V> {
         rows(&self.clip()["midiEvents"])
             .iter()
             .filter(|e| e["type"] == "note" && self.notes.selected.contains(&id(&e["id"])))
             .cloned()
             .collect()
     }
-    fn write_notes(&mut self, mut events: Vec<V>, add: bool) -> V {
+    pub(super) fn write_notes(&mut self, mut events: Vec<V>, add: bool) -> V {
         if events.is_empty() {
             return V::Null;
         }
@@ -132,7 +132,13 @@ impl Workspace {
         velocity: Option<i64>,
         copy: bool,
     ) -> V {
-        let events = moved(self.selected_events(), edge, beats, pitch, velocity);
+        let lock = self.scale_lock().filter(|_| pitch % 12 != 0);
+        let shift = |p: i64| match lock {
+            // An arrow key moves one degree, whatever its size in semitones.
+            Some(s) => s.step(p, pitch.signum()),
+            None => p + pitch,
+        };
+        let events = moved(self.selected_events(), edge, beats, shift, velocity);
         self.write_notes(events, copy)
     }
     /// Notes with any drag in progress applied. A copy keeps its original too.
@@ -179,12 +185,15 @@ impl Workspace {
             let pitch = -(dy / self.key_height() as f64).round() as i64;
             let velocity = shift.then_some(-(dy as i64));
             let beats = self.snap(dx / self.zoom);
-            return Some((moved(events, p.edge, beats, pitch, velocity), copy));
+            let from = id(&held["note"]);
+            let lock = self.scale_lock();
+            let shift = |p: i64| lock.map_or(p + pitch, |s| s.shift(from, pitch, p));
+            return Some((moved(events, p.edge, beats, shift, velocity), copy));
         }
         let value = self.expression_value(y);
         if self.expression == 0 {
             let by = value.max(1) - id(&held["velocity"]);
-            return Some((moved(events, 0, 0., 0, Some(by)), false));
+            return Some((moved(events, 0, 0., |p| p, Some(by)), false));
         }
         let mut event = held.clone();
         event["value"] = json!(value);
@@ -244,7 +253,13 @@ impl Workspace {
         self.rebuild = true;
     }
 }
-fn moved(mut events: Vec<V>, edge: i8, beats: f64, pitch: i64, velocity: Option<i64>) -> Vec<V> {
+fn moved(
+    mut events: Vec<V>,
+    edge: i8,
+    beats: f64,
+    pitch: impl Fn(i64) -> i64,
+    velocity: Option<i64>,
+) -> Vec<V> {
     let first = events
         .iter()
         .map(|e| n(&e["beat"]))
@@ -260,7 +275,7 @@ fn moved(mut events: Vec<V>, edge: i8, beats: f64, pitch: i64, velocity: Option<
             if edge == -1 {
                 e["lengthBeats"] = json!(n(&e["lengthBeats"]) - delta);
             } else {
-                e["note"] = json!(id(&e["note"]) + pitch);
+                e["note"] = json!(pitch(id(&e["note"])));
             }
         }
     }

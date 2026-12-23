@@ -47,6 +47,9 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .guide.mid { background:#28384c; }
 .laneScale { justify-content:flex-end; color:#71849d; font-size:9px; font-variant-numeric:tabular-nums; pointer-events:none; }
 .laneNow { font-size:14px; font-weight:650; font-variant-numeric:tabular-nums; }
+.home { background:#1a2f38; }
+.barred { background:#0b111a; }
+.offKey { background:#0b111a; opacity:0.55; }
 .octave { border-bottom:1px solid #41536b; }
 .ghostNote { opacity:0.26; border-radius:3px; }
 .held { background:#65eed12b; }

@@ -310,6 +310,11 @@ class ProjectManager {
     void setKey(int root, int quality);
 
     /**
+     * @brief Set the key with a scale beyond major and minor, and whether edits stay in it
+     */
+    void setKeyScale(int root, int quality, const juce::String& scale, bool lock);
+
+    /**
      * @brief Set project loop settings
      */
     void setLoopSettings(bool enabled, double startBeats, double endBeats);

@@ -528,7 +528,7 @@ impl Workspace {
         } else if self.chrome() {
         } else if scoped && !wide_scope && !docked && self.status.is_empty() {
             let x = if self.page == Notes {
-                306
+                self.roll_end()
             } else if self.page == Arrange {
                 171
             } else {
@@ -573,7 +573,7 @@ impl Workspace {
             }
         } else if !self.status.is_empty() || self.model["preferences"]["ShowInfoLine"] != false {
             let chosen = self.notes_chosen();
-            b.add("status",if self.status.is_empty(){""}else{"notice"},(if self.roll_tools(){306}else if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{647}else{355},31),if !self.status.is_empty(){&self.status}else if !chosen.is_empty(){&chosen}else{match self.page{
+            b.add("status",if self.status.is_empty(){""}else{"notice"},(if self.roll_tools(){self.roll_end()}else if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{341+self.roll_end()}else{355},31),if !self.status.is_empty(){&self.status}else if !chosen.is_empty(){&chosen}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
      Notes=>"Alt + drag copies notes. Shift + drag changes velocity. Alt + wheel scales the keys.",
      Mix=>"Drag gain or pan. Double-click a device to open it. Drag to reorder. Right-click for more.",
@@ -614,7 +614,10 @@ impl Workspace {
         if matches!(self.page, Arrange | Notes) && !self.docks.manager {
             b.button("musicOpen", (90, self.h - 28, 72, 24), "Music", false);
             if self.roll_tools() {
-                b.add("fitNotes", "tab", (168, self.h - 28, 46, 24), "Fit", "");
+                self.scale_button(&mut b, 168);
+            }
+            if self.roll_tools() && self.w >= 560 {
+                b.add("fitNotes", "tab", (314, self.h - 28, 46, 24), "Fit", "");
                 b.add(
                     "ghostNotes",
                     if self.timeline_ui.ghosts {
@@ -622,7 +625,7 @@ impl Workspace {
                     } else {
                         "tab"
                     },
-                    (218, self.h - 28, 82, 24),
+                    (364, self.h - 28, 82, 24),
                     "Other parts",
                     "",
                 );
@@ -687,6 +690,7 @@ impl Workspace {
                     ("pastenotes", "Paste at playhead"),
                     ("duplicatenotes", "Duplicate notes"),
                     ("snapnotes", "Quantize selection"),
+                    ("scaleOpen", "Key and scale"),
                     ("deletenote", "Delete notes"),
                 ]);
             } else if self.page == Arrange && self.group.len() > 1 {
@@ -816,6 +820,9 @@ impl Workspace {
         }
         if self.timeline_ui.palette {
             self.tool_menu(&mut b);
+        }
+        if self.timeline_ui.scales && self.page == Notes {
+            self.scale_menu(&mut b);
         }
         if self.modulation.open {
             self.draw_modulation(&mut b);
@@ -1205,6 +1212,8 @@ impl Workspace {
             }
         }
         let key = self.key_height();
+        let scale = self.song_scale().filter(|_| self.page == Notes);
+        let locked = self.scale_lock().is_some();
         let count_rows = if self.page == Notes {
             ((bottom - GRID + key - 1) / key).max(0)
         } else {
@@ -1234,13 +1243,20 @@ impl Workspace {
                     break;
                 }
                 let dark = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
+                let at = i64::from(pitch);
+                let class = match scale {
+                    // With a key set, the shading shows the scale, not the black keys.
+                    Some(s) if s.home(at) => "row home octave",
+                    Some(s) if s.has(at) => "row",
+                    Some(_) if locked => "odd barred",
+                    Some(_) => "odd",
+                    None if dark => "odd",
+                    None if pitch % 12 == 0 => "row octave",
+                    None => "row",
+                };
                 b.add(
                     &format!("pitch{pitch}"),
-                    match (dark, pitch % 12) {
-                        (true, _) => "odd",
-                        (_, 0) => "row octave",
-                        _ => "row",
-                    },
+                    class,
                     (left, y, end - left, row),
                     "",
                     "",
@@ -1273,6 +1289,9 @@ impl Workspace {
                         (0, y, keys - 6, row),
                         &tone(pitch),
                     );
+                }
+                if locked && scale.is_some_and(|s| !s.has(at)) {
+                    b.rect("nohit offKey", (0, y, keys, row));
                 }
             } else if let Some(t) = data.get(index) {
                 let k = id(&t["id"]);
@@ -1728,7 +1747,13 @@ impl Workspace {
                     } else {
                         String::new()
                     },
-                    &velocity_ink(n(&e["velocity"])),
+                    &if scale.is_some_and(|s| !s.has(pitch as i64))
+                        && !self.notes.selected.contains(&k)
+                    {
+                        velocity_ink(n(&e["velocity"])) + ";border:2px solid #ff9d4d"
+                    } else {
+                        velocity_ink(n(&e["velocity"]))
+                    },
                 );
             }
         }
@@ -2006,6 +2031,10 @@ impl Workspace {
         self.page == Notes
             && self.w >= if self.activity.is_object() { 900 } else { 420 }
             && self.clip()["type"] == "midi"
+    }
+    /// Where those buttons end and the footer's text begins.
+    pub(super) fn roll_end(&self) -> i32 {
+        if self.w >= 560 { 452 } else { 318 }
     }
     fn lane_ink(&self, line: &lane_layout::Row) -> String {
         let ink = line

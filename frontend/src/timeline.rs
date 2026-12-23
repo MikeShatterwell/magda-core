@@ -97,6 +97,8 @@ pub(super) struct Timeline {
     pub key: i32,
     /// Show what other tracks play behind the notes.
     pub ghosts: bool,
+    /// The key and scale card is open.
+    pub scales: bool,
     pub draft: Option<curves::Draft>,
     /// Lane readings that changed since the last paint.
     pub read: Vec<String>,

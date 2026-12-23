@@ -338,7 +338,7 @@ impl Workspace {
             _ => ("PROTECTED", "liveAllow", "Allow edits"),
         };
         let x = if self.roll_tools() && !self.chrome() {
-            306
+            self.roll_end()
         } else if matches!(self.page, Arrange | Notes) && !self.chrome() {
             170
         } else {

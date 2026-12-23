@@ -1233,9 +1233,21 @@ void ProjectManager::setTimeSignature(int numerator, int denominator) {
 void ProjectManager::setKey(int root, int quality) {
     root = juce::jlimit(-1, 11, root);
     quality = juce::jlimit(0, 1, quality);
-    if (currentProject_.keyRoot != root || currentProject_.keyQuality != quality) {
+    // A new quality replaces a scale chosen for the old one. A new root keeps it.
+    const bool keep = root >= 0 && quality == currentProject_.keyQuality;
+    setKeyScale(root, quality, keep ? currentProject_.keyScale : juce::String(),
+                root >= 0 && currentProject_.keyLock);
+}
+
+void ProjectManager::setKeyScale(int root, int quality, const juce::String& scale, bool lock) {
+    root = juce::jlimit(-1, 11, root);
+    quality = juce::jlimit(0, 1, quality);
+    if (currentProject_.keyRoot != root || currentProject_.keyQuality != quality ||
+        currentProject_.keyScale != scale || currentProject_.keyLock != lock) {
         currentProject_.keyRoot = root;
         currentProject_.keyQuality = quality;
+        currentProject_.keyScale = scale;
+        currentProject_.keyLock = lock;
         markDirty();
         for (auto* listener : listeners_)
             listener->projectPropertiesChanged();

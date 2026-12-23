@@ -27,6 +27,7 @@ impl Workspace {
         self.context = None;
         self.docks.manager = false;
         self.timeline_ui.palette = false;
+        self.timeline_ui.scales = false;
         if self.page == Arrange && page != Arrange {
             self.timeline_ui.position = Some((self.start, self.zoom, self.scroll));
         }
@@ -718,11 +719,12 @@ impl Workspace {
                 "down" if yes(&e["right"]) => return V::Null,
                 _ => {}
             }
-        } else if self.timeline_ui.palette {
+        } else if self.timeline_ui.palette || self.timeline_ui.scales {
             match kind {
                 "key" => {
                     if s(&e["key"]).eq_ignore_ascii_case("escape") {
                         self.timeline_ui.palette = false;
+                        self.timeline_ui.scales = false;
                         self.rebuild = true;
                     }
                     return V::Null;
@@ -1400,7 +1402,7 @@ impl Workspace {
                 if len > 0. {
                     return op(
                         "clips.addMidiNote",
-                        json!({"clipId":self.clip,"startBeat":start,"lengthBeats":len,"velocity":100,"note":k}),
+                        json!({"clipId":self.clip,"startBeat":start,"lengthBeats":len,"velocity":100,"note":self.placed(k)}),
                     );
                 }
             }
@@ -1415,7 +1417,7 @@ impl Workspace {
                         self.notes.paste_at = None;
                         return op(
                             "clips.addMidiNote",
-                            json!({"clipId":self.clip,"startBeat":b,"lengthBeats":len,"velocity":100,"note":k}),
+                            json!({"clipId":self.clip,"startBeat":b,"lengthBeats":len,"velocity":100,"note":self.placed(k)}),
                         );
                     }
                 }
@@ -1429,13 +1431,10 @@ impl Workspace {
             "note" => {
                 self.notes.select(k, p.ctrl && !drag, drag);
                 if drag {
-                    return self.move_notes(
-                        p.edge,
-                        delta,
-                        -(dy / self.key_height() as f64).round() as i64,
-                        shift.then_some(-(dy as i64)),
-                        p.alt && !shift && p.edge == 0,
-                    );
+                    return match self.note_draft(&p, x, y, shift) {
+                        Some((events, copy)) => self.write_notes(events, copy),
+                        None => V::Null,
+                    };
                 }
             }
             "expression" | "value" => {
@@ -1774,6 +1773,9 @@ impl Workspace {
         }
         if what.starts_with("flow") {
             return self.flow_action(what, k);
+        }
+        if self.timeline_ui.scales || what == "scaleOpen" {
+            return self.scale_action(what, k);
         }
         if self.timeline_ui.palette || what == "editTool" {
             if what == "editTool" && (0..=4).contains(&k) {

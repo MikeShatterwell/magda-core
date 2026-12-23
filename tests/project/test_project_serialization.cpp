@@ -2825,6 +2825,32 @@ TEST_CASE("Comprehensive Project Serialization", "[project][serialization][compr
 TEST_CASE("Project metadata fields roundtrip", "[project][serialization][metadata]") {
     ProjectTestFixture fixture;
 
+    SECTION("A scale and its lock survive saving, and a plain key writes neither") {
+        ProjectInfo info;
+        info.keyRoot = 9;
+        info.keyQuality = 1;
+        auto plain = ProjectSerializer::serializeProject(info);
+        CHECK_FALSE(plain["project"].hasProperty("keyScale"));
+        CHECK_FALSE(plain["project"].hasProperty("keyLock"));
+        info.keyScale = "hirajoshi";
+        info.keyLock = true;
+        ProjectInfo loaded;
+        REQUIRE(ProjectSerializer::deserializeProject(ProjectSerializer::serializeProject(info),
+                                                      loaded));
+        CHECK(loaded.keyScale == "hirajoshi");
+        CHECK(loaded.keyLock);
+        // The older key menu knows only major and minor.
+        auto& projects = ProjectManager::getInstance();
+        projects.setKeyScale(9, 1, "hirajoshi", true);
+        projects.setKey(4, 1);
+        CHECK(projects.getCurrentProjectInfo().keyScale == "hirajoshi");
+        projects.setKey(4, 0);
+        CHECK(projects.getCurrentProjectInfo().keyScale.isEmpty());
+        CHECK(projects.getCurrentProjectInfo().keyLock);
+        projects.setKey(-1, 0);
+        CHECK_FALSE(projects.getCurrentProjectInfo().keyLock);
+    }
+
     SECTION("sampleRate, keyRoot, keyQuality serialize and deserialize") {
         ProjectInfo info;
         info.name = "Metadata Test";

@@ -168,6 +168,7 @@ impl Workspace {
             || self.editing.is_some()
             || !self.route.is_null()
             || self.timeline_ui.palette
+            || self.timeline_ui.scales
     }
     fn has_footer(&self) -> bool {
         matches!(self.board.kind, ARRANGE | NOTES)

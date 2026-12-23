@@ -48,6 +48,7 @@ mod project;
 mod raster;
 mod recent;
 mod sampler;
+mod scales;
 mod session;
 mod shell;
 mod slots;

@@ -210,6 +210,8 @@ struct ProjectInfo {
     // Key signature
     int keyRoot = -1;    // 0=C, 1=C#, ..., 11=B; -1=none
     int keyQuality = 0;  // 0=major, 1=minor
+    juce::String keyScale;  // e.g. "dorian"; empty follows keyQuality
+    bool keyLock = false;   // the piano roll keeps placed notes in the scale
 
     // Title and credits. `title` is distinct from `name`, which is the project's
     // own name and follows the .mgd file, so a song called "Blue" can live in

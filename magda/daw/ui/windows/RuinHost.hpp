@@ -1504,6 +1504,18 @@ class RuinHost final : public juce::Component,
             refreshWorkspace();
             return;
         }
+        if (op == "workspace.key") {
+            const auto args = action["args"];
+            const auto scale = args["scale"].toString();
+            if (scale.length() <= 32 &&
+                scale.containsOnly("abcdefghijklmnopqrstuvwxyz_"))
+                ProjectManager::getInstance().setKeyScale(
+                    static_cast<int>(args["root"]), static_cast<int>(args["quality"]), scale,
+                    static_cast<bool>(args["lock"]));
+            displayed.reset();
+            refreshWorkspace();
+            return;
+        }
         if (op == "workspace.points") {
             const auto revision =
                 static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
@@ -2022,6 +2034,10 @@ class RuinHost final : public juce::Component,
         if (displayed != rev) {
             obj.setProperty("revision", static_cast<juce::int64>(rev));
             obj.setProperty("project", h::projectGet(api, {}, context).value);
+            const auto& info = ProjectManager::getInstance().getCurrentProjectInfo();
+            auto project = frame["project"];
+            ruin_settings::put(project, "keyScale", info.keyScale);
+            ruin_settings::put(project, "keyLock", info.keyLock);
             obj.setProperty("ost", ruin_song::current.snapshot(
                                        ProjectManager::getInstance().getCurrentProjectFile()));
             const auto selection = window.exportTimeSelection();

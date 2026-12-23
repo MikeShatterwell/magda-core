@@ -530,6 +530,8 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
     in.optional("bounceBitDepth", info.bounceBitDepth);
     in.optional("keyRoot", info.keyRoot);
     in.optional("keyQuality", info.keyQuality);
+    in.optional("keyScale", info.keyScale);
+    in.optional("keyLock", info.keyLock);
 
     // An old project has no defaults object: the current new-project preferences stand in.
     info.defaults = creationSettings.defaults;
@@ -698,6 +700,10 @@ juce::var ProjectSerializer::serializeProject(const ProjectInfo& info,
     projectObj->setProperty("bounceBitDepth", info.bounceBitDepth);
     projectObj->setProperty("keyRoot", info.keyRoot);
     projectObj->setProperty("keyQuality", info.keyQuality);
+    if (info.keyScale.isNotEmpty())
+        projectObj->setProperty("keyScale", info.keyScale);
+    if (info.keyLock)
+        projectObj->setProperty("keyLock", true);
 
     // Title and credits. Only the fields that were filled in are written, so a
     // project nobody has credited carries no "metadata" object at all.

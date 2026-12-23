@@ -3837,3 +3837,96 @@ fn a_tooltip_shows_its_words() {
     }
     assert!(inks.len() > 8, "a blank card: {inks:?}");
 }
+
+#[test]
+fn a_locked_key_keeps_placed_dragged_and_nudged_notes_in_the_scale() {
+    let mut a = ui();
+    let keyed = |a: &mut Workspace, lock: bool, pads: bool| {
+        let mut v = example();
+        v["project"]["keyRoot"] = json!(0);
+        v["project"]["keyQuality"] = json!("major");
+        v["project"]["keyLock"] = json!(lock);
+        if pads {
+            v["pads"] = json!([{"gridPath":{"trackId":0,"topLevelDeviceId":1},"index":0}]);
+        }
+        a.event(v);
+    };
+    let p = center(&a, "clip12");
+    gesture(&mut a, p, 0, 0, 2);
+    // With no key, a first choice turns the lock on with it.
+    click(&mut a, "scaleOpen");
+    let q = click(&mut a, "scaleRoot9");
+    assert_eq!(q["op"], "workspace.key");
+    assert_eq!(
+        q["args"],
+        json!({"root":9,"quality":0,"scale":"","lock":true})
+    );
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert!(!a.timeline_ui.scales);
+    keyed(&mut a, true, false);
+    let place = |a: &mut Workspace, pitch: i32| {
+        let y = view::GRID + (a.top - pitch) * a.key_height() + a.key_height() / 2;
+        // The last sixteenth of the clip is empty on every row.
+        let x = a.at(7.8) as i32;
+        assert_eq!(a.target(x as f64, y as f64), format!("pitch{pitch}"));
+        gesture(a, (x, y), 0, 0, 2)["args"]["note"].clone()
+    };
+    assert_eq!(place(&mut a, 61), 60);
+    assert_eq!(place(&mut a, 62), 62);
+    check_frame(&mut a, "ScaleNotes");
+    // Dragging previews and writes the same notes, all of them in the key.
+    a.event(json!({"kind":"key","key":"a","ctrl":true}));
+    let (x, y) = center(&a, "note1");
+    let key = a.key_height();
+    a.event(json!({"kind":"down","x":x,"y":y}));
+    a.event(json!({"kind":"drag","x":x,"y":y-3*key}));
+    let drawn: Vec<_> = a
+        .shown_events()
+        .iter()
+        .map(|(e, _)| id(&e["note"]))
+        .collect();
+    let q = a.event(json!({"kind":"up","x":x,"y":y-3*key}));
+    let sent: Vec<_> = rows(&q["args"]["events"])
+        .iter()
+        .map(|e| id(&e["note"]))
+        .collect();
+    assert_eq!(sent, drawn);
+    let scale = a.song_scale().unwrap();
+    assert!(sent.iter().all(|p| scale.has(*p)), "{sent:?}");
+    settle(&mut a);
+    a.event(json!({"kind":"key","key":"a","ctrl":true}));
+    let q = a.event(json!({"kind":"key","key":"up"}));
+    assert!(
+        rows(&q["args"]["events"])
+            .iter()
+            .all(|e| scale.has(id(&e["note"])))
+    );
+    settle(&mut a);
+    // Moving in time alone rewrites no pitch.
+    let before: Vec<_> = a.selected_events().iter().map(|e| id(&e["note"])).collect();
+    let q = a.event(json!({"kind":"key","key":"right"}));
+    if q["op"].is_string() {
+        let after: Vec<_> = rows(&q["args"]["events"])
+            .iter()
+            .map(|e| id(&e["note"]))
+            .collect();
+        assert_eq!(after, before);
+    }
+    settle(&mut a);
+    click(&mut a, "scaleOpen");
+    check_frame(&mut a, "ScaleMenu");
+    let q = click(&mut a, "scaleKind13");
+    assert_eq!(q["args"]["scale"], "hirajoshi");
+    assert_eq!(q["args"]["quality"], 1);
+    assert_eq!(click(&mut a, "scaleLock")["args"]["lock"], false);
+    assert_eq!(click(&mut a, "scaleFind")["op"], "workspace.key");
+    let q = click(&mut a, "scaleFix");
+    assert_eq!(q["op"], "clips.updateMidiEvents");
+    let fixed = rows(&q["args"]["events"]);
+    assert!(!fixed.is_empty() && fixed.iter().all(|e| scale.has(id(&e["note"]))));
+    // Off, or on a Drum Grid track, every row takes notes.
+    keyed(&mut a, false, false);
+    assert_eq!(place(&mut a, 61), 61);
+    keyed(&mut a, true, true);
+    assert_eq!(place(&mut a, 61), 61);
+}
