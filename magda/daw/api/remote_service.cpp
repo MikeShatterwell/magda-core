@@ -552,6 +552,7 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
         // those re-entrant callbacks apart from a genuine concurrent UI edit,
         // so one request produces one revision instead of one per notification.
         const ScopedExecutingThread marker(executingThread_);
+        handlerTopics_.store(0, std::memory_order_release);
         if (isWrite && !isProjectLifecycle) {
             auto label = operation.summary;
             if (LiveEdits::active && LiveEdits::active->applying &&
@@ -599,7 +600,14 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
                      !selectionOnly(topicsFor(operation.name, input)))
                 live->localWrite(input);
         }
-        const auto topics = topicsFor(operation.name, input);
+        auto topics = topicsFor(operation.name, input);
+        // Selecting a track can also change input monitoring (auto-monitor), which is content.
+        if (selectionOnly(topics)) {
+            const auto reported = handlerTopics_.load(std::memory_order_acquire);
+            for (unsigned index = 0; index < TOPIC_COUNT; ++index)
+                if (((reported >> index) & 1u) != 0 && static_cast<Topic>(index) != Topic::Selection)
+                    topics.push_back(static_cast<Topic>(index));
+        }
         if (affectsSignalPath(topics))
             signalPathRevision_.store(revision, std::memory_order_release);
         if (!selectionOnly(topics)) {
@@ -750,8 +758,10 @@ void RemoteApiService::noteModelChanged(std::initializer_list<Topic> topics) {
     // here would advance it two or more times for one logical write. The topics
     // are still marked, so subscribers see the change either way.
     if (isExecutingOnThisThread()) {
-        for (const auto topic : topics)
+        for (const auto topic : topics) {
+            handlerTopics_.fetch_or(1u << static_cast<unsigned>(topic), std::memory_order_acq_rel);
             changes_.markChanged(topic, currentRevision() + 1);
+        }
         return;
     }
     if (previewThread_.load(std::memory_order_acquire) == std::this_thread::get_id()) {

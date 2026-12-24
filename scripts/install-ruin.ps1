@@ -27,8 +27,43 @@ if ((Get-FileHash -LiteralPath "$target\MAGDA.exe").Hash -ne $manifest.previous)
     throw 'MAGDA has changed since staging. Check the installed version before rebuilding the package.'
 }
 Write-Output "Verified the update in $PSScriptRoot and the existing installation in $target."
+
+# Offline renders run a per-user copy of the CLI, with the scanner it starts beside it. Both
+# are kept the same as the installation. $wanted holds the hash each one has after this update.
+$worker = Join-Path $env:LOCALAPPDATA 'MAGDA\Offline\bin'
+$staged = [string]$manifest.worker
+# An elevated session under another account sees that account's folder, not the player's.
+$foreign = $staged -and ($staged.TrimEnd('\') -ne $worker.TrimEnd('\'))
+if ($foreign) { $worker = $staged }
+$wanted = [ordered]@{}
+if (Test-Path -LiteralPath $worker -PathType Container) {
+    foreach ($name in @('magda_cli.exe', 'magda_plugin_scanner.exe')) {
+        $installed = Join-Path $target $name
+        $hash = $null
+        if ($hashes.Contains($name)) {
+            $hash = $hashes[$name]
+        } elseif (Test-Path -LiteralPath $installed -PathType Leaf) {
+            $hash = (Get-FileHash -LiteralPath $installed).Hash
+        }
+        if (!$hash) { continue }
+        $copy = Join-Path $worker $name
+        $current = $null
+        if (Test-Path -LiteralPath $copy -PathType Leaf) {
+            $current = (Get-FileHash -LiteralPath $copy -ErrorAction SilentlyContinue).Hash
+        }
+        if ($current -ne $hash) { $wanted[$name] = $hash }
+    }
+}
+$byHand = @($wanted.Keys | ForEach-Object {
+    "Copy-Item -LiteralPath '$(Join-Path $target $_)' -Destination '$(Join-Path $worker $_)' -Force"
+}) -join "`n"
+if ($wanted.Count -and $foreign) {
+    Write-Output "The offline worker in $worker belongs to another account and is not written from here. After installing, run there:`n$byHand"
+} elseif ($wanted.Count) {
+    Write-Output "The offline worker in $worker differs from this update ($(@($wanted.Keys) -join ', ')) and is refreshed at install."
+}
 if ($CheckOnly) { return }
-if (Get-Process -Name MAGDA,magda_cli -ErrorAction SilentlyContinue) {
+if (Get-Process -Name MAGDA,magda_cli,magda_plugin_scanner -ErrorAction SilentlyContinue) {
     throw 'Save and close MAGDA and let any renders finish before installing.'
 }
 
@@ -66,6 +101,40 @@ try {
     throw
 }
 Write-Output "Installed the Ruin update. Previous files are in $backup."
+
+# The worker is refreshed after the installation it copies from, and as a pair: a failure puts
+# back the copies it replaced. The installation stays, so the copy can be made by hand.
+if ($wanted.Count -and !$foreign) {
+    $refreshed = @()
+    try {
+        foreach ($name in $wanted.Keys) {
+            $path = Join-Path $worker $name
+            $pending = "$path.new"
+            Copy-Item -LiteralPath (Join-Path $target $name) -Destination $pending -Force
+            if ((Get-FileHash -LiteralPath $pending).Hash -ne $wanted[$name]) {
+                throw "Copy failed verification for $name."
+            }
+            $had = Test-Path -LiteralPath $path -PathType Leaf
+            if ($had) {
+                [IO.File]::Replace($pending, $path, "$path.before-ruin")
+            } else {
+                [IO.File]::Move($pending, $path)
+            }
+            $refreshed = @(@{ path = $path; had = $had }) + $refreshed
+        }
+        Write-Output "Refreshed $(@($wanted.Keys) -join ' and ') in $worker. A replaced copy is kept beside it as .before-ruin."
+    } catch {
+        $problem = $_
+        foreach ($entry in $refreshed) {
+            if ($entry.had) {
+                [IO.File]::Replace("$($entry.path).before-ruin", $entry.path, "$($entry.path).failed")
+            } else {
+                [IO.File]::Move($entry.path, "$($entry.path).failed")
+            }
+        }
+        Write-Warning "MAGDA is installed, but the offline worker in $worker was not refreshed: $problem`nTo refresh it by hand:`n$byHand"
+    }
+}
 
 # Keep the newest three backups this script marked as its own. A folder without the
 # mark was made before backups were pruned, and is never removed here.

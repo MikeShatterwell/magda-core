@@ -6,7 +6,7 @@
 
 #include "../../interaction/ClipPaint.hpp"
 
-#include "TrackRowHeight.hpp"
+#include "ArrangementRows.hpp"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -283,39 +283,13 @@ void TrackContentPanel::tracksChanged() {
     visibleTrackIds_.clear();
     selectedTrackIndex = -1;
 
-    // Build visible tracks list (respecting hierarchy)
+    // The same rows, in the same order, as the header column lays out.
     auto& trackManager = TrackManager::getInstance();
-    auto topLevelTracks = trackManager.getVisibleTopLevelTracks(currentViewMode_);
-
-    // Helper lambda to add track and its visible children recursively
-    std::function<void(TrackId, int)> addTrackRecursive = [&](TrackId trackId, int depth) {
-        const auto* track = trackManager.getTrack(trackId);
-        if (!track || !track->isVisibleIn(currentViewMode_))
-            return;
-
-        if (!occupiesArrangementRow(track->type))
-            return;  // Rendered in the aux strip instead — see the predicate.
-
-        visibleTrackIds_.push_back(trackId);
-
+    for (const auto& row : arrangementRows(currentViewMode_)) {
+        visibleTrackIds_.push_back(row.trackId);
         auto lane = std::make_unique<TrackLane>();
-        // Use height from view settings
-        lane->height = track->viewSettings.getHeight(currentViewMode_);
-        if (!track->isSeparator())
-            lane->height = track_row::shownHeight(lane->height);
+        lane->height = row.height;
         trackLanes.push_back(std::move(lane));
-
-        // Add children if group is not collapsed
-        if (track->hasChildren() && !track->isCollapsedIn(currentViewMode_)) {
-            for (auto childId : track->childIds) {
-                addTrackRecursive(childId, depth + 1);
-            }
-        }
-    };
-
-    // Add all visible top-level tracks (and their children)
-    for (auto trackId : topLevelTracks) {
-        addTrackRecursive(trackId, 0);
     }
 
     paintedTrackStates_.clear();

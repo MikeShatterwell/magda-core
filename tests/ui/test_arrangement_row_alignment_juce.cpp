@@ -10,6 +10,7 @@
 #include "magda/daw/ui/components/tracks/ArrangementRows.hpp"
 #include "magda/daw/ui/components/tracks/TrackContentPanel.hpp"
 #include "magda/daw/ui/components/tracks/TrackControlsPolicy.hpp"
+#include "magda/daw/ui/components/tracks/TrackHeadersPanel.hpp"
 
 /**
  * The arrangement's two columns agree on which tracks have rows.
@@ -27,11 +28,10 @@
  * to exist with something below it, and nothing in the UI creates one by
  * default.
  *
- * `TrackHeadersPanel` is not in this target, so the assertions here are on the
- * shared predicate both columns now consult and on the content column's own
- * row count. Pinning the predicate is what matters: the bug was one condition
- * written in one panel and not the other, and it can only come back by someone
- * reintroducing that split.
+ * Both columns now build from `arrangementRows`, so the assertions here are on
+ * the predicate it consults and on each column's own rows. Pinning the shared
+ * walk is what matters: the bug was one condition written in one panel and not
+ * the other, and it can only come back by someone reintroducing that split.
  */
 
 using namespace magda;
@@ -51,6 +51,7 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
         testAuxDoesNotDisplaceTheTracksBelowIt();
         testChordTrackLeadsTheRows();
         testModelRowsMatchTheContentColumn();
+        testHeaderGesturesEndWhenRowsAreRenumbered();
         testSeparatorHasAThinRow();
         testWhatEachTypeExposes();
     }
@@ -264,7 +265,7 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
     }
 
     void testModelRowsMatchTheContentColumn() {
-        beginTest("The rows read from the model are the rows the content column builds");
+        beginTest("The rows read from the model are the rows both columns build");
 
         test::resetJuceProjectState();
         auto& trackManager = TrackManager::getInstance();
@@ -281,21 +282,118 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
         const auto sameRows = [this](const juce::String& when) {
             TrackContentPanel panel;
             panel.setSize(2000, 400);
+            TrackHeadersPanel headers;
+            headers.setSize(300, 400);
             const auto rows = arrangementRows(ViewMode::Arrange);
             const auto& built = panel.getVisibleTrackIds();
             expectEquals(rows.size(), built.size(), when);
+            expectEquals(static_cast<size_t>(headers.getNumTracks()), rows.size(), when);
+            int top = 0;
             for (size_t i = 0; i < rows.size() && i < built.size(); ++i) {
                 const auto row = static_cast<int>(i);
                 expect(rows[i].trackId == built[i], when + ", row " + juce::String(row));
                 expectEquals(rows[i].height, panel.getTrackHeight(row), when);
+                expectEquals(headers.getTrackHeight(row), rows[i].height, when + ", header");
+                expectEquals(headers.getTrackYPosition(row), top, when + ", header top");
+                top += rows[i].height;
             }
             return rows.size();
         };
         const auto open = sameRows("open group");
         expect(open >= 4, "the aux return has no row and the others do");
+        const auto rows = arrangementRows(ViewMode::Arrange);
+        expect(rows.back().trackId == child && rows.back().depth == 1, "the child is nested");
+        expect(rows.front().depth == 0, "a top-level track is not");
 
         trackManager.setTrackCollapsed(group, true);
         expectEquals(sameRows("collapsed group"), open - 1, "the child's row goes");
+    }
+
+    void testHeaderGesturesEndWhenRowsAreRenumbered() {
+        beginTest("A header resize, reorder or deferred select ends when its rows are renumbered");
+
+        test::resetJuceProjectState();
+        auto& trackManager = TrackManager::getInstance();
+        auto& selection = SelectionManager::getInstance();
+        const auto height = [&](TrackId id) {
+            return trackManager.getTrack(id)->viewSettings.getHeight(ViewMode::Arrange);
+        };
+        const auto order = [&] {
+            std::vector<TrackId> ids;
+            for (const auto& track : trackManager.getTracks())
+                ids.push_back(track.id);
+            return ids;
+        };
+        const auto build = [&] {
+            test::resetJuceProjectState();
+            std::vector<TrackId> ids;
+            for (const auto* name : {"A", "B", "C", "D"})
+                ids.push_back(trackManager.createTrack(name, TrackType::Media));
+            return ids;
+        };
+        auto time = juce::Time::getCurrentTime();
+        // mouseDown drops a second delivery with the same event time, so each event has its own.
+        const auto event = [&time](TrackHeadersPanel& headers, float y, float downY) {
+            time += juce::RelativeTime::milliseconds(20);
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                                    {150.0f, y},
+                                    juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 0,
+                                    0, 0, 0, 0, &headers, &headers, time, {150.0f, downY}, time,
+                                    1, y != downY);
+        };
+        const auto rowTop = [](TrackHeadersPanel& headers, int row) {
+            return static_cast<float>(headers.getTrackYPosition(row));
+        };
+
+        {
+            const auto ids = build();
+            TrackHeadersPanel headers;
+            headers.setSize(300, 600);
+            juce::Component& mouse = headers;  // the handlers are private on the panel
+            const float handle = rowTop(headers, 2) - 2.0f;  // the bottom edge of B's row
+            mouse.mouseDown(event(headers, handle, handle));
+            mouse.mouseDrag(event(headers, handle + 10.0f, handle));
+            expect(height(ids[1]) != height(ids[2]), "the drag resizes B");
+
+            // An agent deletes the row above mid-drag: row 1 is now C.
+            const auto heightOfB = height(ids[1]);
+            const auto heightOfC = height(ids[2]);
+            trackManager.deleteTrack(ids[0]);
+            mouse.mouseDrag(event(headers, handle + 40.0f, handle));
+            mouse.mouseUp(event(headers, handle + 40.0f, handle));
+            expectEquals(height(ids[2]), heightOfC, "the row that moved under the index");
+            expectEquals(height(ids[1]), heightOfB, "the row the drag started on");
+        }
+        {
+            const auto ids = build();
+            TrackHeadersPanel headers;
+            headers.setSize(300, 600);
+            juce::Component& mouse = headers;  // the handlers are private on the panel
+            // In a multi-selection the press selects nothing, so only the drag is under test.
+            selection.selectTracks({ids[1], ids[2]});
+            const float body = rowTop(headers, 1) + 4.0f;  // B
+            mouse.mouseDown(event(headers, body, body));
+            trackManager.deleteTrack(ids[0]);
+            const auto before = order();
+            const float below = static_cast<float>(headers.getTotalTracksHeight() + 20);
+            mouse.mouseDrag(event(headers, below, body));
+            mouse.mouseUp(event(headers, below, body));
+            expect(order() == before, "no track is moved by a drag that started on other rows");
+        }
+        {
+            const auto ids = build();
+            TrackHeadersPanel headers;
+            headers.setSize(300, 600);
+            juce::Component& mouse = headers;  // the handlers are private on the panel
+            selection.selectTracks({ids[1], ids[2], ids[3]});
+            const float body = rowTop(headers, 2) + 4.0f;  // C, inside the multi-selection
+            mouse.mouseDown(event(headers, body, body));
+            trackManager.deleteTrack(ids[0]);
+            const auto before = selection.getSelectedTracks();
+            mouse.mouseUp(event(headers, body, body));
+            expect(selection.getSelectedTracks() == before, "the release selects no other row");
+        }
+        test::resetJuceProjectState();
     }
 
     void testSeparatorHasAThinRow() {

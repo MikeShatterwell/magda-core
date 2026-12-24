@@ -11,29 +11,31 @@
 
 namespace magda {
 
-/// One arrangement row, with its height before vertical zoom.
+/// One arrangement row, with its height before vertical zoom and its nesting under groups.
 struct ArrangementRow {
     TrackId trackId = INVALID_TRACK_ID;
     int height = 0;
+    int depth = 0;
 };
 
-/// The rows a headers rebuild would lay out, in display order, read from the model alone:
-/// a parked headers panel answers layout questions from this without building anything.
+/// The arrangement's rows in display order, read from the model alone. Both columns build
+/// from it, and a parked headers panel answers layout questions from it without building.
 inline std::vector<ArrangementRow> arrangementRows(ViewMode mode) {
     const auto& trackManager = TrackManager::getInstance();
     std::vector<ArrangementRow> rows;
-    const auto add = [&](const auto& self, TrackId trackId) -> void {
+    const auto add = [&](const auto& self, TrackId trackId, int depth) -> void {
         const auto* track = trackManager.getTrack(trackId);
         if (track == nullptr || !track->isVisibleIn(mode) || !occupiesArrangementRow(track->type))
             return;
         const int stored = track->viewSettings.getHeight(mode);
-        rows.push_back({trackId, track->isSeparator() ? stored : track_row::shownHeight(stored)});
+        rows.push_back(
+            {trackId, track->isSeparator() ? stored : track_row::shownHeight(stored), depth});
         if (track->hasChildren() && !track->isCollapsedIn(mode))
             for (const auto childId : track->childIds)
-                self(self, childId);
+                self(self, childId, depth + 1);
     };
     for (const auto trackId : trackManager.getVisibleTopLevelTracks(mode))
-        add(add, trackId);
+        add(add, trackId, 0);
     return rows;
 }
 

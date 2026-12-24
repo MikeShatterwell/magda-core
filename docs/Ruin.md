@@ -151,7 +151,7 @@ git checkout --detach 5423bc18f19992c1ce69d5bcfdc6d842a300a064
 cargo +1.93.0 build --locked --release -p ruin-capi --target-dir target
 ```
 
-From the MAGDA repository, run `.\scripts\stage-ruin.ps1 -Runtime C:\path\to\Ruin\target\release\ruin_capi.dll`. In the MCPMusic workspace the script defaults to the same versioned DLL built by OST Maker's `build_ruin.py`. Pass `-Build` to override the default `build-release` directory.
+From the MAGDA repository, run `.\scripts\stage-ruin.ps1 -Runtime C:\path\to\Ruin\target\release\ruin_capi.dll`. Without `-Runtime` the script takes `ost\ruin_capi_0_185_1.dll` from the nearest folder above the repository that has one. In the MCPMusic workspace that is the DLL built by OST Maker's `build_ruin.py`, from a checkout or a worktree. Pass `-Build` to override the default `build-release` directory.
 
 The script copies `magda_frontend.dll`, `ruin_capi_0_185_1.dll` and [magda-ruin.css](../magda/daw/ui/themes/magda-ruin.css) beside the Release application and test executable. Restage after editing the stylesheet. MAGDA loads it once per process. Missing files, incompatible ABI versions (expected 19) or missing functions leave JUCE rendering active. Set `MAGDA_RUIN=0` before starting MAGDA to disable Ruin explicitly.
 
@@ -211,6 +211,8 @@ Before packaging, compare Arrange, Session, Mixer, piano roll, Automation, Devic
 
 ## Update an existing installation
 
-After testing, use `.\scripts\stage-ruin.ps1 -Package` with the same runtime and build options. This creates a local update under `build-release\ruin-update` and verifies its SHA-256 hashes against the staged files. The package records the current installed executable hash to prevent replacing a later build.
+After testing, use `.\scripts\stage-ruin.ps1 -Package` with the same runtime and build options. This creates a local update under `build-release\ruin-update` and verifies its SHA-256 hashes against the staged files. The package records the current installed executable hash to prevent replacing a later build. It carries `magda_plugin_scanner.exe` and `magda_cli.exe` whenever the installation lacks them or has different ones, so build both targets first.
 
-Save and close MAGDA and let any renders finish. From a PowerShell session with write access to Program Files, run `.\build-release\ruin-update\install-ruin.ps1`. Add `-CheckOnly` to verify the files without installing. The installer refuses to run while MAGDA or its CLI is running. It backs up the previous files in the installation directory and swaps the executable last. It leaves projects, settings and profiles alone. Launch the installed MAGDA as usual.
+Save and close MAGDA and let any renders finish. From a PowerShell session with write access to Program Files, run `.\build-release\ruin-update\install-ruin.ps1`. Add `-CheckOnly` to verify the files without installing. The installer refuses to run while MAGDA, its CLI or its scanner is running. It backs up the previous files in the installation directory and swaps the executable last. It leaves projects, settings and profiles alone.
+
+When `%LOCALAPPDATA%\MAGDA\Offline\bin` exists, the installer also brings its `magda_cli.exe` and `magda_plugin_scanner.exe` up to the installed ones and keeps each replaced copy beside it as `.before-ruin`. `-CheckOnly` reports what would change. An installer run from another account prints the copy commands and leaves that folder alone. Launch the installed MAGDA as usual.

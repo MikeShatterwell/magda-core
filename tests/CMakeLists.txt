@@ -1066,6 +1066,16 @@ target_sources(magda_juce_tests PRIVATE
     ../magda/daw/ui/components/tracks/TrackContentPanel.cpp
     ../magda/daw/ui/panels/content/PatternOps.cpp
     ../magda/daw/ui/components/tracks/TrackContentPanelClipDrag.cpp
+    # The header column itself, for gestures that hold row indices across a rebuild.
+    ../magda/daw/ui/components/tracks/TrackHeadersPanel.cpp
+    ../magda/daw/ui/components/tracks/TrackControlsLayout.cpp
+    ../magda/daw/ui/components/tracks/TrackSeparatorView.cpp
+    ../magda/daw/ui/components/chain/ChainNodePathDrag.cpp
+    ../magda/daw/ui/components/common/ChordAuditionControl.cpp
+    ../magda/daw/ui/components/common/MidiActivityLed.cpp
+    ../magda/daw/ui/components/common/MonitorControl.cpp
+    ../magda/daw/ui/components/mixer/InputTypeSelector.cpp
+    ../magda/daw/ui/themes/MixerLookAndFeel.cpp
     ../magda/daw/ui/components/automation/AutomationLaneComponent.cpp
     ../magda/daw/ui/components/automation/AutomationCurveEditor.cpp
     ../magda/daw/ui/components/common/curve/CurveEditorBase.cpp

@@ -3,9 +3,9 @@
 
 // Keep the test binaries away from the developer's real settings file.
 //
-// Config::save() persists the WHOLE singleton, and no test loads it, so a
-// single save from a test process replaces every preference in
-// ~/Library/MAGDA/config.json with defaults -- API keys included. That is not
+// Config::save() keeps what is on disk only once the process has read the file.
+// Most tests never load it, so a single save from a test process would replace
+// every preference in the real config.json with defaults -- API keys included. That is not
 // hypothetical: RemoteApiHost persists client grants by calling Config::save(),
 // so simply constructing one in a test wrote defaults over the real file.
 //

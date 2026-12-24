@@ -20,6 +20,7 @@
 #include "magda/daw/api/remote_speech_to_text.hpp"
 #include "magda/daw/core/AutomationManager.hpp"
 #include "magda/daw/core/ClipManager.hpp"
+#include "magda/daw/core/Config.hpp"
 #include "magda/daw/core/SelectionManager.hpp"
 #include "magda/daw/core/TempoMap.hpp"
 #include "magda/daw/core/TrackManager.hpp"
@@ -1090,6 +1091,52 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
             // not suppress it — this is what the bridge exists for.
             TrackManager::getInstance().createTrack("By hand", TrackType::Media);
             expect(fixture.service.currentRevision() > before);
+        }
+
+        beginTest("Selecting a track moves the content revision only when it changes monitoring");
+        {
+            Fixture fixture;
+            auto& config = Config::getInstance();
+            const bool wasFollowing = config.getAutoMonitorSelectedTrack();
+            const auto first = TrackManager::getInstance().createTrack("One", TrackType::Media);
+            const auto second = TrackManager::getInstance().createTrack("Two", TrackType::Media);
+            auto select = [&](TrackId id) {
+                return fixture.run("selection.set",
+                                   object({{"trackId", static_cast<int>(id)},
+                                           {"clipId", juce::var()},
+                                           {"clipIds", juce::Array<juce::var>{}},
+                                           {"automationLaneId", juce::var()},
+                                           {"automationClipId", juce::var()},
+                                           {"noteClipId", juce::var()},
+                                           {"noteIndices", juce::Array<juce::var>{}}}));
+            };
+
+            config.setAutoMonitorSelectedTrack(false);
+            auto content = fixture.service.contentChangedAt();
+            auto plain = select(first);
+            expect(plain.ok);
+            expect(plain.revision > content);
+            expect(fixture.service.contentChangedAt() == content);
+
+            config.setAutoMonitorSelectedTrack(true);
+            const auto seen = fixture.service.currentRevision();
+            const auto signal = fixture.service.signalPathRevision();
+            auto followed = select(second);
+            config.setAutoMonitorSelectedTrack(wasFollowing);
+            expect(followed.ok);
+            expect(TrackManager::getInstance().getTrack(second)->inputMonitor ==
+                   InputMonitorMode::Auto);
+            expect(fixture.service.contentChangedAt() == followed.revision);
+            expect(fixture.service.signalPathRevision() > signal);
+            expect(followed.revision == seen + 1);
+
+            // A write that read the tracks before the monitoring change is refused.
+            auto context = fullyGrantedContext();
+            context.expectedRevision = seen;
+            const auto stale = fixture.run(
+                "tracks.update",
+                object({{"trackId", static_cast<int>(second)}, {"inputMonitor", "in"}}), context);
+            expect(!stale.ok);
         }
 
         beginTest("Automation-driven mixer motion does not advance the revision");

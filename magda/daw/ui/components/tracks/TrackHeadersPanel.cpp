@@ -1046,24 +1046,19 @@ void TrackHeadersPanel::rebuildTrackHeaders() {
     visibleTrackIds_.clear();
     selectedTrackIndices_.clear();
 
-    // Build visible tracks list (respecting hierarchy)
+    // The same rows, in the same order, as the content column lays out.
     auto& trackManager = TrackManager::getInstance();
-    auto topLevelTracks = trackManager.getVisibleTopLevelTracks(currentViewMode_);
-
-    // Helper lambda to add track and its visible children recursively
-    std::function<void(TrackId, int)> addTrackRecursive = [&](TrackId trackId, int depth) {
+    for (const auto& row : arrangementRows(currentViewMode_)) {
+        const auto trackId = row.trackId;
         const auto* track = trackManager.getTrack(trackId);
-        if (!track || !track->isVisibleIn(currentViewMode_))
-            return;
-
-        if (!occupiesArrangementRow(track->type))
-            return;  // Rendered in the aux strip instead — see the predicate.
+        if (track == nullptr)
+            continue;
 
         visibleTrackIds_.push_back(trackId);
 
         auto header = std::make_unique<TrackHeader>(track->name);
         header->trackId = trackId;
-        header->depth = depth;
+        header->depth = row.depth;
         header->isGroup = track->isGroup() || track->hasChildren();
         header->isMultiOut = (track->type == TrackType::MultiOut);
         header->isMaster = (track->type == TrackType::Master);
@@ -1082,10 +1077,7 @@ void TrackHeadersPanel::rebuildTrackHeaders() {
         // Set track colour on swatch
         header->trackColour = track->colour;
 
-        // Use height from view settings
-        header->height = track->viewSettings.getHeight(currentViewMode_);
-        if (!header->isSeparator)
-            header->height = track_row::shownHeight(header->height);
+        header->height = row.height;
 
         // Set up callbacks with track ID (not index)
         setupTrackHeaderWithId(*header, trackId);
@@ -1093,7 +1085,7 @@ void TrackHeadersPanel::rebuildTrackHeaders() {
         if (header->isSeparator) {
             addAndMakeVisible(*header->nameLabel);
             trackHeaders.push_back(std::move(header));
-            return;
+            continue;
         }
 
         // Add components
@@ -1160,18 +1152,6 @@ void TrackHeadersPanel::rebuildTrackHeaders() {
         header->monitorButton->refresh();
 
         trackHeaders.push_back(std::move(header));
-
-        // Add children if group/instrument is not collapsed
-        if (track->hasChildren() && !track->isCollapsedIn(currentViewMode_)) {
-            for (auto childId : track->childIds) {
-                addTrackRecursive(childId, depth + 1);
-            }
-        }
-    };
-
-    // Add all visible top-level tracks (and their children)
-    for (auto trackId : topLevelTracks) {
-        addTrackRecursive(trackId, 0);
     }
 
     // Sync routing selectors to match each track's saved input/output state

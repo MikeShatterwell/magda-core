@@ -311,11 +311,11 @@ void RemoteApiHost::persistGrants() {
     };
 
     // `Config` is a singleton with no internal locking, and `save()` reads every
-    // member of it while the settings pages write them. This is reached from a
-    // transport thread whenever a client MAGDA has not seen registers itself, so
-    // writing from here would race the UI over the whole config file — for a
-    // change that is not urgent by any measure. Hopping also gives the
-    // coalescing above one thread to serialise on.
+    // member of it, and replaces its record of the file, while the settings pages
+    // write them. This is reached from a transport thread whenever a client MAGDA
+    // has not seen registers itself, so saving from here would race the UI over
+    // every setting in memory — for a change that is not urgent by any measure.
+    // Hopping also gives the coalescing above one thread to serialise on.
     //
     // Inline when there is no message loop to post to, which is the headless
     // case: a test or a console host, where nothing else is writing config.

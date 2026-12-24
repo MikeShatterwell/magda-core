@@ -321,6 +321,8 @@ class RemoteApiService {
     /// The revision of the last change that was more than a selection change. A command
     /// that expects this revision or a later one has seen everything it could overwrite.
     std::atomic<Revision> contentChangedAt_{INITIAL_REVISION};
+    /// Topics the running handler's own model changes reported, one bit per Topic.
+    std::atomic<unsigned> handlerTopics_{0};
     std::atomic<bool> shutdown_{false};
     std::atomic<bool> projectReplacementInProgress_{false};
 
