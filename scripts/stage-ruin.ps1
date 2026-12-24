@@ -29,14 +29,35 @@ if ($Package) {
     $update = Join-Path $Build 'ruin-update'
     New-Item -ItemType Directory -Path $update -Force | Out-Null
     $manifest = @{}
-    foreach ($name in @('MAGDA.exe', 'magda_frontend.dll', 'ruin_capi_0_185_1.dll', 'magda-ruin.css')) {
+    $core = @('MAGDA.exe', 'magda_frontend.dll', 'ruin_capi_0_185_1.dll', 'magda-ruin.css')
+    foreach ($name in $core) {
         $source = Join-Path $app $name
         $manifest[$name] = (Get-FileHash -LiteralPath $source).Hash
         Copy-Item -LiteralPath $source -Destination $update -Force
     }
-    $installed = Join-Path $env:ProgramFiles 'MAGDA\MAGDA.exe'
-    $manifest['previous'] = (Get-FileHash -LiteralPath $installed).Hash
-    $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $update 'hashes.json') -Encoding ASCII
+    # A new MAGDA.exe must not run beside older sidecars. Every other build output that the
+    # installation also has, and that differs from it, goes into the package as well.
+    $install = Join-Path $env:ProgramFiles 'MAGDA'
+    $root = (Resolve-Path -LiteralPath $app).Path.TrimEnd('\')
+    $sidecars = @()
+    $absent = 0
+    foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File) {
+        $relative = $file.FullName.Substring($root.Length + 1)
+        if (($core + 'hashes.json', 'install-ruin.ps1') -contains $relative) { continue }
+        $existing = Join-Path $install $relative
+        if (!(Test-Path -LiteralPath $existing -PathType Leaf)) { $absent++; continue }
+        $hash = (Get-FileHash -LiteralPath $file.FullName).Hash
+        if ($hash -eq (Get-FileHash -LiteralPath $existing).Hash) { continue }
+        $copy = Join-Path $update $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $copy) -Force | Out-Null
+        Copy-Item -LiteralPath $file.FullName -Destination $copy -Force
+        $sidecars += @{ path = $relative; hash = $hash }
+    }
+    $manifest['files'] = $sidecars
+    Write-Output "Packaged $($sidecars.Count) changed files besides the four core ones."
+    if ($absent) { Write-Output "$absent build outputs are not part of the installation and were left out." }
+    $manifest['previous'] = (Get-FileHash -LiteralPath (Join-Path $install 'MAGDA.exe')).Hash
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $update 'hashes.json') -Encoding ASCII
     Copy-Item -LiteralPath "$PSScriptRoot\install-ruin.ps1" -Destination $update -Force
     & "$update\install-ruin.ps1" -CheckOnly
 }

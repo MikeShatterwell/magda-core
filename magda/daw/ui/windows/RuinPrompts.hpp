@@ -15,6 +15,7 @@ struct Notice {
     juce::String option;
     std::function<void()> onChecked;
     bool working = false, cancelling = false, review = false;
+    bool answered = false;  // Only a choice made in the workspace sets this.
     double progress = 0;
     std::function<void(int)> respond;
 };
@@ -22,6 +23,10 @@ using Ticket = std::shared_ptr<Notice>;
 inline bool enabled = false;
 inline int nextId = 0;
 inline std::function<void(const Ticket&)> waitForChoice;
+// Restores and raises the window that shows notices, when one is waiting unseen.
+inline std::function<void()> reveal;
+// False when the last question() never reached the person, so 0 is not their Cancel.
+inline bool asked = true;
 inline juce::String toastText, reviewClient;
 inline double toastUntil = 0;
 inline void toast(const juce::String& text, int durationMs) {
@@ -61,6 +66,20 @@ inline void declineReviews() {
                 callback(0);
         }
 }
+// The surface is gone. Cancel every decision so no caller waits for good, hand
+// plain messages to `plain`, and keep progress notices: their threads still run.
+inline void abandon(const std::function<void(const Notice&)>& plain) {
+    auto copy = pending;
+    for (auto& ticket : copy) {
+        if (ticket->working)
+            continue;
+        std::erase(pending, ticket);
+        if (auto callback = std::exchange(ticket->respond, {}))
+            callback(0);
+        else if (plain)
+            plain(*ticket);
+    }
+}
 inline void finish(const Ticket& n) {
     std::erase(pending, n);
 }
@@ -75,6 +94,7 @@ inline void respond(int id, int choice, bool checked = false) {
         n->cancelling = true;
     else
         pending.pop_front();
+    n->answered = true;
     if (checked && n->option.isNotEmpty() && n->onChecked)
         n->onChecked();
     if (n->respond)
@@ -105,17 +125,24 @@ inline juce::var snapshot() {
 // A missing decision, failed surface or nested question must always cancel.
 inline int question(const juce::String& title, const juce::String& body, const juce::String& yes,
                     const juce::String& no, const juce::String& cancel) {
+    asked = true;
     if (!enabled)
         return juce::AlertWindow::showYesNoCancelBox(juce::AlertWindow::QuestionIcon, title, body,
                                                      yes, no, cancel);
-    if (!waitForChoice || !pending.empty())
+    asked = false;
+    if (!waitForChoice || !pending.empty()) {
+        // Show the notice that is in the way instead of cancelling out of sight.
+        if (auto show = reveal)
+            show();
         return 0;
+    }
     int choice = 0;
     auto ticket = post(title, body, yes, no, cancel, [&choice](int result) { choice = result; });
     auto wait = waitForChoice;
     wait(ticket);
     finish(ticket);
     ticket->respond = {};
+    asked = ticket->answered;
     return choice;
 }
 // Non-destructive alternatives (for example, locate files manually) are immediate.

@@ -478,7 +478,9 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
         auto base = exportRequest(settings, requestedRange);
 
         if (!settings.stems) {
-            if (!chosen.hasFileExtension(extension))
+            // The save dialog asked about the name as typed, not the one the format gives it.
+            const bool renamed = !chosen.hasFileExtension(extension);
+            if (renamed)
                 chosen = chosen.withFileExtension(extension);
 
             base.destination = chosen;
@@ -488,10 +490,30 @@ void MainWindow::launchAudioExport(const ExportAudioDialog::Settings& settings, 
                 chordId != magda::INVALID_TRACK_ID)
                 base.excludedTrackIds = {chordId};
 
-            startAudioExport(engine, {base}, trEllipsis("export.progress.exporting_audio"),
-                             tr("export.alert.audio_success_prefix") + "\n" +
-                                 chosen.getFullPathName(),
-                             requestedStart, requestedEnd, resumePlaybackAfterRender);
+            auto start = [engine, base, chosen, requestedStart, requestedEnd,
+                          resumePlaybackAfterRender]() {
+                startAudioExport(engine, {base}, trEllipsis("export.progress.exporting_audio"),
+                                 tr("export.alert.audio_success_prefix") + "\n" +
+                                     chosen.getFullPathName(),
+                                 requestedStart, requestedEnd, resumePlaybackAfterRender);
+            };
+            if (!renamed || !chosen.existsAsFile()) {
+                start();
+                return;
+            }
+            if (ruin_prompts::enabled) {
+                ruin_prompts::post(tr("export.alert.replace_title"), chosen.getFullPathName(),
+                                   tr("export.alert.replace_button"), {}, tr("dialogs.cancel"),
+                                   [start](int result) { if (result == 1) start(); });
+                return;
+            }
+            juce::AlertWindow::showOkCancelBox(
+                juce::AlertWindow::QuestionIcon, tr("export.alert.replace_title"),
+                chosen.getFullPathName(), tr("export.alert.replace_button"), tr("dialogs.cancel"),
+                nullptr, juce::ModalCallbackFunction::create([start](int result) {
+                    if (result != 0)
+                        start();
+                }));
             return;
         }
 

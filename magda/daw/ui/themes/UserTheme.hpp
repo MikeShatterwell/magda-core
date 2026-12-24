@@ -39,7 +39,11 @@ struct LoadedTheme {
     ActiveTheme::Palette palette{};
     ActiveTheme::SyntaxPalette syntaxPalette{};
     std::vector<std::string> warnings;  // non-fatal issues, for logging/UI
+    std::size_t applied = 0;            // colour roles the file set; 0 means it is no theme
 };
+
+// No real theme comes near this. Larger files are neither listed nor read.
+inline constexpr juce::int64 kMaxThemeFileBytes = 4 * 1024 * 1024;
 
 struct ThemeFileEntry {
     std::string id;    // source file stem, used as the persisted theme id

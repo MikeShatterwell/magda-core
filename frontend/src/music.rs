@@ -122,6 +122,15 @@ impl Music {
             .filter(|e| e.index == i)
             .map_or_else(|| fallback.to_owned(), |e| e.preview(w))
     }
+    // Apply replaces the whole progression behind a confirmation, so chords
+    // being written stay valid when an agent edits something else.
+    pub fn keep_draft(&mut self) -> bool {
+        if self.draft {
+            self.confirm.clear();
+            self.status = "Project changed. Your chord changes are kept.".into();
+        }
+        self.draft
+    }
     fn armed(&mut self, key: &str) -> bool {
         let ready = self.confirm == key;
         self.confirm = if ready { String::new() } else { key.into() };
@@ -175,6 +184,11 @@ impl Workspace {
         let length = n(&clip["lengthBeats"]);
         let bar = self.bar();
         let m = &mut self.music;
+        // A stray click beside the dialog must not discard chords being written.
+        if key == "musicOutside" && m.draft {
+            m.status = "Chord changes are not applied. Apply or Close.".into();
+            return V::Null;
+        }
         if key == "musicClose" || key == "musicOutside" {
             m.open = false;
             return V::Null;

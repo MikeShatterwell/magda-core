@@ -529,6 +529,64 @@ fn an_idle_window_does_no_painting() {
     a.render().unwrap();
     assert_ne!(a.event(tick)["paint"], true);
 }
+#[test]
+fn a_window_opens_the_chat_and_a_late_reply_cannot_reopen_it() {
+    let mut a = shell(1600, 900);
+    let chat = json!({"kind":"console","ready":true,"history":"MAGDA"});
+    a.event(chat.clone());
+    assert!(!a.chrome.console.data.is_object());
+    let mut out = Reply::default();
+    a.act(Some(ARRANGE), "chatOpen", &mut out);
+    assert_eq!(a.queue.back().map(|v| &v["op"]), Some(&json!("workspace.console")));
+    a.event(chat.clone());
+    assert!(a.chrome.console.data.is_object());
+    a.event(json!({"kind":"key","key":"escape"}));
+    a.event(chat);
+    assert!(!a.chrome.console.data.is_object());
+}
+#[test]
+fn one_fault_is_survived_and_repeated_faults_still_end_the_session() {
+    let state = Box::into_raw(Box::new(shell(640, 410)));
+    let send = |text: &str| {
+        let text = CString::new(text).unwrap();
+        let reply = unsafe { crate::magda_ui_event(state, text.as_ptr()) };
+        (!reply.is_null()).then(|| {
+            let text = unsafe { std::ffi::CStr::from_ptr(reply) }.to_str().unwrap();
+            serde_json::from_str::<V>(text).unwrap_or(V::Null)
+        })
+    };
+    let frame = |w: i32| {
+        let pixels = unsafe { crate::magda_ui_pixels(state, w, 410) };
+        (!pixels.is_null())
+            .then(|| unsafe { std::slice::from_raw_parts(pixels, (w * 410 * 4) as usize) })
+    };
+    let lose_a_window = || unsafe { (*state).fed.insert(99) };
+    let tick = json!({"kind":"tick","transport":example()["transport"]}).to_string();
+    assert!(send(&tick).is_some());
+    let shown = frame(640).unwrap().to_vec();
+
+    // The event indexes a window that is not there and panics.
+    lose_a_window();
+    let reply = send(&tick).unwrap();
+    assert!(reply["fault"].as_str().is_some_and(|text| !text.is_empty()));
+    assert_eq!(reply["paint"], true);
+    assert!(frame(640).unwrap() == shown.as_slice());
+    assert!(send(&tick).is_some_and(|reply| reply["fault"].is_null()));
+    // A frame of the wrong size still hands the host as many bytes as it copies.
+    assert!(frame(641).unwrap().chunks_exact(4).all(|p| p[3] == 255));
+    assert!(frame(640).unwrap() == shown.as_slice());
+
+    // Faults that keep coming end the session as before.
+    lose_a_window();
+    assert!(send(&tick).is_some());
+    lose_a_window();
+    assert!(send(&tick).is_none());
+    assert!(frame(641).is_some());
+    assert!(frame(641).is_none());
+    assert!(unsafe { crate::magda_ui_event(state, std::ptr::null()) }.is_null());
+    assert!(unsafe { crate::magda_ui_pixels(std::ptr::null_mut(), 640, 410) }.is_null());
+    unsafe { crate::magda_ui_destroy(state) };
+}
 /// Run with `cargo test --release measure_dock -- --ignored --nocapture`.
 #[test]
 #[ignore]

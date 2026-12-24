@@ -101,12 +101,14 @@ template <typename Pattern> bool edit(Pattern& pattern, const Value& args) {
     return true;
 }
 
+// The file is read whole on the message thread. 64 MiB holds any real impulse response.
+inline constexpr juce::int64 kMaxImpulseBytes = 64 * 1024 * 1024;
 inline bool impulse(const ChainNodePath& path, const String& source) {
     if (!juce::File::isAbsolutePath(source))
         return false;
     const juce::File file(source);
     juce::MemoryBlock raw, encoded;
-    if (!file.existsAsFile() || !file.loadFileAsData(raw) ||
+    if (!file.existsAsFile() || file.getSize() > kMaxImpulseBytes || !file.loadFileAsData(raw) ||
         !daw::audio::MagdaConvolutionPlugin::encodeImpulseResponse(raw.getData(), raw.getSize(),
                                                                    encoded))
         return false;

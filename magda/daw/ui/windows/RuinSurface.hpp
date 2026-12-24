@@ -256,4 +256,16 @@ class RuinSurface {
             });
     }
 };
+// One bad event may be chance. A surface that keeps failing stays off until restart.
+struct RuinRestarts {
+    static constexpr int limit = 3;
+    static constexpr double windowMs = 120000.0;
+    std::deque<double> failures;
+    bool allow(double now) {
+        failures.push_back(now);
+        while (now - failures.front() > windowMs)
+            failures.pop_front();
+        return static_cast<int>(failures.size()) < limit;
+    }
+};
 }  // namespace magda

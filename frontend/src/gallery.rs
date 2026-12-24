@@ -129,6 +129,8 @@ impl Workspace {
         if self.gallery.track != Some(self.track) {
             return;
         }
+        // A choice waiting for confirmation points into the list this replaces.
+        self.gallery.pending = None;
         self.catalog = data["value"].take();
         self.gallery.index = rows(&self.catalog)
             .iter()

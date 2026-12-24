@@ -138,6 +138,38 @@ class MagdaDAWApplication : public JUCEApplication {
     bool scriptAutoLoaded_ = false;
     std::unique_ptr<magda::MainWindow> mainWindow_;
     std::unique_ptr<magda::RuinHost> ruinHost_;
+    magda::RuinRestarts ruinRestarts_;
+    void startRuin() {
+        ruinHost_ = std::make_unique<magda::RuinHost>(*mainWindow_, *daw_engine_,
+                                                      remoteApi_->service());
+        ruinHost_->onFailure = [this] { restartRuin(); };
+    }
+    // One error from the workspace costs a restart of it, not the session. Repeated
+    // errors leave the classic view up, so a broken build cannot loop.
+    void restartRuin() {
+        if (!ruinHost_ || !mainWindow_ || !remoteApi_)
+            return;
+        // Its calls are still on the stack inside a nested loop. Wait for them to return.
+        if (!ruinHost_->idle()) {
+            juce::Timer::callAfterDelay(100, [this] { restartRuin(); });
+            return;
+        }
+        ruinHost_.reset();
+        if (ruinRestarts_.allow(juce::Time::getMillisecondCounterHiRes())) {
+            startRuin();
+            if (ruinHost_->attached()) {
+                juce::Logger::writeToLog("[Ruin] Workspace restarted after an error");
+                magda::ruin_prompts::toast("Workspace restarted after an error.", 5000);
+                return;
+            }
+            ruinHost_.reset();
+        }
+        juce::Logger::writeToLog("[Ruin] Workspace stays off until MAGDA restarts");
+        juce::AlertWindow::showMessageBoxAsync(
+            juce::AlertWindow::WarningIcon, "Workspace stopped",
+            "The workspace stopped after repeated errors. MAGDA continues in the classic "
+            "view. Restart MAGDA to return to the workspace.");
+    }
     std::unique_ptr<magda::MainLookAndFeel> lookAndFeel_;
     std::unique_ptr<magda::SplashScreen> splashScreen_;
     // False for a second launch the single-instance gate turns away before
@@ -468,7 +500,7 @@ class MagdaDAWApplication : public JUCEApplication {
 
 #if JUCE_WINDOWS && JUCE_64BIT
         if (juce::SystemStats::getEnvironmentVariable("MAGDA_RUIN", {}) != "0")
-            ruinHost_ = std::make_unique<magda::RuinHost>(*mainWindow_, *daw_engine_, remoteApi_->service());
+            startRuin();
 #endif
 
         // 5. Dismiss splash screen
@@ -525,20 +557,24 @@ class MagdaDAWApplication : public JUCEApplication {
         auto& projectManager = magda::ProjectManager::getInstance();
         projectManager.startRecoverySession();
         const auto recovery = projectManager.getStartupRecovery();
-        if (recovery.snapshot.existsAsFile() && projectManager.markRecoveryOffered(recovery)) {
-            switch (projectManager.promptRecovery(recovery, true)) {
-                case magda::ProjectManager::RecoveryChoice::Recover:
-                    untitledRecoverySucceeded = mainWindow_->recoverProject(recovery);
-                    if (!untitledRecoverySucceeded)
-                        magda::ruin_prompts::alert(juce::AlertWindow::WarningIcon,
-                                                               "Recovery Failed",
-                                                               projectManager.getLastError());
-                    break;
-                case magda::ProjectManager::RecoveryChoice::Discard:
-                    projectManager.discardRecovery(recovery);
-                    break;
-                case magda::ProjectManager::RecoveryChoice::Cancel:
-                    break;
+        if (recovery.snapshot.existsAsFile()) {
+            const auto choice = projectManager.promptRecovery(recovery, true);
+            // An offer nobody saw stays open, so the next start makes it again.
+            if (magda::ruin_prompts::asked && projectManager.markRecoveryOffered(recovery)) {
+                switch (choice) {
+                    case magda::ProjectManager::RecoveryChoice::Recover:
+                        untitledRecoverySucceeded = mainWindow_->recoverProject(recovery);
+                        if (!untitledRecoverySucceeded)
+                            magda::ruin_prompts::alert(juce::AlertWindow::WarningIcon,
+                                                       "Recovery Failed",
+                                                       projectManager.getLastError());
+                        break;
+                    case magda::ProjectManager::RecoveryChoice::Discard:
+                        projectManager.discardRecovery(recovery);
+                        break;
+                    case magda::ProjectManager::RecoveryChoice::Cancel:
+                        break;
+                }
             }
         }
 
@@ -733,7 +769,12 @@ class MagdaDAWApplication : public JUCEApplication {
     }
 
     void systemRequestedQuit() override {
-        if (magda::ruin_prompts::enabled && !magda::ruin_prompts::pending.empty()) return;
+        if (magda::ruin_prompts::enabled && !magda::ruin_prompts::pending.empty()) {
+            // Another notice is open. Bring it up so the refusal is not out of sight.
+            if (auto show = magda::ruin_prompts::reveal)
+                show();
+            return;
+        }
         auto& pm = magda::ProjectManager::getInstance();
         if (pm.isDirty()) {
             if (!pm.showUnsavedChangesDialog())

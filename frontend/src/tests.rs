@@ -1333,6 +1333,10 @@ fn console_preserves_drafts_and_requires_explicit_send() {
     assert!(a.console.draft.is_some());
     click(&mut a, "chatClose");
     assert!(!a.console.data.is_object());
+    // A reply that was already on its way leaves the dialog closed.
+    a.event(data.clone());
+    assert!(!a.console.data.is_object());
+    click(&mut a, "chatOpen");
     a.event(data);
     let send = click(&mut a, "chatSend");
     assert_eq!(send["args"]["text"], "My draft\nLine two");
@@ -4354,4 +4358,183 @@ fn the_pointer_shows_what_a_press_would_do() {
     assert_eq!(a.point_shape((r.x + r.w / 2.) as f64, y), "");
     assert_eq!(a.point_shape((r.x + r.w - 2.) as f64, y), "sides");
     assert_eq!(a.point_shape(20., y), "hand");
+}
+
+#[test]
+fn mixer_slot_presets_and_mods_select_their_own_track_first() {
+    for (name, wanted) in [
+        ("slotPresets5", "devicePresets.list"),
+        ("slotMods5", "mods.list"),
+    ] {
+        let mut a = ui();
+        let mut v = chain_example();
+        a.event(v.clone());
+        click(&mut a, "page2");
+        let pick = a.event(json!({"kind":"act","name":name}));
+        assert_eq!(pick["op"], "selection.set", "{name}");
+        assert_eq!(pick["args"]["trackId"], 1);
+        v["selection"] = json!({"trackId":1});
+        v["revision"] = json!(8);
+        let list = a.event(v);
+        assert_eq!(list["op"], wanted, "{name}");
+        assert_eq!(list["args"]["devicePath"]["topLevelDeviceId"], 6);
+        assert_eq!(a.device["topLevelDeviceId"], 6);
+        assert_eq!(a.track, 1);
+    }
+}
+
+#[test]
+fn a_dialog_button_held_through_a_project_change_still_fires() {
+    let mut a = ui();
+    click(&mut a, "chatOpen");
+    a.event(json!({"kind":"console","ready":true,"busy":true,"history":"Working"}));
+    let (x, y) = center(&a, "chatStop");
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    let mut next = example();
+    next["revision"] = json!(8);
+    a.event(next);
+    let stop = a.event(json!({"kind":"up","x":x,"y":y}));
+    assert_eq!(stop["op"], "workspace.console");
+    assert_eq!(stop["args"]["mode"], "stop");
+    assert_ne!(a.status, "Project changed. Gesture cancelled.");
+}
+
+#[test]
+fn a_chord_draft_survives_agent_edits_and_a_click_beside_the_dialog() {
+    let open = |a: &mut Workspace| {
+        click(a, "musicOpen");
+        let chord =
+            json!({"clipId":20,"startBeat":2.,"clipBeat":2.,"lengthBeats":4.,"name":"A3 min"});
+        a.event(json!({"kind":"reply","op":"chordTrack.get","value":{"chords":[chord]},"qualities":["maj","min","dim"]}));
+        click(a, "musicAdd");
+        click(a, "musicRoot");
+    };
+    let mut a = ui();
+    open(&mut a);
+    let mut next = example();
+    next["revision"] = json!(8);
+    next["agentCommits"] = json!(1);
+    a.event(next.clone());
+    assert!(a.music.open);
+    a.event(json!({"kind":"act","name":"musicOutside"}));
+    assert!(a.music.open);
+    assert_eq!(
+        a.music.status,
+        "Chord changes are not applied. Apply or Close."
+    );
+    assert!(click(&mut a, "musicApply")["op"].is_null());
+    let apply = click(&mut a, "musicApply");
+    assert_eq!(apply["op"], "chordTrack.replaceProgression");
+    assert_eq!(apply["args"]["chords"][1]["root"], "C#");
+    click(&mut a, "musicClose");
+    assert!(!a.music.open);
+    // A change that is not an agent's still reloads the dialog.
+    open(&mut a);
+    next["revision"] = json!(9);
+    a.event(next);
+    assert!(!a.music.open);
+}
+
+#[test]
+fn another_project_starts_the_sound_page_empty() {
+    let mut a = ui();
+    click(&mut a, "page8");
+    for i in 0..40 {
+        a.event(sound_frame(i));
+    }
+    assert!(a.visuals.active());
+    assert_eq!(a.sound.shown["soundP"], "-1.4");
+    let mut next = example();
+    next["project"]["path"] = json!("other");
+    a.event(next.clone());
+    let mut fresh = Workspace::new();
+    fresh.event(next);
+    fresh.event(json!({"kind":"size","width":1280,"height":760}));
+    // Let the frame's own meter fall back so only the Sound page can differ.
+    let rest = json!({"kind":"tick","transport":example()["transport"]});
+    for a in [&mut a, &mut fresh] {
+        click(a, "page8");
+        for _ in 0..80 {
+            a.event(rest.clone());
+        }
+    }
+    assert!(!a.visuals.active());
+    assert_eq!(a.sound.shown["soundP"], "--");
+    assert!(a.render().unwrap() == fresh.render().unwrap());
+}
+
+#[test]
+fn a_silent_sound_page_stops_painting_and_wakes_for_sound() {
+    let mut a = ui();
+    click(&mut a, "page8");
+    for i in 0..40 {
+        a.event(sound_frame(i));
+    }
+    // What the host sends each frame while the device runs and nothing plays.
+    let silent = json!({"kind":"tick","transport":{"positionBeats":8.,"playing":false},
+        "sound":{"values":vec![-90.;96],"wave":vec![0;512],"dots":vec![0;512],
+            "momentary":null,"short":null,"integrated":-16.1,"correlation":0.62},
+        "spectra":{"kind":"spectra","tracks":[],"stereo":vec![V::Null;20]}});
+    // The histories scroll out first. Clearing the flags stands in for the host taking the frame.
+    let mut frames = 0;
+    while !a.event(silent.clone()).is_null() {
+        (a.dirty, a.visuals.dirty) = (false, false);
+        frames += 1;
+        assert!(frames < 2500, "still painting silence");
+    }
+    assert!(frames > 200, "{frames}");
+    assert!(a.event(silent).is_null());
+    assert_eq!(a.sound.shown["soundM"], "--");
+    assert_eq!(
+        a.sound.shown["soundReadout"],
+        "Press Play to see the mix."
+    );
+    assert_eq!(a.event(sound_frame(3))["paint"], true);
+}
+
+#[test]
+fn late_replies_do_not_reopen_closed_dialogs() {
+    let mut a = ui();
+    let chat = json!({"kind":"console","ready":true,"history":"MAGDA"});
+    a.event(chat.clone());
+    assert!(!a.console.data.is_object());
+    click(&mut a, "chatOpen");
+    a.event(chat.clone());
+    assert!(a.console.data.is_object());
+    a.event(json!({"kind":"key","key":"escape"}));
+    a.event(chat);
+    assert!(!a.console.data.is_object());
+
+    a.event(json!({"kind":"preferences","mode":"general","values":{"AutoSaveEnabled":true}}));
+    let list = json!({"kind":"models","entries":[{"action":"download","name":"Audio encoder","size":"318 MB","location":"D:/Music/Models","source":"Example model bundle"}]});
+    a.event(list.clone());
+    assert!(!a.models.data.is_object());
+    click(&mut a, "modelOpen");
+    a.event(list.clone());
+    assert!(a.models.data.is_object());
+    assert_eq!(click(&mut a, "modelClose")["args"]["mode"], "close");
+    a.event(list);
+    assert!(!a.models.data.is_object());
+}
+
+#[test]
+fn a_reloaded_catalogue_drops_the_replacement_waiting_for_confirmation() {
+    let mut a = ui();
+    let mut data = example();
+    data["devices"][0]["instrument"] = json!(true);
+    a.event(data);
+    click(&mut a, "quickInstrument");
+    gallery_fixture(&mut a);
+    assert!(!click(&mut a, "add0")["op"].is_string());
+    assert!(a.doc.element_by_id("rackConfirm").is_some());
+    // A plug-in window closing reloads the list, where entries can have moved.
+    assert_eq!(
+        a.event(json!({"kind":"pluginClosed"}))["op"],
+        "devices.catalog"
+    );
+    gallery_fixture(&mut a);
+    assert!(a.doc.element_by_id("rackConfirm").is_none());
+    assert!(a.action("rackConfirm").is_null());
+    assert!(!click(&mut a, "add0")["op"].is_string());
+    assert_eq!(click(&mut a, "rackConfirm")["op"], "devices.replace");
 }

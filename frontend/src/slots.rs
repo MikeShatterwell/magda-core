@@ -252,6 +252,10 @@ impl Workspace {
             }
             "slotFull" | "slotPresets" | "slotMods" if d.is_object() => {
                 self.switch(Devices);
+                let track = id(&d["trackId"]);
+                if track != self.track {
+                    return self.choose_track(track, Then::Action(format!("{what}{k}")));
+                }
                 // Selecting again would drop controls that are already loaded.
                 let request = if d["devicePath"] == self.device && what != "slotFull" {
                     V::Null
