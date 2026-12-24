@@ -102,7 +102,17 @@ pub(super) struct Library {
     seed: i64,
     pending: bool,
     metadata: Option<Metadata>,
+    /// The first row shown.
+    top: usize,
+    /// The column the list is sorted by, and whether it runs backwards.
+    sort: (usize, bool),
+    /// Only files in the song's key.
+    keyed: bool,
+    /// The action being carried out came from a double click.
+    pub twice: bool,
 }
+const ROW: i32 = 32;
+const COLUMNS: [&str; 4] = ["NAME", "NOTE", "LENGTH", "SIZE"];
 const SHAPES: [&str; 4] = ["", "loop", "one-shot", "sustained"];
 fn request(mode: &str, path: &str, gain: i32) -> V {
     op(
@@ -123,15 +133,74 @@ impl Library {
             json!({"mode":"database","path":self.path,"query":self.query,"tags":self.tags,"offset":self.offset,"shape":SHAPES[self.shape],"seed":self.seed}),
         )
     }
-    fn filter(&mut self) {
+    fn filter(&mut self, sounds: &samples::Sounds, scale: Option<scales::Scale>) {
         let q = self.query.to_lowercase();
-        self.visible = rows(&self.data["entries"])
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| self.indexed || s(&item["name"]).to_lowercase().contains(&q))
-            .map(|(i, _)| i)
+        let entries = rows(&self.data["entries"]);
+        self.visible = (0..entries.len())
+            .filter(|i| {
+                let item = &entries[*i];
+                (self.indexed
+                    || q.split_whitespace()
+                        .all(|word| s(&item["name"]).to_lowercase().contains(word)))
+                    && (!self.keyed
+                        || yes(&item["dir"])
+                        || samples::fits(sounds.get(&item["path"]), scale))
+            })
             .collect();
+        // The listing already comes by name, and a search by how well it fits.
+        let (column, back) = self.sort;
+        if column > 0 {
+            let value = |i: &usize| {
+                let item = &entries[*i];
+                let known = sounds.get(&item["path"]);
+                match column {
+                    1 => known["note"].as_f64(),
+                    2 => known["seconds"].as_f64(),
+                    _ => item["bytes"].as_f64(),
+                }
+            };
+            self.visible.sort_by(|a, b| {
+                let folder = |i: &usize| !yes(&entries[*i]["dir"]);
+                let by = match (value(a), value(b)) {
+                    (Some(a), Some(b)) if back => b.total_cmp(&a),
+                    (Some(a), Some(b)) => a.total_cmp(&b),
+                    // Files without a value go last either way.
+                    (a, b) => b.is_some().cmp(&a.is_some()),
+                };
+                folder(a).cmp(&folder(b)).then(by)
+            });
+        } else if back {
+            let folders = self
+                .visible
+                .iter()
+                .take_while(|i| yes(&entries[**i]["dir"]))
+                .count();
+            self.visible[folders..].reverse();
+        }
         self.selected = 0;
+        self.top = 0;
+    }
+    /// Details have come in, which can move rows. The chosen file stays chosen.
+    pub fn refresh(&mut self, sounds: &samples::Sounds, scale: Option<scales::Scale>) {
+        if !self.open || self.pending || !(self.keyed || matches!(self.sort.0, 1 | 2)) {
+            return;
+        }
+        let (chosen, top) = (self.visible.get(self.selected).copied(), self.top);
+        self.filter(sounds, scale);
+        self.selected = chosen
+            .and_then(|c| self.visible.iter().position(|v| *v == c))
+            .unwrap_or(0);
+        self.top = top.min(self.visible.len().saturating_sub(1));
+    }
+    fn reveal(&mut self, count: usize) {
+        self.top = self
+            .top
+            .min(self.selected)
+            .max((self.selected + 1).saturating_sub(count));
+    }
+    #[cfg(test)]
+    pub fn entry(&self, row: usize) -> &V {
+        &self.data["entries"][self.visible[row]]
     }
     fn current(&self) -> &V {
         self.visible
@@ -151,7 +220,7 @@ impl Library {
         self.path = path;
         request("browse", &self.path, 0)
     }
-    pub fn receive(&mut self, mut data: V) {
+    pub fn receive(&mut self, mut data: V, sounds: &samples::Sounds, scale: Option<scales::Scale>) {
         if !self.open || !self.waiting {
             return;
         }
@@ -171,7 +240,7 @@ impl Library {
             items.sort_by_cached_key(|e| (!yes(&e["dir"]), s(&e["name"]).to_lowercase()));
         }
         self.data = data;
-        self.filter();
+        self.filter(sounds, scale);
     }
     fn select(&mut self, i: usize) -> V {
         self.selected = i.min(self.visible.len().saturating_sub(1));
@@ -183,9 +252,35 @@ impl Library {
         }
     }
 }
+/// The folders above and including this one, each with its own path.
+fn crumbs(path: &str) -> Vec<(String, String)> {
+    let mut found = vec![];
+    let mut start = 0;
+    for (i, c) in path.char_indices().chain([(path.len(), '/')]) {
+        if matches!(c, '/' | '\\') {
+            if i > start {
+                // A drive needs its slash to be a folder.
+                let end = if found.is_empty() {
+                    (i + 1).min(path.len())
+                } else {
+                    i
+                };
+                found.push((path[start..i].to_owned(), path[..end].to_owned()));
+            }
+            start = i + 1;
+        }
+    }
+    found
+}
 impl Workspace {
+    fn library_rows(&self) -> usize {
+        let h = (self.h - 32).min(668);
+        (((h - 214 - if h > 520 { 46 } else { 0 }) / ROW).max(1)) as usize
+    }
     pub(super) fn library_action(&mut self, key: &str, i: usize) -> V {
         self.rebuild = true;
+        let scale = self.song_scale();
+        let twice = std::mem::take(&mut self.library.twice);
         let lib = &mut self.library;
         if self.indexer.open {
             if key == "scanIndex" && !self.indexer.running() {
@@ -334,6 +429,28 @@ impl Workspace {
                 lib.offset += 64;
                 return lib.search();
             }
+            "libKey" => {
+                if scale.is_none() && !lib.keyed {
+                    lib.notice = "Set the song's key in the piano roll first.".into();
+                    return V::Null;
+                }
+                lib.keyed = !lib.keyed;
+                lib.filter(&self.sounds, scale);
+            }
+            "libSort" if i < COLUMNS.len() => {
+                lib.sort = (i, lib.sort.0 == i && !lib.sort.1);
+                lib.filter(&self.sounds, scale);
+            }
+            "libCrumb" => {
+                if let Some((_, path)) = crumbs(&lib.path).get(i) {
+                    return lib.browse(path.clone());
+                }
+            }
+            "libHear" if lib.visible.get(i).is_some() => {
+                lib.selected = i;
+                lib.notice.clear();
+                return request("play", s(&lib.current()["path"]), lib.gain);
+            }
             "libHome" => return lib.browse(s(&lib.data["roots"][i]).into()),
             "libUp" => return lib.browse(s(&lib.data["parent"]).into()),
             "libReload" => return lib.browse(lib.path.clone()),
@@ -341,6 +458,10 @@ impl Workspace {
                 let v = &lib.data["entries"][lib.visible[i]];
                 if yes(&v["dir"]) {
                     return lib.browse(s(&v["path"]).into());
+                }
+                if twice {
+                    lib.selected = i;
+                    return self.library_action("libUse", 0);
                 }
                 return lib.select(i);
             }
@@ -395,6 +516,7 @@ impl Workspace {
     }
     pub(super) fn library_input(&mut self, e: &V) -> V {
         self.rebuild = true;
+        let (scale, count) = (self.song_scale(), self.library_rows());
         let lib = &mut self.library;
         let key = s(&e["key"]).to_lowercase();
         if self.indexer.open {
@@ -435,11 +557,20 @@ impl Workspace {
                     .min(rows(&lib.data["roots"]).len().saturating_sub(1));
                 return V::Null;
             }
-            return lib.select(lib.selected.saturating_add_signed(delta));
+            // The wheel looks around. Only a click or the arrow keys choose a file.
+            lib.top = lib
+                .top
+                .saturating_add_signed(delta * 3)
+                .min(lib.visible.len().saturating_sub(count));
+            return V::Null;
         }
         match key.as_str() {
-            "up" | "cursor up" => return lib.select(lib.selected.saturating_sub(1)),
-            "down" | "cursor down" => return lib.select(lib.selected + 1),
+            "up" | "cursor up" | "down" | "cursor down" => {
+                let by = if key.ends_with("up") { -1 } else { 1 };
+                let reply = lib.select(lib.selected.saturating_add_signed(by));
+                lib.reveal(count);
+                return reply;
+            }
             "return" if lib.indexed && lib.pending => return self.library_action("libSearch", 0),
             "return" => return self.library_action("libUse", 0),
             "left" | "cursor left" => return self.library_action("libStop", 0),
@@ -466,7 +597,7 @@ impl Workspace {
             lib.pending = true;
             lib.notice = "Press Enter to search the index.".into();
         } else {
-            lib.filter();
+            lib.filter(&self.sounds, scale);
         }
         request("stop", "", 0)
     }
@@ -533,7 +664,33 @@ impl Workspace {
                 },
                 self.indexer.running(),
             );
-            b.text("muted", (x + 484, y + 10, w - 569, 33), &lib.path);
+            // The folder's path, each part a way back up. The nearest parts win the room.
+            let parts = crumbs(&lib.path);
+            let width = |t: &str| (t.chars().count() as i32 * 7 + 14).min(170);
+            let (mut left, mut first) = (w - 575, parts.len());
+            while first > 0 && left >= width(&parts[first - 1].0) {
+                left -= width(&parts[first - 1].0) + 8;
+                first -= 1;
+            }
+            let mut at = x + 484;
+            for (i, (name, _)) in parts.iter().enumerate().skip(first) {
+                if i > first {
+                    b.text("muted", (at - 7, y + 13, 8, 27), "/");
+                }
+                let class = if i + 1 == parts.len() {
+                    "crumb here"
+                } else {
+                    "crumb"
+                };
+                b.add(
+                    &format!("libCrumb{i}"),
+                    class,
+                    (at, y + 13, width(name), 27),
+                    name,
+                    "",
+                );
+                at += width(name) + 8;
+            }
         }
         b.button("libExit", (end - 76, y + 13, 60, 27), "Close", false);
         if lib.indexed {
@@ -543,7 +700,7 @@ impl Workspace {
         }
         b.text(
             "entryFocus",
-            (x + 180, y + 51, w - 196, 31),
+            (x + 180, y + 51, w - 276, 31),
             if lib.query.is_empty() {
                 if lib.indexed {
                     if lib.tags {
@@ -558,7 +715,8 @@ impl Workspace {
                 &lib.query
             },
         );
-        let count = ((h - 192) / 32).max(1) as usize;
+        b.button("libKey", (end - 90, y + 51, 74, 31), "In key", lib.keyed);
+        let count = self.library_rows();
         if lib.indexed {
             b.button(
                 "libTags",
@@ -613,10 +771,40 @@ impl Workspace {
                 );
             }
         }
-        let start = lib
-            .selected
-            .saturating_sub(count / 2)
-            .min(lib.visible.len().saturating_sub(count));
+        // Name, waveform, note, length and size, as far as the width allows.
+        let list = w - 196;
+        let left = x + 180;
+        let picture = (list - 480).clamp(0, 190);
+        let (size_w, long_w, note_w) = (66, 58, 52);
+        let size_x = left + list - size_w - 12;
+        let long_x = size_x - long_w;
+        let note_x = long_x - note_w;
+        let wave_x = note_x - picture - 12;
+        for (i, (cx, cw)) in [
+            (left + 34, wave_x - left - 44),
+            (note_x, note_w),
+            (long_x, long_w),
+            (size_x, size_w),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = lib.sort.0 == i && (i > 0 || lib.sort.1);
+            let mark = match (on, lib.sort.1) {
+                (true, true) => " \u{2193}",
+                (true, false) => " \u{2191}",
+                _ => "",
+            };
+            b.add(
+                &format!("libSort{i}"),
+                if on { "column on" } else { "column" },
+                (cx - 4, y + 87, cw.max(40), 20),
+                &format!("{}{mark}", COLUMNS[i]),
+                "",
+            );
+        }
+        let scale = self.song_scale();
+        let start = lib.top.min(lib.visible.len().saturating_sub(count));
         for (j, (i, index)) in lib
             .visible
             .iter()
@@ -626,35 +814,65 @@ impl Workspace {
             .enumerate()
         {
             let row = &lib.data["entries"][*index];
-            let cy = y + 91 + j as i32 * 32;
+            let cy = y + 110 + j as i32 * ROW;
             let dir = yes(&row["dir"]);
             b.add(
                 &format!("libItem{i}"),
                 if i == lib.selected {
-                    "item sel"
+                    "fileRow sel"
                 } else {
-                    "item"
+                    "fileRow"
                 },
-                (x + 180, cy, w - 196, 30),
+                (left, cy, list, ROW - 2),
                 "",
-                if i == lib.selected {
-                    "background:#20443f;border:1px solid #458977"
-                } else {
-                    ""
-                },
+                "",
             );
-            b.text(
-                if dir { "changed" } else { "muted" },
-                (x + 191, cy, 61, 30),
-                if dir { "Folder" } else { "Audio" },
+            let icon = (left + 4, cy + 3, 24, ROW - 8);
+            if dir {
+                icons::draw(b, icon, 14, icons::FOLDER, "#ffbc92");
+                b.text("", (left + 34, cy, list - 50, ROW - 2), s(&row["name"]));
+                continue;
+            }
+            b.icon(
+                &format!("libHear{i}"),
+                "listen",
+                icon,
+                (icons::PLAY, 11, "#8fe6d4"),
+                "Listen",
             );
-            b.text("", (x + 251, cy, w - 381, 30), s(&row["name"]));
-            b.text("muted", (end - 117, cy, 95, 30), s(&row["size"]));
+            let name = s(&row["name"]);
+            b.text("", (left + 34, cy, wave_x - left - 44, ROW - 2), name);
+            let known = self.sounds.get(&row["path"]);
+            if picture > 40 {
+                kit::wave(
+                    b,
+                    known,
+                    (wave_x, cy + 4, picture, ROW - 10),
+                    [122, 176, 214, 200],
+                );
+            }
+            if let Some((note, heard)) = samples::tag(known) {
+                let class = match (heard, samples::fits(known, scale)) {
+                    (true, true) => "noteTag fits",
+                    (true, false) => "noteTag",
+                    _ => "noteTag stated",
+                };
+                b.text(class, (note_x, cy, 34, ROW - 2), &note);
+            }
+            let long = samples::length(n(&known["seconds"]));
+            b.text("muted", (long_x, cy, long_w, ROW - 2), &long);
+            b.text("muted", (size_x, cy, size_w, ROW - 2), s(&row["size"]));
+        }
+        if lib.visible.len() > count {
+            let track = count as i32 * ROW - 2;
+            let size = (track * count as i32 / lib.visible.len() as i32).max(24);
+            let at = (track - size) as usize * start / (lib.visible.len() - count);
+            b.rect("shelfBar nohit", (end - 13, y + 110 + at as i32, 4, size));
         }
         if lib.visible.is_empty() {
             b.text(
                 "muted",
-                (x + 193, y + 100, w - 226, 32),
+                (x + 193, y + 114, w - 226, 32),
                 if lib.waiting {
                     if lib.indexed {
                         "Searching..."
@@ -663,6 +881,8 @@ impl Workspace {
                     }
                 } else if lib.pending {
                     "Run search to load results."
+                } else if lib.keyed {
+                    "Nothing here fits the song's key."
                 } else {
                     "No matching folders or audio files."
                 },
@@ -670,6 +890,13 @@ impl Workspace {
         }
         b.rect("grid", (x + 16, bottom - 92, w - 32, 1));
         let item = lib.current();
+        let known = self.sounds.get(&item["path"]);
+        if h > 520 {
+            let area = (x + 16, bottom - 138, w - 32, 42);
+            b.rect("waveWell nohit", area);
+            let inside = (area.0 + 8, area.1 + 4, area.2 - 16, area.3 - 8);
+            kit::wave(b, known, inside, [116, 232, 206, 230]);
+        }
         let editable = lib.indexed && item["metadata"].is_object();
         if editable {
             b.button(
@@ -684,6 +911,11 @@ impl Workspace {
         } else {
             s(&item["name"]).to_owned()
         };
+        let description = [description]
+            .into_iter()
+            .chain(self.sound_facts(known))
+            .collect::<Vec<_>>()
+            .join("  \u{b7}  ");
         b.text(
             "fieldLabel",
             (
@@ -727,5 +959,35 @@ impl Workspace {
                 true,
             );
         }
+    }
+    /// What is known about a file, in words.
+    fn sound_facts(&self, known: &V) -> Vec<String> {
+        let mut facts = vec![];
+        if !known["seconds"].is_number() {
+            return facts;
+        }
+        if let Some(note) = known["note"].as_f64() {
+            let mut text = samples::spell_fully(note);
+            if let Some(scale) = self.song_scale() {
+                let fits = samples::fits(known, Some(scale));
+                let word = if fits { "in" } else { "not in" };
+                text = format!("{text}, {word} {}", scale.title());
+            }
+            facts.push(text);
+        } else {
+            facts.push("No clear note".into());
+        }
+        let named = s(&known["named"]);
+        if !named.is_empty() {
+            facts.push(format!("Named {named}"));
+        }
+        facts.push(samples::length(n(&known["seconds"])));
+        let sides = match id(&known["channels"]) {
+            1 => "mono",
+            2 => "stereo",
+            _ => "surround",
+        };
+        facts.push(format!("{} kHz {sides}", n(&known["rate"]) / 1000.));
+        facts
     }
 }

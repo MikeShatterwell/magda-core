@@ -122,6 +122,8 @@ struct Shared {
     std::map<juce::String, juce::String> pictures;
     bool pendingPeaks = false, clipsDue = false, devicesDue = false;
     double peaksAt = 0;
+    /// The sample details the pads were last described with.
+    int samplesAt = 0;
     std::uint64_t build = 0, devicesBuild = 0;
     // Set when the model changed with no revision or topic to show for it.
     bool stale = true;

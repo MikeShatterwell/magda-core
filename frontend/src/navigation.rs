@@ -8,6 +8,8 @@ pub(super) struct Navigation {
     pub items: Vec<(String, String)>,
     pub current: Option<String>,
     pub hover: String,
+    /// How many clicks led to the action being carried out.
+    pub clicks: i64,
     pub hover_ticks: u8,
     pub mouse: (i32, i32),
 }

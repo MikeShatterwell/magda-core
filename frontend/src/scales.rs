@@ -73,6 +73,18 @@ impl Scale {
             .find(|p| (0..=127).contains(p) && self.has(*p))
             .unwrap_or(pitch)
     }
+    /// The allowed pitch closest to one between the keys.
+    pub fn closest(self, pitch: f64) -> i64 {
+        let near = pitch.round() as i64;
+        (near - 6..=near + 6)
+            .filter(|p| self.has(*p))
+            .min_by(|a, b| {
+                (*a as f64 - pitch)
+                    .abs()
+                    .total_cmp(&(*b as f64 - pitch).abs())
+            })
+            .unwrap_or(near)
+    }
     /// `pitch` moved by scale degrees, so a chord keeps its shape in the key.
     pub fn step(self, pitch: i64, degrees: i64) -> i64 {
         let mut at = self.nearest(pitch);
@@ -97,7 +109,7 @@ impl Scale {
             .count() as i64;
         self.step(pitch, degrees * (to - from).signum())
     }
-    fn title(self) -> String {
+    pub fn title(self) -> String {
         format!("{} {}", ROOTS[self.root as usize], KINDS[self.kind].0)
     }
 }
