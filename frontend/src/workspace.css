@@ -230,3 +230,55 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .stretchGrip { background:#f3bf6c; border:1px solid #0b111a; border-radius:3px; }
 .stretchGrip:hover { background:#fff; }
 .sliceLine { background:#ff9d4d; }
+
+/* The Drum Grid is drawn as hardware: raised rubber plays, a sunken well
+   holds things, printed text only labels and the lit screen reads out. */
+.rig { background:linear-gradient(180deg,#3d4551 0%,#2c333d 12%,#242a33 80%,#1b2027 100%); border:1px solid #11151b; border-top-color:#77818f; border-radius:10px; }
+.screw { border-radius:50%; background:linear-gradient(135deg,#aab3bf,#4b535e); border:1px solid #14181e; }
+.screwSlot { background:#20252c; transform:rotate(-35deg); }
+.plate { color:#d9e0e8; font-size:13px; font-weight:700; letter-spacing:0.4px; }
+.silk { color:#9aa5b3; font-size:9px; font-weight:700; letter-spacing:1.1px; }
+.silk.soft { font-size:10px; font-weight:550; letter-spacing:0; }
+.silk.centre { justify-content:center; }
+.engraved { justify-content:center; color:#f0dcbc; font-size:11px; font-weight:650; font-variant-numeric:tabular-nums; }
+.mark { background:#717c8b; border-radius:50%; }
+.mark.strong { background:#cfd7e0; }
+.well { background:#12161c; border:1px solid #0a0d11; border-bottom-color:#59636f; border-radius:8px; }
+.drumPad { background:linear-gradient(180deg,#5b6675,#434c59 18%,#353d48 85%,#272d35); border:1px solid #0b0e12; border-top-color:#8f9baa; border-radius:7px; box-shadow:0 3px 0 #07090c; }
+.drumPad:hover { background:linear-gradient(180deg,#6f7c8d,#525d6c 18%,#414a57 85%,#2f3640); }
+.drumPad.empty { background:#1a1f27; border-color:#0c0f13; border-bottom-color:#39424d; box-shadow:none; }
+.drumPad.empty:hover { background:#262d37; }
+.drumPad.lit { background:linear-gradient(180deg,#ffd9a8,#ffb468 22%,#f29a47 85%,#c9762c); border-top-color:#fff0d8; box-shadow:0 0 14px #ff9e4a88; }
+.drumPad.empty.lit { background:#3a2c1e; border:1px solid #ffae62; box-shadow:0 0 10px #ff9e4a55; }
+.drumPad:active { background:linear-gradient(180deg,#d9965a,#ffc58a); box-shadow:none; }
+.padNumber { color:#a3aebc; font-size:9px; font-weight:750; }
+.padNumber.inked { color:#5c3205; }
+.padName { color:#eef3f8; font-size:11px; font-weight:650; }
+.padName.inked { color:#2c1702; font-weight:750; }
+.led { border-radius:50%; background:#0e1115; border:1px solid #05070a; }
+.led.mint { background:#6ff0d4; box-shadow:0 0 6px #6ff0d4; }
+.led.amber { background:#ffb054; box-shadow:0 0 6px #ffb054; }
+.led.blue { background:#74b9ff; box-shadow:0 0 6px #74b9ff; }
+.hardKey { justify-content:center; color:#e2e8ef; font-size:11px; font-weight:650; background:linear-gradient(180deg,#5a6472,#3c444f 55%,#303740); border:1px solid #0d1014; border-top-color:#8c97a5; border-radius:4px; box-shadow:0 2px 0 #0a0c10; }
+.hardKey:hover { background:linear-gradient(180deg,#707b8a,#4d5663 55%,#3d4550); color:white; }
+.hardKey:active,.hardKey.down { background:linear-gradient(180deg,#23282f,#343b45); border-top-color:#0d1014; box-shadow:none; }
+.hardKey.idle { color:#6f7a88; }
+.lcdGlass { background:linear-gradient(180deg,#a9cfc0,#bfe0d2 30%,#a5c9ba); border:3px solid #0b0e11; border-bottom-color:#46505b; border-radius:7px; }
+.lcdText { color:#17332c; font-size:11px; font-weight:650; font-variant-numeric:tabular-nums; }
+.lcdText.big { font-size:14px; font-weight:750; }
+.lcdText.warn { color:#8c1d1d; font-size:12px; }
+.lcdText.right { justify-content:flex-end; }
+.lcdAxis { background:#17332c44; }
+.lcdShade { background:#0f2b2466; }
+.lcdFlag { background:#c2410c; border-radius:1px; }
+.label { color:#f1e6cf; font-size:12px; font-weight:700; }
+.slotIn { background:#080a0d; border:1px solid #050608; border-bottom-color:#4b5561; border-radius:5px; }
+.slotIn.on { border:1px solid #ffb468; }
+.finder { color:#b9c4d0; font-size:12px; }
+.tag { background:#232932; border-radius:4px; padding:0 8px 0 30px; color:#dbe2ea; font-size:12px; }
+.tag:hover { background:#3a4350; color:white; }
+.tag.folder { color:#e9cfa2; }
+.tag.on { background:linear-gradient(180deg,#ffcb91,#f2a052); color:#2c1702; font-weight:700; }
+.listen { border-radius:50%; }
+.listen:hover { background:#00000066; }
+.shelfBar { background:#6a7685; border-radius:2px; }

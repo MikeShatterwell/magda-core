@@ -11,6 +11,7 @@
 #include "magda/daw/audio/io/AudioIOService.hpp"
 #include "magda/daw/ui/windows/RuinMedia.hpp"
 #include "magda/daw/ui/windows/RuinParameters.hpp"
+#include "magda/daw/ui/windows/RuinPads.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
 #include "magda/daw/ui/windows/RuinExplore.hpp"
 #include "magda/daw/ui/windows/RuinFlow.hpp"
@@ -1364,6 +1365,93 @@ class RustDesktopTest final : public juce::UnitTest {
         expect(edit(R"({"mode":"move","index":0,"before":0.55,"source":0.7,"gain":-4.0})"));
         expect(!edit(R"({"mode":"remove","index":0,"before":0.55,"source":0.7})"));
         expect(edit(R"({"mode":"remove","index":0,"before":0.7,"source":0.7})"));
+        beginTest("A pad's sample changes in one undo step and keeps the rest of the pad");
+        {
+            auto& tm = TrackManager::getInstance();
+            UndoManager::getInstance().clearHistory();
+            juce::TemporaryFile first(".wav"), second(".wav"), text(".wav");
+            const auto write = [](const juce::File& file, int frames, float level) {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> out(
+                    wav.createWriterFor(new juce::FileOutputStream(file), 48000.0, 1, 16, {}, 0));
+                juce::AudioBuffer<float> audio(1, frames);
+                for (int i = 0; i < frames; ++i)
+                    audio.setSample(0, i, level);
+                out->writeFromAudioSampleBuffer(audio, 0, frames);
+            };
+            write(first.getFile(), 24000, .5f);
+            write(second.getFile(), 48000, 1.f);
+            text.getFile().replaceWithText("not audio");
+
+            const auto track = tm.createTrack("Drums", TrackType::Media);
+            DeviceInfo device;
+            device.name = "Drum Grid";
+            device.pluginId = "drumgrid";
+            device.format = PluginFormat::Internal;
+            device.isInstrument = true;
+            device.deviceType = DeviceType::Instrument;
+            const auto grid =
+                ChainNodePath::topLevelDevice(track, tm.addDeviceToTrack(track, device));
+            const auto ask = [&](int pad, const juce::File& file) {
+                auto args = ruin_settings::object();
+                ruin_settings::put(args, "gridPath",
+                                   remote::toJson(remote::makeDevicePathDto(grid)));
+                ruin_settings::put(args, "padIndex", pad);
+                ruin_settings::put(args, "path", file.getFullPathName());
+                return ruin_pads::setSample(args);
+            };
+            const auto voice = [&]() -> ChainNodePath {
+                const auto* pad = tm.getPad(grid, 3);
+                return TrackManager::padChainPath(grid, pad->id)
+                    .withDevice(getDevice(pad->elements.front()).id);
+            };
+            const auto source = [&] { return sampler_edits::zones(voice()).front().source; };
+
+            expect(ask(3, first.getFile()).isEmpty());
+            const auto kept = voice();
+            expectEquals(juce::String(source()), first.getFile().getFullPathName());
+            tm.setDeviceParameterValue(kept, daw::audio::MagdaSamplerPlugin::kRelease, .25f);
+            const auto release = [&] {
+                return tm.getDeviceInChainByPath(kept)
+                    ->findParameterByIndex(daw::audio::MagdaSamplerPlugin::kRelease)
+                    ->currentValue;
+            };
+            const auto before = release();
+
+            expect(ask(3, second.getFile()).isEmpty());
+            expect(voice() == kept);
+            expectEquals(juce::String(source()), second.getFile().getFullPathName());
+            expectEquals(release(), before);
+            expectEquals(tm.getDeviceInChainByPath(kept)->name,
+                         second.getFile().getFileNameWithoutExtension());
+
+            // What the interface is told about the pad.
+            ruin_pads::Samples samples;
+            auto pad = ruin_settings::object();
+            ruin_settings::put(
+                pad, "devicePaths",
+                juce::Array<juce::var>{remote::toJson(remote::makeDevicePathDto(kept))});
+            expect(samples.annotate({}, juce::Array<juce::var>{pad}));
+            expectEquals(pad["sample"]["file"].toString(), second.getFile().getFileName());
+            expectWithinAbsoluteError(double(pad["sample"]["seconds"]), 1., .001);
+            expectEquals(pad["sample"]["peaks"].size(), 240);
+            expect(int(pad["sample"]["peaks"][100]) > 250);
+
+            expect(UndoManager::getInstance().undo());
+            expectEquals(juce::String(source()), first.getFile().getFullPathName());
+            expectEquals(release(), before);
+            expect(UndoManager::getInstance().redo());
+            expectEquals(juce::String(source()), second.getFile().getFullPathName());
+
+            // A file that cannot be read leaves the pad and the history alone.
+            expect(ask(3, text.getFile()).isNotEmpty());
+            expect(ask(3, juce::File("C:/nowhere/none.wav")).isNotEmpty());
+            expect(ask(400, first.getFile()).isNotEmpty());
+            expectEquals(juce::String(source()), second.getFile().getFullPathName());
+            expect(UndoManager::getInstance().undo());
+            expectEquals(juce::String(source()), first.getFile().getFullPathName());
+            tm.deleteTrack(track);
+        }
         beginTest("A reviewed Ruin gain proposal applies once and undo restores both devices");
         {
             auto& tm = TrackManager::getInstance();

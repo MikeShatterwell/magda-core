@@ -62,10 +62,7 @@ impl Workspace {
         let first = found.clone().next()?;
         // In a layered rack, prefer a layer that is switched on.
         let (i, d) = found.find(|(_, d)| !yes(&d["bypassed"])).unwrap_or(first);
-        let pads = rows(&self.model["pads"])
-            .iter()
-            .any(|p| p["gridPath"] == d["devicePath"]);
-        Some(if pads {
+        Some(if self.is_grid(d) {
             Source::Pads(*i)
         } else {
             Source::Instrument(*i)
@@ -74,7 +71,12 @@ impl Workspace {
     pub(super) fn open_source(&mut self, track: i64) -> V {
         match self.track_source(track) {
             Some(Source::Instrument(i) | Source::Effect(i)) => self.action(&format!("open{i}")),
-            Some(Source::Pads(i)) => self.action(&format!("slotPads{i}")),
+            // A kit part opens on its own pad.
+            Some(Source::Pads(i)) => self.action(&if self.lane_pad(track).is_some() {
+                format!("kitLane{track}")
+            } else {
+                format!("slotPads{i}")
+            }),
             Some(Source::Sample(clip)) => {
                 self.group.clear();
                 self.notes.reset();

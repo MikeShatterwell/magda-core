@@ -132,8 +132,8 @@ fn every_track_header_opens_what_it_plays() {
         click(&mut a, Some(ARRANGE), "source2")["args"]["trackId"],
         2
     );
-    assert_eq!(select(&mut a, 2)["op"], "devices.listParameters");
-    assert_eq!(a.panes[&DEVICES].rack.tab, 3);
+    assert_eq!(select(&mut a, 2)["op"], "workspace.media");
+    assert!(a.panes[&DEVICES].kit.open);
     save(&mut a, "SourcePads");
 
     // An empty track offers instruments for itself, not for the old selection.

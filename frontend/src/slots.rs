@@ -166,10 +166,15 @@ impl Workspace {
                 .slot_drop(&p.target, x, y)
                 .map_or(V::Null, |(gap, _)| self.move_slot(d, gap));
         }
-        self.action(&format!(
-            "{}{k}",
-            if p.clicks >= 2 { "open" } else { "device" }
-        ))
+        let what = if self.is_grid(&self.model["devices"][k as usize]) {
+            // A drum kit is worked on whole, so one click brings it up.
+            "slotPads"
+        } else if p.clicks >= 2 {
+            "open"
+        } else {
+            "device"
+        };
+        self.action(&format!("{what}{k}"))
     }
     pub(super) fn choose_track(&mut self, track: i64, then: Then) -> V {
         self.track = track;
@@ -246,9 +251,7 @@ impl Workspace {
                 if track != self.track {
                     return self.choose_track(track, Then::Action(format!("slotPads{k}")));
                 }
-                let request = self.action(&format!("device{k}"));
-                self.action("rackTab3");
-                return request;
+                return self.kit_open(k as usize, None);
             }
             "slotFull" | "slotPresets" | "slotMods" if d.is_object() => {
                 self.switch(Devices);

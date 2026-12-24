@@ -41,6 +41,7 @@
 #include "RuinMaster.hpp"
 #include "RuinMedia.hpp"
 #include "RuinModels.hpp"
+#include "RuinPads.hpp"
 #include "RuinParameters.hpp"
 #include "RuinPattern.hpp"
 #include "RuinPlugins.hpp"
@@ -724,7 +725,8 @@ class RuinHost final : public juce::Component,
         const TrackId track =
             wanted["trackId"].isInt() ? static_cast<int>(wanted["trackId"]) : INVALID_TRACK_ID;
         std::erase_if(heldNotes, [&](int pitch) {
-            if (track == heldTrack && notes.contains(pitch))
+            // A pad struck again starts over.
+            if (track == heldTrack && notes.contains(pitch) && !wanted["again"])
                 return false;
             tracks.previewNote(heldTrack, pitch, 0, false);
             return true;
@@ -1350,6 +1352,19 @@ class RuinHost final : public juce::Component,
             refreshWorkspace();
             return;
         }
+        if (op == "workspace.pad") {
+            stopPreview();
+            juce::String error;
+            {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                error = ruin_pads::setSample(action["args"]);
+            }
+            if (error.isNotEmpty())
+                ruin_prompts::toast(error, 3500);
+            ++*viewRevision;
+            refreshWorkspace();
+            return;
+        }
         if (op == "workspace.curve") {
             auto result = message("reply");
             auto& out = *result.getDynamicObject();
@@ -1787,6 +1802,7 @@ class RuinHost final : public juce::Component,
     }
 
     // Reuse decoded source peaks. Ruin decides how and where to draw them.
+    ruin_pads::Samples padSamples;
     bool pendingPeaks = false;
     int peakRetry = 0;
     void addPeaks(juce::var& clips) {
@@ -2159,6 +2175,7 @@ class RuinHost final : public juce::Component,
             const auto graph = h::devicesList(api, {}, context).value;
             samplerMap.annotate(graph["devices"]);
             patterns.annotate(graph["devices"]);
+            pendingPeaks |= !padSamples.annotate(graph["devices"], graph["pads"]);
             if (const auto* devices = graph["devices"].getArray())
                 for (auto device : *devices)
                     if (device["format"].toString() != "internal")

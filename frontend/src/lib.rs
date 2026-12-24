@@ -30,6 +30,7 @@ mod icons;
 mod indexer;
 mod input;
 mod instrument;
+mod kit;
 mod lane_layout;
 mod library;
 mod loading;
@@ -207,6 +208,7 @@ pub struct Workspace {
     graph: graph::Graph,
     rack: devices::Rack,
     slots: slots::Slots,
+    kit: kit::Kit,
     clients: clients::Clients,
     controllers: controllers::Controllers,
     models: models::Models,
@@ -295,6 +297,7 @@ impl Workspace {
             graph: Default::default(),
             rack: Default::default(),
             slots: Default::default(),
+            kit: Default::default(),
             clients: Default::default(),
             controllers: Default::default(),
             models: Default::default(),
@@ -446,6 +449,7 @@ impl Workspace {
             self.close_gallery();
             self.rack = Default::default();
             self.slots = Default::default();
+            self.kit = Default::default();
             self.notes.reset();
             self.enter(match self.board.role {
                 shell::Role::Whole => Arrange,
@@ -639,10 +643,9 @@ impl Workspace {
         self.slots
             .pictures
             .follow(pictures.map(|d| s(&d["picture"]).to_owned()).collect());
-        if !rows(&self.model["devices"])
-            .iter()
-            .any(|d| d["devicePath"] == self.device && id(&d["trackId"]) == self.track)
-        {
+        if !rows(&self.model["devices"]).iter().any(|d| {
+            d["devicePath"] == self.device && (id(&d["trackId"]) == self.track || self.kit_holds(d))
+        }) {
             self.rack = Default::default();
             self.params = V::Null;
             self.device = V::Null;
@@ -778,7 +781,11 @@ impl Workspace {
                 self.rebuild |= self.library.open;
             }
             "library" => {
-                self.library.receive(data);
+                if self.library.open {
+                    self.library.receive(data);
+                } else {
+                    self.kit_files(data);
+                }
                 self.rebuild = true;
             }
             "preview" => {
@@ -898,6 +905,9 @@ impl Workspace {
                     if response.is_null() {
                         response = self.slot_ready();
                     }
+                    if response.is_null() {
+                        response = self.kit_sync();
+                    }
                 } else if data["session"].is_object() {
                     for field in ["session", "recordings", "capture"] {
                         if data[field] != self.model[field] {
@@ -935,6 +945,7 @@ impl Workspace {
                     self.nav.hover_ticks += 1;
                 }
                 if !(self.rebuild
+                    || self.sounding() != self.notes.heard.held
                     || moved
                     || levels_changed
                     || self.visuals.dirty
@@ -1093,6 +1104,9 @@ impl Workspace {
                         }
                         _ => {}
                     }
+                }
+                if data["op"] == "devices.listParameters" {
+                    response = self.kit_follow();
                 }
                 self.rebuild = true;
             }
