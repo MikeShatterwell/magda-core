@@ -1451,8 +1451,19 @@ static Error projectOpenError(const ProjectFileOperationResult& result,
                     "to open without them");
         blockedBy.add("unavailableDevicePolicy");
     }
-    // The loader reports its remaining refusals alike, so each possible one is named.
-    if (reasons.isEmpty()) {
+    if (reasons.isEmpty() && result.refusal == ProjectOpenRefusal::Autosave) {
+        reasons.add("an autosave of this project exists while autosavePolicy is \"fail\" (pass "
+                    "\"recover\" or \"ignore\")");
+        blockedBy.add("autosavePolicy");
+    } else if (reasons.isEmpty() && result.refusal == ProjectOpenRefusal::UnsavedChanges) {
+        reasons.add("the open session has unsaved changes while dirtyPolicy is \"fail\" (pass "
+                    "\"discard\" to drop them)");
+        blockedBy.add("dirtyPolicy");
+    } else if (reasons.isEmpty() && result.refusal == ProjectOpenRefusal::EditedWhileLoading) {
+        // No policy lets this through; the same request succeeds once the session is still.
+        reasons.add("the open session was edited while the file loaded; send the request again");
+    } else if (reasons.isEmpty()) {
+        // A loader that names no rule leaves each possible one to be listed.
         if (policies.autosaveFails) {
             reasons.add("an autosave of this project may exist while autosavePolicy is \"fail\" "
                         "(pass \"recover\" or \"ignore\")");

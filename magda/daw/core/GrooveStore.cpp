@@ -21,7 +21,6 @@ constexpr auto kUnnamed = "Unnamed";
 constexpr int kMaxNameLength = 32;
 constexpr int kMinNotes = 2;
 constexpr int kMaxNotes = 1024;
-constexpr int kMaxNotesPerBeat = 8;
 
 // Added by name when missing, whatever the list holds.
 constexpr const char* kBasicSwings[] = {
@@ -137,7 +136,7 @@ bool GrooveStore::upsert(const GrooveTemplateData& groove) {
 
     const auto notes = std::clamp(static_cast<int>(asked.size()), kMinNotes, kMaxNotes);
     GrooveTemplateData kept;
-    kept.notesPerBeat = std::clamp(groove.notesPerBeat, 1, kMaxNotesPerBeat);
+    kept.notesPerBeat = std::clamp(groove.notesPerBeat, 1, kMaxGrooveNotesPerBeat);
     kept.parameterized = true;
     kept.latenessProportions.assign(static_cast<size_t>(notes), 0.0f);
     for (size_t i = 0; i < std::min(asked.size(), kept.latenessProportions.size()); ++i)

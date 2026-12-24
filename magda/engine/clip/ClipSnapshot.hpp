@@ -29,7 +29,7 @@
  *
  * Resolved is the point of it. Occlusion and crossfades are worked out once,
  * at compile time, by the model functions that already own those rules
- * (computeAudibleSpans, effectiveFadesIn), so a `ClipAudio` or `ClipMidi` op
+ * (computeAudibleSpans, LaneFades), so a `ClipAudio` or `ClipMidi` op
  * never sees an overlap: it plays a span with fades. An edit recompiles this
  * the way a structural change recompiles a plan, so there's no sync protocol
  * between two representations of a lane and no state that can go stale (#2003).

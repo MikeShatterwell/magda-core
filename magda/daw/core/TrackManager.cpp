@@ -271,6 +271,27 @@ void detachAutomationOfTrack(TrackId trackId) {
         [trackId](const AutomationTarget& target) { return isAutomationOfTrack(target, trackId); });
 }
 
+bool isSendLevelOf(const AutomationTarget& target, TrackId trackId) {
+    return target.kind == AutomationTarget::Kind::SendLevel && isAutomationOfTrack(target, trackId);
+}
+
+bool hasSendOnBus(const TrackInfo& track, int busIndex) {
+    return std::ranges::contains(track.sends, busIndex, &SendInfo::busIndex);
+}
+
+/// The automation that left with @p track, for whatever of it still has its device or send.
+void reattachAutomationOfTrack(const TrackInfo& track) {
+    const auto nodes = chainNodesOn(track);
+    AutomationManager::getInstance().reattachLanes([&](const AutomationTarget& target) {
+        if (!isAutomationOfTrack(target, track.id))
+            return false;
+        if (target.kind == AutomationTarget::Kind::SendLevel)
+            return hasSendOnBus(track, target.sendBusIndex);
+        const auto node = chainNodeOf(target);
+        return !node || nodes.contains(*node);
+    });
+}
+
 }  // namespace
 
 TrackManager::AutomationFollowsChain::AutomationFollowsChain(const TrackManager& tracks,
@@ -598,6 +619,9 @@ TrackId TrackManager::groupTracks(const std::vector<TrackId>& trackIds, const ju
         nextTrackId_ = std::max(nextTrackId, reuseGroupId + 1);
     if (groupId == INVALID_TRACK_ID)
         return INVALID_TRACK_ID;
+    // A redo: the automation that left when the undo deleted this group is its own.
+    if (const auto* remade = reuseId ? getTrack(groupId) : nullptr)
+        reattachAutomationOfTrack(*remade);
 
     moveTrack(groupId, firstSelectedIndex);
 
@@ -772,8 +796,14 @@ void TrackManager::deleteTrack(TrackId trackId) {
         deleteTrack(childId);
 
     // Remove sends targeting this track from all other tracks
+    std::vector<TrackId> sendersIn;
     for (auto& t : tracks_)
-        std::erase_if(t.sends, [trackId](const SendInfo& s) { return s.destTrackId == trackId; });
+        if (std::erase_if(t.sends, [trackId](const SendInfo& s) {
+                return s.destTrackId == trackId;
+            }) > 0)
+            sendersIn.push_back(t.id);
+    for (auto senderId : sendersIn)
+        syncSendAutomation(senderId);
 
     // Clear internal track-input routing on tracks listening to this track.
     // Collect ids first: the setters notify listeners, which may mutate tracks_.
@@ -1147,6 +1177,7 @@ void TrackManager::restoreExternalRouting(const ExternalTrackRouting& routing) {
         if (auto* track = getTrack(entry.trackId)) {
             // Whole, not by difference: the deletion only removed from these.
             track->sends = entry.sends;
+            syncSendAutomation(entry.trackId);
             notifyTrackPropertyChanged(entry.trackId);
         }
         // Through the setters, so the engine follows the routing back.
@@ -1211,16 +1242,8 @@ void TrackManager::restoreTrack(const TrackInfo& trackInfo, TrackRestorePosition
     if (const auto* restored = getTrack(trackInfo.id))
         startMidiMonitoring(*restored, restored->midiInputDevice);
 
-    // The automation that left with the track, for whatever of it still has its device.
-    if (const auto* restored = getTrack(trackInfo.id)) {
-        const auto nodes = chainNodesOn(*restored);
-        AutomationManager::getInstance().reattachLanes([&](const AutomationTarget& target) {
-            if (!isAutomationOfTrack(target, trackInfo.id))
-                return false;
-            const auto node = chainNodeOf(target);
-            return !node || nodes.contains(*node);
-        });
-    }
+    if (const auto* restored = getTrack(trackInfo.id))
+        reattachAutomationOfTrack(*restored);
 
     notifyTracksChanged();
     DBG("Restored track: " << trackInfo.name << " (id=" << trackInfo.id << ")");
@@ -2204,6 +2227,7 @@ void TrackManager::addSend(TrackId sourceTrackId, TrackId destTrackId) {
     send.preFader = false;
     send.destTrackId = destTrackId;
     source->sends.push_back(send);
+    syncSendAutomation(sourceTrackId);
 
     notifyTrackDevicesChanged(sourceTrackId);
     notifyTrackDevicesChanged(destTrackId);
@@ -2218,8 +2242,27 @@ void TrackManager::removeSend(TrackId sourceTrackId, int busIndex) {
     }
 
     std::erase_if(source->sends, [busIndex](const SendInfo& s) { return s.busIndex == busIndex; });
+    syncSendAutomation(sourceTrackId);
 
     notifyTrackDevicesChanged(sourceTrackId);
+}
+
+void TrackManager::syncSendAutomation(TrackId sourceTrackId) {
+    const auto* source = getTrack(sourceTrackId);
+    if (source == nullptr)
+        return;
+
+    // Copied: the lane notifications run listeners between the two passes.
+    std::set<int> buses;
+    for (const auto& send : source->sends)
+        buses.insert(send.busIndex);
+    auto& automation = AutomationManager::getInstance();
+    automation.detachLanes([&](const AutomationTarget& target) {
+        return isSendLevelOf(target, sourceTrackId) && !buses.contains(target.sendBusIndex);
+    });
+    automation.reattachLanes([&](const AutomationTarget& target) {
+        return isSendLevelOf(target, sourceTrackId) && buses.contains(target.sendBusIndex);
+    });
 }
 
 void TrackManager::setSendLevel(TrackId sourceTrackId, int busIndex, float level,

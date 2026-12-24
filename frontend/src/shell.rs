@@ -504,6 +504,8 @@ struct Reply {
     flags: bool,
     edits: bool,
 }
+/// Pixels per point of every frame handed out. The renderer cannot draw at another yet.
+const FRAME_SCALE: f64 = 1.;
 pub struct Shell {
     chrome: Workspace,
     panes: BTreeMap<usize, Workspace>,
@@ -531,6 +533,8 @@ pub struct Shell {
     saved: V,
     w: i32,
     h: i32,
+    /// Pixels per point on the host's display, 1 from a host that names none.
+    pub scale: f64,
     /// What recent failed events and failed frames have cost. See `FAULT`.
     faults: [u32; 2],
     pub result: CString,
@@ -592,6 +596,7 @@ impl Shell {
             saved: V::Null,
             w: 0,
             h: 0,
+            scale: 1.,
             faults: [0; 2],
             result: CString::default(),
         }
@@ -1354,6 +1359,11 @@ impl Shell {
             }
             "size" => {
                 (self.w, self.h) = (id(&data["width"]) as i32, id(&data["height"]) as i32);
+                self.scale = Some(n(&data["scale"]))
+                    .filter(|scale| (1.0..=4.0).contains(scale))
+                    .unwrap_or(1.);
+                // The host fetches and draws frames at the scale answered here.
+                out.data["scale"] = json!(FRAME_SCALE);
                 self.grab = None;
                 self.drop = None;
                 self.press = None;

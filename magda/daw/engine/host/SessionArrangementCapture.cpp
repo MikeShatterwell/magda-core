@@ -94,7 +94,7 @@ bool SessionArrangementCapture::arm() {
         return false;
 
     capture_->armFromCurrent();
-    arrangementBefore_ = ClipManager::getInstance().getArrangementClips();
+    arrangementBefore_ = ClipManager::getInstance().getArrangementClipIds();
     snapshotTaken_ = true;
     participating_ = true;
     reportOverflows();
@@ -128,7 +128,7 @@ bool SessionArrangementCapture::disarm(bool createClips) {
     const auto created = collect(createClips);
     if (createClips && created && snapshotTaken_) {
         UndoManager::getInstance().executeCommand(
-            std::make_unique<RecordSessionToArrangementCommand>(arrangementBefore_));
+            std::make_unique<RecordSessionToArrangementCommand>(std::move(arrangementBefore_)));
     }
     arrangementBefore_.clear();
     snapshotTaken_ = false;

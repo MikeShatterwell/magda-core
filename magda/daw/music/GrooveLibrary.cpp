@@ -40,7 +40,9 @@ const GrooveTemplateData* GrooveLibrary::find(const juce::String& name) const {
 
 bool GrooveLibrary::upsert(const GrooveTemplateData& asked) {
     // Without a step per beat there is no grid, and the groove would be listed but play nothing.
-    if (asked.name.isEmpty() || asked.latenessProportions.empty() || asked.notesPerBeat < 1)
+    // Past the finest grid the store would keep it at another rate than the one asked for.
+    if (asked.name.isEmpty() || asked.latenessProportions.empty() || asked.notesPerBeat < 1 ||
+        asked.notesPerBeat > kMaxGrooveNotesPerBeat)
         return false;
 
     // A lateness is -1 to 1 of a step. One that is not a number would be saved as one.

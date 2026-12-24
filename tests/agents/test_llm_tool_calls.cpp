@@ -5,7 +5,11 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <functional>
+#include <vector>
+
 #include "magda/agents/llama_local_client.hpp"
+#include "magda/daw/ui/panels/content/PianoRollAssist.hpp"
 
 namespace {
 llm::ProviderConfig configFor(llm::Provider provider) {
@@ -354,4 +358,74 @@ TEST_CASE("A streaming request waiting on a silent server is abandoned the same 
     CHECK_FALSE(response.success);
     CHECK(response.error == "Cancelled");
     CHECK(juce::Time::getMillisecondCounter() - started < 5000);
+}
+
+namespace {
+
+/// Refuses every request and records whether each carried a schema.
+struct RefusingClient final : llm::LLMClient {
+    RefusingClient() : llm::LLMClient(configFor(llm::Provider::OpenAIChat)) {}
+
+    juce::String getName() const override {
+        return "refusing";
+    }
+    juce::String buildRequestBody(const llm::Request&) const override {
+        return {};
+    }
+    juce::String getEndpointUrl() const override {
+        return {};
+    }
+    juce::StringPairArray getHeaders() const override {
+        return {};
+    }
+    llm::Response parseResponseBody(const juce::String&) const override {
+        return {};
+    }
+    llm::Response sendRequest(const llm::Request& request) const override {
+        hadSchema.push_back(!request.schema.isVoid());
+        if (onRequest)
+            onRequest();
+        return {};
+    }
+
+    mutable std::vector<bool> hadSchema;
+    std::function<void()> onRequest;
+};
+
+}  // namespace
+
+TEST_CASE("The piano roll's note request ends once it is cancelled, while the model is silent",
+          "[llm][cancel][piano-assist]") {
+    const SilentServer server;
+    const auto client = llm::LLMClientFactory::create(server.config());
+    llm::Request request;
+    request.userMessage = "notes";
+
+    const auto started = juce::Time::getMillisecondCounter();
+    const auto response = magda::daw::ui::piano_assist::askForNotes(
+        *client, request, [started] { return juce::Time::getMillisecondCounter() - started > 300; });
+
+    CHECK_FALSE(response.success);
+    CHECK(response.error == "Cancelled");
+    CHECK(juce::Time::getMillisecondCounter() - started < 5000);
+}
+
+TEST_CASE("A cancelled piano roll note request is not sent a second time",
+          "[llm][cancel][piano-assist]") {
+    RefusingClient client;
+    llm::Request request;
+    request.schema = llm::Schema::object({{"summary", llm::Schema::string()}});
+
+    SECTION("Refused and still wanted: asked again without the schema") {
+        magda::daw::ui::piano_assist::askForNotes(client, request, [] { return false; });
+        CHECK(client.hadSchema == std::vector<bool>{true, false});
+    }
+
+    SECTION("Cancelled during the first call: that call is the only one") {
+        bool cancelled = false;
+        client.onRequest = [&cancelled] { cancelled = true; };
+        magda::daw::ui::piano_assist::askForNotes(client, request,
+                                                  [&cancelled] { return cancelled; });
+        CHECK(client.hadSchema == std::vector<bool>{true});
+    }
 }

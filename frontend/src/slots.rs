@@ -367,6 +367,13 @@ impl Workspace {
             *spoken = label.into();
         }
     }
+    /// What the host reports for a device whose separate process is not keeping up.
+    pub(super) fn isolation_label(&self, d: &V) -> Option<&str> {
+        rows(&self.isolation)
+            .iter()
+            .find(|v| v["devicePath"] == d["devicePath"])
+            .map(|v| s(&v["label"]))
+    }
     pub(super) fn slot_row(
         &self,
         b: &mut PageMarkup,
@@ -422,7 +429,10 @@ impl Workspace {
                 _ => "slot",
             },
             bounds,
-            s(&d["name"]),
+            &match self.isolation_label(d) {
+                Some(label) => format!("{} ({label})", s(&d["name"])),
+                None => s(&d["name"]).to_owned(),
+            },
             &format!(
                 "border-left:3px solid {};padding-right:{reserve}px",
                 chain::ink(d)

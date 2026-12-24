@@ -116,6 +116,29 @@ class RemoteApiService {
         return signalPathRevision_.load(std::memory_order_acquire);
     }
 
+    /// The revision of the last change that was more than a selection change.
+    Revision contentChangedAt() const {
+        return contentChangedAt_.load(std::memory_order_acquire);
+    }
+
+    /// While one lives, model changes made on its thread are published as activity:
+    /// a held drag moves the value without a new revision. The release commits it.
+    class ScopedPreview {
+      public:
+        explicit ScopedPreview(RemoteApiService& service)
+            : slot_(service.previewThread_), previous_(slot_.exchange(std::this_thread::get_id())) {
+        }
+        ~ScopedPreview() {
+            slot_.store(previous_);
+        }
+        ScopedPreview(const ScopedPreview&) = delete;
+        ScopedPreview& operator=(const ScopedPreview&) = delete;
+
+      private:
+        std::atomic<std::thread::id>& slot_;
+        std::thread::id previous_;
+    };
+
     /// Cancel queued work and stop accepting new requests.
     void shutdown();
     bool isShutdown() const;
@@ -316,6 +339,7 @@ class RemoteApiService {
      * concurrent UI edits alone.
      */
     std::atomic<std::thread::id> executingThread_;
+    std::atomic<std::thread::id> previewThread_;
 
     mutable std::mutex cacheMutex_;
     std::vector<CachedResponse> cache_;

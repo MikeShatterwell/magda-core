@@ -7,6 +7,7 @@
 #include "magda/daw/core/SelectionManager.hpp"
 #include "magda/daw/ui/components/clips/ClipComponent.hpp"
 #include "magda/daw/core/TrackManager.hpp"
+#include "magda/daw/ui/components/tracks/ArrangementRows.hpp"
 #include "magda/daw/ui/components/tracks/TrackContentPanel.hpp"
 #include "magda/daw/ui/components/tracks/TrackControlsPolicy.hpp"
 
@@ -49,6 +50,7 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
         testContentColumnGivesNoLaneToAux();
         testAuxDoesNotDisplaceTheTracksBelowIt();
         testChordTrackLeadsTheRows();
+        testModelRowsMatchTheContentColumn();
         testSeparatorHasAThinRow();
         testWhatEachTypeExposes();
     }
@@ -259,6 +261,41 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
         const auto& rows = panel.getVisibleTrackIds();
         expect(rows == std::vector<TrackId>{chord, first, second}, "chord should lead the rows");
         expect(trackManager.getTracks().front().id == first, "the track list keeps its order");
+    }
+
+    void testModelRowsMatchTheContentColumn() {
+        beginTest("The rows read from the model are the rows the content column builds");
+
+        test::resetJuceProjectState();
+        auto& trackManager = TrackManager::getInstance();
+        const auto first = trackManager.createTrack("First", TrackType::Media);
+        trackManager.createTrack("Send", TrackType::Aux);
+        trackManager.createTrack("", TrackType::Chord);
+        trackManager.createTrack("", TrackType::Separator);
+        const auto group = trackManager.createGroupTrack("Group");
+        const auto child = trackManager.createTrack("Child", TrackType::Media);
+        trackManager.addTrackToGroup(child, group);
+        trackManager.setTrackHeight(first, ViewMode::Arrange, 120);
+
+        // A parked header column answers layout questions from these rows alone.
+        const auto sameRows = [this](const juce::String& when) {
+            TrackContentPanel panel;
+            panel.setSize(2000, 400);
+            const auto rows = arrangementRows(ViewMode::Arrange);
+            const auto& built = panel.getVisibleTrackIds();
+            expectEquals(rows.size(), built.size(), when);
+            for (size_t i = 0; i < rows.size() && i < built.size(); ++i) {
+                const auto row = static_cast<int>(i);
+                expect(rows[i].trackId == built[i], when + ", row " + juce::String(row));
+                expectEquals(rows[i].height, panel.getTrackHeight(row), when);
+            }
+            return rows.size();
+        };
+        const auto open = sameRows("open group");
+        expect(open >= 4, "the aux return has no row and the others do");
+
+        trackManager.setTrackCollapsed(group, true);
+        expectEquals(sameRows("collapsed group"), open - 1, "the child's row goes");
     }
 
     void testSeparatorHasAThinRow() {

@@ -173,6 +173,30 @@ TEST_CASE("A refused project open names the policy that blocked it",
     const auto otherMessage = other.result["error"]["message"].toString();
     CHECK(otherMessage.contains("autosavePolicy"));
     CHECK(otherMessage.contains("dirtyPolicy"));
+
+    // A loader that says which rule refused gets only that rule named.
+    const auto refused = [&](ProjectOpenRefusal refusal) {
+        api.project_.openAsyncResult.refusal = refusal;
+        const auto answer = run(service, "project.open", openInput(source.file.getFullPathName()));
+        REQUIRE(answer.ok);
+        return answer.result["error"];
+    };
+    const auto autosave = refused(ProjectOpenRefusal::Autosave);
+    CHECK(autosave["message"].toString().contains("an autosave of this project exists"));
+    CHECK_FALSE(autosave["message"].toString().contains("dirtyPolicy"));
+    REQUIRE(autosave["details"]["blockedBy"].size() == 1);
+    CHECK(autosave["details"]["blockedBy"][0].toString() == "autosavePolicy");
+    const auto unsaved = refused(ProjectOpenRefusal::UnsavedChanges);
+    CHECK(unsaved["message"].toString().contains("has unsaved changes"));
+    CHECK_FALSE(unsaved["message"].toString().contains("autosavePolicy"));
+    CHECK(unsaved["details"]["blockedBy"][0].toString() == "dirtyPolicy");
+    const auto edited = refused(ProjectOpenRefusal::EditedWhileLoading);
+    CHECK(edited["message"].toString().contains("send the request again"));
+    CHECK(edited["details"]["blockedBy"].size() == 0);
+    // Counted problems still come first, whatever else the loader said.
+    api.project_.openAsyncResult.missingMediaCount = 1;
+    const auto counted = refused(ProjectOpenRefusal::LoadProblems);
+    CHECK(counted["details"]["blockedBy"][0].toString() == "missingMediaPolicy");
 }
 
 #if !JUCE_WINDOWS

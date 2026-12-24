@@ -523,6 +523,10 @@ std::optional<float> MagdaAudioEngine::observedParameter(const ChainNodePath& de
     return host_ != nullptr ? host_->observedParameter(devicePath, paramIndex) : std::nullopt;
 }
 
+isolation::Report MagdaAudioEngine::hostedProcess(const ChainNodePath& devicePath) const {
+    return host_ != nullptr ? host_->hostedProcess(devicePath) : isolation::Report{};
+}
+
 bool MagdaAudioEngine::hostedEditPending(const ChainNodePath& devicePath, int paramIndex) const {
     return host_ != nullptr && host_->hostedEditPending(devicePath, paramIndex);
 }

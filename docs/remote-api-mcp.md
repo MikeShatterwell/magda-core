@@ -440,7 +440,8 @@ ride in `_meta` under a vendor prefix. (Any prefix whose second label is
 - `com.conceptualmachines.magda/expectedRevision` — reject the write unless the
   project is still at this revision. The committed revision comes back as
   `com.conceptualmachines.magda/revision` in every result's `_meta`, so a client
-  can seed its next write without a second round trip.
+  can seed its next write without a second round trip. A change to the selection
+  alone advances the revision without making an earlier `expectedRevision` stale.
 - `com.conceptualmachines.magda/requestId` — an idempotency key. Repeating a
   completed write with the same key returns the first response instead of
   applying the mutation twice.
@@ -449,6 +450,12 @@ ride in `_meta` under a vendor prefix. (Any prefix whose second label is
   `id`, or `ids` for a list, instead of the whole object: a MIDI clip write then
   costs a few bytes rather than every note. Each write tool's `outputSchema`
   admits both shapes. Reads and job-starting tools ignore it.
+
+A call that has not started within its deadline is refused and will not run. One
+whose handler did start is waited for up to 150 s more. If it is still running
+then, the error's `data.handlerStarted` is `true` and its outcome is unknown:
+read the current state, or resend with the same `requestId`, before repeating it.
+`data.handlerStarted` is `false` when nothing ran.
 
 Idempotency is **opt-in, and the key is the client's to make unique** — use a
 UUID. The WebSocket transport scopes its keys by connection, which it can because

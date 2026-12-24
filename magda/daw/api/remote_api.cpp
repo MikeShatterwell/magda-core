@@ -8,6 +8,7 @@
 #include <limits>
 
 #include "../core/PluginParameterConfigStore.hpp"
+#include "../music/GrooveLibrary.hpp"
 #include "remote_handlers.hpp"
 
 namespace magda::remote {
@@ -1782,6 +1783,25 @@ bool prepareDecode(const juce::var& json, const juce::var& schema, Error& error)
 
 juce::var operationInputSchema(const char* json) {
     return parseSchema(json);
+}
+
+/// The steps-per-beat bound is the store's, so the API refuses what the store would alter.
+juce::var groovesUpsertInputSchema() {
+    auto schema = operationInputSchema(R"json({
+        "type":"object",
+        "properties":{
+            "name":{"type":"string","minLength":1},
+            "notesPerBeat":{"type":"integer","minimum":1},
+            "parameterized":{"type":"boolean"},
+            "latenessProportions":{"type":"array","minItems":1,
+                                   "items":{"type":"number","minimum":-1,"maximum":1}}
+        },
+        "required":["name","notesPerBeat","latenessProportions"],
+        "additionalProperties":false
+    })json");
+    schema["properties"]["notesPerBeat"].getDynamicObject()->setProperty("maximum",
+                                                                         kMaxGrooveNotesPerBeat);
+    return schema;
 }
 
 }  // namespace
@@ -4874,19 +4894,7 @@ OperationRegistry::OperationRegistry() {
     add("grooves.upsert",
         "Create or replace a groove template; latenessProportions is one entry per grid slot, "
         "-1..1 of the slot length",
-        OperationAccess::Write, &handlers::groovesUpsert, operationInputSchema(R"json({
-            "type":"object",
-            "properties":{
-                "name":{"type":"string","minLength":1},
-                "notesPerBeat":{"type":"integer","minimum":1,"maximum":16},
-                "parameterized":{"type":"boolean"},
-                "latenessProportions":{"type":"array","minItems":1,
-                                       "items":{"type":"number","minimum":-1,"maximum":1}}
-            },
-            "required":["name","notesPerBeat","latenessProportions"],
-            "additionalProperties":false
-        })json"),
-        okResult);
+        OperationAccess::Write, &handlers::groovesUpsert, groovesUpsertInputSchema(), okResult);
 
     // The focused device's macro page — the same surface controller scripts
     // drive. Reads answer safely with hasFocus=false when nothing is focused.

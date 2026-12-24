@@ -5,6 +5,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "MainWindow.hpp"
+#include "RuinChild.hpp"
 #include "RuinPrompts.hpp"
 #include "core/AppPaths.hpp"
 #include "project/ProjectManager.hpp"
@@ -22,7 +23,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
     juce::File root{juce::SystemStats::getEnvironmentVariable("SAMURAI_OST", "P:/MCPMusic/ost")};
     juce::File mailbox{juce::File::getSpecialLocation(juce::File::tempDirectory)
                            .getChildFile("ost-" + juce::Uuid().toString())};
-    juce::ChildProcess player;
+    std::shared_ptr<juce::ChildProcess> player = std::make_shared<juce::ChildProcess>();
     juce::TextEditor notes;
     juce::Slider heat,depthB,depthC;
     using G = studio_icons::Glyph;
@@ -2107,7 +2108,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
             if (b->getName()=="Original / edit") b->caption="Full MAGDA mix";
 
         }
-        if (!player.isRunning()) {
+        if (!player->isRunning()) {
             stopTimer();
             auto log = mailbox.getChildFile("player.log").loadFileAsString().getLastCharacters(2048).trim();
             status.setText("Player stopped. " + log.getLastCharacters(160), juce::dontSendNotification);
@@ -2617,7 +2618,7 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         if(!realtime)return;
         mailbox.createDirectory();
         // No pipes: nothing drains them while the player runs. It logs to <mailbox>/player.log.
-        if (player.start(juce::StringArray{"python",home.getChildFile("player.py").getFullPathName(),
+        if (player->start(juce::StringArray{"python",home.getChildFile("player.py").getFullPathName(),
                                            mailbox.getFullPathName(),trackId}, 0))
             startTimerHz(timerHz);
         else status.setText("Cannot start Python player",juce::dontSendNotification);
@@ -2626,7 +2627,11 @@ class SamuraiPanel final : public juce::Component, private juce::Timer {
         stopTimer();
         joinPreviewThread();
         setLookAndFeel(nullptr);
-        if(player.isRunning()) send("Quit");
+        if (player->isRunning()) {
+            send("Quit");
+            // A player that is saving outlives this panel for a while, then is ended.
+            ruin_child::leave(player, 250, 20000);
+        }
     }
     static bool launchWorkbench() {
         auto script = juce::File(juce::SystemStats::getEnvironmentVariable(

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -57,5 +58,19 @@ ParamTable compileParamTable(const RenderPlan& plan, const std::vector<magda::Tr
                              const magda::TrackInfo& master,
                              std::span<const magda::AutomationLaneInfo> lanes = {},
                              std::span<const magda::AutomationClipInfo> clips = {});
+
+/**
+ * @brief What compileParamTable would give, made from @p previous when that is sound.
+ *
+ * The model, the lanes and the links are all read again. The order, the fingerprints and the
+ * sides are @p previous's, which holds when the same parameters carry the same links under the
+ * same modifiers. Nothing when they do not, which is the caller's cue to compile. The sides were
+ * assigned against a plan, so the caller answers for it being the one @p previous was made for.
+ */
+std::optional<ParamTable> patchParamTable(const ParamTable& previous,
+                                          const std::vector<magda::TrackInfo>& tracks,
+                                          const magda::TrackInfo& master,
+                                          std::span<const magda::AutomationLaneInfo> lanes = {},
+                                          std::span<const magda::AutomationClipInfo> clips = {});
 
 }  // namespace magda::engine

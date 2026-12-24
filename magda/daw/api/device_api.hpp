@@ -83,6 +83,13 @@ struct ReplaceDeviceResult {
     ReferenceImpactPlan referenceImpact;
 };
 
+/** A parameter a control holds through a drag: described once, then written per move. */
+struct HeldParameter {
+    ChainNodePath devicePath;
+    ParameterInfo described;
+    float from = 0.0f;  ///< The value before the drag, in ParameterInfo::currentValue's units.
+};
+
 /**
  * @brief One automatable parameter of a live device.
  *
@@ -358,6 +365,21 @@ class DeviceApi {
      */
     virtual bool setDeviceParameter(const ChainNodePath& devicePath, int paramIndex,
                                     float value) = 0;
+
+    /**
+     * What setDeviceParameter would write to, resolved once. Empty wherever it would refuse.
+     * @p live also refuses a hosted plugin that reports no parameters of its own yet.
+     */
+    virtual std::optional<HeldParameter> holdDeviceParameter(const ChainNodePath& /*devicePath*/,
+                                                             int /*paramIndex*/,
+                                                             bool /*live*/) const {
+        return std::nullopt;
+    }
+
+    /** One move of a held parameter in real units, under setDeviceParameter's rules. */
+    virtual bool setHeldParameter(const HeldParameter& /*held*/, float /*value*/) {
+        return false;
+    }
 
     /**
      * @brief Update the plugin's saved parameter customization and persist it.

@@ -523,6 +523,9 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
                       bool fromAutomation = false);
     /** Atomically replace one track's preflighted sends, resolving destination buses on commit. */
     bool applyTrackSends(TrackId sourceTrackId, std::vector<SendInfo>& sends);
+    /// A send's level automation leaves with the send and comes back with it. For a
+    /// caller that set the sends whole and has re-addressed the lanes that moved bus.
+    void syncSendAutomation(TrackId sourceTrackId);
 
     // View settings
     void setTrackVisible(TrackId trackId, ViewMode mode, bool visible);

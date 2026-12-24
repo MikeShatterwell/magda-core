@@ -816,8 +816,15 @@ bool ProjectManager::loadProject(const juce::File& file,
 
     auto fileToLoad = file;
     const auto recovery = recoverySession().projectCandidate(file);
-    if (recovery.snapshot.existsAsFile() && markRecoveryOffered(recovery)) {
-        switch (promptRecovery(recovery)) {
+    if (recovery.snapshot.existsAsFile()) {
+        const auto choice = promptRecovery(recovery);
+        // An offer nobody saw stays open, so the next load makes it again.
+        if (!ruin_prompts::asked) {
+            lastError_.clear();
+            return false;
+        }
+        markRecoveryOffered(recovery);
+        switch (choice) {
             case RecoveryChoice::Recover:
                 fileToLoad = recovery.snapshot;
                 break;
@@ -1015,8 +1022,16 @@ void ProjectManager::loadProjectAsync(
     auto fileToLoad = file;
     const auto recovery = recoverySession().projectCandidate(file);
     bool recoveredFromAutosave = false;
-    if (recovery.snapshot.existsAsFile() && markRecoveryOffered(recovery)) {
-        switch (promptRecovery(recovery)) {
+    if (recovery.snapshot.existsAsFile()) {
+        const auto choice = promptRecovery(recovery);
+        // An offer nobody saw stays open, so the next load makes it again.
+        if (!ruin_prompts::asked) {
+            if (onComplete)
+                onComplete(false, {});
+            return;
+        }
+        markRecoveryOffered(recovery);
+        switch (choice) {
             case RecoveryChoice::Recover:
                 fileToLoad = recovery.snapshot;
                 recoveredFromAutosave = true;
@@ -1093,7 +1108,7 @@ void ProjectManager::loadProjectAsyncControlled(
     }
     finishPendingSave();
     if (isDirty_ && options.unsavedChanges != UnsavedChangesPolicy::Discard) {
-        finish({ControlledLoadStatus::Conflict, false, {}});
+        finish({ControlledLoadStatus::Conflict, false, {}, LoadRefusal::UnsavedChanges});
         return;
     }
     if (!file.hasFileExtension(".mgd")) {
@@ -1113,7 +1128,7 @@ void ProjectManager::loadProjectAsyncControlled(
     bool recoveredFromAutosave = false;
     if (autosaveFile.existsAsFile()) {
         if (options.autosaveRecovery == AutosaveRecoveryPolicy::Fail) {
-            finish({ControlledLoadStatus::Conflict, false, {}});
+            finish({ControlledLoadStatus::Conflict, false, {}, LoadRefusal::Autosave});
             return;
         }
         if (options.autosaveRecovery == AutosaveRecoveryPolicy::Recover) {
@@ -1147,7 +1162,8 @@ void ProjectManager::loadProjectAsyncControlled(
         if ((!options.allowMissingMedia && inspection.missingMediaCount > 0) ||
             (!options.allowUnavailableDevices && inspection.unavailableDeviceCount > 0)) {
             juce::MessageManager::callAsync([finish, inspection] {
-                finish({ControlledLoadStatus::Conflict, false, inspection});
+                finish({ControlledLoadStatus::Conflict, false, inspection,
+                        LoadRefusal::LoadProblems});
             });
             return;
         }
@@ -1160,7 +1176,8 @@ void ProjectManager::loadProjectAsyncControlled(
                 return;
             }
             if (mutationRevision_ != startingRevision) {
-                finish({ControlledLoadStatus::Conflict, false, inspection});
+                finish({ControlledLoadStatus::Conflict, false, inspection,
+                        LoadRefusal::EditedWhileLoading});
                 return;
             }
             if (recoveredFromAutosave) {

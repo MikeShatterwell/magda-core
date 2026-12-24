@@ -499,14 +499,16 @@ void ControllerProfilesPage::onRowPortRequested(int row) {
     juce::PopupMenu menu;
     addMidiDeviceMenuItems(menu, liveInputs_, current.inputPort);
     const auto safe = juce::Component::SafePointer(this);
-    menu.showMenuAsync(juce::PopupMenu::Options(), [this, safe, row](int result) {
+    // By id: the list can be rebuilt while the menu is open, and the row then names another.
+    menu.showMenuAsync(juce::PopupMenu::Options(), [this, safe, id = current.id](int result) {
         if (result <= 0 || safe == nullptr)
             return;
         auto controllers = controllers_;
-        if (row < 0 || row >= static_cast<int>(controllers.size()))
+        const auto found = std::ranges::find(controllers, id, &Controller::id);
+        if (found == controllers.end())
             return;
 
-        auto selected = controllers[static_cast<size_t>(row)];
+        auto selected = *found;
         if (result == 1) {
             selected.inputPort = {};
             selected.inputPortName = {};

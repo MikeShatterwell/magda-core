@@ -605,9 +605,13 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/core/ClipManager.hpp"
     #include "magda/daw/core/TrackManager.hpp"
     #include "magda/daw/core/UndoManager.hpp"
+    #include "magda/daw/engine/IsolatedProxy.hpp"
     #include "magda/daw/ui/windows/MonolithRecorder.hpp"
     #include "magda/daw/ui/windows/RuinAutomation.hpp"
+    #include "magda/daw/ui/windows/RuinChild.hpp"
     #include "magda/daw/ui/windows/RuinCurve.hpp"
+    #include "magda/daw/ui/windows/RuinGesture.hpp"
+    #include "magda/daw/ui/windows/RuinIsolation.hpp"
     #include "magda/daw/ui/windows/RuinMaster.hpp"
     #include "magda/daw/ui/windows/RuinMedia.hpp"
     #include "magda/daw/ui/windows/RuinProject.hpp"
@@ -827,6 +831,293 @@ class RustDesktopTest final : public juce::UnitTest {
             expectWithinAbsoluteError(tracks.getMasterChannel().volume, before.volume, 0.001f);
             expectWithinAbsoluteError(tracks.getMasterChannel().pan, before.pan, 0.001f);
             expect(tracks.getMasterChannel().muted == before.muted);
+        }
+        beginTest("Only hosted devices whose process is not keeping up are reported");
+        {
+            const auto devices = juce::JSON::parse(
+                R"([{"format":"vst3","devicePath":{"trackId":1,"section":"fx","topLevelDeviceId":2}},
+                    {"format":"vst3","devicePath":{"trackId":1,"section":"fx","topLevelDeviceId":3}},
+                    {"format":"internal","devicePath":{"trackId":1,"section":"fx","topLevelDeviceId":4}}])");
+            ruin_isolation::read = {};
+            expectEquals(ruin_isolation::rows(devices).size(), 0);
+            ruin_isolation::read = [](const ChainNodePath& path) {
+                return ruin_isolation::Report{path.topLevelDeviceId == 2
+                                                  ? ruin_isolation::State::running
+                                                  : ruin_isolation::State::behind,
+                                              7};
+            };
+            const auto late = ruin_isolation::rows(devices);
+            expectEquals(late.size(), 1);
+            expectEquals(late[0]["label"].toString(), juce::String("7 blocks late"));
+            expectEquals(static_cast<int>(late[0]["devicePath"]["topLevelDeviceId"]), 3);
+            ruin_isolation::read = {};
+        }
+        beginTest("A device whose worker stopped says so until a new worker takes over");
+        {
+            // A link with no process behind it stands in for a worker that has gone.
+            const auto link = [] {
+                auto session = std::make_unique<isolation::Session>();
+                if (!session->link.connect(juce::Uuid().toString(), true))
+                    session.reset();
+                return session;
+            };
+            const auto devices = juce::JSON::parse(
+                R"([{"format":"vst3","devicePath":{"trackId":1,"section":"fx","topLevelDeviceId":2}}])");
+            juce::PluginDescription hosted;
+            hosted.name = "Hosted";
+            auto first = link();
+            auto second = link();
+            expect(first && second);
+            if (first && second) {
+                auto* worker = first.get();
+                auto plugin = std::make_unique<isolation::Proxy>(hosted, std::move(first));
+                ruin_isolation::read = [&](const ChainNodePath&) {
+                    return isolation::report(*plugin);
+                };
+                expectEquals(ruin_isolation::rows(devices).size(), 0);
+                worker->failed = true;
+                const auto stopped = ruin_isolation::rows(devices);
+                expectEquals(stopped.size(), 1);
+                expectEquals(stopped[0]["label"].toString(), juce::String("Process stopped"));
+                // Reloading the device builds a new instance on a new worker.
+                plugin = std::make_unique<isolation::Proxy>(hosted, std::move(second));
+                expectEquals(ruin_isolation::rows(devices).size(), 0);
+                ruin_isolation::read = {};
+            }
+        }
+        beginTest("A helper that will not leave is ended without holding its owner");
+        {
+            auto process = std::make_shared<juce::ChildProcess>();
+            if (process->start("ping -n 30 127.0.0.1", 0)) {
+                const auto began = juce::Time::getMillisecondCounterHiRes();
+                ruin_child::leave(process, 50, 1500);
+                expect(juce::Time::getMillisecondCounterHiRes() - began < 1000);
+                expect(process->isRunning());
+                expect(process->waitForProcessToFinish(10000));
+            }
+            // One that never started, or already left, costs nothing.
+            ruin_child::leave(std::make_shared<juce::ChildProcess>(), 5000, 5000);
+        }
+        beginTest("Frames follow the scale the interface answers and an older one is one to one");
+        {
+            expectEquals(RuinFrame::scaleIn(juce::JSON::parse(R"({"paint":true})")), 1.0);
+            expectEquals(RuinFrame::scaleIn(juce::JSON::parse(R"({"scale":1.5})")), 1.5);
+            expectEquals(RuinFrame::scaleIn(juce::JSON::parse(R"({"scale":0})")), 1.0);
+            expectEquals(RuinFrame::scaleIn(juce::JSON::parse(R"({"scale":"wide"})")), 1.0);
+            juce::Component owner;
+            owner.setSize(100, 50);
+            RuinCanvas canvas;
+            RuinFrame frame;
+            frame.width = 150;
+            frame.height = 75;
+            frame.scale = 1.5;
+            frame.tiles.emplace_back(
+                juce::Point<int>(0, 0),
+                juce::Image(juce::Image::ARGB, 150, 75, true, juce::SoftwareImageType{}));
+            frame.tiles.front().second.clear({0, 0, 150, 75}, juce::Colours::white);
+            canvas.apply(frame, owner);
+            expect(canvas.bounds() == owner.getLocalBounds());
+            juce::Image shown(juce::Image::ARGB, 100, 50, true, juce::SoftwareImageType{});
+            {
+                juce::Graphics g(shown);
+                canvas.draw(g);
+            }
+            expect(shown.getPixelAt(98, 48).getBrightness() > 0.9f);
+            expect(shown.getPixelAt(98, 48).getFloatAlpha() > 0.9f);
+        }
+        beginTest("An interface fault is reported once for each distinct text");
+        {
+            ruin_prompts::faults.clear();
+            ruin_prompts::toastText.clear();
+            const auto reply = juce::JSON::parse(R"({"paint":true,"fault":"index out of bounds"})");
+            expect(!ruin_prompts::fault(juce::JSON::parse(R"({"paint":true})")));
+            expect(!ruin_prompts::fault(juce::JSON::parse(R"({"fault":""})")));
+            expect(ruin_prompts::toastText.isEmpty());
+            expect(ruin_prompts::fault(reply));
+            expect(ruin_prompts::toastText.isNotEmpty());
+            ruin_prompts::toastText.clear();
+            expect(!ruin_prompts::fault(reply));
+            expect(ruin_prompts::toastText.isEmpty());
+            expect(ruin_prompts::fault(juce::JSON::parse(R"({"fault":"another"})")));
+            ruin_prompts::faults.clear();
+            ruin_prompts::toastText.clear();
+        }
+        beginTest("A selection change leaves the content revision alone");
+        {
+            const auto content = service.contentChangedAt();
+            const auto before = service.currentRevision();
+            // What the model bridge reports for a click on a track or a clip.
+            service.noteModelChanged(Topic::Selection);
+            expect(service.currentRevision() > before);
+            expect(service.contentChangedAt() == content);
+            service.noteModelChanged(Topic::Tracks);
+            expect(service.contentChangedAt() == service.currentRevision());
+        }
+        beginTest("A held level drag is heard without history and commits or cancels as one step");
+        {
+            auto& tracks = TrackManager::getInstance();
+            auto& history = UndoManager::getInstance();
+            const auto id = tracks.getTracks().front().id;
+            auto level = [&] { return tracks.getTrack(id)->volume; };
+            auto args = [&](double volume) {
+                auto value = ruin_settings::object();
+                ruin_settings::put(value, "trackId", id);
+                ruin_settings::put(value, "volume", volume);
+                return value;
+            };
+            const auto before = level();
+            const auto revision = service.currentRevision();
+            const auto content = service.contentChangedAt();
+            const auto state = history.currentState();
+            ruin_gesture::Held drag;
+            for (auto volume : {0.2, 0.3, 0.4})
+                drag.move(service, args(volume));
+            expectWithinAbsoluteError(level(), 0.4f, 0.001f);
+            expect(service.currentRevision() == revision);
+            expect(service.contentChangedAt() == content);
+            expect(history.currentState() == state);
+            expect(!drag.commits("tracks.update", args(0.5)["trackId"]));
+            expect(!drag.commits("workspace.mix", args(0.5)));
+            expect(drag.commit(service, "tracks.update", args(0.5)));
+            expectWithinAbsoluteError(level(), 0.5f, 0.001f);
+            expect(service.currentRevision() > revision);
+            expect(history.currentState() != state);
+            history.undo();
+            expect(history.currentState() == state);
+            expectWithinAbsoluteError(level(), before, 0.001f);
+
+            const auto settled = service.currentRevision();
+            drag.move(service, args(1.5));
+            drag.move(service, juce::JSON::parse(R"({"cancel":true})"));
+            expectWithinAbsoluteError(level(), before, 0.001f);
+            expect(service.currentRevision() == settled);
+            // A value somebody else wrote during the drag is theirs to keep.
+            drag.move(service, args(1.5));
+            tracks.setTrackVolume(id, 0.25f);
+            drag.cancel(service);
+            expectWithinAbsoluteError(level(), 0.25f, 0.001f);
+            tracks.setTrackVolume(id, before);
+
+            const auto master = tracks.getMasterChannel().pan;
+            drag.move(service, juce::JSON::parse(R"({"pan":-0.5})"));
+            expectWithinAbsoluteError(tracks.getMasterChannel().pan, -0.5f, 0.001f);
+            expect(!drag.commits("tracks.update", args(0.5)));
+            expect(drag.commit(service, "workspace.mix", juce::JSON::parse(R"({"pan":0.5})")));
+            expectWithinAbsoluteError(tracks.getMasterChannel().pan, 0.5f, 0.001f);
+            history.undo();
+            expectWithinAbsoluteError(tracks.getMasterChannel().pan, master, 0.001f);
+        }
+        beginTest("A held parameter drag is heard without history and commits or cancels as one step");
+        {
+            auto& tracks = TrackManager::getInstance();
+            auto& history = UndoManager::getInstance();
+            const auto track = tracks.getTracks().front().id;
+            DeviceInfo filter;
+            filter.name = "Filter";
+            filter.pluginId = "test-filter";
+            filter.format = PluginFormat::Internal;
+            ParameterInfo cutoff;
+            cutoff.paramIndex = 0;
+            cutoff.name = "Cutoff";
+            cutoff.minValue = 0.f;
+            cutoff.maxValue = 10.f;
+            cutoff.currentValue = 2.f;
+            filter.parameters.push_back(cutoff);
+            const auto id = tracks.addDeviceToTrack(track, filter);
+            const auto path = ChainNodePath::topLevelDevice(track, id);
+            auto value = [&] {
+                return tracks.getDeviceInChainByPath(path)->findParameterByIndex(0)->currentValue;
+            };
+            auto args = [&](double to, const juce::String& name = "Cutoff") {
+                auto out = ruin_settings::object();
+                ruin_settings::put(out, "devicePath",
+                                   remote::toJson(remote::makeDevicePathDto(path)));
+                ruin_settings::put(out, "parameterIndex", 0);
+                ruin_settings::put(out, "expectedName", name);
+                ruin_settings::put(out, "value", to);
+                return out;
+            };
+            auto& devices = api.devices();
+            const auto revision = service.currentRevision();
+            const auto content = service.contentChangedAt();
+            const auto state = history.currentState();
+            ruin_gesture::Drag drag;
+            // A slot whose name changed is not the control that was pressed.
+            drag.move(service, devices, args(5.0, "Resonance"));
+            expectWithinAbsoluteError(value(), 2.f, 0.001f);
+            for (auto to : {3.0, 4.0, 5.0})
+                drag.move(service, devices, args(to));
+            expectWithinAbsoluteError(value(), 5.f, 0.001f);
+            expect(service.currentRevision() == revision);
+            expect(service.contentChangedAt() == content);
+            expect(history.currentState() == state);
+            expect(!drag.commits("tracks.update", args(6.0)));
+            // Out of range goes to the ordinary path, which refuses it.
+            expect(!drag.commit(service, "devices.setParameter", args(11.0)));
+            expect(drag.commit(service, "devices.setParameter", args(6.0)));
+            expectWithinAbsoluteError(value(), 6.f, 0.001f);
+            expect(service.currentRevision() > revision);
+            expect(history.currentState() != state);
+
+            // The release is answered as devices.setParameter answers, without naming the device.
+            const auto named = [&](const juce::var& device) {
+                return juce::JSON::toString(device, true) ==
+                       juce::JSON::toString(args(6.0)["devicePath"], true);
+            };
+            auto written = ruin_gesture::Knob::written(args(6.0), path);
+            expect(named(ruin_gesture::answer(devices, written)["devicePath"]));
+            written.devicePath = juce::var();
+            const auto answered = ruin_gesture::answer(devices, written);
+            expect(answered["kind"] == "reply" && answered["op"] == "devices.setParameter");
+            expect(!answered.hasProperty("devicePath"));
+            expectEquals(static_cast<int>(answered["value"]["index"]), 0);
+            expectWithinAbsoluteError(static_cast<double>(answered["value"]["currentValue"]), 6.0,
+                                      0.001);
+
+            int told = 0;
+            float shown = 0;
+            auto follow = [&] {
+                drag.knob.follow([&](const auto& moved) {
+                    ++told;
+                    shown = moved.value;
+                    expect(named(moved.devicePath) && moved.index == 0);
+                });
+            };
+            follow();
+            expectEquals(told, 0);
+            history.undo();
+            expect(history.currentState() == state);
+            expectWithinAbsoluteError(value(), 2.f, 0.001f);
+            follow();
+            follow();
+            expectEquals(told, 1);
+            expectWithinAbsoluteError(shown, 2.f, 0.001f);
+            history.redo();
+            expectWithinAbsoluteError(value(), 6.f, 0.001f);
+            follow();
+            expectEquals(told, 2);
+            history.undo();
+
+            const auto settled = service.currentRevision();
+            drag.move(service, devices, args(9.0));
+            drag.move(service, devices, juce::JSON::parse(R"({"cancel":true})"));
+            expectWithinAbsoluteError(value(), 2.f, 0.001f);
+            expect(service.currentRevision() == settled);
+            expect(history.currentState() == state);
+            // A value somebody else wrote during the drag is theirs to keep.
+            drag.move(service, devices, args(9.0));
+            tracks.setDeviceParameterValue(path, 0, 7.f);
+            drag.cancel(service);
+            expectWithinAbsoluteError(value(), 7.f, 0.001f);
+            tracks.setDeviceParameterValue(path, 0, 2.f);
+            // Only one control is held: a level drag puts the parameter back first.
+            const auto master = tracks.getMasterChannel().volume;
+            drag.move(service, devices, args(9.0));
+            drag.move(service, devices, juce::JSON::parse(R"({"volume":0.5})"));
+            expectWithinAbsoluteError(value(), 2.f, 0.001f);
+            drag.cancel(service);
+            expectWithinAbsoluteError(tracks.getMasterChannel().volume, master, 0.001f);
+            tracks.removeDeviceFromTrack(track, id);
         }
         beginTest("Desktop curve edits keep bends and handles and undo in one step");
         {

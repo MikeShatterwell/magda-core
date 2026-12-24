@@ -5,6 +5,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "magda/daw/core/AutomationManager.hpp"
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/DrumGridPads.hpp"
 #include "magda/daw/core/PadChannels.hpp"
@@ -459,4 +460,38 @@ TEST_CASE("A project's saved channel name becomes its pad's on load",
     const auto* pad = pad_channels::findPad(saved, *channel);
     REQUIRE(pad != nullptr);
     CHECK(pad->name == "Big Kick");
+}
+
+TEST_CASE("A cleared pad's channel takes its automation, and undo brings it back",
+          "[drumgrid][pads][channels][undo][automation]") {
+    // The pad sync erases the channel itself, so no track delete took its lanes out.
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& automation = AutomationManager::getInstance();
+    automation.clearAll();
+    const auto grid = makeGrid();
+    REQUIRE(tm.setPadDevice(grid.path, 0, padVoice("Kick")) != INVALID_DEVICE_ID);
+    REQUIRE(tm.setPadDevice(grid.path, 1, padVoice("Snare")) != INVALID_DEVICE_ID);
+    const auto kick = tm.getPadChannel(grid.path, 0)->id;
+    const auto snare = tm.getPadChannel(grid.path, 1)->id;
+
+    const auto kickLane =
+        automation.createLane(ControlTarget::trackVolume(kick), AutomationLaneType::Absolute);
+    const auto snareLane =
+        automation.createLane(ControlTarget::trackVolume(snare), AutomationLaneType::Absolute);
+    REQUIRE(kickLane != INVALID_AUTOMATION_LANE_ID);
+    REQUIRE(snareLane != INVALID_AUTOMATION_LANE_ID);
+
+    editPads(grid.path, "Clear Pad", [&] { tm.clearPad(grid.path, 0); });
+    REQUIRE(tm.getTrack(kick) == nullptr);
+    CHECK(automation.getLane(kickLane) == nullptr);
+    CHECK(automation.getLane(snareLane) != nullptr);
+
+    REQUIRE(UndoManager::getInstance().undo());
+    REQUIRE(tm.getTrack(kick) != nullptr);
+    CHECK(automation.getLane(kickLane) != nullptr);
+    CHECK(automation.getLanes().size() == 2);
+
+    UndoManager::getInstance().clearHistory();
+    automation.clearAll();
 }

@@ -584,6 +584,31 @@ class SetDeviceBypassedCommand : public UndoableCommand {
     bool executed_ = false;
 };
 
+/** One device parameter moved from one model value to another: a whole knob drag is one step. */
+class SetDeviceParameterCommand : public UndoableCommand {
+  public:
+    SetDeviceParameterCommand(ChainNodePath devicePath, ParameterInfo described, float from,
+                              float to);
+
+    void execute() override;
+    void undo() override;
+    juce::String getDescription() const override {
+        return "Set " + (described_.name.isEmpty() ? juce::String("Parameter") : described_.name);
+    }
+    bool didMutate() const override {
+        return executed_;
+    }
+    bool canMergeWith(const UndoableCommand* other) const override;
+    void mergeWith(const UndoableCommand* other) override;
+
+  private:
+    ChainNodePath devicePath_;
+    ParameterInfo described_;
+    float from_ = 0.0f;
+    float to_ = 0.0f;
+    bool executed_ = false;
+};
+
 /** Atomically replace one path-addressed device or rack sidechain configuration. */
 class SetSidechainConfigCommand : public UndoableCommand {
   public:

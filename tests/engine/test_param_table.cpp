@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
@@ -36,6 +37,7 @@ using magda::engine::INVALID_PARAM_ID;
 using magda::engine::ModContribution;
 using magda::engine::ParamKey;
 using magda::engine::paramKeyFor;
+using magda::engine::patchParamTable;
 using magda::engine::ParamStep;
 using magda::engine::ParamTable;
 using magda::engine::ResolvedParams;
@@ -1212,4 +1214,371 @@ TEST_CASE("A rack nothing reaches carries no chain selector", "[engine][param][t
     const auto key = paramKeyFor(ControlTarget::rackChainSelector(ChainNodePath::rack(1, 4)));
     REQUIRE(key.has_value());
     CHECK(table.find(*key) == INVALID_PARAM_ID);
+}
+
+namespace {
+
+/// A project with one of everything a table carries, and the lanes playing over it.
+struct PatchProject {
+    std::vector<TrackInfo> tracks;
+    TrackInfo master = makeMaster();
+    std::vector<AutomationLaneInfo> lanes;
+
+    DeviceInfo& device(std::size_t track, std::size_t slot) {
+        return magda::getDevice(tracks[track].chain.fxChainElements[slot]);
+    }
+};
+
+AutomationLaneInfo rampLane(AutomationLaneId id, const ControlTarget& target) {
+    AutomationPoint from;
+    from.id = id * 10;
+    from.beatPosition = 0.0;
+    from.value = 0.2;
+    auto to = from;
+    to.id = id * 10 + 1;
+    to.beatPosition = 4.0;
+    to.value = 0.8;
+
+    AutomationLaneInfo lane;
+    lane.id = id;
+    lane.target = target;
+    lane.type = AutomationLaneType::Absolute;
+    lane.authorityState = AutomationAuthorityState::Reading;
+    lane.absolutePoints = {from, to};
+    return lane;
+}
+
+PatchProject patchProject() {
+    PatchProject project;
+    const auto seven = ChainNodePath::topLevelDevice(1, 7);
+
+    auto first = makeTrack(1);
+    first.chain.fxChainElements.push_back(makeDeviceElement(makeDevice(7, 4)));
+    first.chain.fxChainElements.push_back(makeDeviceElement(makeDevice(8, 2)));
+    first.mods = createDefaultMods(2);
+    first.macros[0].links.push_back(MacroLink{ControlTarget::pluginParam(seven, 0), 0.5f, false});
+    first.macros[1].links.push_back(
+        MacroLink{ControlTarget::modParam(ChainNodePath::trackLevel(1), 0, 0), 0.25f, false});
+    first.mods[0].links.push_back(ModLink{ControlTarget::pluginParam(seven, 1), 1.0f, false, true});
+    first.mods[1].links.push_back(ModLink{ControlTarget::pluginParam(seven, 1), 0.5f, true, true});
+
+    auto second = makeTrack(2);
+    second.chain.fxChainElements.push_back(makeDeviceElement(makeDevice(9, 3)));
+
+    project.tracks.push_back(std::move(first));
+    project.tracks.push_back(std::move(second));
+    project.lanes = {
+        rampLane(1, ControlTarget::pluginParam(ChainNodePath::topLevelDevice(1, 8), 0)),
+        rampLane(2, ControlTarget::trackVolume(2)),
+    };
+    return project;
+}
+
+/// Every field of a table but its serial, which no two tables share.
+void checkSameTable(const ParamTable& got, const ParamTable& want) {
+    using magda::engine::ParamLink;
+    using magda::engine::ParamModifier;
+
+    CHECK(got.planFingerprint == want.planFingerprint);
+    CHECK((got.keys == want.keys));
+    CHECK((got.specs == want.specs));
+    CHECK(got.base == want.base);
+    CHECK(got.slots == want.slots);
+    CHECK(got.driven == want.driven);
+    CHECK(got.linkOffsets == want.linkOffsets);
+    CHECK(std::ranges::equal(got.links, want.links, [](const ParamLink& a, const ParamLink& b) {
+        return a.source == b.source && a.amount == b.amount && a.bipolar == b.bipolar;
+    }));
+    CHECK(std::ranges::equal(
+        got.modifiers, want.modifiers, [](const ParamModifier& a, const ParamModifier& b) {
+            return a.key == b.key && a.value == b.value && a.kind == b.kind &&
+                   a.enabled == b.enabled && a.source == b.source && a.tap == b.tap &&
+                   a.rate == b.rate && a.lfo.wave == b.lfo.wave && a.lfo.trigger == b.lfo.trigger &&
+                   a.lfo.phaseOffset == b.lfo.phaseOffset && a.lfo.startGated == b.lfo.startGated &&
+                   a.adsr.attackMs == b.adsr.attackMs && a.adsr.trigger == b.adsr.trigger &&
+                   a.random.shape == b.random.shape && a.random.trigger == b.random.trigger &&
+                   a.follower.attackMs == b.follower.attackMs;
+        }));
+    CHECK(got.modCurveOffsets == want.modCurveOffsets);
+    CHECK(std::ranges::equal(got.modCurvePoints, want.modCurvePoints,
+                             [](const CurvePointData& a, const CurvePointData& b) {
+                                 return a.phase == b.phase && a.value == b.value &&
+                                        a.tension == b.tension && a.curveType == b.curveType;
+                             }));
+    CHECK(got.curveOffsets == want.curveOffsets);
+    CHECK(std::ranges::equal(got.curvePoints, want.curvePoints,
+                             [](const AutomationPoint& a, const AutomationPoint& b) {
+                                 return a.id == b.id && a.beatPosition == b.beatPosition &&
+                                        a.value == b.value && a.curveType == b.curveType &&
+                                        a.tension == b.tension;
+                             }));
+    CHECK((got.order == want.order));
+    CHECK((got.movingOrder == want.movingOrder));
+    CHECK((got.sideOrder == want.sideOrder));
+    CHECK((got.sideMovingOrder == want.sideMovingOrder));
+    CHECK(got.paramSide == want.paramSide);
+    CHECK(got.modifierSide == want.modifierSide);
+    CHECK(got.opSide == want.opSide);
+    CHECK(got.sidesAgree == want.sidesAgree);
+    CHECK(got.maxLinksPerParam == want.maxLinksPerParam);
+    CHECK(got.layoutFingerprint == want.layoutFingerprint);
+    CHECK(got.modifierFingerprint == want.modifierFingerprint);
+    CHECK(got.diagnostics == want.diagnostics);
+    CHECK((got.byKey == want.byKey));
+
+    REQUIRE(got.deviceWindows.size() == want.deviceWindows.size());
+    for (const auto& [device, window] : want.deviceWindows) {
+        CHECK(got.windowFor(device).first == window.first);
+        CHECK(got.windowFor(device).count == window.count);
+    }
+
+    CHECK(dumpParamTable(got) == dumpParamTable(want));
+}
+
+struct PatchEdit {
+    const char* what;
+
+    /// Whether the last table's order and sides still stand after it.
+    bool patches;
+
+    std::function<void(PatchProject&)> apply;
+};
+
+}  // namespace
+
+TEST_CASE("A table made from the last one is the table a whole compile gives",
+          "[engine][param][table][patch]") {
+    const auto seven = ChainNodePath::topLevelDevice(1, 7);
+    const auto nine = ChainNodePath::topLevelDevice(2, 9);
+    const auto trackMacros = ChainNodePath::trackLevel(1);
+
+    const std::vector<PatchEdit> edits{
+        {"nothing", true, [](PatchProject&) {}},
+        {"a knob nothing drives", true,
+         [](PatchProject& p) { p.device(1, 0).parameters[2].currentValue = 40.0f; }},
+        {"a knob a macro drives", true,
+         [](PatchProject& p) { p.device(0, 0).parameters[0].currentValue = 55.0f; }},
+        {"a knob under a lane", true,
+         [](PatchProject& p) { p.device(0, 1).parameters[0].currentValue = 70.0f; }},
+        {"every knob at once", true,
+         [](PatchProject& p) {
+             for (std::size_t track = 0; track < p.tracks.size(); ++track)
+                 for (auto& element : p.tracks[track].chain.fxChainElements)
+                     for (auto& info : magda::getDevice(element).parameters)
+                         info.currentValue += 12.5f;
+         }},
+        {"a macro", true, [](PatchProject& p) { p.tracks[0].macros[0].value = 0.9f; }},
+        {"a macro nothing uses", true, [](PatchProject& p) { p.tracks[1].macros[0].value = 0.9f; }},
+        {"a fader and a pan under a lane", true,
+         [](PatchProject& p) {
+             p.tracks[1].volume = 0.25f;
+             p.tracks[1].pan = -0.5f;
+         }},
+        {"a fader nothing drives", true, [](PatchProject& p) { p.tracks[0].volume = 0.25f; }},
+        {"a modifier's output and gate, moved with nothing said", true,
+         [](PatchProject& p) {
+             p.tracks[0].mods[0].value = 0.125f;
+             p.tracks[0].mods[0].running = true;
+         }},
+        {"a modifier's rate and settings", true,
+         [](PatchProject& p) {
+             p.tracks[0].mods[0].rate = 3.0f;
+             p.tracks[0].mods[0].phaseOffset = 0.25f;
+             p.tracks[0].mods[1].waveform = LFOWaveform::Square;
+         }},
+        {"a modifier's drawn cycle", true,
+         [](PatchProject& p) {
+             p.tracks[0].mods[1].waveform = LFOWaveform::Custom;
+             p.tracks[0].mods[1].curvePoints = {CurvePointData{0.0f, 0.0f},
+                                                CurvePointData{0.5f, 1.0f}};
+         }},
+        {"a point on a lane", true,
+         [](PatchProject& p) { p.lanes[0].absolutePoints[1].value = 0.4; }},
+        {"a point added to a lane", true,
+         [](PatchProject& p) {
+             auto point = p.lanes[0].absolutePoints[1];
+             point.id = 99;
+             point.beatPosition = 8.0;
+             p.lanes[0].absolutePoints.push_back(point);
+         }},
+
+        {"a link's amount", false,
+         [](PatchProject& p) { p.tracks[0].macros[0].links[0].amount = 0.75f; }},
+        {"a link's polarity", false,
+         [](PatchProject& p) { p.tracks[0].mods[0].links[0].bipolar = true; }},
+        {"a link switched off", false,
+         [](PatchProject& p) { p.tracks[0].mods[1].links[0].enabled = false; }},
+        {"a link moved to another parameter", false,
+         [seven](PatchProject& p) {
+             p.tracks[0].macros[0].links[0].target = ControlTarget::pluginParam(seven, 3);
+         }},
+        {"a link added", false,
+         [nine](PatchProject& p) {
+             p.tracks[0].mods[0].links.push_back(
+                 ModLink{ControlTarget::pluginParam(nine, 0), 1.0f, false, true});
+         }},
+        {"a link removed", false, [](PatchProject& p) { p.tracks[0].mods[1].links.clear(); }},
+        {"a macro linked for the first time", false,
+         [nine](PatchProject& p) {
+             p.tracks[1].macros[0].links.push_back(
+                 MacroLink{ControlTarget::pluginParam(nine, 1), 1.0f, false});
+         }},
+        {"a modulation cycle", false,
+         [trackMacros](PatchProject& p) {
+             p.tracks[0].macros[0].links.push_back(
+                 MacroLink{ControlTarget::deviceMacro(trackMacros, 1), 1.0f, false});
+             p.tracks[0].macros[1].links.push_back(
+                 MacroLink{ControlTarget::deviceMacro(trackMacros, 0), 1.0f, false});
+         }},
+        {"a modifier switched off", false,
+         [](PatchProject& p) { p.tracks[0].mods[0].enabled = false; }},
+        {"a modifier of another kind", false,
+         [](PatchProject& p) { p.tracks[0].mods[1].type = ModType::Random; }},
+        {"a modifier added", false,
+         [](PatchProject& p) { p.tracks[1].mods = createDefaultMods(1); }},
+        {"a modifier removed", false, [](PatchProject& p) { p.tracks[0].mods.pop_back(); }},
+        {"a lane drawn on a knob nothing drove", false,
+         [nine](PatchProject& p) {
+             p.lanes.push_back(rampLane(3, ControlTarget::pluginParam(nine, 1)));
+         }},
+        {"a lane drawn on a fader the table did not carry", false,
+         [](PatchProject& p) { p.lanes.push_back(rampLane(3, ControlTarget::trackVolume(1))); }},
+        {"a lane removed", false, [](PatchProject& p) { p.lanes.erase(p.lanes.begin()); }},
+        {"a lane with a hand on it", false,
+         [](PatchProject& p) { p.lanes[0].authorityState = AutomationAuthorityState::Touching; }},
+        {"a device added", false,
+         [](PatchProject& p) {
+             p.tracks[1].chain.fxChainElements.push_back(makeDeviceElement(makeDevice(10, 2)));
+         }},
+        {"a device removed", false,
+         [](PatchProject& p) { p.tracks[0].chain.fxChainElements.pop_back(); }},
+        {"a parameter added to a device", false,
+         [](PatchProject& p) {
+             ParameterInfo info(3, "P3", "%", 0.0f, 100.0f, 0.0f);
+             p.device(1, 0).parameters.push_back(info);
+         }},
+        {"a parameter taken from a device", false,
+         [](PatchProject& p) { p.device(1, 0).parameters.pop_back(); }},
+    };
+
+    for (const auto& edit : edits) {
+        INFO("the edit: " << edit.what);
+
+        auto project = patchProject();
+        const auto planBefore = compileRenderPlan(project.tracks, project.master);
+        magda::engine::PlanValues before;
+        magda::engine::resolvePlanValues(planBefore, project.tracks, project.master, before,
+                                         project.lanes);
+        REQUIRE(before.params != nullptr);
+
+        edit.apply(project);
+        const auto plan = compileRenderPlan(project.tracks, project.master);
+
+        magda::engine::PlanValues whole;
+        magda::engine::resolvePlanValues(plan, project.tracks, project.master, whole,
+                                         project.lanes);
+        REQUIRE(whole.params != nullptr);
+
+        // Asked directly, so the test knows which of the two roads the publish below took.
+        const auto patched =
+            patchParamTable(*before.params, project.tracks, project.master, project.lanes);
+        CHECK(patched.has_value() == edit.patches);
+        if (patched.has_value()) {
+            REQUIRE(planFingerprint(plan) == planFingerprint(planBefore));
+            CHECK(patched->serial != 0);
+            CHECK(patched->serial != before.params->serial);
+            checkSameTable(*patched, *whole.params);
+        }
+
+        magda::engine::PlanValues again;
+        magda::engine::resolvePlanValues(plan, project.tracks, project.master, again,
+                                         project.lanes, {}, before.params.get());
+        REQUIRE(again.params != nullptr);
+        CHECK(again.params->serial != before.params->serial);
+        checkSameTable(*again.params, *whole.params);
+        CHECK(std::ranges::equal(again.ops, whole.ops, {}, &magda::engine::OpValue::required,
+                                 &magda::engine::OpValue::required));
+    }
+}
+
+TEST_CASE("A table is only made from one a compile made", "[engine][param][table][patch]") {
+    auto project = patchProject();
+    const auto plan = compileRenderPlan(project.tracks, project.master);
+    auto table = compileParamTable(plan, project.tracks, project.master, project.lanes);
+    REQUIRE(patchParamTable(table, project.tracks, project.master, project.lanes).has_value());
+
+    SECTION("a hand-built one has no serial") {
+        table.serial = 0;
+        CHECK_FALSE(
+            patchParamTable(table, project.tracks, project.master, project.lanes).has_value());
+    }
+
+    SECTION("one with no sides for this plan is compiled, and gets them") {
+        // compileParamTable alone assigns none, which is what resolvePlanValues looks for.
+        REQUIRE(table.opSide.empty());
+
+        magda::engine::PlanValues whole;
+        magda::engine::resolvePlanValues(plan, project.tracks, project.master, whole,
+                                         project.lanes);
+        magda::engine::PlanValues again;
+        magda::engine::resolvePlanValues(plan, project.tracks, project.master, again,
+                                         project.lanes, {}, &table);
+        REQUIRE(again.params != nullptr);
+        CHECK(again.params->opSide.size() == plan.ops.size());
+        checkSameTable(*again.params, *whole.params);
+    }
+
+    SECTION("one made for another plan is compiled: its sides are that plan's") {
+        magda::engine::PlanValues whole;
+        magda::engine::resolvePlanValues(plan, project.tracks, project.master, whole,
+                                         project.lanes);
+        auto other = *whole.params;
+        other.planFingerprint ^= 1;
+
+        // The table alone cannot tell, which is why the plan is the caller's to answer for.
+        const auto patched =
+            patchParamTable(other, project.tracks, project.master, project.lanes);
+        REQUIRE(patched.has_value());
+        CHECK(patched->planFingerprint == other.planFingerprint);
+
+        magda::engine::PlanValues again;
+        magda::engine::resolvePlanValues(plan, project.tracks, project.master, again,
+                                         project.lanes, {}, &other);
+        REQUIRE(again.params != nullptr);
+        checkSameTable(*again.params, *whole.params);
+    }
+
+    SECTION("one a cycle was cut from is compiled every time") {
+        const auto trackMacros = ChainNodePath::trackLevel(1);
+        project.tracks[0].macros[0].links.push_back(
+            MacroLink{ControlTarget::deviceMacro(trackMacros, 1), 1.0f, false});
+        project.tracks[0].macros[1].links.push_back(
+            MacroLink{ControlTarget::deviceMacro(trackMacros, 0), 1.0f, false});
+
+        const auto cut = compileParamTable(plan, project.tracks, project.master, project.lanes);
+        REQUIRE(mentions(cut, "cycle"));
+        CHECK_FALSE(
+            patchParamTable(cut, project.tracks, project.master, project.lanes).has_value());
+    }
+
+    SECTION("a chain of them stays the table a compile gives") {
+        magda::engine::PlanValues values;
+        magda::engine::resolvePlanValues(plan, project.tracks, project.master, values,
+                                         project.lanes);
+        auto held = values.params;
+
+        for (int turn = 1; turn <= 4; ++turn) {
+            project.device(0, 0).parameters[1].currentValue = 10.0f * static_cast<float>(turn);
+            project.tracks[0].macros[0].value = 0.2f * static_cast<float>(turn);
+
+            auto next = patchParamTable(*held, project.tracks, project.master, project.lanes);
+            REQUIRE(next.has_value());
+
+            magda::engine::PlanValues whole;
+            magda::engine::resolvePlanValues(plan, project.tracks, project.master, whole,
+                                             project.lanes);
+            checkSameTable(*next, *whole.params);
+            held = std::make_shared<const ParamTable>(std::move(*next));
+        }
+    }
 }

@@ -95,6 +95,22 @@ ProjectFileOperationStatus mapStatus(ProjectManager::ControlledLoadStatus status
     return ProjectFileOperationStatus::Failed;
 }
 
+ProjectOpenRefusal mapRefusal(ProjectManager::LoadRefusal refusal) {
+    switch (refusal) {
+        case ProjectManager::LoadRefusal::UnsavedChanges:
+            return ProjectOpenRefusal::UnsavedChanges;
+        case ProjectManager::LoadRefusal::Autosave:
+            return ProjectOpenRefusal::Autosave;
+        case ProjectManager::LoadRefusal::LoadProblems:
+            return ProjectOpenRefusal::LoadProblems;
+        case ProjectManager::LoadRefusal::EditedWhileLoading:
+            return ProjectOpenRefusal::EditedWhileLoading;
+        case ProjectManager::LoadRefusal::None:
+            break;
+    }
+    return ProjectOpenRefusal::None;
+}
+
 juce::String deviceLabel(const DeviceInfo& device) {
     return device.name.isEmpty() ? device.pluginId : device.name + " (" + device.pluginId + ")";
 }
@@ -215,6 +231,7 @@ void ProjectApiLive::openProjectAsync(const juce::File& source, ProjectOpenOptio
                 return;
             ProjectFileOperationResult operation;
             operation.status = mapStatus(result.status);
+            operation.refusal = mapRefusal(result.refusal);
             operation.recoveredAutosave = result.recoveredAutosave;
             operation.missingMediaCount = result.inspection.missingMediaCount;
             operation.unavailableDeviceCount = result.inspection.unavailableDeviceCount;

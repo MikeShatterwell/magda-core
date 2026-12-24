@@ -125,6 +125,7 @@ class MagdaAudioEngine final : public AudioEngine,
     HostParameters describeDeviceParameters(const ChainNodePath& devicePath) const override;
     std::optional<float> observedParameter(const ChainNodePath& devicePath,
                                            int paramIndex) const override;
+    isolation::Report hostedProcess(const ChainNodePath& devicePath) const override;
     bool hostedEditPending(const ChainNodePath& devicePath, int paramIndex) const override;
     EditReceipt editHostedParameter(const ChainNodePath& devicePath, int paramIndex,
                                     float normalised, EditOrigin origin,

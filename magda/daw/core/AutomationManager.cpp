@@ -1329,6 +1329,21 @@ void AutomationManager::discardDetachedLanes() {
     detachedLanes_.clear();
 }
 
+void AutomationManager::readdressLanes(const std::function<bool(AutomationTarget&)>& move) {
+    bool any = false;
+    for (auto& lane : lanes_) {
+        auto target = lane.target;
+        // One target has one lane, so an address another lane holds is not taken.
+        if (!move(target) || target == lane.target ||
+            getLaneForTarget(target) != INVALID_AUTOMATION_LANE_ID)
+            continue;
+        lane.target = target;
+        any = true;
+    }
+    if (any)
+        notifyLanesChanged();
+}
+
 bool AutomationManager::restorePoint(AutomationLaneId laneId, const AutomationPoint& point) {
     auto* lane = getLane(laneId);
     if (!lane || !lane->isAbsolute() || point.id == INVALID_AUTOMATION_POINT_ID ||

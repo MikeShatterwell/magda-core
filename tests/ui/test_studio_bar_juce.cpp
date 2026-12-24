@@ -111,13 +111,17 @@ class StudioBarTest final : public juce::UnitTest {
                 expect(ready, error);
                 if (ready) {
                     auto* process = &worker->process;
-                    magda::isolation::Proxy plugin(*types[0], std::move(worker));
+                    using Proxy = magda::isolation::Proxy;
+                    Proxy plugin(*types[0], std::move(worker));
+                    // Offline waits for the block; a cold worker can miss a realtime one.
+                    plugin.setNonRealtime(true);
                     plugin.prepareToPlay(48000., 256);
                     juce::AudioBuffer<float> audio(2, 256);
                     audio.clear();
                     juce::MidiBuffer midi;
                     audio.setSample(0, 0, .25f);
                     plugin.processBlock(audio, midi);
+                    expect(plugin.health() == Proxy::Health::running);
                     juce::MemoryBlock state;
                     plugin.getStateInformation(state);
                     expect(state.getSize() > 0);
@@ -135,6 +139,7 @@ class StudioBarTest final : public juce::UnitTest {
                     audio.setSample(0, 0, .32f);
                     plugin.processBlock(audio, midi);
                     expect(audio.getSample(0, 0) == .32f);
+                    expect(plugin.health() == Proxy::Health::stopped);
                     juce::MemoryBlock fallback;
                     plugin.getStateInformation(fallback);
                     expect(fallback == state);
@@ -155,7 +160,9 @@ class StudioBarTest final : public juce::UnitTest {
                 expect(ready, error);
                 if (ready) {
                     auto* process = &worker->process;
-                    magda::isolation::Proxy plugin(*types[0], std::move(worker));
+                    using Proxy = magda::isolation::Proxy;
+                    Proxy plugin(*types[0], std::move(worker));
+                    plugin.setNonRealtime(true);
                     plugin.prepareToPlay(48000., 256);
                     juce::AudioBuffer<float> audio(2, 256);
                     audio.clear();
@@ -163,6 +170,7 @@ class StudioBarTest final : public juce::UnitTest {
                     midi.addEvent(juce::MidiMessage::noteOn(1, 69, 0.8f), 0);
                     plugin.processBlock(audio, midi);
                     expect(audio.getMagnitude(0, 256) > 0.001f);
+                    expect(plugin.health() == Proxy::Health::running);
                     juce::MemoryBlock state;
                     plugin.getStateInformation(state);
                     plugin.setStateInformation(state.getData(), (int)state.getSize());
@@ -170,6 +178,7 @@ class StudioBarTest final : public juce::UnitTest {
                     process->waitForProcessToFinish(1000);
                     plugin.processBlock(audio, midi);
                     expect(audio.getMagnitude(0, 256) == 0.f);
+                    expect(plugin.health() == Proxy::Health::stopped);
                     plugin.releaseResources();
                 }
             }

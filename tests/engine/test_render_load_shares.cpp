@@ -135,3 +135,22 @@ TEST_CASE("A crowded RenderLoad keeps what it holds, and a reset frees it", "[en
         CHECK(entry.nanos[0] == 2000U);
     });
 }
+
+TEST_CASE("RenderLoadShares starts over when the load is reset", "[engine][cpu][3357]") {
+    using std::chrono::microseconds;
+    RenderLoad load;
+    RenderLoadShares shares;
+
+    load.addBudget(480, kRate);
+    load.addOp(opOf(OpKind::Device, 1, 7), microseconds(4000));
+    REQUIRE(shares.update(load));
+    CHECK(shares.track(1).callback == Catch::Approx(0.4));
+
+    // A rebuilt session hands every slot back, so the sums restart below the last read.
+    load.reset();
+    load.addBudget(480, kRate);
+    load.addOp(opOf(OpKind::Device, 1, 7), microseconds(1000));
+    REQUIRE(shares.update(load));
+    CHECK(shares.track(1).callback == Catch::Approx(0.1));
+    CHECK(shares.all().total() == Catch::Approx(0.1));
+}

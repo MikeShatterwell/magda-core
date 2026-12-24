@@ -121,13 +121,8 @@ struct PlanValues {
      * replaced it for exactly as long as the audio thread is still inside it,
      * and so that holding one costs a pointer wherever it is held.
      *
-     * A fresh one per publish, for now: resolvePlanValues compiles the table
-     * every time it resolves the op values, so a fader move pays the model walk
-     * and the topological sort as well. That is a vector and a sort off the
-     * audio thread at the speed a mouse moves, which is affordable and not
-     * free. Reusing the previous table when the compile would be identical is
-     * what the shared pointer leaves room for; deciding that needs something
-     * that says the model has not changed, and nothing says it yet.
+     * A fresh one per publish. A publisher that hands resolvePlanValues the
+     * last one spares the ordering and the sides whenever only values moved.
      *
      * Null for a plan resolved without one, which is every test that is not
      * about parameters and every render of a project that has none.
@@ -155,12 +150,16 @@ struct PlanValues {
  * @param lanes   the automation lanes the project has, and the clips they name.
  *                Empty is a project with no automation, and every render that
  *                is not about it.
+ * @param previous  the table last resolved against this same @p plan, if there is one. Its
+ *                order and sides are kept when the links and modifiers have not moved
+ *                (patchParamTable); null, or one that no longer fits, compiles whole.
  */
 std::vector<std::string> resolvePlanValues(const RenderPlan& plan,
                                            const std::vector<TrackInfo>& tracks,
                                            const TrackInfo& master, PlanValues& values,
                                            std::span<const magda::AutomationLaneInfo> lanes = {},
-                                           std::span<const magda::AutomationClipInfo> clips = {});
+                                           std::span<const magda::AutomationClipInfo> clips = {},
+                                           const ParamTable* previous = nullptr);
 
 /**
  * @brief Mark pure ops that no observable or stateful op needs.

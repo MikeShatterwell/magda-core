@@ -479,3 +479,20 @@ ExternalPluginResolution createEngineExternalDeviceAsync(
 }
 
 }  // namespace magda::daw::audio::engine_adapter
+
+magda::isolation::Report magda::isolation::report(juce::AudioPluginInstance& plugin) {
+#if JUCE_WINDOWS
+    if (const auto* proxy = dynamic_cast<const Proxy*>(&plugin)) {
+        using State = Report::State;
+        const auto health = proxy->health();
+        return {health == Proxy::Health::stopped   ? State::stopped
+                : health == Proxy::Health::refused ? State::refused
+                : health == Proxy::Health::behind  ? State::behind
+                                                   : State::running,
+                proxy->lateBlocks()};
+    }
+#else
+    juce::ignoreUnused(plugin);
+#endif
+    return {};
+}

@@ -626,6 +626,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             triggerAsyncUpdate();
 
         reconcileFinishedSessionTakes();
+        launchHeldSessionSlots();
         publishSessionRecordingStateIfChanged();
         if (sessionCapture_.update())
             publishClips();
@@ -1033,6 +1034,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         report("values", resolveValues(*plan, valueTracks, *master, values));
 
         const auto ids = idsToRetain(valueTracks, *master);
+        auto params = values.params;
         const auto result = session_->publish(plan, context_, ids, std::move(values));
         report("publish", result.messages);
         ++publishCount_;
@@ -1055,6 +1057,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
         devicesToUnload_.clear();
         livePlan_ = std::move(plan);
+        liveParams_ = std::move(params);
         publishedHardwareOutputs_ = hardwareOutputs_;
         publishedTakeKeys_ = ids.takes;
         harvestClosedTakes();
@@ -1127,7 +1130,9 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         // Monitor In it changes no topology, but the epoch still needs the
         // new TakeKey set before the next block. This follows the topology
         // check above so Monitor Auto can first add its input op.
-        const auto ids = engine::collectRuntimeStateIds(valueModel(), *master);
+        const auto ids = withValueModel([&](const std::vector<TrackInfo>& model) {
+            return engine::collectRuntimeStateIds(model, *master);
+        });
         if (ids.takes != publishedTakeKeys_) {
             publishPlan(livePlan_);
             return;
@@ -1136,17 +1141,18 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         reconcileRecording();
 
         engine::PlanValues values;
-        report("values", resolveValues(*livePlan_, valueModel(), *master, values));
+        report("values", withValueModel([&](const std::vector<TrackInfo>& model) {
+                   return resolveValues(*livePlan_, model, *master, values, liveParams_.get());
+               }));
 
         // A link edit is a values publish until it reaches something live: then it moves the
         // boundary, which only a plan can carry (#1898).
-        if (values.params != nullptr) {
-            auto promoted = *livePlan_;
-            if (engine::promoteModulatedLiveness(promoted, *values.params)) {
-                publishPlan(compilePlan(tracks, *master));
-                return;
-            }
+        if (values.params != nullptr &&
+            engine::wouldPromoteModulatedLiveness(*livePlan_, *values.params)) {
+            publishPlan(compilePlan(tracks, *master));
+            return;
         }
+        liveParams_ = values.params;
         report("values", session_->publishValues(std::move(values)).messages);
 
         // A monitor or route change arrives as a track property, off the same
@@ -1355,6 +1361,12 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
     bool hasClosingTake(TrackId trackId) const {
         return closingAudioTakes_.contains(trackId) || closingMidiTakes_.contains(trackId);
+    }
+
+    /// A Session launch held behind a closing take is recording still owed: Record must not
+    /// read as off in the gap, or the transport's poll switches it off.
+    bool owesSessionLaunch() const {
+        return !heldSessionLaunches_.empty();
     }
 
     bool frozen(TrackId trackId) const {
@@ -1594,27 +1606,44 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         CompoundOperationScope scope("Keep Recent");
 
         if (audio) {
-            juce::AudioBuffer<float> buffer;
-            if (!captureHistory_->read(range.first, range.end - range.first, buffer))
-                return RecentCaptureResult::failed(
-                    "That audio has already left the capture buffer");
+            using Pieces = engine::CaptureHistory::Pieces;
             auto folder = ProjectManager::getInstance().getRecordingsDirectory();
             folder.createDirectory();
             const auto file = folder.getNonexistentChildFile("Capture", ".wav");
             {
                 std::unique_ptr<juce::OutputStream> stream = file.createOutputStream();
+                const auto opened = stream != nullptr;
                 juce::WavAudioFormat wav;
                 auto writer =
                     stream != nullptr
                         ? wav.createWriterFor(stream, juce::AudioFormatWriterOptions()
                                                           .withSampleRate(captureRingRate_)
-                                                          .withNumChannels(buffer.getNumChannels())
+                                                          .withNumChannels(kChannels)
                                                           .withBitsPerSample(24))
                         : nullptr;
-                if (writer == nullptr ||
-                    !writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()))
-                    return RecentCaptureResult::failed("The capture could not be written to " +
-                                                       file.getFullPathName());
+                // In pieces: half an hour held whole is gigabytes, and four hours is more
+                // frames than a buffer counts.
+                const auto kept =
+                    writer == nullptr
+                        ? Pieces::stopped
+                        : captureHistory_->readInPieces(
+                              range.first, range.end - range.first,
+                              [&writer](const juce::AudioBuffer<float>& piece) {
+                                  return writer->writeFromAudioSampleBuffer(piece, 0,
+                                                                            piece.getNumSamples());
+                              });
+                if (kept != Pieces::whole) {
+                    writer.reset();
+                    stream.reset();
+                    // The name did not exist before this call, so the partial file is its own.
+                    if (opened)
+                        file.deleteFile();
+                    return RecentCaptureResult::failed(
+                        kept == Pieces::gone ? juce::String("That audio has already left the "
+                                                            "capture buffer")
+                                             : "The capture could not be written to " +
+                                                   file.getFullPathName());
+                }
             }
             result.filePath = file.getFullPathName();
 
@@ -2019,6 +2048,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         }
         recording_ = false;
         arrangementRecording_ = false;
+        heldSessionLaunches_.clear();
         for (auto& [trackId, closing] : closingMidiTakes_) {
             juce::ignoreUnused(trackId);
             closing.pendingSessionScene.reset();
@@ -2101,9 +2131,10 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                     gesture.backToArrangement({trackId, found->second.scene});
                 }
             }
-            if (deferred)
-                setPendingSessionScene(trackId, {});
-            else
+            // Unconditional: a launch held behind a closing take left its scene pending too.
+            setPendingSessionScene(trackId, {});
+            heldSessionLaunches_.erase(trackId);
+            if (!deferred)
                 sessionSlotTargets_.erase(found);
         } else {
             auto deferred = false;
@@ -2115,14 +2146,15 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                     gesture.backToArrangement({trackId, found->second.scene});
                 }
             }
-            if (deferred)
+            // A held launch's pending scene follows the slot the player armed last.
+            if (deferred || heldSessionLaunches_.contains(trackId))
                 setPendingSessionScene(trackId, sceneIndex);
-            else
+            if (!deferred)
                 sessionSlotTargets_[trackId] = {.scene = sceneIndex};
         }
         recording_ = sessionCapture_.ownsRecording() ||
                      sessionPunchPending_.load(std::memory_order_acquire) || hasActiveMidiTakes() ||
-                     hasActiveAudioTakes();
+                     hasActiveAudioTakes() || owesSessionLaunch();
         launcher_.recordTargetsChanged();
         publishClips();
     }
@@ -2172,6 +2204,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (found == sessionSlotTargets_.end())
             return false;
         const auto target = found->second;
+        heldSessionLaunches_.erase(trackId);
         if (target.launched)
             stopSessionMaterialTakes(trackId, createClip, createClip);
         const auto deferred = hasClosingTake(trackId);
@@ -2186,14 +2219,30 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         }
         recording_ = sessionCapture_.ownsRecording() ||
                      sessionPunchPending_.load(std::memory_order_acquire) || hasActiveMidiTakes() ||
-                     hasActiveAudioTakes();
+                     hasActiveAudioTakes() || owesSessionLaunch();
         publishClips();
         return true;
     }
 
+    // Tracks whose Session launch waits for a take in post-roll to be harvested.
+    std::set<TrackId> heldSessionLaunches_;
+
+    /// From the timer: launch what beginArmedSessionSlotRecordings() held back, once it can.
+    void launchHeldSessionSlots() {
+        if (heldSessionLaunches_.empty() ||
+            std::ranges::any_of(heldSessionLaunches_,
+                                [this](TrackId trackId) { return hasClosingTake(trackId); }))
+            return;
+        const auto held = std::exchange(heldSessionLaunches_, {});
+        beginArmedSessionSlotRecordings({}, {}, {}, &held);
+        // A slot that could not launch after all is no longer owed.
+        reconcileRecording();
+    }
+
     void beginArmedSessionSlotRecordings(std::optional<double> positionSeconds = {},
                                          std::optional<double> dueBeat = {},
-                                         std::optional<bool> wasPlaying = {}) {
+                                         std::optional<bool> wasPlaying = {},
+                                         const std::set<TrackId>* only = nullptr) {
         handleUpdateNowIfNeeded();
         if (session_ == nullptr || !audioRunning_.load(std::memory_order_acquire) ||
             offlineRenders_ > 0)
@@ -2229,7 +2278,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             engine::LaunchRequestQueue::Gesture gesture(session_->launchRequests());
 
             for (auto& [trackId, target] : sessionSlotTargets_) {
-                if (target.launched)
+                if (target.launched || (only != nullptr && !only->contains(trackId)))
                     continue;
                 const auto* track = TrackManager::getInstance().getTrack(trackId);
                 if (track == nullptr || ClipManager::getInstance().getClipInSlot(
@@ -2247,6 +2296,14 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                     stopMidiTake(trackId);
                 if (audioRecordingRoutes_.contains(trackId))
                     stopAudioTake(trackId);
+                // A take still in post-roll owns the track's route until it is harvested, and a
+                // take started over it would be harvested as it. The slot stays armed.
+                if (hasClosingTake(trackId)) {
+                    setPendingSessionScene(trackId, target.scene);
+                    heldSessionLaunches_.insert(trackId);
+                    recording_ = true;
+                    continue;
+                }
                 if (channels)
                     startAudioTake(*track, std::move(*channels), target.scene);
                 else
@@ -2335,7 +2392,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (!arrangementRecording_) {
             recording_ = sessionCapture_.ownsRecording() ||
                          sessionPunchPending_.load(std::memory_order_acquire) ||
-                         hasActiveMidiTakes() || hasActiveAudioTakes();
+                         hasActiveMidiTakes() || hasActiveAudioTakes() || owesSessionLaunch();
             return;
         }
 
@@ -2417,7 +2474,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
         recording_ = sessionCapture_.ownsRecording() ||
                      sessionPunchPending_.load(std::memory_order_acquire) || hasActiveMidiTakes() ||
-                     hasActiveAudioTakes() ||
+                     hasActiveAudioTakes() || owesSessionLaunch() ||
                      std::ranges::any_of(eligible,
                                          [this](const auto trackId) {
                                              return closingMidiTakes_.contains(trackId);
@@ -2572,7 +2629,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             launcher_.recordTargetsChanged();
             recording_ = sessionCapture_.ownsRecording() ||
                          sessionPunchPending_.load(std::memory_order_acquire) ||
-                         hasActiveMidiTakes() || hasActiveAudioTakes();
+                         hasActiveMidiTakes() || hasActiveAudioTakes() || owesSessionLaunch();
             publishClips();
         }
     }
@@ -2817,6 +2874,15 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (masterInput_)
             tracks.push_back(masterInputTrack());
         return tracks;
+    }
+
+    /// @p use on what valueModel() answers, read in place while no master input adds a track:
+    /// a knob move asks twice, and each copy is every device's parameter list.
+    template <typename Use> auto withValueModel(Use&& use) const {
+        if (!masterInput_)
+            return use(TrackManager::getInstance().getTracks());
+        const auto tracks = valueModel();
+        return use(tracks);
     }
 
     /// Whether a track froze, thawed or lost its file since the last reading.
@@ -3407,6 +3473,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         voiceThread_.reset();
         voices_.reset();
         livePlan_.reset();
+        liveParams_.reset();
         publishedHardwareOutputs_.clear();
 
         context_ = context;
@@ -3420,6 +3487,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         voices_ = std::make_unique<engine::ClipVoicePool>(files_, reader_, context);
         voiceThread_ = std::make_unique<engine::ClipVoiceThread>(*voices_);
 
+        // No render thread is writing here, the one point its slots can be handed back at.
+        renderLoad_.reset();
         session_ = std::make_unique<engine::EngineSession>(factory_, &renderPool_, voices_.get());
         session_->setRenderLoad(&renderLoad_);
         prepareCapture(context.sampleRate);
@@ -3954,11 +4023,11 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
     std::vector<std::string> resolveValues(const engine::RenderPlan& plan,
                                            const std::vector<TrackInfo>& tracks,
-                                           const TrackInfo& master,
-                                           engine::PlanValues& values) const {
+                                           const TrackInfo& master, engine::PlanValues& values,
+                                           const engine::ParamTable* previous = nullptr) const {
         const auto& automation = AutomationManager::getInstance();
         return engine::resolvePlanValues(plan, tracks, master, values, automation.getLanes(),
-                                         automation.getClips());
+                                         automation.getClips(), previous);
     }
 
     DeviceInfo* modelDevice(engine::DeviceKey key) {
@@ -4237,6 +4306,13 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (auto held = heldDeviceAt(devicePath))
             if (auto* hosted = hostedMagdaIn(*held))
                 hosted->invalidateParameterWrites();
+    }
+
+    /// Asked on every pulse of a view, so it uses the per-frame table and walks no model.
+    isolation::Report hostedProcess(const ChainNodePath& devicePath) const {
+        const auto held = heldDeviceAt(devicePath);
+        auto* external = held != nullptr ? externalIn(*held) : nullptr;
+        return external != nullptr ? isolation::report(external->plugin()) : isolation::Report{};
     }
 
     std::shared_ptr<audio::MagdaDevice> renderedDevice(const ChainNodePath& devicePath) const {
@@ -4623,6 +4699,10 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     /// values against it without compiling another.
     std::shared_ptr<const engine::RenderPlan> livePlan_;
 
+    /// The parameter table last resolved against livePlan_, whose order and sides the next
+    /// values publish keeps while the links stand.
+    std::shared_ptr<const engine::ParamTable> liveParams_;
+
     /// The frozen tracks the plan and the lanes were last published with.
     std::vector<FrozenTrack> frozen_;
     /// What the next plan publish lets go of, each already readable from the model (#2067).
@@ -4913,6 +4993,10 @@ bool EngineHost::isDeviceEditorOpen(const ChainNodePath& devicePath) {
     // Like parameter formatting, this is a message-thread read of the live instance.
     auto* external = impl_->externalDeviceAt(devicePath);
     return external != nullptr && external->isEditorOpen();
+}
+
+isolation::Report EngineHost::hostedProcess(const ChainNodePath& devicePath) const {
+    return impl_->hostedProcess(devicePath);
 }
 
 juce::String EngineHost::formatDeviceParameter(const ChainNodePath& devicePath, int paramIndex,

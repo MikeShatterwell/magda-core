@@ -23,6 +23,8 @@ enum class ProjectFileOperationStatus {
     InvalidFormat,
     Failed
 };
+/// Which rule refused an open that ended in Conflict. None when the loader did not say.
+enum class ProjectOpenRefusal { None, UnsavedChanges, Autosave, LoadProblems, EditedWhileLoading };
 
 struct ProjectOpenOptions {
     bool discardUnsavedChanges = false;
@@ -49,6 +51,7 @@ struct ProjectFileOperationResult {
     bool projectDirty = false;
     bool hasSaveTarget = false;
     juce::String path;
+    ProjectOpenRefusal refusal = ProjectOpenRefusal::None;
 };
 
 using ProjectFileOperationCallback = std::function<void(ProjectFileOperationResult)>;

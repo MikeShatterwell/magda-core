@@ -41,14 +41,19 @@ bool isLive(const PlanOp& op) {
     return op.liveness == LivenessDomain::Live;
 }
 
-/// Liveness downstream of what is already live, carries included; true when anything moved.
-bool propagate(RenderPlan& plan) {
-    // A return is live when what its send fills it with is.
+/// Each feedback return and what its send fills it with: a return is live when that is.
+std::map<OpId, OpId> feedbackFills(const RenderPlan& plan) {
     std::map<OpId, OpId> filledBy;
     for (const auto& op : plan.ops)
         if (op.kind == OpKind::FeedbackSend && op.inputs.size() > 1 && op.inputs[0].valid() &&
             op.inputs[1].valid())
             filledBy[op.inputs[1].op] = op.inputs[0].op;
+    return filledBy;
+}
+
+/// Liveness downstream of what is already live, carries included; true when anything moved.
+bool propagate(RenderPlan& plan) {
+    const auto filledBy = feedbackFills(plan);
 
     bool changed = false;
     for (bool moved = true; moved;) {
@@ -70,6 +75,23 @@ bool propagate(RenderPlan& plan) {
         }
     }
     return changed;
+}
+
+/// Whether propagate() would move anything in @p plan as it stands: its first sweep's question.
+bool wouldPropagate(const RenderPlan& plan) {
+    const auto filledBy = feedbackFills(plan);
+    for (std::size_t i = 0; i < plan.ops.size(); ++i) {
+        const auto& op = plan.ops[i];
+        if (isLive(op))
+            continue;
+        for (const auto& input : op.inputs)
+            if (input.valid() && isLive(plan.ops[static_cast<std::size_t>(input.op)]))
+                return true;
+        if (const auto found = filledBy.find(static_cast<OpId>(i));
+            found != filledBy.end() && isLive(plan.ops[static_cast<std::size_t>(found->second)]))
+            return true;
+    }
+    return false;
 }
 
 /// The modifiers ModSource @p op feeds, as the executor picks them: an audio listener at the
@@ -211,6 +233,22 @@ bool promoteModulatedLiveness(RenderPlan& plan, const ParamTable& table) {
         changed = changed || moved;
     }
     return changed;
+}
+
+bool wouldPromoteModulatedLiveness(const RenderPlan& plan, const ParamTable& table) {
+    auto graph = graphOf(plan, table);
+    const auto live = callbackComponents(plan, graph);
+
+    // Promotion only ever adds, so it changes the plan exactly when its first pass does: an op
+    // reading a callback component, or failing that an op downstream of a live one.
+    for (std::size_t i = 0; i < plan.ops.size(); ++i) {
+        if (isLive(plan.ops[i]))
+            continue;
+        for (const auto node : graph.nodesOf[i])
+            if (live[static_cast<std::size_t>(graph.components.find(node))] != 0)
+                return true;
+    }
+    return wouldPropagate(plan);
 }
 
 }  // namespace magda::engine

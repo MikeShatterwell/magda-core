@@ -38,6 +38,8 @@
 #include "RuinFrameClock.hpp"
 #include "../../engine/host/DesktopLoad.hpp"
 #include "RuinGain.hpp"
+#include "RuinGesture.hpp"
+#include "RuinIsolation.hpp"
 #include "RuinMaster.hpp"
 #include "RuinMedia.hpp"
 #include "RuinModels.hpp"
@@ -797,6 +799,8 @@ class RuinHost final : public juce::Component,
         }
     }
     // The workspace names every note to hold. Anything it stops naming is released.
+    ruin_gesture::Drag drag;
+    juce::String isolationShown;
     std::set<int> heldNotes;
     TrackId heldTrack = INVALID_TRACK_ID;
     void audition(const juce::var& wanted) {
@@ -905,8 +909,12 @@ class RuinHost final : public juce::Component,
         object->setProperty("kind", type);
         return juce::var(object);
     }
+    juce::var parameterReply(const ruin_gesture::Knob::Shown& moved) {
+        return ruin_gesture::answer(engine.getMagdaApi().devices(), moved);
+    }
     void fail() {
         failed = true;
+        drag.cancel(service);
         if (recorder)
             recorder->detachDesktop();
         if (floating) {
@@ -1244,9 +1252,7 @@ class RuinHost final : public juce::Component,
         auto* tc = TimelineController::getCurrent();
         const auto mode = args["mode"].toString();
         bool ok = false;
-        if (tc && displayed == service.currentRevision() &&
-            displayed ==
-                static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+        if (tc && shown(action)) {
             const auto beat = static_cast<double>(args["beat"]);
             const auto name = args["name"].toString().trim().substring(0, 128);
             if (mode == "add" && std::isfinite(beat) && beat >= 0) {
@@ -1351,6 +1357,14 @@ class RuinHost final : public juce::Component,
             --*depth;
         }
     };
+    // The view an edit came from still holds when only the selection has changed since.
+    bool shown(const juce::var& action) const {
+        const auto seen =
+            static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
+        const auto content = service.contentChangedAt();
+        return displayed && *displayed >= content && seen >= content &&
+               seen <= service.currentRevision();
+    }
     void receive(juce::var action, RuinFrame frame, bool ok) {
         if (failed)
             return;
@@ -1360,6 +1374,10 @@ class RuinHost final : public juce::Component,
         if (frame.width > 0)
             canvas.apply(frame, *this);
         pace.note(pace.render, frame.milliseconds);
+        if (action.isObject())
+            ruin_prompts::fault(action);
+        if (!isVisible() || (floating && !floating->isVisible()))
+            drag.cancel(service);
         if (!action.isObject() || !isVisible() || (floating && !floating->isVisible()))
             return;
         if (auto* stream = remote::LiveEdits::active;
@@ -1435,13 +1453,45 @@ class RuinHost final : public juce::Component,
             }
             return;
         }
+        if (op == "workspace.gesture" && action["args"]["cancel"]) {
+            drag.cancel(service);
+            return;
+        }
+        // A release that is about to be refused puts the dragged value back.
+        if ((busy || !ruin_prompts::pending.empty()) && drag.commits(op, action["args"]))
+            drag.cancel(service);
         if (!ruin_prompts::pending.empty())
             return;
         // An earlier action is inside a nested message loop. A second one would
         // change the model in the middle of the first.
         if (busy) {
-            ruin_prompts::toast("Still working. Try again in a moment.", 2000);
+            if (op != "workspace.gesture")
+                ruin_prompts::toast("Still working. Try again in a moment.", 2000);
             return;
+        }
+        if (op == "workspace.gesture") {
+            drag.move(service, engine.getMagdaApi().devices(), action["args"]);
+            return;
+        }
+        if (drag.commits(op, action["args"])) {
+            const auto seen =
+                static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
+            if (seen >= service.contentChangedAt() && drag.commit(service, op, action["args"])) {
+                if (auto* live = remote::LiveEdits::active;
+                    live && live->cooperative && live->visible() && live->localWrite)
+                    live->localWrite(action["args"]);
+                const auto knob = op == "devices.setParameter"
+                                      ? ruin_gesture::Knob::target(action["args"])
+                                      : std::nullopt;
+                if (knob) {
+                    auto answer = ruin_gesture::Knob::written(action["args"], *knob);
+                    answer.devicePath = juce::var();
+                    deliver(parameterReply(answer));
+                }
+                refreshWorkspace();
+                return;
+            }
+            drag.cancel(service);
         }
         if (op == "workspace.monolith") {
             const auto& args = action["args"];
@@ -1460,10 +1510,7 @@ class RuinHost final : public juce::Component,
                 stopPreview();
             bool ok = false;
             // The pattern guard holds the newest device rows. This view must show them.
-            if (shownDevices == projection->devicesBuild &&
-                displayed == service.currentRevision() &&
-                displayed ==
-                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+            if (shownDevices == projection->devicesBuild && shown(action)) {
                 juce::ScopedValueSetter<bool> guard(busy, true);
                 ok = patterns->apply(action["args"]);
             }
@@ -1478,9 +1525,7 @@ class RuinHost final : public juce::Component,
             if (action["args"]["mode"] == "replace")
                 stopPreview();
             bool ok = false;
-            if (displayed == service.currentRevision() &&
-                displayed ==
-                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+            if (shown(action)) {
                 juce::ScopedValueSetter<bool> guard(busy, true);
                 ok = samplerMap.apply(action["args"]);
             }
@@ -1513,9 +1558,7 @@ class RuinHost final : public juce::Component,
             const auto path =
                 remote::toChainNodePath(remote::devicePathFromJson(args["devicePath"]));
             bool ok = false;
-            if (path && args["modId"].isInt() && displayed == service.currentRevision() &&
-                displayed ==
-                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+            if (path && args["modId"].isInt() && shown(action)) {
                 juce::ScopedValueSetter<bool> guard(busy, true);
                 const auto mods = engine.getMagdaApi().devices().getDeviceMods(*path);
                 if (auto* m = ruin_curve::source(mods, args["modId"])) {
@@ -1545,9 +1588,7 @@ class RuinHost final : public juce::Component,
         }
         if (op == "workspace.wave" || op == "workspace.slip") {
             bool ok = false;
-            if (displayed == service.currentRevision() &&
-                displayed ==
-                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+            if (shown(action)) {
                 juce::ScopedValueSetter<bool> guard(busy, true);
                 ok = op == "workspace.slip"
                          ? ruin_slip::apply(action["args"], engine.getMagdaApi().project().tempoMap())
@@ -1599,10 +1640,7 @@ class RuinHost final : public juce::Component,
         if (op == "workspace.plugins")
             return pluginAction(action["args"]);
         if (op == "workspace.parameters") {
-            parameters(action["args"],
-                       displayed == service.currentRevision() &&
-                           displayed == static_cast<remote::Revision>(
-                                            static_cast<juce::int64>(action["revision"])));
+            parameters(action["args"], shown(action));
             return;
         }
         if (op == "workspace.gain") {
@@ -1614,10 +1652,7 @@ class RuinHost final : public juce::Component,
             } else if (mode == "hide") {
                 gainVisible = false;
             } else if (gainVisible) {
-                gain->request(args, service.signalPathRevision(),
-                              displayed == service.currentRevision() &&
-                                  displayed == static_cast<remote::Revision>(
-                                                   static_cast<juce::int64>(action["revision"])));
+                gain->request(args, service.signalPathRevision(), shown(action));
             }
             gainShown.clear();
             sendGain();
@@ -1711,19 +1746,14 @@ class RuinHost final : public juce::Component,
             return;
         }
         if (op == "workspace.points") {
-            const auto revision =
-                static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
-            if (displayed != service.currentRevision() || displayed != revision ||
-                !ruin_automation::write(action["args"]))
+            if (!shown(action) || !ruin_automation::write(action["args"]))
                 ruin_prompts::toast("The automation changed first. Try the edit again.", 3000);
             invalidate();
             refreshWorkspace();
             return;
         }
         if (op == "workspace.range") {
-            if (displayed == service.currentRevision() &&
-                displayed ==
-                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
+            if (shown(action)) {
                 ++*viewRevision;
                 window.selectWorkspaceRange({{static_cast<double>(action["args"]["start"])},
                                              {static_cast<double>(action["args"]["end"])}});
@@ -2225,6 +2255,9 @@ class RuinHost final : public juce::Component,
             if (auto data = flow->poll(); data.isObject())
                 deliver(data);
         }
+        // Undo and redo move a dragged parameter without a revision, so its panel hears it here.
+        if (pulse)
+            drag.knob.follow([this](const auto& moved) { deliver(parameterReply(moved)); });
         // Carried on the frame below, so the page paints once for both.
         juce::var sound, spectra;
         if (exploring) {
@@ -2286,6 +2319,13 @@ class RuinHost final : public juce::Component,
             sampleDisk();
         auto frame = message(snapshot ? "snapshot" : "tick");
         ruin_settings::put(frame, "uiPulse", pulse);
+        if (ruin_isolation::read && (pulse || snapshot)) {
+            const auto isolation = ruin_isolation::rows(projection->graph["devices"]);
+            const auto text = juce::JSON::toString(isolation, true);
+            if (snapshot || text != isolationShown)
+                ruin_settings::put(frame, "isolation", isolation);
+            isolationShown = text;
+        }
         if (sound.isObject())
             ruin_settings::put(frame, "sound", sound);
         if (spectra.isObject())
@@ -2511,11 +2551,26 @@ class RuinHost final : public juce::Component,
         auto msg = message("size");
         msg.getDynamicObject()->setProperty("width", getWidth());
         msg.getDynamicObject()->setProperty("height", getHeight());
+        sentScale = displayScale();
+        msg.getDynamicObject()->setProperty("scale", sentScale);
         deliver(msg);
+    }
+    // Physical pixels per point where this view is shown.
+    double sentScale = 1;
+    double displayScale() const {
+        const auto* peer = getPeer();
+        return (peer ? peer->getPlatformScaleFactor() : 1.0) *
+               juce::Component::getApproximateScaleFactorForComponent(this);
     }
     void paint(juce::Graphics& g) override {
         if (getWidth() <= 0 || getHeight() <= 0 || failed)
             return;
+        // The window reached a display with another scale. The size message carries it.
+        if (std::abs(displayScale() - sentScale) > 0.001)
+            juce::MessageManager::callAsync([self = SafePointer<RuinHost>(this)] {
+                if (self)
+                    self->resized();
+            });
         const auto began = juce::Time::getMillisecondCounterHiRes();
         if (canvas.bounds() != getLocalBounds())
             g.fillAll(juce::Colour(0xff0d141f));
@@ -2590,6 +2645,7 @@ class RuinHost final : public juce::Component,
         juce::Logger::writeToLog("[Ruin] Rust workspace attached");
     }
     ~RuinHost() override {
+        drag.cancel(service);
         audition({});
         cancelDetection();
         frameClock.stop();

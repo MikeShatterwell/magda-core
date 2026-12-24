@@ -680,6 +680,7 @@ void requestNotes(juce::Component& anchor, const Context& c, const juce::String&
                           system = noteInstructions(), clipId = c.clipId,
                           grid = c.grid]() mutable {
         magda::ascend::Reply reply;
+        const auto cancelled = [generation] { return generation != assistGeneration.load(); };
         if (client != nullptr) {
             llm::Request llmRequest;
             llmRequest.systemPrompt = system;
@@ -687,16 +688,10 @@ void requestNotes(juce::Component& anchor, const Context& c, const juce::String&
             llmRequest.temperature = 0.8f;
             llmRequest.maxTokens = 8000;
             llmRequest.schema = noteSchema();
-            auto response = client->sendRequest(llmRequest);
-            if (!response.success) {
-                // A provider that refuses the schema still answers the prompt's own JSON shape.
-                llmRequest.schema = juce::var();
-                response = client->sendRequest(llmRequest);
-            }
+            const auto response = askForNotes(*client, std::move(llmRequest), cancelled);
             reply.ok = response.success;
             reply.text = response.success ? response.text : response.error;
         } else {
-            const auto cancelled = [generation] { return generation != assistGeneration.load(); };
             const auto message = system + "\n\n" + prompt;
             reply = magda::ascend::send(settings, message, cancelled);
             if (!reply.ok && settings.threadId.isNotEmpty() && !cancelled()) {

@@ -133,19 +133,6 @@ void dropMissingClips(auto& clipIds) {
                   [](ClipId id) { return ClipManager::getInstance().getClip(id) == nullptr; });
 }
 
-/// The fields ClipOcclusion reads and nothing else: a full copy drags the clip's
-/// notes, CC and takes along on every clip edit.
-ClipInfo occlusionShell(const ClipInfo& clip) {
-    ClipInfo shell;
-    shell.id = clip.id;
-    shell.trackId = clip.trackId;
-    shell.placement = clip.placement;
-    shell.enabled = clip.enabled;
-    shell.overlapPlaysBoth = clip.overlapPlaysBoth;
-    shell.stackOrder = clip.stackOrder;
-    return shell;
-}
-
 }  // namespace
 
 TrackContentPanel::TrackContentPanel() {
@@ -3003,11 +2990,12 @@ void TrackContentPanel::updateClipComponentPositions(bool refreshOverlaps) {
     // takes a whole lane to work out, so it is resolved here once per track
     // rather than per clip at paint time, and only for lanes that actually hold
     // more than one clip. Scroll and zoom keep the ranges from the last refresh.
-    std::unordered_map<TrackId, std::vector<ClipInfo>> laneClips;
+    // Held as pointers: a copy drags the clip's notes, CC and takes along on every clip edit.
+    std::unordered_map<TrackId, std::vector<const ClipInfo*>> laneClips;
     if (refreshOverlaps) {
         for (auto& clipComp : clipComponents_) {
             if (const auto* clip = ClipManager::getInstance().getClip(clipComp->getClipId()))
-                laneClips[clip->trackId].push_back(occlusionShell(*clip));
+                laneClips[clip->trackId].push_back(clip);
         }
     }
 
@@ -3020,9 +3008,9 @@ void TrackContentPanel::updateClipComponentPositions(bool refreshOverlaps) {
         if (refreshOverlaps) {
             const auto& lane = laneClips[clip->trackId];
             const bool stacked = lane.size() > 1;
-            clipComp->setBothPlayRanges(stacked ? computeBothPlayRanges(lane, clip->id)
+            clipComp->setBothPlayRanges(stacked ? computeBothPlayRanges(*clip, lane)
                                                 : std::vector<BeatRange>{});
-            clipComp->setShowThroughRanges(stacked ? computeShowThroughRanges(lane, clip->id)
+            clipComp->setShowThroughRanges(stacked ? computeShowThroughRanges(*clip, lane)
                                                    : std::vector<BeatRange>{});
         }
 

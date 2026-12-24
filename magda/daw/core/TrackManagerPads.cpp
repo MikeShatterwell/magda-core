@@ -406,8 +406,17 @@ bool TrackManager::reconcilePadChannels() {
         return false;
     }
     const juce::ScopedValueSetter<bool> guard(syncingPadChannels_, true);
+    std::set<TrackId> tracksBefore;
+    for (const auto& track : tracks_)
+        tracksBefore.insert(track.id);
     if (!pad_channels::sync(tracks_, nextTrackId_, &padChannelStash_))
         return false;
+
+    // The sync erases a track itself, so its automation is taken out here.
+    AutomationManager::getInstance().detachLanes([&](const AutomationTarget& target) {
+        return !target.isEditScoped() && tracksBefore.contains(target.devicePath.trackId) &&
+               getTrack(target.devicePath.trackId) == nullptr;
+    });
 
     // A channel re-made from the stash has back the automation that left with it.
     AutomationManager::getInstance().reattachLanes([this](const AutomationTarget& target) {

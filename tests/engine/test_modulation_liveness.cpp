@@ -194,3 +194,52 @@ TEST_CASE("A note-triggered modifier listens where the notes are", "[engine][pla
     CHECK(live(promoted, kDevice5));
     CHECK_FALSE(live(promoted, kDevice6));
 }
+
+TEST_CASE("Asking whether promotion would move a plan agrees with doing it",
+          "[engine][plan][1898]") {
+    ParamModifier lfo;
+    lfo.kind = ModKind::Lfo;
+    lfo.lfo.trigger = magda::LFOTriggerMode::MIDI;
+    lfo.source = 1;
+
+    const std::vector<ParamTable> tables{
+        table({}, {{}, {}}),
+        table({follower(1)}, {{from(kModifier, 0)}, {}}),
+        table({follower(1)},
+              {{from(kModifier, 0), from(kParameter, 2)}, {from(kParameter, 2)}, {}}),
+        table({follower(1), follower(3)}, {{}, {from(kModifier, 0), from(kModifier, 1)}}),
+        table({follower(3)}, {{from(kModifier, 0)}, {from(kModifier, 0)}}),
+        table({follower(1, magda::ModTapPoint::PostFader)}, {{from(kModifier, 0)}, {}}),
+        table({lfo}, {{from(kModifier, 0)}, {}}),
+    };
+
+    // As compiled, with a live op upstream of one that is not, and with a carry a live send
+    // fills: the last two are moved by no modulation at all.
+    std::vector<RenderPlan> plans{plan(), plan(), plan()};
+    plans[1].ops[kClip2].liveness = LivenessDomain::Live;
+
+    const auto carry = static_cast<int>(plans[2].ops.size());
+    plans[2].ops.push_back(
+        op(OpKind::FeedbackReturn, OpRole::FeedbackReturn, 2, {}, {SignalKind::Audio}));
+    auto send = op(OpKind::FeedbackSend, OpRole::FeedbackSend, 2,
+                   {PortRef{0, 0}, PortRef{carry, 0}}, {});
+    send.liveness = LivenessDomain::Live;
+    plans[2].ops.push_back(send);
+
+    int moved = 0;
+    for (const auto& params : tables)
+        for (const auto& start : plans) {
+            auto promoted = start;
+            const auto asked = magda::engine::wouldPromoteModulatedLiveness(start, params);
+            CHECK(asked == magda::engine::promoteModulatedLiveness(promoted, params));
+            moved += asked ? 1 : 0;
+
+            // Settled, so there is nothing left to ask for or to do.
+            CHECK_FALSE(magda::engine::wouldPromoteModulatedLiveness(promoted, params));
+            CHECK_FALSE(magda::engine::promoteModulatedLiveness(promoted, params));
+        }
+
+    // Both answers were met, or the agreement above says nothing.
+    CHECK(moved > 0);
+    CHECK(moved < static_cast<int>(tables.size() * plans.size()));
+}

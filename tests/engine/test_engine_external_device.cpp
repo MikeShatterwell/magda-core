@@ -296,6 +296,7 @@ class StubPlugin final : public juce::AudioPluginInstance {
     void releaseResources() override {}
 
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override {
+        ++blocksSeen;
         channelsSeen = buffer.getNumChannels();
         samplesSeen = buffer.getNumSamples();
         inputSeen.makeCopyOf(buffer);
@@ -537,6 +538,7 @@ class StubPlugin final : public juce::AudioPluginInstance {
     /// Whether this block's output carries a NaN and an infinity (#2240).
     bool writesNonFinite = false;
 
+    int blocksSeen = 0;
     int channelsSeen = 0;
     int samplesSeen = 0;
     juce::AudioBuffer<float> inputSeen;
@@ -1354,6 +1356,64 @@ TEST_CASE("A release in a block skipped during a state read reaches the plugin n
 
     device.process(deviceBlock);
     CHECK(raw->midiSeen.isEmpty());
+}
+
+TEST_CASE("A render block waits out a state read instead of dropping its notes",
+          "[engine][external][state]") {
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), true);
+    const auto context = contextFor();
+    device.prepare(context);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+
+    juce::MidiBuffer in;
+    juce::MidiBuffer out;
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+    deviceBlock.midiIn = &in;
+    deviceBlock.midiOut = &out;
+    in.addEvent(juce::MidiMessage::noteOn(1, 60, 0.8f), 0);
+
+    // An autosave reading the plugin's state while the bounce runs.
+    raw->suspendProcessing(true);
+    auto resumed = std::async(std::launch::async, [raw] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        raw->suspendProcessing(false);
+    });
+    device.process(deviceBlock);
+    resumed.get();
+
+    REQUIRE(raw->midiSeen.getNumEvents() == 1);
+}
+
+TEST_CASE("A capture during a bounce leaves a queued edit to the bounce's own block",
+          "[engine][external][state]") {
+    auto plugin = std::make_unique<StubPlugin>();
+    auto* raw = plugin.get();
+
+    adapter::EngineExternalDevice device(std::move(plugin), externalDevice(), true);
+    const auto context = contextFor();
+    device.prepare(context);
+    device.setRendered(true);
+
+    ParamArena arena({0.0f, 1.0f, 1.0f, 0.0f});
+    Block block(context, 2);
+    auto deviceBlock = block.deviceBlock(arena.params(context.maxBlockSize));
+
+    REQUIRE(device.queueParameterEdit(3, 0.25f).has_value());
+    const auto before = raw->blocksSeen;
+    auto rendering = std::async(std::launch::async, [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        device.process(deviceBlock);
+    });
+    CHECK(device.fenceParameterEdits());
+    rendering.get();
+
+    // The bounce's block and none run by the capture.
+    CHECK(raw->blocksSeen == before + 1);
 }
 
 TEST_CASE("A held release goes ahead of a new note on its key", "[engine][external][state]") {

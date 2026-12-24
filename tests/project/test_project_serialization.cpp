@@ -33,6 +33,7 @@
 #include "magda/daw/media_db/MediaDbMetadata.hpp"
 #include "magda/daw/project/ProjectManager.hpp"
 #include "magda/daw/project/serialization/ProjectSerializer.hpp"
+#include "magda/daw/ui/windows/RuinPrompts.hpp"
 
 using namespace magda;
 using Catch::Approx;
@@ -642,6 +643,82 @@ TEST_CASE("Saved project autosave belongs to its session and is removed on clean
     projects.startRecoverySession();
     REQUIRE_FALSE(projects.getStartupRecovery().snapshot.existsAsFile());
     REQUIRE(projects.getRecoveryEntries().empty());
+}
+
+TEST_CASE("A refused controlled load says which rule refused it", "[project][load]") {
+    ScopedTestDataDir dataDir("magda-refused-load-test");
+    ProjectTestFixture fixture;
+    auto& projects = ProjectManager::getInstance();
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+    REQUIRE(projects.saveProjectAs(fixture.createTempProjectFile(".mgd")));
+    const auto saved = projects.getCurrentProjectFile();
+    ProjectManager::ControlledLoadResult result;
+    const auto note = [&](ProjectManager::ControlledLoadResult answer) { result = answer; };
+
+    projects.markDirty();
+    projects.loadProjectAsyncControlled(saved, {}, {}, note);
+    REQUIRE(result.status == ProjectManager::ControlledLoadStatus::Conflict);
+    REQUIRE(result.refusal == ProjectManager::LoadRefusal::UnsavedChanges);
+
+    // A refusal for another reason names no rule to relax.
+    ProjectManager::ControlledLoadOptions discard;
+    discard.unsavedChanges = ProjectManager::UnsavedChangesPolicy::Discard;
+    projects.loadProjectAsyncControlled(saved.withFileExtension(".txt"), discard, {}, note);
+    REQUIRE(result.status == ProjectManager::ControlledLoadStatus::InvalidFormat);
+    REQUIRE(result.refusal == ProjectManager::LoadRefusal::None);
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+}
+
+TEST_CASE("A recovery offer that never reached the person is made again",
+          "[project][autosave][recovery]") {
+    ScopedTestDataDir dataDir("magda-unseen-recovery-test");
+    ProjectTestFixture fixture;
+    auto& projects = ProjectManager::getInstance();
+    REQUIRE(projects.newProject(ProjectManager::UnsavedChangesPolicy::Discard));
+    REQUIRE(projects.saveProjectAs(fixture.createTempProjectFile(".mgd")));
+    const auto saved = projects.getCurrentProjectFile();
+    {
+        const auto build =
+            juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName() +
+            " | " + MAGDA_VERSION +
+#if JUCE_DEBUG
+            " | Debug";
+#else
+            " | Release";
+#endif
+        RecoverySession crashed(dataDir.dir.getChildFile("autosave/sessions"), build);
+        RecoveryEntry entry;
+        entry.name = "Unseen";
+        entry.originalFile = saved.getFullPathName();
+        entry.saved = juce::Time::getCurrentTime() + juce::RelativeTime::minutes(1);
+        REQUIRE(crashed.write(
+            entry, [](const juce::File& file) { return file.replaceWithText("snapshot"); }));
+    }
+    const auto offered = [&] {
+        const auto entries = projects.getRecoveryEntries();
+        REQUIRE(entries.size() == 1);
+        return entries.front().offered;
+    };
+    REQUIRE_FALSE(offered());
+
+    // A workspace that cannot show the question answers Cancel without asking.
+    const juce::ScopedValueSetter<bool> workspace(ruin_prompts::enabled, true);
+    const auto wait = std::exchange(ruin_prompts::waitForChoice, {});
+    const bool loaded = projects.loadProject(saved);
+    bool finished = false, opened = true;
+    projects.loadProjectAsync(saved, {}, [&](bool ok, const juce::String&) {
+        finished = true;
+        opened = ok;
+    });
+    ruin_prompts::waitForChoice = wait;
+    ruin_prompts::asked = true;
+    REQUIRE_FALSE(loaded);
+    REQUIRE_FALSE(offered());
+    REQUIRE(finished);
+    REQUIRE_FALSE(opened);
+    REQUIRE_FALSE(offered());
+    for (const auto& entry : projects.getRecoveryEntries())
+        REQUIRE(projects.discardRecovery(entry));
 }
 
 TEST_CASE("Temp media cleanup uses the writable temp root", "[project][autosave][1771]") {

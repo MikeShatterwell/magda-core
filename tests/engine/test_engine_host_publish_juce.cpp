@@ -1762,10 +1762,48 @@ class NativeTransientCacheTest final : public juce::UnitTest {
             drainMessageQueue();
             expect(cache.getCachedTransients(path) == nullptr);
             file.deleteFile();
+
+            beginTest("A file written again at its path gets a new picture");
+            const auto rewritten = juce::File::createTempFile(".wav");
+            expect(writeSilence(rewritten, 44100));
+            const auto rewrittenPath = rewritten.getFullPathName();
+            if (auto* picture = cache.getThumbnail(rewrittenPath)) {
+                expectWithinAbsoluteError(picture->getTotalLength(), 1.0, 1.0e-6);
+                expect(!cache.refreshIfRewritten(rewrittenPath));
+                expect(writeSilence(rewritten, 88200));
+                // Once to see the change, once more to see it has stopped changing.
+                expect(!cache.refreshIfRewritten(rewrittenPath));
+                expect(cache.refreshIfRewritten(rewrittenPath));
+                expect(cache.getThumbnail(rewrittenPath) == picture);
+                expectWithinAbsoluteError(picture->getTotalLength(), 2.0, 1.0e-6);
+            } else {
+                expect(false, "no thumbnail for a readable file");
+            }
+            cache.invalidateFile(rewrittenPath);
+            cache.stopBackgroundWork();
+            drainMessageQueue();
+            rewritten.deleteFile();
         });
     }
 
   private:
+    // Over whatever the path holds, as a render to the same name does.
+    static bool writeSilence(const juce::File& file, int frames) {
+        auto out = file.createOutputStream();
+        if (out == nullptr || !out->setPosition(0) || out->truncate().failed())
+            return false;
+
+        juce::WavAudioFormat format;
+        auto stream = std::unique_ptr<juce::OutputStream>(std::move(out));
+        auto writer = format.createWriterFor(stream, juce::AudioFormatWriterOptions()
+                                                         .withSampleRate(44100.0)
+                                                         .withNumChannels(1)
+                                                         .withBitsPerSample(24));
+        juce::AudioBuffer<float> audio(1, frames);
+        audio.clear();
+        return writer != nullptr && writer->writeFromAudioSampleBuffer(audio, 0, frames);
+    }
+
     static float beatSensitivityOf(magda::ClipId clip) {
         const auto* event = magda::primaryEventOf(magda::ClipManager::getInstance().getClip(clip));
         return event != nullptr ? event->beatSensitivity : -1.0f;

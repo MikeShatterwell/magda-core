@@ -33,6 +33,7 @@
 #include "../daw/core/TrackManager.hpp"
 #include "../daw/core/TrackPropertyCommands.hpp"
 #include "../daw/core/UndoManager.hpp"
+#include "../daw/music/GrooveLibrary.hpp"
 #include "../daw/project/ProjectManager.hpp"
 #include "internal_plugins.hpp"
 #include "music_helpers.hpp"
@@ -2868,8 +2869,9 @@ bool Interpreter::executeGrooveNew(const Params& params) {
         return false;
     }
 
-    if (notesPerBeat < 1) {
-        ctx_.setError("groove.new: notesPerBeat must be at least 1");
+    if (notesPerBeat < 1 || notesPerBeat > magda::kMaxGrooveNotesPerBeat) {
+        ctx_.setError("groove.new: notesPerBeat must be 1 to " +
+                      std::to_string(magda::kMaxGrooveNotesPerBeat));
         return false;
     }
 

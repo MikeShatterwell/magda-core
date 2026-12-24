@@ -340,6 +340,9 @@ impl Workspace {
         if bypass {
             lines.insert(0, "Bypassed".into());
         }
+        if let Some(label) = self.isolation_label(d) {
+            lines.insert(0, label.into());
+        }
         if let Some((_, label)) = b.controls.last_mut().filter(|(id, _)| id == key) {
             *label = format!("{name} / {}", lines.join(" / "));
         }

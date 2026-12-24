@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! In-process desktop frontend. Only JSON messages and a borrowed BGRA frame
-//! cross the ABI. All calls are serialized by the native window's UI thread.
+//! cross the ABI. Each surface owns one state and calls it only from its own worker thread.
 use ruin::{Button, Damage, Document, Input, Pointer, User, Viewport, dom::NodeId};
 use serde_json::{Value as V, json};
 use std::{
@@ -144,6 +144,7 @@ struct Press {
     x: f64,
     y: f64,
     revision: i64,
+    origin: Option<f64>,
     edge: i8,
     clicks: i64,
     alt: bool,
@@ -176,6 +177,9 @@ pub struct Workspace {
     meters: V,
     /// The master channel, metronome and undo state, sent with every frame.
     mix: V,
+    gesture: Option<String>,
+    /// Hosted devices whose separate process is late, refused or stopped.
+    isolation: V,
     page: Page,
     track: i64,
     clip: i64,
@@ -266,6 +270,8 @@ impl Workspace {
             projects: Default::default(),
             meters: V::Null,
             mix: V::Null,
+            gesture: None,
+            isolation: V::Null,
             page: Arrange,
             track: -1,
             clip: -1,
@@ -867,6 +873,10 @@ impl Workspace {
                     && (self.meters["tracks"] != data["meters"]["tracks"]
                         || self.page == Mix && self.meters["master"] != data["meters"]["master"]);
                 self.meters = data["meters"].take();
+                if data["isolation"].is_array() && self.isolation != data["isolation"] {
+                    self.isolation = data["isolation"].take();
+                    self.rebuild = true;
+                }
                 if data["mix"].is_object() && self.mix != data["mix"] {
                     self.mix = data["mix"].take();
                     self.rebuild |= self.page == Mix || !self.pane();
@@ -1039,7 +1049,11 @@ impl Workspace {
                                 self.modulation.receive(&mut data);
                             }
                         }
-                        "devices.setParameter" => {
+                        // The host also sends this unasked, after undo, for a device named in it.
+                        "devices.setParameter"
+                            if data["devicePath"].is_null()
+                                || data["devicePath"] == self.device =>
+                        {
                             if let Some(parameters) = self.params.as_array_mut()
                                 && let Some(item) = parameters
                                     .iter_mut()
@@ -1118,6 +1132,15 @@ impl Workspace {
                 self.rebuild = true;
             }
             _ => response = self.interact(&data),
+        }
+        // A live drag that ended without its release asks the host for the old value.
+        if let Some(held) = &self.gesture
+            && self.press.as_ref().is_none_or(|p| &p.target != held)
+            && !response["op"].is_string()
+        {
+            self.gesture = None;
+            response["op"] = json!("workspace.gesture");
+            response["args"] = json!({"cancel":true});
         }
         self.hear(&mut response);
         if hint_visible || (self.rebuild && !self.timeline_ui.reanchor) {

@@ -62,6 +62,17 @@ class AudioThumbnailManager {
                                        juce::ChangeListener* listener);
 
     /**
+     * @brief Re-reads a file whose size or modification time moved since its thumbnail was made.
+     *
+     * Keeps the thumbnail object and its listeners; drops the file's transients, so hold
+     * no pointer to them across it. A change is taken the second time it is seen
+     * unchanged, which leaves a file still being written alone.
+     *
+     * @return true when the file was read again.
+     */
+    bool refreshIfRewritten(const juce::String& audioFilePath);
+
+    /**
      * @brief Draw the waveform for an audio file
      * @param g Graphics context to draw into
      * @param bounds Rectangle to draw the waveform in
@@ -172,11 +183,35 @@ class AudioThumbnailManager {
     // Thumbnail cache (stores thumbnail data on disk)
     std::unique_ptr<juce::AudioThumbnailCache> thumbnailCache_;
 
+    // What a path held when it was read: the same path can be written again.
+    struct SourceStamp {
+        juce::int64 modified = 0;
+        juce::int64 size = 0;
+
+        bool operator==(const SourceStamp&) const = default;
+        static SourceStamp of(const juce::File& file);
+        juce::int64 hashFor(const juce::File& file) const;
+    };
+
+    struct ThumbnailEntry {
+        std::unique_ptr<juce::AudioThumbnail> thumbnail;
+        SourceStamp stamp;
+        // The last stamp looked at; a rewrite is taken once it holds still.
+        SourceStamp seen;
+        juce::uint32 checkedAt = 0;
+    };
+
     // Map of file paths to thumbnails
-    std::map<juce::String, std::unique_ptr<juce::AudioThumbnail>> thumbnails_;
+    std::map<juce::String, ThumbnailEntry> thumbnails_;
+    juce::uint32 lastStampCheck_ = 0;
 
     // Create a new thumbnail for a file
     juce::AudioThumbnail* createThumbnail(const juce::String& audioFilePath);
+    // Whether the file's stamp has moved and then held still between two looks.
+    bool sourceMoved(const juce::String& audioFilePath, ThumbnailEntry& entry);
+    bool reread(const juce::String& audioFilePath);
+    // Everything derived from the file's samples except the thumbnail itself.
+    void forgetDerived(const juce::String& audioFilePath);
 
     // BPM detection cache (file path -> detected BPM).
     // Message-thread only — never touched from background detection threads.

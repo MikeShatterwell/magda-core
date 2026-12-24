@@ -19,6 +19,11 @@ namespace magda {
 
 namespace {
 
+// How soon a rewritten file is looked at again, and the gap between any two looks:
+// getThumbnail runs per paint, and a stat on a network drive is not free.
+constexpr juce::uint32 kStampCheckMs = 1000;
+constexpr juce::uint32 kStampSpacingMs = 10;
+
 /**
  * @brief Coverage mask for min/max envelopes: filled per pixel, drawn in one blit.
  *
@@ -133,22 +138,80 @@ AudioThumbnailManager& AudioThumbnailManager::getInstance() {
     return instance;
 }
 
-juce::AudioThumbnail* AudioThumbnailManager::getThumbnail(const juce::String& audioFilePath) {
-    // Check if thumbnail already exists in cache
-    auto it = thumbnails_.find(audioFilePath);
-    if (it != thumbnails_.end()) {
-        return it->second.get();
-    }
+AudioThumbnailManager::SourceStamp AudioThumbnailManager::SourceStamp::of(const juce::File& file) {
+    return {.modified = file.getLastModificationTime().toMilliseconds(), .size = file.getSize()};
+}
 
-    // Create new thumbnail
-    return createThumbnail(audioFilePath);
+juce::int64 AudioThumbnailManager::SourceStamp::hashFor(const juce::File& file) const {
+    auto hash = static_cast<juce::uint64>(file.hashCode64());
+    hash ^= static_cast<juce::uint64>(modified) * 0x9E3779B97F4A7C15ull;
+    hash ^= static_cast<juce::uint64>(size) * 0xC2B2AE3D27D4EB4Full;
+    return static_cast<juce::int64>(hash);
+}
+
+juce::AudioThumbnail* AudioThumbnailManager::getThumbnail(const juce::String& audioFilePath) {
+    auto it = thumbnails_.find(audioFilePath);
+    if (it == thumbnails_.end())
+        return createThumbnail(audioFilePath);
+
+    const auto now = juce::Time::getMillisecondCounter();
+    const auto due =
+        now - it->second.checkedAt >= kStampCheckMs && now - lastStampCheck_ >= kStampSpacingMs;
+
+    // Re-read in its own turn: this caller may hold the file's transients across the call.
+    if (due && sourceMoved(audioFilePath, it->second) &&
+        juce::MessageManager::getInstanceWithoutCreating() != nullptr)
+        juce::MessageManager::callAsync(
+            [audioFilePath] { AudioThumbnailManager::getInstance().reread(audioFilePath); });
+
+    return it->second.thumbnail.get();
+}
+
+bool AudioThumbnailManager::refreshIfRewritten(const juce::String& audioFilePath) {
+    const auto it = thumbnails_.find(audioFilePath);
+    return it != thumbnails_.end() && sourceMoved(audioFilePath, it->second) &&
+           reread(audioFilePath);
+}
+
+bool AudioThumbnailManager::sourceMoved(const juce::String& audioFilePath, ThumbnailEntry& entry) {
+    entry.checkedAt = lastStampCheck_ = juce::Time::getMillisecondCounter();
+
+    const auto stamp = SourceStamp::of(juce::File(audioFilePath));
+    const auto settled = stamp == entry.seen;
+    entry.seen = stamp;
+    return settled && !(stamp == entry.stamp);
+}
+
+bool AudioThumbnailManager::reread(const juce::String& audioFilePath) {
+    const auto found = thumbnails_.find(audioFilePath);
+    if (found == thumbnails_.end())
+        return false;
+
+    auto& entry = found->second;
+    const juce::File audioFile(audioFilePath);
+    const auto stamp = SourceStamp::of(audioFile);
+    if (stamp == entry.stamp)
+        return false;
+
+    // Gone or unreadable keeps its last picture, and is looked at again later.
+    auto* reader = audioFile.existsAsFile() ? formatManager_.createReaderFor(audioFile) : nullptr;
+    if (reader == nullptr)
+        return false;
+
+    forgetDerived(audioFilePath);
+    thumbnailCache_->removeThumb(entry.stamp.hashFor(audioFile));
+    entry.stamp = stamp;
+    // In place, so the components listening to this thumbnail hear the change.
+    entry.thumbnail->setReader(reader, stamp.hashFor(audioFile));
+    requestPeakCacheLoad(audioFilePath);
+    return true;
 }
 
 void AudioThumbnailManager::removeThumbnailChangeListener(const juce::String& audioFilePath,
                                                           juce::ChangeListener* listener) {
     auto it = thumbnails_.find(audioFilePath);
     if (it != thumbnails_.end()) {
-        it->second->removeChangeListener(listener);
+        it->second.thumbnail->removeChangeListener(listener);
     }
 }
 
@@ -173,14 +236,17 @@ juce::AudioThumbnail* AudioThumbnailManager::createThumbnail(const juce::String&
         return nullptr;
     }
 
-    // Set the reader with hash code for caching
+    // Hashed with the file's time and size: the same path written again is other audio.
     // Thumbnail loads asynchronously - drawWaveform handles the not-yet-loaded case
-    thumbnail->setReader(reader, audioFile.hashCode64());
+    const auto stamp = SourceStamp::of(audioFile);
+    thumbnail->setReader(reader, stamp.hashFor(audioFile));
 
     // Store in cache
     auto* thumbnailPtr = thumbnail.get();
-    thumbnails_[audioFilePath] = std::move(thumbnail);
-    juce::ignoreUnused(thumbnailPtr);
+    thumbnails_[audioFilePath] = ThumbnailEntry{.thumbnail = std::move(thumbnail),
+                                                .stamp = stamp,
+                                                .seen = stamp,
+                                                .checkedAt = juce::Time::getMillisecondCounter()};
 
     // First time we've seen this file in this session — load (or compute and
     // persist) its high-resolution peak cache off the message thread. The
@@ -603,6 +669,10 @@ void AudioThumbnailManager::clearCache() {
 void AudioThumbnailManager::invalidateFile(const juce::String& audioFilePath) {
     thumbnails_.erase(audioFilePath);
     thumbnailCache_->clear();
+    forgetDerived(audioFilePath);
+}
+
+void AudioThumbnailManager::forgetDerived(const juce::String& audioFilePath) {
     bpmCache_.erase(audioFilePath);
     transientCache_.erase(audioFilePath);
 
@@ -631,7 +701,10 @@ void AudioThumbnailManager::requestPeakCacheLoad(const juce::String& audioFilePa
     if (!pendingPeakComputes_.insert(audioFilePath).second)
         return;  // already in flight
 
-    getOrCreateBackgroundPool().addJob([audioFilePath]() {
+    const auto entry = thumbnails_.find(audioFilePath);
+    const auto stamp = entry != thumbnails_.end() ? entry->second.stamp : SourceStamp{};
+
+    getOrCreateBackgroundPool().addJob([audioFilePath, stamp]() {
         juce::File audioFile(audioFilePath);
 
         // Try the on-disk cache first. The header re-validates against file
@@ -650,8 +723,13 @@ void AudioThumbnailManager::requestPeakCacheLoad(const juce::String& audioFilePa
             }
         }
 
-        juce::MessageManager::callAsync([audioFilePath, cache]() {
+        juce::MessageManager::callAsync([audioFilePath, cache, stamp]() {
             auto& self = AudioThumbnailManager::getInstance();
+            // Peaks of a file since rewritten or dropped: whoever did that asked again.
+            const auto entry = self.thumbnails_.find(audioFilePath);
+            if (entry == self.thumbnails_.end() || !(entry->second.stamp == stamp))
+                return;
+
             self.pendingPeakComputes_.erase(audioFilePath);
             if (cache)
                 self.peakCaches_[audioFilePath] = cache;

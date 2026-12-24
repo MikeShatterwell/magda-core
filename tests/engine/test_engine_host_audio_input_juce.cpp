@@ -15,6 +15,7 @@
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/engine/host/EngineHost.hpp"
+#include "magda/daw/engine/host/TakeNotices.hpp"
 
 /// @file Hardware audio input reaching a track through the real device callback (#2553).
 
@@ -213,10 +214,87 @@ class EngineHostAudioInputTest final : public juce::UnitTest {
         magda::test::runWithCleanJuceState([this] { globalStopKeepsSessionClipPlaying(); });
         magda::test::runWithCleanJuceState([this] { filledSessionSlotPreservesTake(); });
         magda::test::runWithCleanJuceState([this] { playStraightAfterLocateStartsThere(); });
+        magda::test::runWithCleanJuceState([this] { sessionLaunchWaitsForClosingTake(); });
+        takeFaultsAreWordedForThePlayer();
     }
 
   private:
     using Host = magda::daw::engine_host::EngineHost;
+
+    void sessionLaunchWaitsForClosingTake() {
+        beginTest("a Session launch over a take in post-roll leaves that take in Arrangement");
+
+        InputPumpManager devices;
+        expect(devices.initialise(kInputs, 2, nullptr, true).isEmpty());
+        if (devices.device == nullptr)
+            return;
+        devices.device->inputLatencySamples = kInputLatency;
+        devices.device->outputLatencySamples = kOutputLatency;
+        auto& tracks = magda::TrackManager::getInstance();
+        const auto track = tracks.createTrack("Arrangement then Session");
+        tracks.setTrackAudioInput(track, "Loopback 1");
+        tracks.setTrackRecordArmed(track, true);
+
+        Host host;
+        host.setHardwareInputProvider([] { return loopbackCatalog(); });
+        host.start(devices);
+        settle(host);
+        expect(host.startMidiRecording(0.0));
+        devices.device->pump();
+        devices.device->pump();
+
+        // What a click on an empty slot does while Record is on.
+        host.armSessionSlotRecording(track, 0);
+        host.beginArmedSessionSlotRecordings();
+        expect(host.isRecording(), "Record stays on while the launch waits for the old take");
+        for (auto tick = 0; tick < 50 && onlyAudioClip(track) == nullptr; ++tick) {
+            devices.device->pump();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
+        }
+
+        expect(onlyAudioClip(track) != nullptr, "the Arrangement take lands in Arrangement");
+        expect(onlySessionAudioClip(track) == nullptr, "and not in the slot as the slot's take");
+        expect(host.isSessionSlotRecordArmed(track, 0), "the slot is still the track's target");
+
+        host.stopMidiRecording();
+        devices.device->pump();
+        settle(host);
+        host.stop();
+        devices.closeAudioDevice();
+    }
+
+    void takeFaultsAreWordedForThePlayer() {
+        beginTest("a take that did not come out whole is worded for the player");
+
+        using namespace magda::daw::engine_host;
+        expect(audioTakeNotice("Guitar", {}, 48000.0).isEmpty(), "a whole take says nothing");
+        expect(midiTakeNotice("Keys", {}).isEmpty());
+
+        const auto silent = audioTakeNotice("Guitar", {.samplesLost = 24000}, 48000.0);
+        expect(silent.startsWith("Guitar: ") && silent.contains("0.50 s") &&
+                   silent.contains("silent"),
+               silent);
+
+        const auto cut =
+            audioTakeNotice("Guitar", {.samplesUnwritten = 96000, .failed = true}, 48000.0);
+        expect(cut.contains("disk error") && cut.contains("2.00 s") && cut.contains("not kept"),
+               cut);
+
+        const auto nothing = audioTakeNotice("Guitar", {.failed = true, .kept = false}, 48000.0);
+        expect(nothing.contains("nothing was recorded"), nothing);
+
+        const auto passes = audioTakeNotice("Guitar", {.passesLost = 1}, 48000.0);
+        expect(passes.contains("loop passes"), passes);
+
+        const auto events = midiTakeNotice("Keys", {.eventsLost = 3, .passesLost = 2});
+        expect(events.startsWith("Keys: 3 MIDI events were lost") && events.contains("loop passes"),
+               events);
+
+        expectEquals(joinTakeNotices({silent}), silent, "one take is shown as it is");
+        const auto several = joinTakeNotices({silent, cut, events});
+        expect(several.startsWith(silent) && several.contains("2 more takes"),
+               "a toast shows one line, so the rest are counted");
+    }
 
     static void settle(magda::daw::engine_host::EngineHost& host) {
         for (auto tick = 0; tick < 400 && !host.isSettled(); ++tick)
@@ -243,6 +321,8 @@ class EngineHostAudioInputTest final : public juce::UnitTest {
     }
 
     /// The track meter's next reading after @p device has rendered.
+    /// The sinks keep the first reading: a stalled message thread ticks twice in one wait,
+    /// and the second tick reads a tap the first one emptied.
     static float meterAfter(std::map<magda::TrackId, float>& meters, magda::TrackId track,
                             InputPumpDevice& device) {
         meters.erase(track);
@@ -308,7 +388,7 @@ class EngineHostAudioInputTest final : public juce::UnitTest {
         Host host;
         host.setHardwareInputProvider([] { return loopbackCatalog(); });
         host.meterInto([&meters](magda::TrackId id, float left, float right) {
-            meters[id] = std::max(left, right);
+            meters.try_emplace(id, std::max(left, right));
         });
         host.start(devices);
         settle(host);
@@ -346,7 +426,7 @@ class EngineHostAudioInputTest final : public juce::UnitTest {
         Host host;
         host.setHardwareInputProvider([] { return loopbackCatalog(); });
         host.meterInto([&meters](magda::TrackId id, float left, float right) {
-            meters[id] = std::max(left, right);
+            meters.try_emplace(id, std::max(left, right));
         });
         host.start(devices);
         settle(host);

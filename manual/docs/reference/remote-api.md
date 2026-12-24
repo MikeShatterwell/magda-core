@@ -156,12 +156,18 @@ Optional request metadata belongs in top-level `meta`, not in `params`:
 ```
 
 - `expectedRevision` applies optimistic concurrency. A write fails with
-  `conflict` if another committed mutation advanced the project first.
+  `conflict` if another committed mutation advanced the project first. A change
+  to the selection alone does not make an earlier `expectedRevision` stale.
 - `deadlineMs` may shorten the server deadline, never extend it. It must be a
   positive whole number.
 - `idempotencyKey` makes a completed write safe to retry on the same connection.
   Use a unique value such as a UUID. JSON-RPC `id` only correlates a response and
   is not an idempotency key.
+
+Over MCP, a call whose handler has started is waited for up to 150 seconds past
+its deadline. If it is still running then, the error carries
+`data.handlerStarted: true` and the write may yet complete, so read the current
+state before sending it again. `data.handlerStarted: false` means nothing ran.
 
 Successful mutations normally advance the revision by one. Reads, continuous
 samples, control operations, and writes that make no change do not. Use the

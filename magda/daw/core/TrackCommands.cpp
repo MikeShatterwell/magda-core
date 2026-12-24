@@ -459,6 +459,8 @@ void SetTrackSendsCommand::remapTargets(const std::vector<SendInfo>& from,
         if (found != to.end())
             remapSendReferences(trackId_, oldSend.busIndex, found->busIndex);
     }
+    // After the remap, so a send that only changed bus keeps its lane.
+    TrackManager::getInstance().syncSendAutomation(trackId_);
 }
 
 void SetTrackSendsCommand::execute() {
@@ -1708,6 +1710,34 @@ void SetDeviceBypassedCommand::undo() {
     tracks.setDeviceBypassedByPath(devicePath_, previousBypassed_);
     tracks.setDeviceDeltaSoloByPath(devicePath_, previousDeltaSolo_);
     executed_ = false;
+}
+
+SetDeviceParameterCommand::SetDeviceParameterCommand(ChainNodePath devicePath,
+                                                     ParameterInfo described, float from, float to)
+    : devicePath_(std::move(devicePath)), described_(std::move(described)), from_(from), to_(to) {}
+
+void SetDeviceParameterCommand::execute() {
+    auto& tracks = TrackManager::getInstance();
+    executed_ = tracks.getDeviceInChainByPath(devicePath_) != nullptr;
+    if (executed_)
+        tracks.setDeviceParameterValue(devicePath_, described_, ParameterModelValue{to_});
+}
+
+void SetDeviceParameterCommand::undo() {
+    if (!std::exchange(executed_, false))
+        return;
+    TrackManager::getInstance().setDeviceParameterValue(devicePath_, described_,
+                                                        ParameterModelValue{from_});
+}
+
+bool SetDeviceParameterCommand::canMergeWith(const UndoableCommand* other) const {
+    const auto* next = dynamic_cast<const SetDeviceParameterCommand*>(other);
+    return next != nullptr && next->devicePath_ == devicePath_ &&
+           next->described_.paramIndex == described_.paramIndex;
+}
+
+void SetDeviceParameterCommand::mergeWith(const UndoableCommand* other) {
+    to_ = static_cast<const SetDeviceParameterCommand*>(other)->to_;
 }
 
 SetSidechainConfigCommand::SetSidechainConfigCommand(ChainNodePath ownerPath,

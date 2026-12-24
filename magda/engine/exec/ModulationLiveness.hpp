@@ -35,6 +35,10 @@ std::vector<ParamId> paramsReadBy(const PlanOp& op, const ParamTable& table);
  */
 bool promoteModulatedLiveness(RenderPlan& plan, const ParamTable& table);
 
+/// Whether promoteModulatedLiveness would change @p plan, without a copy of it to try on. What a
+/// values publish asks of the plan already playing.
+bool wouldPromoteModulatedLiveness(const RenderPlan& plan, const ParamTable& table);
+
 /// Which side resolves each parameter and advances each modifier: 1 for the callback, 0 for
 /// what may be rendered ahead. A component is wholly one side once promotion has settled it.
 struct ModulationSides {

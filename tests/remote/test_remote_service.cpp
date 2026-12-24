@@ -21,6 +21,7 @@
 #include "magda/daw/api/remote_service.hpp"
 #include "magda/daw/audio/TrackMeters.hpp"
 #include "magda/daw/core/DrumGridPads.hpp"
+#include "magda/daw/music/GrooveLibrary.hpp"
 
 using namespace magda;
 using namespace magda::remote;
@@ -3004,6 +3005,37 @@ TEST_CASE("grooves.upsert then grooves.list round-trips the template name",
     REQUIRE(names != nullptr);
     REQUIRE(names->size() == 1);
     REQUIRE((*names)[0].toString() == "Swing 8");
+}
+
+TEST_CASE("grooves.upsert refuses a finer grid than the groove store keeps",
+          "[remote][service][grooves]") {
+    // The schema took up to 16 steps a beat and the store keeps 8, so a groove sent
+    // finer was accepted and saved at another rate.
+    const MessageThreadRelaxation relaxation;
+    MockMagdaApi api;
+    RemoteApiService service(api);
+
+    juce::Array<juce::var> lateness;
+    lateness.add(0.0);
+    lateness.add(0.25);
+    const auto upsertAt = [&](int notesPerBeat) {
+        return run(service, "grooves.upsert",
+                   object({{"name", "Fine " + juce::String(notesPerBeat)},
+                           {"notesPerBeat", notesPerBeat},
+                           {"latenessProportions", juce::var(lateness)}}));
+    };
+
+    CHECK(upsertAt(kMaxGrooveNotesPerBeat).ok);
+    for (const int tooFine : {kMaxGrooveNotesPerBeat + 1, 16}) {
+        const auto refused = upsertAt(tooFine);
+        REQUIRE_FALSE(refused.ok);
+        CHECK(refused.error.code == ErrorCode::ValidationFailed);
+    }
+
+    const auto list = run(service, "grooves.list", emptyInput());
+    REQUIRE(list.ok);
+    REQUIRE(list.result.getArray() != nullptr);
+    CHECK(list.result.getArray()->size() == 1);
 }
 
 TEST_CASE("focused.get answers safely with nothing focused", "[remote][service][focused]") {

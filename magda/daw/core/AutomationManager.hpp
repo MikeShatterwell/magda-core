@@ -551,6 +551,9 @@ class AutomationManager : public TrackManagerListener {
     /// Put the detached lanes @p back accepts where they stood, ids and clips intact.
     void reattachLanes(const std::function<bool(const AutomationTarget&)>& back);
     void discardDetachedLanes();
+    /// Let @p move re-address each lane's target; it says whether it changed one. A
+    /// lane follows the device or rack it automates when that moves.
+    void readdressLanes(const std::function<bool(AutomationTarget&)>& move);
 
     // ========================================================================
     // TrackManagerListener - Updates automation when faders move

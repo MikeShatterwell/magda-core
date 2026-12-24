@@ -68,6 +68,20 @@ fn play(a: &mut Shell, count: usize) {
 }
 
 #[test]
+fn the_size_message_carries_a_scale_and_an_older_host_is_one_to_one() {
+    let mut a = shell(1280, 760);
+    assert_eq!(a.scale, 1.);
+    let reply = a.event(json!({"kind":"size","width":1280,"height":760,"scale":1.5}));
+    assert_eq!(a.scale, 1.5);
+    // The frame scale the host is told is the one the frame is drawn at.
+    assert_eq!(reply["scale"], 1.0);
+    assert_eq!(a.render().unwrap().len(), 1280 * 760 * 4);
+    for unusable in [json!("wide"), json!(0), json!(64), V::Null] {
+        a.event(json!({"kind":"size","width":1280,"height":760,"scale":unusable}));
+        assert_eq!(a.scale, 1.);
+    }
+}
+#[test]
 fn every_track_header_opens_what_it_plays() {
     let mut a = shell(1920, 1080);
     let mut v = example();

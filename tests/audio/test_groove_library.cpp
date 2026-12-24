@@ -117,6 +117,30 @@ TEST_CASE("A groove that cannot play is not taken as it is", "[groove-library]")
     CHECK(library.bend("Wild", 4.0).has_value());
 }
 
+TEST_CASE("A groove on a finer grid than the store keeps is refused, not kept at another rate",
+          "[groove-library]") {
+    const EmptyLibrary guard;
+    auto& library = GrooveLibrary::getInstance();
+
+    int writes = 0;
+    library.setStore([] { return std::vector<GrooveTemplateData>{}; },
+                     [&writes](const GrooveTemplateData&) {
+                         ++writes;
+                         return true;
+                     });
+    const auto at = [](int stepsPerBeat) {
+        return GrooveTemplateData{.name = "Fine",
+                                  .notesPerBeat = stepsPerBeat,
+                                  .latenessProportions = {0.0f, 0.5f}};
+    };
+
+    CHECK(library.upsert(at(magda::kMaxGrooveNotesPerBeat)));
+    CHECK(writes == 1);
+    CHECK_FALSE(library.upsert(at(magda::kMaxGrooveNotesPerBeat + 1)));
+    CHECK_FALSE(library.upsert(at(16)));
+    CHECK(writes == 1);
+}
+
 TEST_CASE("A write the store refuses does not enter the library", "[groove-library][2757]") {
     const EmptyLibrary guard;
     // The store persists the list, so a groove it would not keep must not appear to be

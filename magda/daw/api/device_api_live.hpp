@@ -46,6 +46,9 @@ class DeviceApiLive : public DeviceApi {
     SetSidechainResult setSidechain(const ChainNodePath& ownerPath,
                                     const SidechainPatch& patch) override;
     bool setDeviceParameter(const ChainNodePath& devicePath, int paramIndex, float value) override;
+    std::optional<HeldParameter> holdDeviceParameter(const ChainNodePath& devicePath,
+                                                     int paramIndex, bool live) const override;
+    bool setHeldParameter(const HeldParameter& held, float value) override;
     bool setDeviceParameterConfig(const ChainNodePath& devicePath,
                                   const DeviceParameterConfigUpdate& update) override;
     bool openDeviceEditor(const ChainNodePath& devicePath) override;

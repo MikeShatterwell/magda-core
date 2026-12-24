@@ -23,6 +23,7 @@
 #include "../core/TempoMap.hpp"
 #include "../core/TimeTypes.hpp"
 #include "AudioEngineListener.hpp"
+#include "PluginIsolation.hpp"
 
 namespace juce {
 class AudioDeviceManager;
@@ -458,6 +459,11 @@ class AudioEngine : public AudioEngineListener {
     /// Each track's and device's render time so far (#3357); null when this engine keeps none.
     virtual const engine::RenderLoad* renderLoad() const {
         return nullptr;
+    }
+
+    /// How the separate process hosting this device is doing. Cheap enough for a view's pulse.
+    virtual isolation::Report hostedProcess(const ChainNodePath& /*devicePath*/) const {
+        return {};
     }
 
     /// Whether an edit to this parameter was accepted and has not completed.

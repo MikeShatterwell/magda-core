@@ -362,7 +362,9 @@ struct Rig {
 
     void render(const BlockInfo& block) {
         fill();
-        magda::test::renderBlock(source, clips, block, juce::dsp::AudioBlock<float>(output));
+        // With the feed, so start()'s cue is taken up at the top of a block as it is live.
+        magda::test::renderBlock(source, clips, block, juce::dsp::AudioBlock<float>(output),
+                                 nullptr, &streams);
     }
 
     void fill() {
@@ -755,6 +757,25 @@ TEST_CASE("A resampled clip lands between samples rather than on the nearest one
     REQUIRE(rig.at(2) == approx(opens + 1.0, 0.05));
 }
 
+TEST_CASE("A clip that opens far into its file has that material in its first block",
+          "[engine][clip][stretch]") {
+    // Past what a stream reads from sample zero: only one that took its cue up has this.
+    Rig rig;
+    rig.lane.audio.push_back(clipOver(1, blocks(100, 300), kFarIntoTheFile));
+
+    auto& event = rig.event(1);
+    event.analogPitch = true;
+    event.speedRatio = 2.0;
+
+    rig.give(1, 1, std::make_unique<CountingReader>());
+    rig.publish();
+    rig.rollTo(100);
+
+    const auto opens = static_cast<double>(kFarIntoTheFile);
+    REQUIRE(rig.at(0) == approx(opens, 1.0));
+    REQUIRE(rig.at(kBlockSize - 1) == approx(opens + 2.0 * (kBlockSize - 1), 1.0));
+}
+
 TEST_CASE("A locate into a stretched clip resumes at the material the timeline names",
           "[engine][clip][stretch]") {
     Rig rig;
@@ -886,8 +907,7 @@ TEST_CASE("A speed ramp changes the speed rather than the gain", "[engine][clip]
 
 TEST_CASE("The slow end of a long speed ramp has no holes in it", "[engine][clip][stretch]") {
     // A ramp this long has cells near its zero-speed end that cross no whole source sample.
-    // It opens half its length into the file, which this rig's stream has read before the
-    // clip starts only inside its first 65536 samples: it never takes up a cue.
+    // It opens half its length into the file.
     Rig rig;
     rig.lane.audio.push_back(clipOver(1, blocks(100, 800), 0));
 

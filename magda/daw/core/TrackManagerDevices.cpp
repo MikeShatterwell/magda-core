@@ -13,6 +13,7 @@
 #include "../audio/plugins/MagdaDevice.hpp"
 #include "../engine/AudioEngine.hpp"
 #include "../engine/PluginService.hpp"
+#include "AutomationManager.hpp"
 #include "ChainWalk.hpp"
 #include "DeviceState.hpp"
 #include "DeviceStateCommands.hpp"
@@ -745,6 +746,45 @@ ChainNodePath getInsertedElementPath(const ChainNodePath& destinationChainPath,
     return destinationChainPath.withRack(magda::getRack(element).id);
 }
 
+/// Automation is addressed by path as a link is, so a lane on @p fromTrackId follows
+/// the device or rack it automates to where @p moved now stands.
+void retargetMovedLanes(TrackId fromTrackId, const ChainElement& moved,
+                        const ChainNodePath& movedPath) {
+    // Devices and racks count their ids apart, so a node is (is a rack, id).
+    std::map<std::pair<bool, int>, ChainNodePath> nowAt;
+    const std::span<const ChainElement> subtree{&moved, 1};
+    const auto parentPath = magda::isDevice(moved) ? movedPath.parentChain() : movedPath.parent();
+    chain_walk::forEachNode(
+        subtree, parentPath, chain_walk::Pads::Enter,
+        [&nowAt](const DeviceInfo& device, const ChainNodePath& path) {
+            nowAt[{false, device.id}] = path;
+        },
+        [&nowAt](const RackInfo& rack, const ChainNodePath& path) {
+            // A pad rack is handed over under its grid's path, which the device entry covers.
+            if (path.getType() == ChainNodeType::Rack)
+                nowAt[{true, rack.id}] = path;
+            return chain_walk::Descend::Into;
+        });
+
+    AutomationManager::getInstance().readdressLanes([&](AutomationTarget& target) {
+        auto& path = target.devicePath;
+        if (target.isEditScoped() || path.trackId != fromTrackId || path.isPostFx() ||
+            path.isMixerAnalysis())
+            return false;
+
+        const auto deviceId = path.getDeviceId();
+        const bool isRack = deviceId == INVALID_DEVICE_ID && !path.steps.empty() &&
+                            path.steps.back().type == ChainStepType::Rack;
+        if (deviceId == INVALID_DEVICE_ID && !isRack)
+            return false;
+        const auto found = nowAt.find({isRack, isRack ? path.steps.back().id : deviceId});
+        if (found == nowAt.end())
+            return false;
+        path = found->second;
+        return true;
+    });
+}
+
 void reassignCopiedElementIds(TrackManager& tm, std::vector<ChainElement>& elements,
                               TrackId targetTrackId) {
     PresetIdRemap remap;
@@ -933,6 +973,8 @@ bool TrackManager::moveChainElement(const ChainNodePath& sourceElementPath,
         if (auto* sourceTrack = getTrack(sourceElementPath.trackId))
             removeMovedTargetsInTrack(*sourceTrack, movedPaths);
     }
+    retargetMovedLanes(sourceElementPath.trackId, insertedElement,
+                       getInsertedElementPath(destinationChainPath, insertedElement));
 
     notifyTrackDevicesChanged(sourceElementPath.trackId);
     if (destinationChainPath.trackId != sourceElementPath.trackId)
@@ -1160,6 +1202,8 @@ RackId TrackManager::wrapChainElementsInRack(const std::vector<ChainNodePath>& p
                             movedPaths);
     if (auto* track = getTrack(sourceChainPath.trackId))
         retargetMovedLinksInTrack(*track, movedPaths);
+    retargetMovedLanes(sourceChainPath.trackId, insertedRack,
+                       sourceChainPath.withRack(magda::getRack(insertedRack).id));
 
     notifyTrackDevicesChanged(sourceChainPath.trackId);
     return magda::getRack((*sourceElements)[static_cast<size_t>(insertIndex)]).id;
@@ -2435,6 +2479,8 @@ RackId TrackManager::wrapDeviceInRack(TrackId trackId, DeviceId deviceId,
 
     RackId newRackId =
         createRackWithDevice(elements, insertIndex, std::move(extractedDevice), rackName);
+    retargetMovedLanes(trackId, elements[static_cast<size_t>(insertIndex)],
+                       ChainNodePath::rack(trackId, newRackId));
 
     notifyTrackDevicesChanged(trackId);
     return newRackId;
@@ -2488,6 +2534,8 @@ RackId TrackManager::wrapDeviceInRackByPath(const ChainNodePath& devicePath,
 
     RackId newRackId =
         createRackWithDevice(elements, insertIndex, std::move(extractedDevice), rackName);
+    retargetMovedLanes(devicePath.trackId, elements[static_cast<size_t>(insertIndex)],
+                       chainPath.withRack(newRackId));
 
     notifyTrackDevicesChanged(devicePath.trackId);
     return newRackId;

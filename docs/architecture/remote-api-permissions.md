@@ -268,8 +268,8 @@ Per transport, enforced before a request reaches the dispatcher.
 | --- | --- | --- |
 | Payload | 256 KB per frame | 256 KB per body |
 | Concurrency | 8 in flight per connection | 8 concurrent requests, server-wide |
-| Rate | 50 req/s per connection, bursting to the in-flight cap | 50 req/s per remote address |
-| Connections | 8 | 4 streams, 8 legacy sessions |
+| Rate | 50 req/s per connection, bursting to the in-flight cap | 50 req/s per legacy session or declared client name |
+| Connections | 8 | 4 streams, 64 legacy sessions; when full, a new one replaces the session unused longest that holds no stream |
 | Queue | 32 replies + 64 events per connection | 64-entry outbox per stream |
 | Deadline | 10 s, lowerable per request | 10 s, lowerable per request |
 

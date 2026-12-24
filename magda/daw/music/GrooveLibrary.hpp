@@ -17,6 +17,10 @@
 
 namespace magda {
 
+/// The finest grid a groove is kept on. The store, the library and the API share it,
+/// so none takes a groove another would alter.
+inline constexpr int kMaxGrooveNotesPerBeat = 8;
+
 /** @brief A groove as MAGDA states it, before any engine's own representation. */
 struct GrooveTemplateData {
     juce::String name;
@@ -82,7 +86,8 @@ class GrooveLibrary {
 
     /**
      * @brief Add @p groove, or replace the one of that name. False when it names nothing,
-     * carries no lateness to apply or has no step per beat. Lateness is kept within -1 to 1.
+     * carries no lateness to apply, or its steps per beat are outside 1 to
+     * kMaxGrooveNotesPerBeat. Lateness is kept within -1 to 1.
      */
     bool upsert(const GrooveTemplateData& groove);
 

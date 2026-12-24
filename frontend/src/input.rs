@@ -951,9 +951,25 @@ impl Workspace {
                         "fader" | "pan" | "vol" | "mixGain" | "masterFader" | "masterPan"
                     ) {
                         let value = self.mix_drag(p, x, y, yes(&e["shift"]));
+                        let far = (x - p.x).hypot(y - p.y) > 3. || p.clicks >= 2;
+                        let held = p.target.clone();
+                        let field = if what.ends_with("an") {
+                            "pan"
+                        } else {
+                            "volume"
+                        };
+                        let mut args = json!({(field):value});
+                        if !what.starts_with("master") {
+                            args["trackId"] = json!(k);
+                        }
                         self.press.as_mut().unwrap().preview = Some(value);
                         self.rebuild = true;
-                        return V::Null;
+                        // The host plays each move without history. The release commits it.
+                        if !far && self.gesture.is_none() {
+                            return V::Null;
+                        }
+                        self.gesture = Some(held);
+                        return op("workspace.gesture", args);
                     }
                     if what == "seqStep" {
                         let (_, v) = self.seq_drag(k as usize, y - p.y);
@@ -977,14 +993,32 @@ impl Workspace {
                         }
                         return V::Null;
                     }
-                    if what == "param"
-                        && (self.rack.panel.open || self.kit.open || self.page != Devices)
-                    {
-                        self.rack.panel.draft = self
-                            .drag_value(k as usize, (x - p.x) - (y - p.y), yes(&e["shift"]))
-                            .map(|v| (k as usize, v));
-                        self.rebuild = true;
-                        return V::Null;
+                    if what == "param" {
+                        let value =
+                            self.drag_value(k as usize, (x - p.x) - (y - p.y), yes(&e["shift"]));
+                        // A double click resets on release, so it never opens a live drag.
+                        let far = (x - p.x).hypot(y - p.y) > 3. && p.clicks < 2;
+                        let held = p.target.clone();
+                        if self.rack.panel.open || self.kit.open || self.page != Devices {
+                            self.rack.panel.draft = value.map(|v| (k as usize, v));
+                            self.rebuild = true;
+                        } else if let Some(node) = self.doc.element_by_id("ghost") {
+                            // The Devices list draws no draft: its marker follows the pointer.
+                            let style = format!(
+                                "left:{}px;top:{}px;width:10px;height:10px",
+                                x - 5.,
+                                y - 5.
+                            );
+                            self.doc.set_attr(node, "style", Some(&style));
+                        }
+                        let mut live = value.map_or(V::Null, |v| self.param_value(k as usize, v));
+                        if live.is_null() || !far && self.gesture.is_none() {
+                            return V::Null;
+                        }
+                        // As for a fader: the host plays each move and the release commits it.
+                        self.gesture = Some(held);
+                        live["op"] = json!("workspace.gesture");
+                        return live;
                     }
                     let free = yes(&e["shift"]);
                     if matches!(what, "note" | "value") {
@@ -1062,7 +1096,6 @@ impl Workspace {
                             | "mixGain"
                             | "masterFader"
                             | "masterPan"
-                            | "param"
                     ) {
                         top = y - 5.;
                         left = x - 5.;
@@ -1223,6 +1256,7 @@ impl Workspace {
             x: n(&e["x"]),
             y: n(&e["y"]),
             edge,
+            origin: self.mix_origin(what, k),
             revision: id(&self.model["revision"]),
             clicks: id(&e["count"]),
             alt: yes(&e["alt"]),
@@ -1621,11 +1655,13 @@ impl Workspace {
             "vol" | "mixGain" | "fader" | "pan" if drag || p.clicks >= 2 => {
                 let field = if what == "pan" { "pan" } else { "volume" };
                 let value = self.mix_drag(&p, x, y, shift);
+                self.gesture = None;
                 return op("tracks.update", json!({"trackId":k,(field):value}));
             }
             "masterFader" | "masterPan" if drag || p.clicks >= 2 => {
                 let field = if what == "masterPan" { "pan" } else { "volume" };
                 let value = self.mix_drag(&p, x, y, shift);
+                self.gesture = None;
                 return op("workspace.mix", json!({(field):value}));
             }
             _ if what.starts_with("kit") => return self.kit_release(&p, x, y, shift),
@@ -1649,6 +1685,7 @@ impl Workspace {
                 );
             }
             "param" if drag => {
+                self.gesture = None;
                 return self
                     .drag_value(k as usize, dx - dy, shift)
                     .map_or(V::Null, |v| self.param_value(k as usize, v));
@@ -1734,24 +1771,34 @@ impl Workspace {
             _ => None,
         }
     }
-    fn mix_drag(&self, p: &Press, x: f64, y: f64, shift: bool) -> f64 {
-        let (what, k) = split(&p.target);
+    // The value a level or pan drag starts from. Live moves change the host's copy under it.
+    fn mix_origin(&self, what: &str, k: i64) -> Option<f64> {
+        let field = match what {
+            "pan" | "masterPan" => "pan",
+            "fader" | "vol" | "mixGain" | "masterFader" => "volume",
+            _ => return None,
+        };
         let t = if what.starts_with("master") {
             &self.mix
         } else {
             find(&self.model["tracks"], k)
         };
+        Some(n(&t[field]))
+    }
+    fn mix_drag(&self, p: &Press, x: f64, y: f64, shift: bool) -> f64 {
+        let what = split(&p.target).0;
+        let from = p.origin.unwrap_or_default();
         if matches!(what, "pan" | "masterPan") {
             if p.clicks >= 2 {
                 return 0.;
             }
-            return (n(&t["pan"]) + (x - p.x) / if shift { 350. } else { 70. }).clamp(-1., 1.);
+            return (from + (x - p.x) / if shift { 350. } else { 70. }).clamp(-1., 1.);
         }
         if p.clicks >= 2 {
             return 1.;
         }
         if matches!(what, "vol" | "mixGain") || shift {
-            return (n(&t["volume"]) - (y - p.y) / if shift { 500. } else { 100. }).clamp(0., 2.);
+            return (from - (y - p.y) / if shift { 500. } else { 100. }).clamp(0., 2.);
         }
         2. * (1. - (y - 255.) / (self.mixer_height() - 12) as f64)
             .clamp(0., 1.)

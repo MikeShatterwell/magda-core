@@ -710,17 +710,27 @@ std::vector<std::string> resolvePlanValues(const RenderPlan& plan,
                                            const std::vector<TrackInfo>& tracks,
                                            const TrackInfo& master, PlanValues& values,
                                            std::span<const magda::AutomationLaneInfo> lanes,
-                                           std::span<const magda::AutomationClipInfo> clips) {
+                                           std::span<const magda::AutomationClipInfo> clips,
+                                           const ParamTable* previous) {
     auto messages = Resolver(plan, tracks, master).run(values);
 
     // The parameters travel with the values (#2117), so one call resolves the
     // model into everything the plan reads and the two cannot be published out
-    // of step with each other. Rebuilt whole rather than patched, the way the
-    // op values are: a fader move re-resolves a project's parameters as well,
-    // which is a vector and a topological sort off the audio thread.
-    auto params =
-        std::make_shared<ParamTable>(compileParamTable(plan, tracks, master, lanes, clips));
-    assignSides(plan, *params);
+    // of step with each other.
+    std::shared_ptr<ParamTable> params;
+
+    // The last table's order and sides stand when it was made for this plan and its links and
+    // modifiers have not moved, which is every turned knob. patchParamTable is the judge of that.
+    if (previous != nullptr && previous->planFingerprint == values.planFingerprint &&
+        previous->opSide.size() == plan.ops.size())
+        if (auto patched = patchParamTable(*previous, tracks, master, lanes, clips))
+            params = std::make_shared<ParamTable>(std::move(*patched));
+
+    if (params == nullptr) {
+        params =
+            std::make_shared<ParamTable>(compileParamTable(plan, tracks, master, lanes, clips));
+        assignSides(plan, *params);
+    }
 
     // Reported here as well as carried on the table, because the caller that
     // logs one of these is the caller that logs the other, and a diagnostic

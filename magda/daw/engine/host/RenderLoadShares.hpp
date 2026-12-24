@@ -66,6 +66,7 @@ class RenderLoadShares {
 
     std::map<Key, std::array<std::uint64_t, 2>> previous_;
     std::uint64_t previousBudget_ = 0;
+    std::uint64_t previousResets_ = 0;
     std::map<Key, LoadShare> shares_;
     std::map<TrackId, LoadShare> tracks_;
     LoadShare all_;

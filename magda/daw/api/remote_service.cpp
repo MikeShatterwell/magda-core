@@ -754,6 +754,11 @@ void RemoteApiService::noteModelChanged(std::initializer_list<Topic> topics) {
             changes_.markChanged(topic, currentRevision() + 1);
         return;
     }
+    if (previewThread_.load(std::memory_order_acquire) == std::this_thread::get_id()) {
+        for (const auto topic : topics)
+            changes_.markChanged(topic, currentRevision());
+        return;
+    }
 
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
     if (affectsSignalPath(topics))

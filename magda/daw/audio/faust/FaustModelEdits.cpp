@@ -121,7 +121,7 @@ bool loadSource(const ChainNodePath& devicePath, const juce::String& name,
     const auto* updated = tracks.getDeviceInChainByPath(devicePath);
     if (updated != nullptr && !updated->sidechainPort.takesAudio() &&
         updated->sidechain.isActive() && updated->sidechain.type == SidechainConfig::Type::Audio)
-        tracks.clearSidechain(updated->id);
+        tracks.clearSidechain(devicePath);
 
     AutoAliasGenerator::regenerateForDevice(devicePath);
     ProjectManager::getInstance().markDirty();

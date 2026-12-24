@@ -53,7 +53,7 @@ impl Recorder {
                 self.confirm = false;
                 "record"
             }
-            "monoStop" if yes(&d["recording"]) => "stop",
+            "monoStop" if self.active() => "stop",
             "monoGap" => "gap",
             "monoGate" => "gate",
             "monoPitch" => "pitch",
@@ -120,25 +120,29 @@ impl Recorder {
             if self.active() { "Hide" } else { "Close" },
             false,
         );
-        if !busy {
-            b.add(
-                if rec { "monoStop" } else { "monoRecord" },
-                if rec || self.confirm {
-                    "danger"
-                } else {
-                    "control"
-                },
-                (r - 239, y + 4, 148, 28),
-                if rec {
-                    "Stop and build"
-                } else if self.confirm {
-                    "Start recording?"
-                } else {
-                    "Record master"
-                },
-                "",
-            );
-        }
+        b.add(
+            if rec || busy {
+                "monoStop"
+            } else {
+                "monoRecord"
+            },
+            if rec || busy || self.confirm {
+                "danger"
+            } else {
+                "control"
+            },
+            (r - 239, y + 4, 148, 28),
+            if rec {
+                "Stop and build"
+            } else if busy {
+                "Cancel build"
+            } else if self.confirm {
+                "Start recording?"
+            } else {
+                "Record master"
+            },
+            "",
+        );
         let cell = (w + 6) / 3;
         for (i, (button, label, field)) in [
             ("monoGap", "Split after", "gap"),

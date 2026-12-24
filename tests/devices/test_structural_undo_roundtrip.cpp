@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Conceptual Machines
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 
 #include "StructuralRoundTrip.hpp"
@@ -10,6 +11,7 @@
 #include "magda/daw/core/SelectionManager.hpp"
 #include "magda/daw/core/TrackCommands.hpp"
 #include "magda/daw/core/TrackManager.hpp"
+#include "magda/daw/core/TrackPropertyCommands.hpp"
 #include "magda/daw/core/UndoManager.hpp"
 
 using namespace magda;
@@ -1001,6 +1003,187 @@ TEST_CASE("Automation leaves with a removed device or rack and comes back with i
     CHECK(laneIds() == std::vector<AutomationLaneId>{keptLane, doomedLane, panLane});
     REQUIRE(undo.undo());
     CHECK(laneIds() == all);
+
+    undo.clearHistory();
+    automation.clearAll();
+}
+
+TEST_CASE("Automation leaves with a removed send and comes back with its undo",
+          "[structural][undo][automation]") {
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& automation = AutomationManager::getInstance();
+    auto& undo = UndoManager::getInstance();
+    automation.clearAll();
+
+    const auto source = tm.createTrack("Source");
+    const auto bus = tm.createTrack("Bus");
+    const auto other = tm.createTrack("Other");
+    tm.addSend(source, bus);
+    tm.addSend(source, other);
+    REQUIRE(tm.getTrack(source)->sends.size() == 2);
+    const auto busIndex = tm.getTrack(source)->sends[0].busIndex;
+    const auto otherIndex = tm.getTrack(source)->sends[1].busIndex;
+
+    const auto busLane = automation.createLane(ControlTarget::sendLevel(source, busIndex),
+                                               AutomationLaneType::Absolute);
+    const auto otherLane = automation.createLane(ControlTarget::sendLevel(source, otherIndex),
+                                                 AutomationLaneType::Absolute);
+    const auto volumeLane =
+        automation.createLane(ControlTarget::trackVolume(source), AutomationLaneType::Absolute);
+    automation.addPoint(busLane, 4.0, 0.25);
+    const auto pointCount = automation.getLane(busLane)->absolutePoints.size();
+
+    const auto laneIds = [&automation] {
+        std::vector<AutomationLaneId> ids;
+        for (const auto& lane : automation.getLanes())
+            ids.push_back(lane.id);
+        return ids;
+    };
+    const auto all = laneIds();
+    const std::vector<AutomationLaneId> withoutBus{otherLane, volumeLane};
+
+    undo.executeCommand(std::make_unique<RemoveSendCommand>(source, busIndex));
+    CHECK(laneIds() == withoutBus);
+    REQUIRE(undo.undo());
+    CHECK(laneIds() == all);
+    REQUIRE(automation.getLane(busLane) != nullptr);
+    CHECK(automation.getLane(busLane)->absolutePoints.size() == pointCount);
+
+    // The send goes with its destination, so its lane does too.
+    undo.executeCommand(std::make_unique<DeleteTrackCommand>(bus));
+    REQUIRE(tm.getTrack(source)->sends.size() == 1);
+    CHECK(laneIds() == withoutBus);
+    REQUIRE(undo.undo());
+    CHECK(laneIds() == all);
+
+    // Set whole, the way the API edits sends, which names each one first.
+    auto both = tm.getTrack(source)->sends;
+    REQUIRE(both.size() == 2);
+    for (auto& send : both)
+        send.id = send.destTrackId == bus ? "send:bus" : "send:other";
+    const auto toOther = std::ranges::find(both, other, &SendInfo::destTrackId);
+    REQUIRE(toOther != both.end());
+    undo.executeCommand(std::make_unique<SetTrackSendsCommand>(
+        source, both, std::vector<SendInfo>{*toOther}));
+    CHECK(laneIds() == withoutBus);
+    REQUIRE(undo.undo());
+    CHECK(laneIds() == all);
+
+    // A deleted source comes back with the lanes of the sends it still has.
+    undo.executeCommand(std::make_unique<DeleteTrackCommand>(source));
+    CHECK(laneIds().empty());
+    REQUIRE(undo.undo());
+    CHECK(laneIds() == all);
+
+    undo.clearHistory();
+    automation.clearAll();
+}
+
+TEST_CASE("Automation follows a device or rack that is moved or wrapped",
+          "[structural][undo][automation]") {
+    // A lane is addressed by path. Moving its device re-addressed the links and
+    // left the lane on the old path, which no longer resolved.
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& automation = AutomationManager::getInstance();
+    auto& undo = UndoManager::getInstance();
+    automation.clearAll();
+
+    const auto trackId = tm.createTrack("Track");
+    const auto other = tm.createTrack("Other");
+    const auto deviceId = tm.addDeviceToTrack(trackId, effect("Mover"));
+    const auto stayerId = tm.addDeviceToTrack(trackId, effect("Stayer"));
+    const auto rackId = tm.addRackToTrack(trackId, "Rack");
+    const auto rackPath = ChainNodePath::rack(trackId, rackId);
+    const auto chainId = tm.addChainToRack(rackPath);
+    const auto topLevel = ChainNodePath::topLevelDevice(trackId, deviceId);
+    const auto stayerPath = ChainNodePath::topLevelDevice(trackId, stayerId);
+
+    const auto laneFor = [&automation](const ControlTarget& target) {
+        const auto id = automation.createLane(target, AutomationLaneType::ClipBased);
+        REQUIRE(id != INVALID_AUTOMATION_LANE_ID);
+        return id;
+    };
+    const auto paramLane = laneFor(ControlTarget::pluginParam(topLevel, 0));
+    const auto stayerLane = laneFor(ControlTarget::pluginParam(stayerPath, 0));
+    const auto macroLane = laneFor(ControlTarget::deviceMacro(rackPath, 0));
+    const auto pathOf = [&automation](AutomationLaneId id) {
+        const auto* lane = automation.getLane(id);
+        REQUIRE(lane != nullptr);
+        return lane->target.devicePath;
+    };
+
+    // Into the rack on its own track.
+    const auto inRack = ChainNodePath::chainDevice(trackId, rackId, chainId, deviceId);
+    undo.executeCommand(std::make_unique<MoveChainElementCommand>(
+        topLevel, ChainNodePath::chain(trackId, rackId, chainId), 0));
+    CHECK(pathOf(paramLane) == inRack);
+    CHECK(pathOf(stayerLane) == stayerPath);
+    REQUIRE(undo.undo());
+    CHECK(pathOf(paramLane) == topLevel);
+    REQUIRE(undo.redo());
+    REQUIRE(pathOf(paramLane) == inRack);
+
+    // The rack, with the device in it, to another track: both lanes go along.
+    undo.executeCommand(std::make_unique<MoveChainElementCommand>(
+        rackPath, ChainNodePath::trackLevel(other), 0));
+    REQUIRE(tm.getRackByPath(ChainNodePath::rack(other, rackId)) != nullptr);
+    CHECK(pathOf(paramLane) == ChainNodePath::chainDevice(other, rackId, chainId, deviceId));
+    CHECK(pathOf(macroLane) == ChainNodePath::rack(other, rackId));
+    CHECK(automation.getLanesForTrack(other) ==
+          std::vector<AutomationLaneId>{paramLane, macroLane});
+    CHECK(pathOf(stayerLane) == stayerPath);
+    REQUIRE(undo.undo());
+    CHECK(pathOf(paramLane) == inRack);
+    CHECK(pathOf(macroLane) == rackPath);
+
+    // Wrapped in a new rack, and unwrapped by the undo.
+    undo.executeCommand(std::make_unique<WrapChainElementsInRackCommand>(
+        std::vector<ChainNodePath>{stayerPath}, "Wrapper"));
+    const auto wrapped = pathOf(stayerLane);
+    CHECK(wrapped != stayerPath);
+    CHECK(wrapped == tm.findDevicePath(stayerId));
+    CHECK(tm.getDeviceInChainByPath(wrapped) != nullptr);
+    REQUIRE(undo.undo());
+    CHECK(pathOf(stayerLane) == stayerPath);
+
+    const auto wrapperId = tm.wrapDeviceInRack(trackId, stayerId, "Direct");
+    REQUIRE(wrapperId != INVALID_RACK_ID);
+    CHECK(pathOf(stayerLane) == tm.findDevicePath(stayerId));
+    CHECK(tm.getDeviceInChainByPath(pathOf(stayerLane)) != nullptr);
+
+    undo.clearHistory();
+    automation.clearAll();
+}
+
+TEST_CASE("Redoing a group gives it back the automation its undo took",
+          "[structural][undo][automation]") {
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& automation = AutomationManager::getInstance();
+    auto& undo = UndoManager::getInstance();
+    automation.clearAll();
+
+    const auto first = tm.createTrack("First");
+    const auto second = tm.createTrack("Second");
+    undo.executeCommand(
+        std::make_unique<GroupTracksCommand>(std::vector<TrackId>{first, second}, "Group"));
+    const auto groupId = tm.getTrack(first)->parentId;
+    REQUIRE(groupId != INVALID_TRACK_ID);
+
+    // Made outside the history, as a recorded fader ride is.
+    const auto lane =
+        automation.createLane(ControlTarget::trackVolume(groupId), AutomationLaneType::Absolute);
+    REQUIRE(lane != INVALID_AUTOMATION_LANE_ID);
+
+    REQUIRE(undo.undo());
+    REQUIRE(tm.getTrack(groupId) == nullptr);
+    CHECK(automation.getLane(lane) == nullptr);
+
+    REQUIRE(undo.redo());
+    REQUIRE(tm.getTrack(first)->parentId == groupId);
+    CHECK(automation.getLane(lane) != nullptr);
 
     undo.clearHistory();
     automation.clearAll();

@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <deque>
+#include <set>
 
 namespace magda::ruin_prompts {
 // Message-thread mailbox. Workers publish only a number and a locked status
@@ -32,6 +33,17 @@ inline double toastUntil = 0;
 inline void toast(const juce::String& text, int durationMs) {
     toastText = text;
     toastUntil = durationMs <= 0 ? 0. : juce::Time::getMillisecondCounterHiRes() + durationMs;
+}
+// The interface survived an error and says so in its reply. Each distinct text is
+// logged and shown once, so a fault that repeats every frame cannot flood either.
+inline std::set<juce::String> faults;
+inline bool fault(const juce::var& reply) {
+    const auto text = reply["fault"].toString().trim().substring(0, 300);
+    if (!reply["fault"].isString() || text.isEmpty() || !faults.insert(text).second)
+        return false;
+    juce::Logger::writeToLog("[Ruin] Interface fault: " + text);
+    toast("The interface recovered from an error. See the log for details.", 5000);
+    return true;
 }
 inline std::deque<Ticket> pending;
 inline Ticket post(juce::String title, juce::String text, juce::String accept,

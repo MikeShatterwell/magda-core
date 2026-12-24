@@ -174,12 +174,20 @@ std::unique_ptr<StemSeparator> makeSeparator(StemSeparationService::Engine engin
 
 }  // namespace
 
+static std::atomic<bool> built{false};
+
 StemSeparationService& StemSeparationService::getInstance() {
     static StemSeparationService instance;
     return instance;
 }
 
-StemSeparationService::StemSeparationService() : pool_(std::make_unique<juce::ThreadPool>(1)) {}
+bool StemSeparationService::exists() {
+    return built.load();
+}
+
+StemSeparationService::StemSeparationService() : pool_(std::make_unique<juce::ThreadPool>(1)) {
+    built = true;
+}
 
 StemSeparationService::~StemSeparationService() {
     // Drain UNBOUNDED (timeout < 0) before pool_ is freed; see

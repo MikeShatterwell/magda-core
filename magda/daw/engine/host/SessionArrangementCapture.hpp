@@ -95,7 +95,9 @@ class SessionArrangementCapture {
     std::unordered_map<ClipId, double> revisionTempos_;
     std::uint64_t nextRevision_ = 0;
     std::uint64_t reportedOverflows_ = 0;
-    std::vector<ClipInfo> arrangementBefore_;
+    /// Ids only: the undo step asks which clips the pass added, and a copy of every clip's
+    /// notes at each arm is what it does not need.
+    std::vector<ClipId> arrangementBefore_;
     bool snapshotTaken_ = false;
 
     /// This recording window has had Session material whose intent must survive edits.

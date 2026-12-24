@@ -192,6 +192,62 @@ fn stale_or_cancelled_drag_never_writes() {
     assert!(a.event(json!({"kind":"up","x":350,"y":154}))["op"].is_null());
 }
 #[test]
+fn a_hosted_device_whose_process_falls_behind_says_so_on_its_slot() {
+    let mut a = ui();
+    click(&mut a, "page2");
+    assert!(!a.page_markup().html.contains("blocks late"));
+    let idle = json!({"kind":"tick","transport":{"positionBeats":3.5,"playing":false}});
+    let mut late = idle.clone();
+    late["isolation"] =
+        json!([{"devicePath":example()["devices"][0]["devicePath"],"label":"3 blocks late"}]);
+    a.event(late);
+    assert!(a.page_markup().html.contains("(3 blocks late)"));
+    // A frame that says nothing about it leaves the label alone.
+    a.event(idle.clone());
+    assert!(a.page_markup().html.contains("(3 blocks late)"));
+    // The device page says it on the device itself.
+    click(&mut a, "page5");
+    assert!(a.page_markup().html.contains("3 blocks late"));
+    let mut recovered = idle;
+    recovered["isolation"] = json!([]);
+    a.event(recovered);
+    assert!(!a.page_markup().html.contains("blocks late"));
+}
+#[test]
+fn a_level_drag_is_heard_live_and_commits_or_cancels_once() {
+    let mut a = ui();
+    click(&mut a, "page2");
+    let (x, y) = center(&a, "fader0");
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    let held = a.event(json!({"kind":"drag","x":x,"y":y+40}));
+    assert_eq!(held["op"], "workspace.gesture");
+    assert_eq!(held["args"]["trackId"], 0);
+    assert!(held["args"]["volume"].is_number());
+    let done = a.event(json!({"kind":"up","x":x,"y":y+40}));
+    assert_eq!(done["op"], "tracks.update");
+    assert_eq!(done["args"], held["args"]);
+    let idle = json!({"kind":"tick","transport":{"positionBeats":3.5,"playing":false}});
+    assert!(a.event(idle.clone())["op"].is_null());
+
+    let (x, y) = center(&a, "masterPan");
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    let held = a.event(json!({"kind":"drag","x":x-35,"y":y}));
+    assert_eq!(held["op"], "workspace.gesture");
+    assert_eq!(held["args"], json!({"pan":-0.5}));
+    // The host reports the moved value back. The drag still measures from where it began.
+    let mut moved = idle.clone();
+    moved["mix"] =
+        json!({"volume":0.9,"pan":-0.5,"muted":false,"click":false,"undo":true,"redo":false});
+    a.event(moved);
+    let further = a.event(json!({"kind":"drag","x":x-49,"y":y}));
+    assert!((n(&further["args"]["pan"]) + 0.7).abs() < 1e-9);
+    let cancelled = a.event(json!({"kind":"key","key":"escape"}));
+    assert_eq!(cancelled["op"], "workspace.gesture");
+    assert_eq!(cancelled["args"], json!({"cancel":true}));
+    assert!(a.event(json!({"kind":"up","x":x-49,"y":y}))["op"].is_null());
+    assert!(a.event(idle)["op"].is_null());
+}
+#[test]
 fn automation_and_text() {
     let mut a = ui();
     click(&mut a, "page4");
@@ -1705,9 +1761,11 @@ fn internal_instruments_open_grouped_controls_and_preview_drags() {
     click(&mut a, "panelSection3");
     let p = center(&a, "param8");
     a.event(json!({"kind":"down","x":p.0,"y":p.1,"count":1}));
-    assert!(a.event(json!({"kind":"drag","x":p.0,"y":p.1-26}))["op"].is_null());
+    let held = a.event(json!({"kind":"drag","x":p.0,"y":p.1-26}));
+    assert_eq!(held["op"], "workspace.gesture");
     assert!(a.rack.panel.draft.is_some());
     let moved = a.event(json!({"kind":"up","x":p.0,"y":p.1-26}));
+    assert_eq!(moved["args"], held["args"]);
     assert_eq!(moved["args"]["parameterIndex"], 24);
     assert_eq!(moved["args"]["value"], 54.);
     assert!(a.rack.panel.draft.is_none());
@@ -1765,6 +1823,10 @@ fn monolith_capture_is_explicit_and_slice_targets_follow_the_map() {
     a.event(json!({"kind":"monolith","visible":false,"recording":true}));
     assert_eq!(click(&mut a, "monoOpen")["args"]["mode"], "open");
     a.event(json!({"kind":"monolith","visible":true,"recording":true}));
+    assert_eq!(click(&mut a, "monoStop")["args"]["mode"], "stop");
+    // A build can be cancelled from the place recording was stopped.
+    a.event(json!({"kind":"monolith","visible":true,"processing":true}));
+    assert!(a.doc.element_by_id("monoRecord").is_none());
     assert_eq!(click(&mut a, "monoStop")["args"]["mode"], "stop");
 }
 
@@ -3691,6 +3753,80 @@ fn slot_keys_never_reach_the_selected_clip() {
         a.event(json!({"kind":"key","key":"delete"}))["op"],
         "clips.delete"
     );
+}
+#[test]
+fn a_parameter_drag_is_heard_live_and_commits_or_cancels_once() {
+    let mut a = ui();
+    let mut v = chain_example();
+    a.event(v.clone());
+    click(&mut a, "page2");
+    click(&mut a, "device5_mix");
+    v["selection"] = json!({"trackId":1});
+    v["revision"] = json!(8);
+    a.event(v);
+    a.event(controls());
+    let (x, y) = center(&a, "param0");
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    assert!(a.event(json!({"kind":"drag","x":x+2,"y":y}))["op"].is_null());
+    let held = a.event(json!({"kind":"drag","x":x+26,"y":y}));
+    assert_eq!(held["op"], "workspace.gesture");
+    assert_eq!(held["args"]["devicePath"], a.device);
+    assert_eq!(held["args"]["parameterIndex"], 0);
+    assert_eq!(held["args"]["expectedName"], "Threshold");
+    assert!((n(&held["args"]["value"]) - 0.2).abs() < 1e-9);
+    // Back inside the click slop the drag is still the host's to follow.
+    assert_eq!(
+        a.event(json!({"kind":"drag","x":x+1,"y":y}))["op"],
+        "workspace.gesture"
+    );
+    a.event(json!({"kind":"drag","x":x+26,"y":y}));
+    let done = a.event(json!({"kind":"up","x":x+26,"y":y}));
+    assert_eq!(done["op"], "devices.setParameter");
+    assert_eq!(done["args"], held["args"]);
+    let idle = json!({"kind":"tick","transport":{"positionBeats":3.5,"playing":false}});
+    assert!(a.event(idle.clone())["op"].is_null());
+
+    // The host's answer moves the knob, unless it names a device that is not the one shown.
+    let mut value = a.params[0].clone();
+    value["currentValue"] = json!(0.6);
+    a.event(json!({"kind":"reply","op":"devices.setParameter","devicePath":{"trackId":9},"value":value}));
+    assert!((n(&a.params[0]["currentValue"]) - 0.1).abs() < 1e-9);
+    a.event(
+        json!({"kind":"reply","op":"devices.setParameter","devicePath":a.device,"value":value}),
+    );
+    assert!((n(&a.params[0]["currentValue"]) - 0.6).abs() < 1e-9);
+
+    let (x, y) = center(&a, "param0");
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    let held = a.event(json!({"kind":"drag","x":x+26,"y":y}));
+    assert!((n(&held["args"]["value"]) - 0.7).abs() < 1e-9);
+    let cancelled = a.event(json!({"kind":"key","key":"escape"}));
+    assert_eq!(cancelled["op"], "workspace.gesture");
+    assert_eq!(cancelled["args"], json!({"cancel":true}));
+    assert!(a.event(json!({"kind":"up","x":x+26,"y":y}))["op"].is_null());
+    assert!(a.event(idle)["op"].is_null());
+
+    // A double click resets on release and never opens a live drag.
+    a.event(json!({"kind":"down","x":x,"y":y,"count":2}));
+    assert!(a.event(json!({"kind":"drag","x":x+26,"y":y}))["op"].is_null());
+    let reset = a.event(json!({"kind":"up","x":x+26,"y":y}));
+    assert_eq!(reset["op"], "devices.setParameter");
+    assert_eq!(reset["args"]["value"], 0.5);
+
+    // The Devices list has no dial to redraw, and its rows are held the same way.
+    let mut a = ui();
+    click(&mut a, "page5");
+    click(&mut a, "device0");
+    a.event(json!({"kind":"reply","op":"devices.listParameters","value":[{"index":7,"name":"Cutoff","minValue":20,"maxValue":20000,"currentValue":600,"normalizedValue":0.48,"defaultValue":1000,"unit":"Hz","scale":"logarithmic"}]}));
+    let (x, y) = center(&a, "param0");
+    a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    let held = a.event(json!({"kind":"drag","x":x+26,"y":y}));
+    assert_eq!(held["op"], "workspace.gesture");
+    assert_eq!(held["args"]["parameterIndex"], 7);
+    assert!((n(&held["args"]["value"]) - 600. * 1000f64.powf(0.1)).abs() < 1e-6);
+    let done = a.event(json!({"kind":"up","x":x+26,"y":y}));
+    assert_eq!(done["op"], "devices.setParameter");
+    assert_eq!(done["args"], held["args"]);
 }
 #[test]
 fn mixer_slots_select_their_own_track_first() {

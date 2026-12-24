@@ -21,6 +21,7 @@
 #include "../../core/ChainNodePath.hpp"
 #include "../../core/ClipTypes.hpp"
 #include "../../core/HostedParameterEdit.hpp"
+#include "../PluginIsolation.hpp"
 #include "../../core/TypeIds.hpp"
 
 namespace juce {
@@ -349,6 +350,8 @@ class EngineHost {
     bool hideDeviceEditor(const ChainNodePath& devicePath);
     bool toggleDeviceEditor(const ChainNodePath& devicePath);
     bool isDeviceEditorOpen(const ChainNodePath& devicePath);
+    /// How the device's own process is doing; running for one hosted here. Message thread.
+    isolation::Report hostedProcess(const ChainNodePath& devicePath) const;
 
     // ===== Transport =====
     //

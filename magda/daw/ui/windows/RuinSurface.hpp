@@ -16,6 +16,13 @@ namespace magda {
 struct RuinFrame {
     static constexpr int tileWidth = 256, tileHeight = 128;
     int width = 0, height = 0;
+    // Frame pixels per point, from the answer to a size message. An older interface
+    // names none and draws one.
+    double scale = 1;
+    static double scaleIn(const juce::var& reply) {
+        const double named = reply["scale"];
+        return named >= 1 && named <= 4 ? named : 1;
+    }
     double milliseconds = 0;
     std::vector<std::pair<juce::Point<int>, juce::Image>> tiles;
 };
@@ -26,26 +33,33 @@ class RuinCanvas {
     std::map<std::pair<int, int>, juce::Image> tiles;
     juce::Image whole;
     juce::Rectangle<int> size;
+    double scale = 1;
 
   public:
+    // In points, the unit the owner is laid out in.
     juce::Rectangle<int> bounds() const {
-        return size;
+        return (size.toDouble() / scale).toNearestInt();
     }
     void apply(RuinFrame& frame, juce::Component& owner) {
-        if (frame.width != size.getWidth() || frame.height != size.getHeight()) {
+        if (frame.width != size.getWidth() || frame.height != size.getHeight() ||
+            frame.scale != scale) {
             tiles.clear();
             whole = {};
             size = {frame.width, frame.height};
+            scale = frame.scale;
         }
         for (auto& [at, image] : frame.tiles) {
             const auto area = image.getBounds() + at;
             if (whole.isValid())
                 copy(image, at);
             tiles[{at.y, at.x}] = std::move(image);
-            owner.repaint(area);
+            owner.repaint((area.toDouble() / scale).getSmallestIntegerContainer());
         }
     }
     void draw(juce::Graphics& g) {
+        const juce::Graphics::ScopedSaveState state(g);
+        if (scale != 1)
+            g.addTransform(juce::AffineTransform::scale(static_cast<float>(1 / scale)));
         // Tile edges would show under fractional display scaling.
         const auto scale = g.getInternalContext().getPhysicalPixelScaleFactor();
         if (std::abs(scale - std::round(scale)) > 0.001f) {
@@ -93,6 +107,7 @@ class RuinSurface {
                 return;
             }
             int w = 0, h = 0;
+            double scale = 1;
             std::vector<uint8_t> shown;
             double lastWheelFrame = 0;
             for (;;) {
@@ -138,14 +153,18 @@ class RuinSurface {
                     publish({}, {}, false);
                     return;
                 }
+                if (packet.kind == "size")
+                    scale = RuinFrame::scaleIn(action);
                 RuinFrame frame;
                 if (action["paint"] && w > 0 && h > 0) {
-                    const auto* src = pixels(state.get(), w, h);
+                    const int pw = juce::roundToInt(w * scale), ph = juce::roundToInt(h * scale);
+                    const auto* src = pixels(state.get(), pw, ph);
                     if (!src) {
                         publish({}, {}, false);
                         return;
                     }
-                    frame = changed(src, w, h, shown);
+                    frame = changed(src, pw, ph, shown);
+                    frame.scale = scale;
                 }
                 if (packet.kind == "wheel" && !deferWheel)
                     lastWheelFrame = juce::Time::getMillisecondCounterHiRes();

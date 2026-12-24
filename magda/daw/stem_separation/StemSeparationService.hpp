@@ -41,6 +41,8 @@ class StemSeparationService {
     };
 
     static StemSeparationService& getInstance();
+    // False until something asked for the service, so shutdown need not build it to stop it.
+    [[nodiscard]] static bool exists();
 
     // True when the engine can run right now (backend compiled in and, for
     // model-based engines, weights installed). UI uses this to enable items

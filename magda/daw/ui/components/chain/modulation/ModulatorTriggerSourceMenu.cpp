@@ -55,15 +55,15 @@ void showModulatorTriggerSourceMenu(const magda::ChainNodePath& ownerPath, int m
         itemId++;
     }
 
+    // By path for a device too: a bare device id can name another track's device.
     auto isDeviceTarget = device != nullptr;
-    auto deviceId = device ? device->id : magda::INVALID_DEVICE_ID;
-    menu.showMenuAsync(juce::PopupMenu::Options(), [isDeviceTarget, deviceId, rackPath = ownerPath,
+    menu.showMenuAsync(juce::PopupMenu::Options(), [isDeviceTarget, rackPath = ownerPath,
                                                     trackEntries, sidechainType](int result) {
         if (result == 0)
             return;
         if (result == 1) {
             if (isDeviceTarget)
-                magda::TrackManager::getInstance().clearSidechain(deviceId);
+                magda::TrackManager::getInstance().clearSidechain(rackPath);
             else
                 magda::TrackManager::getInstance().clearRackSidechain(rackPath);
         } else {
@@ -71,7 +71,7 @@ void showModulatorTriggerSourceMenu(const magda::ChainNodePath& ownerPath, int m
             if (index >= 0 && index < static_cast<int>(trackEntries->size())) {
                 if (isDeviceTarget) {
                     magda::TrackManager::getInstance().setSidechainSource(
-                        deviceId, (*trackEntries)[index].id, sidechainType);
+                        rackPath, (*trackEntries)[index].id, sidechainType);
                 } else {
                     magda::TrackManager::getInstance().setRackSidechainSource(
                         rackPath, (*trackEntries)[index].id, sidechainType);

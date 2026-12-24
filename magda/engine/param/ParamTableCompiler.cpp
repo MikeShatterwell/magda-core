@@ -251,11 +251,23 @@ struct Node {
     magda::TrackId sidechainSource = magda::INVALID_TRACK_ID;
 };
 
+/// One sequence for every table, compiled or patched, so a resolver never meets two alike.
+std::uint64_t nextTableSerial() {
+    static std::atomic<std::uint64_t> serials{0};
+    return serials.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+
 class Builder {
   public:
     ParamTable run(const RenderPlan& plan, const std::vector<magda::TrackInfo>& tracks,
                    const magda::TrackInfo& master, std::span<const magda::AutomationLaneInfo> lanes,
                    std::span<const magda::AutomationClipInfo> clips);
+
+    std::optional<ParamTable> patch(const ParamTable& previous,
+                                    const std::vector<magda::TrackInfo>& tracks,
+                                    const magda::TrackInfo& master,
+                                    std::span<const magda::AutomationLaneInfo> lanes,
+                                    std::span<const magda::AutomationClipInfo> clips);
 
   private:
     ParamId add(const ParamKey& key, const ParamSpec& spec, float base);
@@ -1065,15 +1077,88 @@ ParamTable Builder::run(const RenderPlan& plan, const std::vector<magda::TrackIn
     markDriven();
     orderMoving();
 
-    static std::atomic<std::uint64_t> serials{0};
-    table_.serial = serials.fetch_add(1, std::memory_order_relaxed) + 1;
+    table_.serial = nextTableSerial();
     table_.layoutFingerprint = paramLayoutFingerprint(table_.keys);
     table_.modifierFingerprint = paramModifierFingerprint(table_.modifiers);
 
     return std::move(table_);
 }
 
+/// Whether @p fresh is the modifier @p held was to everything but its own settings: what the
+/// order, the sides, the fingerprint and the executor's listener routing were made from.
+bool sameModifier(const ParamModifier& fresh, const ParamModifier& held) {
+    return fresh.key == held.key && fresh.kind == held.kind && fresh.enabled == held.enabled &&
+           fresh.source == held.source && fresh.tap == held.tap && fresh.rate == held.rate &&
+           fresh.lfo.trigger == held.lfo.trigger && fresh.adsr.trigger == held.adsr.trigger &&
+           fresh.random.trigger == held.random.trigger;
+}
+
+bool sameLink(const ParamLink& fresh, const ParamLink& held) {
+    return fresh.source == held.source && fresh.amount == held.amount &&
+           fresh.bipolar == held.bipolar;
+}
+
+std::optional<ParamTable> Builder::patch(const ParamTable& previous,
+                                         const std::vector<magda::TrackInfo>& tracks,
+                                         const magda::TrackInfo& master,
+                                         std::span<const magda::AutomationLaneInfo> lanes,
+                                         std::span<const magda::AutomationClipInfo> clips) {
+    // A hand-built table has no serial and came from no compile.
+    if (previous.serial == 0)
+        return std::nullopt;
+
+    lanes_ = lanes;
+    clips_ = clips;
+
+    for (const auto& track : tracks)
+        walkTrack(track);
+    walkTrack(master);
+
+    // run()'s own passes, less the cycle pass: the links it is handed below are ones it has
+    // already passed, so it would drop nothing and order them as it did.
+    collectTargets();
+    collectLaneTargets();
+    allocate();
+    resolveLanes();
+    resolveLinks();
+    flattenLinks();
+    flattenCurves();
+    markDriven();
+
+    // The same parameters, driven or not as they were, under the same links and modifiers: all
+    // that the order, the moving order, the fingerprints and the sides are made from.
+    if (table_.keys != previous.keys || table_.driven != previous.driven ||
+        table_.linkOffsets != previous.linkOffsets ||
+        !std::ranges::equal(table_.links, previous.links, sameLink) ||
+        !std::ranges::equal(table_.modifiers, previous.modifiers, sameModifier) ||
+        previous.order.size() != table_.keys.size() + table_.modifiers.size())
+        return std::nullopt;
+
+    table_.planFingerprint = previous.planFingerprint;
+    table_.order = previous.order;
+    table_.movingOrder = previous.movingOrder;
+    table_.sideOrder = previous.sideOrder;
+    table_.sideMovingOrder = previous.sideMovingOrder;
+    table_.paramSide = previous.paramSide;
+    table_.modifierSide = previous.modifierSide;
+    table_.opSide = previous.opSide;
+    table_.sidesAgree = previous.sidesAgree;
+    table_.layoutFingerprint = previous.layoutFingerprint;
+    table_.modifierFingerprint = previous.modifierFingerprint;
+    table_.serial = nextTableSerial();
+
+    return std::move(table_);
+}
+
 }  // namespace
+
+std::optional<ParamTable> patchParamTable(const ParamTable& previous,
+                                          const std::vector<magda::TrackInfo>& tracks,
+                                          const magda::TrackInfo& master,
+                                          std::span<const magda::AutomationLaneInfo> lanes,
+                                          std::span<const magda::AutomationClipInfo> clips) {
+    return Builder{}.patch(previous, tracks, master, lanes, clips);
+}
 
 ParamTable compileParamTable(const RenderPlan& plan, const std::vector<magda::TrackInfo>& tracks,
                              const magda::TrackInfo& master,

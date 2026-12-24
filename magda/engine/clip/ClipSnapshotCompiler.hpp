@@ -85,7 +85,7 @@ struct ClipLane {
  * over in a stable order. Project order is the obvious one.
  *
  * Occlusion and fades come from the model's own functions (computeAudibleSpans,
- * effectiveFadesIn) rather than from a second implementation of the rules. What
+ * LaneFades) rather than from a second implementation of the rules. What
  * this adds is the tempo map: which edge a crossfade covers is the model's
  * answer, how long those beats last is asked of the map, so the two halves of
  * one crossfade agree even when their clips start under different tempos. The

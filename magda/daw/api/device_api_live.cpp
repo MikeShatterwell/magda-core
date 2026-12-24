@@ -1330,6 +1330,46 @@ SetSidechainResult DeviceApiLive::setSidechain(const ChainNodePath& ownerPath,
     return {SetSidechainStatus::Applied, getSidechain(ownerPath), std::move(impact)};
 }
 
+namespace {
+
+// The write both setDeviceParameter and a held drag make once the parameter is described.
+bool writeDescribedParameter(const DeviceInfo& device, const ChainNodePath& devicePath,
+                             const ParameterInfo& described, float value) {
+    // Reject rather than clamp: a clamped write reports success while setting a
+    // value the caller did not ask for.
+    if (std::isnan(value) || value < described.minValue || value > described.maxValue)
+        return false;
+
+    // The user's per-parameter opt-in (Configure Parameters) gates programmatic
+    // writes to external plugins; internal devices accept writes on every
+    // parameter. Enforced here so every facade consumer — agents, remote, Lua,
+    // OSC, CLI — sees the same policy, not just the MCP handler (#2296). The
+    // opt-in names slots (#2638).
+    if (device.format != PluginFormat::Internal &&
+        !std::ranges::contains(device.aiSoundDesignerParameters, described.paramIndex))
+        return false;
+
+    // The caller speaks display units; the model may store native values
+    // (external plugin with a config display range), so convert before writing.
+    const auto model = ParameterUtils::realToModelValue(value, described);
+    auto& tracks = TrackManager::getInstance();
+    if (device.format != PluginFormat::Internal &&
+        !device.findParameterByIndex(described.paramIndex)) {
+        // Ordinary hosted controls are asynchronous. Preserve the immediate refusal
+        // (busy, missing instance, etc.) instead of reporting a successful write.
+        auto* engine = tracks.getAudioEngine();
+        const auto position = ParameterUtils::modelToNormalizedValue(model, described).value;
+        return engine != nullptr && engine
+                                        ->editHostedParameter(devicePath, described.paramIndex,
+                                                              position, EditOrigin::Api)
+                                        .accepted();
+    }
+    tracks.setDeviceParameterValue(devicePath, described, model);
+    return true;
+}
+
+}  // namespace
+
 bool DeviceApiLive::setDeviceParameter(const ChainNodePath& devicePath, int paramIndex,
                                        float value) {
     const auto* device = getDevice(devicePath);
@@ -1342,36 +1382,31 @@ bool DeviceApiLive::setDeviceParameter(const ChainNodePath& devicePath, int para
     const auto match = std::ranges::find(described, paramIndex, &ParameterInfo::paramIndex);
     if (match == described.end())
         return false;
+    return writeDescribedParameter(*device, devicePath, *match, value);
+}
 
-    // Reject rather than clamp: a clamped write reports success while setting a
-    // value the caller did not ask for.
-    if (std::isnan(value) || value < match->minValue || value > match->maxValue)
-        return false;
-
-    // The user's per-parameter opt-in (Configure Parameters) gates programmatic
-    // writes to external plugins; internal devices accept writes on every
-    // parameter. Enforced here so every facade consumer — agents, remote, Lua,
-    // OSC, CLI — sees the same policy, not just the MCP handler (#2296). The
-    // opt-in names slots (#2638).
+std::optional<HeldParameter> DeviceApiLive::holdDeviceParameter(const ChainNodePath& devicePath,
+                                                                int paramIndex, bool live) const {
+    const auto* device = getDevice(devicePath);
+    if (device == nullptr)
+        return std::nullopt;
+    auto described = deviceParameterList(*device, devicePath, live);
+    const auto match = std::ranges::find(described, paramIndex, &ParameterInfo::paramIndex);
+    if (match == described.end())
+        return std::nullopt;
     if (device->format != PluginFormat::Internal &&
-        !std::ranges::contains(device->aiSoundDesignerParameters, match->paramIndex))
-        return false;
+        !std::ranges::contains(device->aiSoundDesignerParameters, paramIndex))
+        return std::nullopt;
+    // A mirrored slot's value is the document's; anything else is the plugin's own report.
+    const auto* stored = device->findParameterByIndex(paramIndex);
+    const auto from = stored != nullptr ? stored->currentValue : match->currentValue;
+    return HeldParameter{devicePath, std::move(*match), from};
+}
 
-    // The caller speaks display units; the model may store native values
-    // (external plugin with a config display range), so convert before writing.
-    const auto model = ParameterUtils::realToModelValue(value, *match);
-    auto& tracks = TrackManager::getInstance();
-    if (device->format != PluginFormat::Internal && !device->findParameterByIndex(paramIndex)) {
-        // Ordinary hosted controls are asynchronous. Preserve the immediate refusal
-        // (busy, missing instance, etc.) instead of reporting a successful write.
-        auto* engine = tracks.getAudioEngine();
-        const auto position = ParameterUtils::modelToNormalizedValue(model, *match).value;
-        return engine != nullptr &&
-               engine->editHostedParameter(devicePath, paramIndex, position, EditOrigin::Api)
-                   .accepted();
-    }
-    tracks.setDeviceParameterValue(devicePath, *match, model);
-    return true;
+bool DeviceApiLive::setHeldParameter(const HeldParameter& held, float value) {
+    const auto* device = getDevice(held.devicePath);
+    return device != nullptr &&
+           writeDescribedParameter(*device, held.devicePath, held.described, value);
 }
 
 bool DeviceApiLive::setDeviceParameterConfig(const ChainNodePath& devicePath,

@@ -117,10 +117,14 @@ class ProjectManager {
         Failed,
     };
 
+    /// Why a load ended in Conflict, so the caller can say which policy would let it through.
+    enum class LoadRefusal { None, UnsavedChanges, Autosave, LoadProblems, EditedWhileLoading };
+
     struct ControlledLoadResult {
         ControlledLoadStatus status = ControlledLoadStatus::Failed;
         bool recoveredAutosave = false;
         LoadInspection inspection;
+        LoadRefusal refusal = LoadRefusal::None;
     };
 
     bool newProject(UnsavedChangesPolicy policy = UnsavedChangesPolicy::AskUser);

@@ -756,6 +756,87 @@ TEST_CASE("TrackManager: Parameter writes follow device id after top-level reord
     REQUIRE(liveDelay->parameters[0].currentValue == Catch::Approx(250.0f));
 }
 
+TEST_CASE("SetDeviceParameterCommand: one step back to the value before, merged per parameter",
+          "[trackmanager][device][path][parameter][undo]") {
+    TrackManagerTestFixture fixture;
+    auto& undo = UndoManager::getInstance();
+    undo.clearHistory();
+    std::uint32_t nowMs = 1000;
+    undo.setMergeClockForTests([&nowMs] { return nowMs; });
+    const juce::ScopeGuard restore{[&undo] {
+        undo.setMergeClockForTests({});
+        undo.clearHistory();
+    }};
+
+    const auto trackId = fixture.tm().createTrack("Test Track");
+    DeviceInfo saturator;
+    saturator.name = "Saturator";
+    saturator.pluginId = "magda_saturator";
+    saturator.format = PluginFormat::Internal;
+    for (int index = 0; index < 2; ++index) {
+        ParameterInfo info;
+        info.paramIndex = index;
+        info.name = index == 0 ? "Drive" : "Tone";
+        info.minValue = 0.0f;
+        info.maxValue = 24.0f;
+        info.currentValue = 3.0f;
+        saturator.parameters.push_back(info);
+    }
+    const auto path =
+        ChainNodePath::topLevelDevice(trackId, fixture.tm().addDeviceToTrack(trackId, saturator));
+    const auto value = [&](int index) {
+        return fixture.tm().getDeviceInChainByPath(path)->findParameterByIndex(index)->currentValue;
+    };
+    const auto set = [&](int index, float from, float to) {
+        return undo.executeCommand(std::make_unique<SetDeviceParameterCommand>(
+            path, saturator.parameters[static_cast<size_t>(index)], from, to));
+    };
+
+    SECTION("undo returns to the value before and redo to the value after") {
+        // Moves made while the control was held are not the step's start.
+        fixture.tm().setDeviceParameterValue(path, 0, ParameterModelValue{9.0f});
+        REQUIRE(set(0, 3.0f, 12.0f));
+        CHECK(value(0) == Catch::Approx(12.0f));
+        CHECK(undo.getUndoDescription() == "Set Drive");
+        REQUIRE(undo.undo());
+        CHECK(value(0) == Catch::Approx(3.0f));
+        CHECK_FALSE(undo.canUndo());
+        REQUIRE(undo.redo());
+        CHECK(value(0) == Catch::Approx(12.0f));
+    }
+
+    SECTION("edits of one parameter inside the window are one step") {
+        REQUIRE(set(0, 3.0f, 6.0f));
+        nowMs += UndoManager::kMergeWindowMs;
+        REQUIRE(set(0, 6.0f, 12.0f));
+        REQUIRE(undo.undo());
+        CHECK(value(0) == Catch::Approx(3.0f));
+        CHECK_FALSE(undo.canUndo());
+        REQUIRE(undo.redo());
+        CHECK(value(0) == Catch::Approx(12.0f));
+    }
+
+    SECTION("a pause or another parameter starts a new step") {
+        REQUIRE(set(0, 3.0f, 6.0f));
+        REQUIRE(set(1, 3.0f, 20.0f));
+        nowMs += UndoManager::kMergeWindowMs + 1;
+        REQUIRE(set(1, 20.0f, 10.0f));
+        REQUIRE(undo.undo());
+        CHECK(value(1) == Catch::Approx(20.0f));
+        REQUIRE(undo.undo());
+        CHECK(value(1) == Catch::Approx(3.0f));
+        CHECK(value(0) == Catch::Approx(6.0f));
+        REQUIRE(undo.undo());
+        CHECK(value(0) == Catch::Approx(3.0f));
+    }
+
+    SECTION("a device that is gone leaves no step") {
+        fixture.tm().clearAllTracks();
+        CHECK_FALSE(set(0, 3.0f, 12.0f));
+        CHECK_FALSE(undo.canUndo());
+    }
+}
+
 TEST_CASE("TrackManager: Move chain elements between track and rack chains",
           "[trackmanager][device][path][move]") {
     TrackManagerTestFixture fixture;

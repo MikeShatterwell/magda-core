@@ -51,6 +51,7 @@
 #include "osc_app.hpp"
 #include "project/ProjectManager.hpp"
 #include "scripting_app.hpp"
+#include "stem_separation/StemSeparationService.hpp"
 #include "ui/dialogs/SplashScreen.hpp"
 #include "ui/panels/content/SpeechModel.hpp"
 #include "ui/themes/ActiveTheme.hpp"
@@ -143,6 +144,9 @@ class MagdaDAWApplication : public JUCEApplication {
         ruinHost_ = std::make_unique<magda::RuinHost>(*mainWindow_, *daw_engine_,
                                                       remoteApi_->service());
         ruinHost_->onFailure = [this] { restartRuin(); };
+        magda::ruin_isolation::read = [this](const magda::ChainNodePath& path) {
+            return daw_engine_ ? daw_engine_->hostedProcess(path) : magda::isolation::Report{};
+        };
     }
     // One error from the workspace costs a restart of it, not the session. Repeated
     // errors leave the classic view up, so a broken build cannot loop.
@@ -657,6 +661,9 @@ class MagdaDAWApplication : public JUCEApplication {
             sampleTaggerLoadThread_.join();
         // Keeps what has downloaded; Settings offers to resume it next launch (#1830).
         magda::ModelDownloadManager::getInstance().shutdown();
+        // A split still running stops here instead of working on through the teardown below.
+        if (magda::stems::StemSeparationService::exists())
+            magda::stems::StemSeparationService::getInstance().cancelAll();
 
         // Feedback first of all: it holds a tap on the OSC router, a listener
         // on the remote API's change source and a sink on the controller
@@ -670,6 +677,7 @@ class MagdaDAWApplication : public JUCEApplication {
         // bridge is attached to managers that are about to shut down.
         DBG("[0] Remote API shutdown...");
         ruinHost_.reset();
+        magda::ruin_isolation::read = nullptr;
         remoteApi_.reset();
 
         // Same argument for OSC: its receive thread is posting parameter

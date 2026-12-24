@@ -19,6 +19,12 @@ std::vector<LoadDevice> loadDevicesOf(const TrackInfo& track) {
 }
 
 bool RenderLoadShares::update(const engine::RenderLoad& load) {
+    // A reset zeroes the sums, so the last read is larger than the next and no longer a base.
+    if (const auto resets = load.resets(); resets != previousResets_) {
+        previousResets_ = resets;
+        previous_.clear();
+    }
+
     const auto budget = load.budgetNanos();
     if (budget <= previousBudget_)
         return false;
