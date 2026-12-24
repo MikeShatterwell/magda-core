@@ -12,6 +12,7 @@ mod agent_projects;
 mod arrangement;
 mod automation;
 mod board;
+mod buses;
 mod chain;
 mod clients;
 mod collaboration;
@@ -879,6 +880,13 @@ impl Workspace {
                 }
                 if snapshot {
                     self.snapshot(data);
+                    self.recall_solo();
+                    if !self.timeline_ui.picked.is_empty() {
+                        let tracks = rows(&self.model["tracks"]);
+                        self.timeline_ui
+                            .picked
+                            .retain(|k| tracks.iter().any(|t| id(&t["id"]) == *k));
+                    }
                     if let Some(track) = self.timeline_ui.after_create
                         && track >= 0
                     {
@@ -974,6 +982,7 @@ impl Workspace {
                     self.notes.give_up();
                     self.status = e.into();
                     self.slots.after = None;
+                    self.timeline_ui.new_bus = false;
                     if data["op"] == "tracks.create" {
                         self.timeline_ui.after_create = None;
                     }
@@ -1006,6 +1015,7 @@ impl Workspace {
                             self.status = "Changes applied.".into();
                         }
                         "workspace.curve" => response = self.curve_reply(&data),
+                        "tracks.group" | "batch.apply" => response = self.bus_ready(&data),
                         key if key.starts_with("mods.") || key.starts_with("macros.") => {
                             if data["devicePath"] == self.device {
                                 self.modulation.receive(&mut data);

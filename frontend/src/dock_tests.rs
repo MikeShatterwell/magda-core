@@ -331,6 +331,94 @@ fn a_context_menu_too_tall_for_its_window_keeps_every_option() {
         assert_eq!(a.dialog, None);
     }
 }
+/// MAGDA_SCROLL_MODEL may name a snapshot packet of a real project.
+#[test]
+#[ignore]
+fn measure_editing_frames() {
+    use std::time::Instant;
+    let model = std::env::var("MAGDA_SCROLL_MODEL").map_or_else(
+        |_| example(),
+        |path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap(),
+    );
+    for (w, h) in [(1920, 1080), (2560, 1400)] {
+        let mut a = Shell::new();
+        a.event(model.clone());
+        a.event(json!({"kind":"size","width":w,"height":h}));
+        a.render().unwrap();
+        let (x, y, bw, bh) = a.body(ARRANGE).unwrap();
+        let (cx, cy) = (x + bw / 2, y + bh / 2);
+        let back = |i: i32| if i / 20 % 2 == 0 { -1. } else { 1. };
+        let gestures: [(&str, &dyn Fn(i32) -> V); 7] = [
+            ("tick", &|_| V::Null),
+            (
+                "rows",
+                &|i| json!({"kind":"wheel","dy":0.15*back(i),"x":cx,"y":cy}),
+            ),
+            (
+                "time",
+                &|i| json!({"kind":"wheel","dx":0.15*back(i),"dy":0,"x":cx,"y":cy}),
+            ),
+            (
+                "zoom",
+                &|i| json!({"kind":"wheel","dy":0.05*back(i),"ctrl":true,"x":cx,"y":cy}),
+            ),
+            (
+                "hover",
+                &|i| json!({"kind":"move","x":cx-200+i*3,"y":cy-60+i%120}),
+            ),
+            (
+                "marquee",
+                &|i| json!({"kind":if i==0 {"down"} else {"drag"},"x":cx+i,"y":y+bh-60-i,"count":1}),
+            ),
+            ("snapshot", &|i| {
+                // The host leaves out notes that did not change.
+                let mut m = model.clone();
+                m["revision"] = json!(100 + i);
+                for c in m["clips"].as_array_mut().unwrap() {
+                    let c = c.as_object_mut().unwrap();
+                    c.remove("notes");
+                    c.remove("midiEvents");
+                    c.insert("retainMidi".into(), json!(true));
+                }
+                m
+            }),
+        ];
+        println!("{w}x{h} windows {:?}", a.visible());
+        for (name, packet) in gestures {
+            let mut spent: Vec<u128> = vec![];
+            for i in 0..120 {
+                let mut tick = sound_frame(90 + i as usize);
+                tick["transport"] = json!({"playing":true,"positionBeats":8. + i as f64 * 0.04});
+                let e = packet(i);
+                let at = Instant::now();
+                a.event(tick);
+                if !e.is_null() {
+                    a.event(e);
+                }
+                a.render().unwrap();
+                spent.push(at.elapsed().as_micros());
+            }
+            a.event(json!({"kind":"key","key":"escape"}));
+            spent.sort_unstable();
+            println!(
+                "{w}x{h} {name:9} median {} p95 {} worst {}",
+                spent[60], spent[114], spent[119]
+            );
+        }
+    }
+}
+#[test]
+fn tilde_fills_the_workspace_with_the_focused_window() {
+    let mut a = shell(1600, 900);
+    let before = a.visible().len();
+    a.focus = MIXER;
+    a.event(json!({"kind":"key","key":"`","text":"`"}));
+    assert_eq!(a.maximized, Some(MIXER));
+    assert_eq!(a.visible().len(), 1);
+    a.event(json!({"kind":"key","key":"`","text":"~","shift":true}));
+    assert!(a.maximized.is_none());
+    assert_eq!(a.visible().len(), before);
+}
 #[test]
 fn keyboard_and_screen_reader_reach_every_window() {
     let mut a = shell(1920, 1080);

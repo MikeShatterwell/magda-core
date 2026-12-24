@@ -184,7 +184,6 @@ impl Workspace {
                 },
             );
             b.adder("dockEffect", (16, top + 65, 134, 28), "+ Effect");
-            b.add("dockAdd", "tab", (16, top + 98, 134, 27), "Browse all", "");
         } else {
             b.adder("dockAdd", (16, top + 29, 134, 27), "+ Device");
         }

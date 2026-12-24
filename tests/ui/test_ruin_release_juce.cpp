@@ -172,14 +172,14 @@ static RuinReleaseTest checkDevices;
 // Uses the shipped renderer and UI Automation bridge on a disposable arrangement.
 // Native actions intentionally have no connection to the installed project's engine.
 struct ReviewSurface final : juce::Component {
-    juce::Image image;
+    RuinCanvas canvas;
     ruin_access::Tree tree;
     int frames = 0;
     int menus = 0;
     bool checkAccessibility = true;
     bool failed = false;
     std::unique_ptr<RuinSurface> surface;
-    void receive(juce::var action, juce::Image pixels, bool success) {
+    void receive(juce::var action, RuinFrame pixels, bool success) {
         if (!success) {
             failed = true;
             return;
@@ -198,10 +198,9 @@ struct ReviewSurface final : juce::Component {
             tree.update(*this, action["controls"],
                         [this](juce::var event) { surface->post(event); });
         }
-        if (pixels.isValid()) {
-            image = pixels;
+        if (pixels.width > 0) {
+            canvas.apply(pixels, *this);
             ++frames;
-            repaint();
             if (checkAccessibility)
                 surface->post(juce::JSON::parse(R"({"kind":"accessibility"})"));
         }
@@ -214,8 +213,7 @@ struct ReviewSurface final : juce::Component {
     }
     void paint(juce::Graphics& g) override {
         g.fillAll(juce::Colours::black);
-        if (image.isValid())
-            g.drawImageAt(image, 0, 0);
+        canvas.draw(g);
     }
     void pointer(const juce::MouseEvent& e, const char* kind) {
         auto data = juce::var(new juce::DynamicObject());
@@ -272,7 +270,7 @@ class RuinWindowTest final : public juce::UnitTest {
         ui.setFocusContainerType(juce::Component::FocusContainerType::focusContainer);
         ui.surface = std::make_unique<RuinSurface>(
             create, destroy, send, pixels,
-            [&](juce::var a, juce::Image image, bool ok) { ui.receive(a, image, ok); });
+            [&](juce::var a, RuinFrame image, bool ok) { ui.receive(a, image, ok); });
         ui.surface->post(juce::JSON::parse(R"({
             "kind":"snapshot","revision":7,
             "project":{"open":true,"name":"Release check","path":"demo","sampleRate":48000,"tempo":110,"timeSignatureNumerator":4,"timeSignatureDenominator":4},
@@ -432,7 +430,7 @@ class RuinPlaybackTest final : public juce::UnitTest {
         ReviewSurface ui;
         ui.checkAccessibility = false;
         ui.surface = std::make_unique<RuinSurface>(
-            create, destroy, send, pixels, [&ui](juce::var action, juce::Image image, bool ok) {
+            create, destroy, send, pixels, [&ui](juce::var action, RuinFrame image, bool ok) {
                 ui.receive(std::move(action), std::move(image), ok);
             });
         auto model = juce::JSON::parse(

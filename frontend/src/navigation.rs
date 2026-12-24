@@ -163,6 +163,17 @@ impl Workspace {
                 s(&track["name"])
             );
         }
+        if let Some(k) = name
+            .strip_prefix("foldTrack")
+            .and_then(|v| v.parse::<i64>().ok())
+        {
+            let (count, folded) = self.parents().get(&k).copied().unwrap_or_default();
+            return format!(
+                "{} {count} tracks inside {}",
+                if folded { "Show" } else { "Hide" },
+                s(&find(&self.model["tracks"], k)["name"])
+            );
+        }
         for (prefix, action) in [
             ("mute", "Mute"),
             ("solo", "Solo"),
@@ -206,6 +217,8 @@ impl Workspace {
             "play" => format!("{label}   /   Space"),
             "loop" => format!("Loop {}", switched(yes(&self.transport["loopEnabled"]))),
             "click" => format!("Metronome {}   /   C", switched(yes(&self.mix["click"]))),
+            "soloAll" if label == "Solo" => "Solo the same tracks again".into(),
+            "soloAll" => "Turn off every solo".into(),
             "undo" => "Undo   /   Ctrl + Z".into(),
             "redo" => "Redo   /   Ctrl + Y".into(),
             "signature" => format!("Time signature {label}   /   Project settings"),

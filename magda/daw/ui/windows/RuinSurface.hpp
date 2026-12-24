@@ -5,10 +5,75 @@
 #include <juce_graphics/juce_graphics.h>
 
 #include <condition_variable>
+#include <cstring>
 #include <deque>
+#include <map>
 #include <thread>
+#include <vector>
 
 namespace magda {
+// The tiles of a frame that changed since the one before it.
+struct RuinFrame {
+    static constexpr int tileWidth = 256, tileHeight = 128;
+    int width = 0, height = 0;
+    double milliseconds = 0;
+    std::vector<std::pair<juce::Point<int>, juce::Image>> tiles;
+};
+
+// Holds the last frame as tiles. Replacing one uploads only that part again,
+// where a single image would be uploaded whole for every moving playhead.
+class RuinCanvas {
+    std::map<std::pair<int, int>, juce::Image> tiles;
+    juce::Image whole;
+    juce::Rectangle<int> size;
+
+  public:
+    juce::Rectangle<int> bounds() const {
+        return size;
+    }
+    void apply(RuinFrame& frame, juce::Component& owner) {
+        if (frame.width != size.getWidth() || frame.height != size.getHeight()) {
+            tiles.clear();
+            whole = {};
+            size = {frame.width, frame.height};
+        }
+        for (auto& [at, image] : frame.tiles) {
+            const auto area = image.getBounds() + at;
+            if (whole.isValid())
+                copy(image, at);
+            tiles[{at.y, at.x}] = std::move(image);
+            owner.repaint(area);
+        }
+    }
+    void draw(juce::Graphics& g) {
+        // Tile edges would show under fractional display scaling.
+        const auto scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        if (std::abs(scale - std::round(scale)) > 0.001f) {
+            if (!whole.isValid() && !size.isEmpty()) {
+                whole = juce::Image(juce::Image::ARGB, size.getWidth(), size.getHeight(), true,
+                                    juce::SoftwareImageType{});
+                for (const auto& [at, image] : tiles)
+                    copy(image, {at.second, at.first});
+            }
+            if (whole.isValid())
+                g.drawImageAt(whole, 0, 0);
+            return;
+        }
+        for (const auto& [at, image] : tiles)
+            if (g.clipRegionIntersects(image.getBounds() + juce::Point<int>(at.second, at.first)))
+                g.drawImageAt(image, at.second, at.first);
+    }
+
+  private:
+    void copy(const juce::Image& tile, juce::Point<int> at) {
+        const juce::Image::BitmapData from(tile, juce::Image::BitmapData::readOnly);
+        juce::Image::BitmapData to(whole, at.x, at.y, tile.getWidth(), tile.getHeight(),
+                                   juce::Image::BitmapData::writeOnly);
+        for (int y = 0; y < tile.getHeight(); ++y)
+            std::memcpy(to.getLinePointer(y), from.getLinePointer(y), size_t(tile.getWidth()) * 4);
+    }
+};
+
 // One serial owner of a Ruin document. The worker receives immutable messages
 // and publishes complete images. It never calls the project model, the audio
 // engine, a JUCE Component or a client callback directly.
@@ -18,7 +83,7 @@ class RuinSurface {
     using Destroy = void (*)(void*);
     using Send = const char* (*)(void*, const char*);
     using Pixels = const uint8_t* (*)(void*, int, int);
-    using Receive = std::function<void(juce::var, juce::Image, bool)>;
+    using Receive = std::function<void(juce::var, RuinFrame, bool)>;
     RuinSurface(Create create, Destroy destroy, Send send, Pixels pixels, Receive receive) {
         mailbox->receive = std::move(receive);
         worker = std::thread([this, create, destroy, send, pixels] {
@@ -28,6 +93,7 @@ class RuinSurface {
                 return;
             }
             int w = 0, h = 0;
+            std::vector<uint8_t> shown;
             double lastWheelFrame = 0;
             for (;;) {
                 Packet packet;
@@ -43,6 +109,7 @@ class RuinSurface {
                         packet.kind == "wheel" && !input.empty() && input.front().kind == "wheel";
                 }
                 if (packet.kind == "size") {
+                    shown.clear();
                     w = packet.width;
                     h = packet.height;
                 }
@@ -56,6 +123,7 @@ class RuinSurface {
                     if (deferWheel)
                         packet.model.getDynamicObject()->setProperty("deferPaint", true);
                 }
+                const auto began = juce::Time::getMillisecondCounterHiRes();
                 auto encoded = packet.text.isNotEmpty()
                                    ? packet.text
                                    : juce::JSON::toString(packet.model, true, 14);
@@ -70,20 +138,18 @@ class RuinSurface {
                     publish({}, {}, false);
                     return;
                 }
-                juce::Image frame;
+                RuinFrame frame;
                 if (action["paint"] && w > 0 && h > 0) {
                     const auto* src = pixels(state.get(), w, h);
                     if (!src) {
                         publish({}, {}, false);
                         return;
                     }
-                    frame = juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType{});
-                    juce::Image::BitmapData data(frame, juce::Image::BitmapData::writeOnly);
-                    for (int y = 0; y < h; ++y)
-                        std::memcpy(data.getLinePointer(y), src + size_t(y) * w * 4, size_t(w) * 4);
+                    frame = changed(src, w, h, shown);
                 }
                 if (packet.kind == "wheel" && !deferWheel)
                     lastWheelFrame = juce::Time::getMillisecondCounterHiRes();
+                frame.milliseconds = juce::Time::getMillisecondCounterHiRes() - began;
                 publish(std::move(action), std::move(frame), true);
             }
         });
@@ -149,7 +215,38 @@ class RuinSurface {
     std::deque<Packet> input;
     bool stopping = false;
     std::thread worker;
-    void publish(juce::var action, juce::Image image, bool ok) {
+    // Compares with the last published pixels and keeps `shown` up to date.
+    static RuinFrame changed(const uint8_t* src, int w, int h, std::vector<uint8_t>& shown) {
+        RuinFrame frame;
+        frame.width = w;
+        frame.height = h;
+        const auto bytes = size_t(w) * h * 4;
+        const bool all = shown.size() != bytes;
+        if (all)
+            shown.resize(bytes);
+        for (int top = 0; top < h; top += RuinFrame::tileHeight)
+            for (int left = 0; left < w; left += RuinFrame::tileWidth) {
+                const int tw = juce::jmin(RuinFrame::tileWidth, w - left);
+                const int th = juce::jmin(RuinFrame::tileHeight, h - top);
+                const auto at = [&](int y) { return (size_t(top + y) * w + left) * 4; };
+                const auto row = size_t(tw) * 4;
+                int y = 0;
+                if (!all)
+                    while (y < th && !std::memcmp(src + at(y), shown.data() + at(y), row))
+                        ++y;
+                if (y == th)
+                    continue;
+                juce::Image tile(juce::Image::ARGB, tw, th, false, juce::SoftwareImageType{});
+                juce::Image::BitmapData data(tile, juce::Image::BitmapData::writeOnly);
+                for (int i = 0; i < th; ++i) {
+                    std::memcpy(data.getLinePointer(i), src + at(i), row);
+                    std::memcpy(shown.data() + at(i), src + at(i), row);
+                }
+                frame.tiles.emplace_back(juce::Point<int>(left, top), std::move(tile));
+            }
+        return frame;
+    }
+    void publish(juce::var action, RuinFrame image, bool ok) {
         juce::MessageManager::callAsync(
             [output = mailbox, action = std::move(action), image = std::move(image), ok]() mutable {
                 --output->pending;

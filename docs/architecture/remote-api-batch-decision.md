@@ -58,6 +58,8 @@ They can join once they do.
 
 - Every step's method, permission and schema is checked first, as if sent
   alone, and nothing runs if one fails. The error names the step.
+- `{"$ref": "track:N.id"}` gives the routing endpoint of a track made by step N, such as a
+  send destination.
 - A step may use an earlier step's field as `{"$ref": "N.id"}`, or an item of
   an earlier step's list as `{"$ref": "N.2.id"}`, such as a piece of a split. Validation
   checks that `N` is earlier and that its output declares the field; the value

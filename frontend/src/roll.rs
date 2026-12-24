@@ -70,6 +70,8 @@ pub(super) enum Stroke {
     /// Grid cell to pitch, so a cell painted twice keeps the last row.
     Paint(BTreeMap<i64, i64>),
     Erase(BTreeSet<i64>),
+    /// A right press that opens the note menu, or erases once it moves.
+    Right,
     Slice,
     /// Drags the start (-1) or end (1) of the selection.
     Stretch(i8),
@@ -177,7 +179,8 @@ impl Workspace {
         let paint = || Stroke::Paint(BTreeMap::new());
         let tool = self.tool();
         let stroke = match (what, tool) {
-            _ if right => Stroke::Erase(BTreeSet::new()),
+            _ if right && matches!(tool, 1 | 4) => Stroke::Erase(BTreeSet::new()),
+            _ if right => Stroke::Right,
             ("key", _) => Stroke::Key,
             ("stretch", _) => Stroke::Stretch(if k == 0 { -1 } else { 1 }),
             ("expression", _) if self.expression == 0 && x >= self.left() as f64 => {
@@ -203,6 +206,13 @@ impl Workspace {
             return false;
         };
         let from = brush.last;
+        if matches!(brush.stroke, Stroke::Right) {
+            if (x - p.x).hypot(y - p.y) <= 3. {
+                self.notes.brush = Some(brush);
+                return true;
+            }
+            brush.stroke = Stroke::Erase(BTreeSet::new());
+        }
         match &mut brush.stroke {
             Stroke::Draw => self.notes.draft = self.drawn(&p, x).map(|e| (vec![e], true)),
             Stroke::Paint(cells) => {
@@ -243,7 +253,7 @@ impl Workspace {
                 }
                 self.notes.draft = Some((events, false));
             }
-            Stroke::Key | Stroke::Slice => {}
+            Stroke::Key | Stroke::Slice | Stroke::Right => {}
         }
         brush.last = (x, y);
         self.notes.brush = Some(brush);
@@ -279,6 +289,13 @@ impl Workspace {
                 // Drawn as gone until the host confirms it.
                 self.notes.erased = ids.clone();
                 self.delete_notes(ids)
+            }
+            Stroke::Right => {
+                if let ("note", k) = input::split(&p.target) {
+                    self.notes.select(k, false, true);
+                    self.context = Some((p.x as i32, p.y as i32));
+                }
+                V::Null
             }
             Stroke::Slice => self.slice(p, brush.last),
             Stroke::Stretch(_) | Stroke::Velocity(_) => self.write_notes(draft, false),
@@ -663,6 +680,11 @@ impl Workspace {
         let (what, k) = input::split(&target);
         match what {
             "key" => "hand",
+            "ruler" if self.on_playhead(x, 7.) => "sides",
+            "ruler" if self.on_loop_strip(y) => "cross",
+            "lane" if self.page == Arrange && self.tool() == 0 && self.on_playhead(x, 4.) => {
+                "sides"
+            }
             "stretch" => "sides",
             "heightTrack" | "heightAuto" | "sizeBottom" => "rows",
             "sizeLeft" | "sizeRight" => "sides",
@@ -751,7 +773,13 @@ impl Workspace {
         b.rect("bar", (0, y, end, BAR));
         let mut x = 8;
         for (i, k) in ORDER.into_iter().enumerate() {
-            let on = self.tool() == k;
+            // A right-drag borrows the eraser.
+            let on = k
+                == if self.erasing().is_some() {
+                    2
+                } else {
+                    self.tool()
+                };
             let (name, shape) = TOOLS[k];
             let ink = if on { "#83f1d9" } else { "soft" };
             b.icon(

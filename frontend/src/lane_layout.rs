@@ -9,6 +9,8 @@ pub(super) struct Lanes {
     heights: HashMap<(bool, i64), i32>,
     pub open: HashSet<i64>,
     pub closed: HashSet<i64>,
+    /// Parents whose folding differs from how their kind starts.
+    pub flipped: HashSet<i64>,
     pub menu: bool,
     pub reveal: Option<i64>,
 }
@@ -103,8 +105,16 @@ impl Workspace {
                 push(None, Some(i), 0, lane_height(i))
             }
         }
+        let hidden = if self.page == Arrange {
+            self.hidden_tracks()
+        } else {
+            HashSet::new()
+        };
         for (index, t) in tracks.iter().enumerate() {
             let k = id(&t["id"]);
+            if hidden.contains(&k) {
+                continue;
+            }
             let children = groups.get(&k).map(Vec::as_slice).unwrap_or_default();
             if self.page == Arrange {
                 push(Some(index), None, children.len(), ui.height(false, k));

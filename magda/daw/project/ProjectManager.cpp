@@ -1865,7 +1865,7 @@ void ProjectManager::runAutosaveCaptureStep() {
         capture->totalMs += ms;
         capture->longestMs = juce::jmax(capture->longestMs, ms);
         // Yield after the final read as well, before serialising the model.
-        resume(32);
+        resume(autosaveActivity.gapMs(juce::Time::currentTimeMillis()));
         return;
     }
 

@@ -76,7 +76,7 @@ impl PageMarkup {
         }
         write!(self.html,"<div {attr} class='box {class}' style='left:{x}px;top:{y}px;width:{w}px;height:{h}px;{style}'>{}</div>",esc(label)).unwrap();
     }
-    fn disclosure(&mut self, x: i32, y: i32, open: bool, ink: &str) {
+    pub(super) fn disclosure(&mut self, x: i32, y: i32, open: bool, ink: &str) {
         // Draw the two strokes in Ruin so the shape survives font fallback.
         for side in [-1, 1] {
             let (cx, cy, angle) = if open {
@@ -575,7 +575,7 @@ impl Workspace {
             let chosen = self.notes_chosen();
             b.add("status",if self.status.is_empty(){""}else{"notice"},(if self.roll_tools(){self.roll_end()}else if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{341+self.roll_end()}else{355},31),if !self.status.is_empty(){&self.status}else if !chosen.is_empty(){&chosen}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
-     Notes=>["Double-click adds or deletes a note. Alt + drag copies. Shift + drag sets velocity.","Click to draw, drag for length. Right-drag erases. Ctrl ignores the grid.","Drag across notes to erase them.","Click a note to slice it. Drag down to slice a chord.","Drag to paint notes. Shift keeps one pitch. Right-drag erases."][self.tool()],
+     Notes=>["Double-click adds or deletes a note. Right-drag erases. Alt + drag copies.","Click to draw, drag for length. Right-drag erases. Ctrl ignores the grid.","Drag across notes to erase them.","Click a note to slice it. Drag down to slice a chord.","Drag to paint notes. Shift keeps one pitch. Right-drag erases."][self.tool()],
      Mix=>"Drag gain or pan. Double-click a device to open it. Drag to reorder. Right-click for more.",
      Automation=>"Double-click adds a point. Alt + drag bends a curve. Alt + click removes a point. Shift ignores the grid.",
      Devices if self.flow.full=>"Select a node to compare its main input and output. Use Hold to inspect a transient.",
@@ -747,10 +747,15 @@ impl Workspace {
                     ("newtrack", "Add track"),
                 ]);
             }
-            let options = options
+            let on_track = options.iter().any(|v| v.0 == "newtrack");
+            let mut options: Vec<(String, &str)> = options
                 .into_iter()
                 .map(|(key, title)| (key.to_owned(), title))
                 .collect();
+            let buses = if on_track { self.bus_menu() } else { vec![] };
+            for (i, (key, title)) in buses.iter().enumerate() {
+                options.insert(2 + i, (key.clone(), title));
+            }
             self.popup(&mut b, px, py, options);
         } else if self.editing.as_deref() == Some("Commands") {
             self.commands(&mut b);
@@ -936,7 +941,7 @@ impl Workspace {
         }
     }
     pub(super) fn place_cursor(&mut self) {
-        let pos = n(&self.transport["positionBeats"]);
+        let pos = self.position();
         if let Some(k) = self.doc.element_by_id("cursor") {
             let x =
                 ((pos - self.origin()) * self.zoom).round() as i32 - self.start_px() + self.left();
@@ -970,7 +975,7 @@ impl Workspace {
         )
     }
     pub(super) fn live(&mut self) {
-        let pos = n(&self.transport["positionBeats"]);
+        let pos = self.position();
         let bar = self.bar();
         if let Some(k) = self.doc.element_by_id("counter") {
             self.doc.set_text(k, &self.position_text(pos, bar));
@@ -1145,7 +1150,7 @@ impl Workspace {
                     }
                     if beat * self.zoom >= 46. {
                         let label = format!("{}.{}", i + 1, q + 1);
-                        b.text("tick minor", (x, top + 9, 40, 17), &label);
+                        b.text("tick minor", (x, top + 2, 40, 24), &label);
                     } else {
                         b.rect("nohit beat", (x, top + 20, 1, 7));
                     }
@@ -1174,7 +1179,7 @@ impl Workspace {
                 b.add(
                     &format!("marker{}", id(&m["id"])),
                     "marker",
-                    (x, top + 12, width, 16),
+                    (x, top + 15, width, 12),
                     s(&m["name"]),
                     &format!("border-left:3px solid {}", tint(m)),
                 );
@@ -1213,6 +1218,11 @@ impl Workspace {
             );
         }
         let retained = scrolled;
+        let parents = if self.page == Arrange {
+            self.parents()
+        } else {
+            HashMap::new()
+        };
         let mut grid_top = GRID;
         let mut grid_end = bottom;
         if retained {
@@ -1322,7 +1332,11 @@ impl Workspace {
                     );
                     b.add(
                         &format!("track{k}"),
-                        if k == self.track { "sel" } else { "row head" },
+                        if k == self.track || self.timeline_ui.picked.contains(&k) {
+                            "sel"
+                        } else {
+                            "row head"
+                        },
                         (0, y, left - 1, row),
                         "",
                         "",
@@ -1362,17 +1376,27 @@ impl Workspace {
                         b.add("", "nohit", (0, y, 4, row - 1), "", "background:#64f2d1");
                     }
                     self.height_grip(b, false, k, y, row);
+                    let parent = parents.get(&k);
+                    let shift = if parent.is_some() { 43 } else { 0 };
+                    if let Some(parent) = parent {
+                        self.fold_chip(b, k, (9, y + 5), *parent);
+                    }
                     if children > 0 {
                         let open = self.timeline_ui.lanes.open.contains(&k);
                         b.add(
                             &format!("autoGroup{k}"),
                             if open { "hot" } else { "control" },
-                            (9, y + 5, 39, 21),
+                            (9 + shift, y + 5, 39, 21),
                             &children.to_string(),
                             "font-size:11px;padding-left:12px",
                         );
-                        b.disclosure(19, y + 15, open, if open { "#102822" } else { "#bfcfe3" });
-                    } else {
+                        b.disclosure(
+                            19 + shift,
+                            y + 15,
+                            open,
+                            if open { "#102822" } else { "#bfcfe3" },
+                        );
+                    } else if parent.is_none() {
                         b.text("muted", (12, y + 5, 24, 21), &format!("{:02}", index + 1));
                     }
                     if left < 100 {
@@ -1388,7 +1412,11 @@ impl Workspace {
                             y + 8,
                             left < 175 || (self.agent_track(k) && self.track == k && left < 278),
                         );
-                    let title = if children > 0 { 54 } else { 38 };
+                    let title = match (children > 0, parent.is_some()) {
+                        (false, false) => 38,
+                        (true, true) => 97,
+                        _ => 54,
+                    };
                     b.text(
                         "title",
                         (title, y + 5, left - title - 8 - reserve, 21),
@@ -2243,7 +2271,16 @@ impl Workspace {
         }
         b.text("title", (x, 134, 210, 26), s(&self.track()["name"]));
         b.button("rename", (x, 168, 95, 26), "Rename", false);
-        b.button("chain", (x + 100, 168, 105, 26), "Devices", false);
+        b.button(
+            "chain",
+            (x + 100, 168, 105, 26),
+            if self.pane() {
+                "Device chain"
+            } else {
+                "Devices"
+            },
+            false,
+        );
         if self.group.len() > 1 {
             b.text("cap", (x, 215, 210, 22), "SELECTION");
             b.text(
@@ -2320,6 +2357,10 @@ impl Workspace {
             221
         };
         y = self.agent_inspector(b, x, y);
+        // Beside other windows, the Device chain window is the one place for this.
+        if self.pane() {
+            return;
+        }
         b.text("cap", (x, y, 200, 24), "DEVICE CHAIN");
         y += 28;
         self.chain_buttons(b, x, y, 206);

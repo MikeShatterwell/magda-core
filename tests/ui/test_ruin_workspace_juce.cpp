@@ -224,10 +224,14 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             expectEquals(activity.waitMs(1000), 0);
             activity.noteInput(1050);
             expectEquals(activity.waitMs(1100), 200);
-            expectEquals(activity.waitMs(2040), 10);
-            expectEquals(activity.waitMs(2050), 0);
+            expectEquals(activity.waitMs(3540), 10);
+            expectEquals(activity.waitMs(3550), 0);
             activity.noteInput(6980);
-            expectEquals(activity.waitMs(7000), 0);
+            expectEquals(activity.waitMs(7000), 200);
+            activity.noteInput(60980);
+            expectEquals(activity.waitMs(61000), 0);
+            expectEquals(activity.gapMs(61000), 500);
+            expectEquals(activity.gapMs(63480), 32);
             activity.beginCapture(7000, 45);
             expectEquals(activity.waitMs(7000), 45);
             activity.beginCapture(7010, -10);
@@ -623,16 +627,21 @@ class RustDesktopTest final : public juce::UnitTest {
         {
             auto* loop = juce::MessageManager::getInstance();
             int frames = 0, callbacks = 0;
+            std::vector<size_t> tiles;
+            RuinCanvas canvas;
+            juce::Component view;
             juce::String lastOperation;
             {
                 RuinSurface surface(create, destroy, send, pixels,
-                                    [&](juce::var reply, juce::Image image, bool success) {
+                                    [&](juce::var reply, RuinFrame image, bool success) {
                                         expect(loop->isThisTheMessageThread());
                                         expect(success);
                                         ++callbacks;
-                                        if (image.isValid()) {
-                                            expectEquals(image.getWidth(), 1280);
-                                            expectEquals(image.getHeight(), 760);
+                                        if (image.width > 0) {
+                                            expectEquals(image.width, 1280);
+                                            expectEquals(image.height, 760);
+                                            tiles.push_back(image.tiles.size());
+                                            canvas.apply(image, view);
                                             ++frames;
                                         }
                                         if (reply.hasProperty("op"))
@@ -649,6 +658,10 @@ class RustDesktopTest final : public juce::UnitTest {
                     loop->runDispatchLoopUntil(10);
                 expectEquals(callbacks, 4);
                 expect(frames > 0);
+                // The first frame is whole. Later ones carry what changed.
+                expectEquals(static_cast<int>(tiles.front()), 5 * 6);
+                expect(tiles.size() < 2 || tiles.back() < tiles.front());
+                expect(canvas.bounds() == juce::Rectangle<int>(1280, 760));
                 expectEquals(lastOperation, juce::String("transport.play"));
                 expect(surface.canSample());
                 for (int i = 0; i < 100; ++i)
@@ -824,6 +837,32 @@ class RustDesktopTest final : public juce::UnitTest {
                 snapshot();
                 expectEquals(count(), before);
             }
+        }
+        beginTest("Tracks send to one new effect bus in a single undo step");
+        {
+            auto tracks = [&] { return run("tracks.list", empty); };
+            const int before = tracks().size();
+            const auto source = tracks()[0]["id"].toString();
+            run("batch.apply",
+                juce::JSON::parse(
+                    R"({"steps":[{"method":"tracks.create","params":{"type":"aux","name":"Effect bus 1"}},)"
+                    R"({"method":"sends.create","params":{"trackId":)" +
+                    source +
+                    R"(,"destinationEndpointId":{"$ref":"track:0.id"},"level":0.5}}]})"));
+            const auto made = tracks();
+            expectEquals(made.size(), before + 1);
+            const auto* sender = TrackManager::getInstance().getTrack(source.getIntValue());
+            expect(sender != nullptr && sender->sends.size() == 1);
+            if (sender != nullptr && sender->sends.size() == 1) {
+                bool found = false;
+                for (int i = 0; i < made.size(); ++i)
+                    found |= static_cast<int>(made[i]["id"]) == sender->sends[0].destTrackId &&
+                             made[i]["name"].toString() == "Effect bus 1";
+                expect(found);
+            }
+            expect(UndoManager::getInstance().undo());
+            expectEquals(tracks().size(), before);
+            snapshot();
         }
         beginTest("An arrangement group duplicates in one undo step");
         event(R"({"kind":"key","key":"F2"})");

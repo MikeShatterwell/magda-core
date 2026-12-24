@@ -94,6 +94,12 @@ impl Workspace {
             "page" => return self.leaves(PAGES.get(k as usize).map_or(Arrange, |p| p.0)),
             "miniScope" | "studioFocus" | "popout" => true,
             "open" => self.model["devices"][k as usize]["format"] == "internal" && !here(DEVICES),
+            "chain" if k < 0 => {
+                if !here(CHAIN) {
+                    self.show_chain();
+                }
+                return true;
+            }
             "chain" | "slotFull" | "slotPresets" | "slotMods" | "slotPads" => !here(DEVICES),
             "fold" | "expandLane" => !here(AUTOMATION),
             "songScope" | "agentLocate" | "agentJump" | "dockShow" | "dockManager" => {
@@ -221,6 +227,11 @@ impl Workspace {
             "Windows",
             self.board.menu == 1,
         );
+        if w >= 900
+            && let Some((label, on)) = self.solo_button()
+        {
+            put(b, "soloAll", 82, &label, on);
+        }
         if w >= 1120 {
             if self.recorder.active() {
                 right -= 97;
@@ -330,9 +341,9 @@ impl Workspace {
                 &format!("winFull{kind}"),
                 (end - 47, y + 2),
                 if self.board.full {
-                    "Back to the layout"
+                    "Back to the layout   /   ~"
                 } else {
-                    "Fill the workspace   /   Double-click the title"
+                    "Fill the workspace   /   ~"
                 },
             );
             if pops {
@@ -831,6 +842,7 @@ impl Shell {
                     self.reveal(FLOW, out);
                 }
             }
+            "chainShow" => self.reveal(CHAIN, out),
             "dockManager" => self.run(from, &format!("winShow{CHAIN}"), out),
             "dockShow" if k == 2 => self.run(from, &format!("winShow{CHAIN}"), out),
             _ => {
@@ -1341,9 +1353,14 @@ impl Shell {
             }
             "snapshot" | "tick" => {
                 let (sound, spectra) = (data["sound"].take(), data["spectra"].take());
+                let held = self.chrome.model["revision"].clone();
+                self.chrome.thin_lanes(&mut data);
                 self.send(None, data.clone(), &mut out);
                 for k in self.fed.clone() {
                     let mut copy = data.clone();
+                    if kind == "snapshot" && self.panes[&k].model["revision"] != held {
+                        copy["lanes"] = self.chrome.model["lanes"].clone();
+                    }
                     if self.panes[&k].page == Sound {
                         copy["sound"] = sound.clone();
                         copy["spectra"] = spectra.clone();

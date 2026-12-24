@@ -167,7 +167,7 @@ fn transport_mixer_session_devices() {
     assert_eq!(click(&mut a, "play")["op"], "transport.play");
     assert_eq!(click(&mut a, "mute0")["args"]["muted"], true);
     assert_eq!(
-        gesture(&mut a, (258, 104), 96, 0, 1)["op"],
+        gesture(&mut a, (258, 120), 96, 0, 1)["op"],
         "project.setLoopRange"
     );
     click(&mut a, "page2");
@@ -583,6 +583,162 @@ fn marquee_excludes_session_clips_and_blocks_out_of_bounds_edits() {
 }
 
 #[test]
+fn the_playhead_drags_from_the_ruler_and_its_line() {
+    let mut a = ui();
+    let head = |a: &Workspace| a.at(n(&a.transport["positionBeats"])) as i32;
+    // The upper ruler moves the playhead at once and follows the drag.
+    a.event(json!({"kind":"down","x":402,"y":106,"count":1}));
+    assert_eq!(a.position(), 8.);
+    a.event(json!({"kind":"drag","x":498,"y":106}));
+    assert_eq!(a.position(), 12.);
+    // A tick from the engine does not pull it out of the hand.
+    a.event(json!({"kind":"tick","transport":{"playing":true,"positionBeats":1.}}));
+    assert_eq!(a.position(), 12.);
+    let q = a.event(json!({"kind":"up","x":498,"y":106}));
+    assert_eq!(q["op"], "transport.seek");
+    assert_eq!(q["args"]["positionBeats"], 12.);
+    // The head wins over the loop strip, and a plain click on it stays put.
+    let x = head(&a);
+    assert_eq!(a.point_shape(x as f64, 120.), "sides");
+    assert!(gesture(&mut a, (x, 120), 0, 0, 1)["op"].is_null());
+    assert_eq!(
+        gesture(&mut a, (x, 120), -96, 0, 1)["args"]["positionBeats"],
+        8.
+    );
+    // So does its line where the lane is empty.
+    let (x, y) = (head(&a) + 2, center(&a, "clip12").1);
+    assert_eq!(input::split(&a.target(x as f64, y as f64)).0, "lane");
+    assert_eq!(gesture(&mut a, (x, y), 48, 0, 1)["op"], "transport.seek");
+    // Escape puts it back. Ctrl still draws a loop anywhere on the ruler.
+    let from = a.position();
+    a.event(json!({"kind":"down","x":306,"y":106,"count":1}));
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert_eq!(a.position(), from);
+    a.event(json!({"kind":"down","x":258,"y":106,"ctrl":true}));
+    let q = a.event(json!({"kind":"up","x":402,"y":106,"ctrl":true}));
+    assert_eq!(q["op"], "project.setLoopRange");
+}
+/// The example with a kit under Drums, a hall to send to and three solos.
+fn kit() -> V {
+    let mut m = example();
+    let list = m["tracks"].as_array_mut().unwrap();
+    for t in list.iter_mut() {
+        t["parentId"] = V::Null;
+        t["type"] = json!("audio");
+        t["soloed"] = json!([1, 2].contains(&id(&t["id"])));
+    }
+    let at = list.iter().position(|t| t["name"] == "Drums").unwrap();
+    for i in 0..4 {
+        let part = json!({"id":60+i,"name":format!("Kit {i}"),"type":"pad","parentId":8,"volume":0.8,"pan":0.});
+        list.insert(at + 1, part);
+    }
+    list.push(json!({"id":70,"name":"Hall","type":"aux","parentId":null,"volume":0.8,"pan":0.}));
+    m
+}
+#[test]
+fn kit_parts_fold_into_their_drum_track() {
+    let mut a = ui();
+    a.event(kit());
+    a.event(json!({"kind":"size","width":1280,"height":1000}));
+    let shown = |a: &Workspace, name: &str| a.doc.element_by_id(name).is_some();
+    assert!(shown(&a, "track8") && !shown(&a, "track60"));
+    check_frame(&mut a, "KitFolded");
+    click(&mut a, "foldTrack8");
+    assert!(shown(&a, "track60") && shown(&a, "track63"));
+    check_frame(&mut a, "KitOpen");
+    click(&mut a, "foldTrack8");
+    assert!(!shown(&a, "track60"));
+    // Folding never touches the project, and other tracks keep their rows.
+    assert!(shown(&a, "track9"));
+}
+#[test]
+fn every_solo_clears_and_comes_back() {
+    let mut a = ui();
+    a.event(kit());
+    assert_eq!(a.solo_button(), Some(("Unsolo 2".into(), true)));
+    let q = a.action("soloAll");
+    let steps = rows(&q["args"]["steps"]);
+    assert_eq!(steps.len(), 2);
+    assert!(steps.iter().all(|s| s["params"]["soloed"] == false));
+    let mut m = kit();
+    for t in m["tracks"].as_array_mut().unwrap() {
+        t["soloed"] = json!(false);
+    }
+    a.event(m);
+    assert_eq!(a.solo_button(), Some(("Solo".into(), false)));
+    let q = a.action("soloAll");
+    assert_eq!(
+        q["args"]["steps"][1]["params"],
+        json!({"trackId":2,"soloed":true})
+    );
+    // Ctrl + click leaves only that track soloed.
+    a.event(kit());
+    let p = center(&a, "solo3");
+    a.event(json!({"kind":"down","x":p.0,"y":p.1,"count":1,"ctrl":true}));
+    let q = a.event(json!({"kind":"up","x":p.0,"y":p.1}));
+    assert_eq!(rows(&q["args"]["steps"]).len(), 3);
+}
+#[test]
+fn picked_tracks_share_a_bus() {
+    let mut a = ui();
+    a.event(kit());
+    let pick = |a: &mut Workspace, k: i64, key: &str| {
+        let (x, y, _, _) = a.control_bounds(&format!("track{k}")).unwrap();
+        let at = json!({"kind":"down","x":x+60,"y":y+14,"count":1,(key):true});
+        a.event(at.clone());
+        let mut up = at;
+        up["kind"] = json!("up");
+        a.event(up)
+    };
+    let (x, y, _, _) = a.control_bounds("track1").unwrap();
+    gesture(&mut a, (x + 60, y + 14), 0, 0, 1);
+    pick(&mut a, 3, "shift");
+    assert_eq!(
+        a.timeline_ui.picked.iter().copied().collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    pick(&mut a, 2, "ctrl");
+    assert_eq!(a.timeline_ui.picked.len(), 2);
+    a.event(json!({"kind":"down","x":x+60,"y":y+14,"right":true}));
+    check_frame(&mut a, "BusMenu");
+    let q = a.action("busNew");
+    assert_eq!(q["op"], "tracks.group");
+    assert_eq!(q["args"], json!({"trackIds":[1,3],"name":"Bus 1"}));
+    let q = a.action("sendTo70");
+    assert_eq!(rows(&q["args"]["steps"]).len(), 2);
+    assert_eq!(
+        q["args"]["steps"][0]["params"]["destinationEndpointId"],
+        "track:70"
+    );
+    let q = a.action("sendNew");
+    let steps = rows(&q["args"]["steps"]);
+    assert_eq!(steps[0]["method"], "tracks.create");
+    assert_eq!(
+        steps[2]["params"]["destinationEndpointId"]["$ref"],
+        "track:0.id"
+    );
+    // The new bus is selected, so its device chain is what shows.
+    let mut m = kit();
+    m["tracks"].as_array_mut().unwrap().push(
+        json!({"id":71,"name":"Effect bus 1","type":"aux","parentId":null,"volume":0.8,"pan":0.}),
+    );
+    a.event(m);
+    let q =
+        a.event(json!({"kind":"reply","op":"batch.apply","value":{"results":[{"id":71},{},{}]}}));
+    assert_eq!(q["args"]["trackId"], 71);
+    assert!(a.track == 71 && a.timeline_ui.picked.is_empty());
+}
+#[test]
+fn markers_leave_the_bar_numbers_readable() {
+    let mut a = ui();
+    let mut m = example();
+    m["markers"] = json!([{"id":8,"name":"Intro","beat":0.},{"id":9,"name":"Theme","beat":8.},{"id":10,"name":"Bridge gap","beat":16.}]);
+    a.event(m);
+    check_frame(&mut a, "RulerMarkers");
+    let (_, y, _, h) = a.control_bounds("marker9").unwrap();
+    assert!(y >= timeline::RULER + 14 && y + h <= timeline::RULER + 28);
+}
+#[test]
 fn ruler_time_selection_is_independent_of_loop() {
     let mut a = ui();
     a.event(json!({"kind":"down","x":402,"y":110,"shift":true}));
@@ -595,10 +751,10 @@ fn ruler_time_selection_is_independent_of_loop() {
     a.event(snap);
     assert!(a.doc.element_by_id("timeRange").is_some());
     assert_eq!(
-        gesture(&mut a, (258, 110), 144, 0, 1)["op"],
+        gesture(&mut a, (258, 120), 144, 0, 1)["op"],
         "project.setLoopRange"
     );
-    a.event(json!({"kind":"down","x":258,"y":110}));
+    a.event(json!({"kind":"down","x":258,"y":110,"shift":true}));
     let clear = a.event(json!({"kind":"up","x":258,"y":110,"shift":true}));
     assert_eq!(clear["args"], json!({"start":0.,"end":0.}));
 }
@@ -4069,8 +4225,26 @@ fn paint_and_erase_are_one_edit_each() {
     // Undo brings them back selected.
     confirm(&mut a, |e| e.clone_from(kept.as_array().unwrap()));
     assert_eq!(a.notes.selected.iter().copied().collect::<Vec<_>>(), [1, 2]);
-    // In Select a double-click deletes the note under it.
+    // In Select a right-drag erases too, from an empty row or a note.
     a.event(json!({"kind":"key","key":"1"}));
+    let (from, to) = (spot(&a, 71, 0.), center(&a, "note1"));
+    a.event(json!({"kind":"down","right":true,"x":from.0,"y":from.1,"count":1}));
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1}));
+    assert_eq!(a.shown_events().len(), 14);
+    check_frame(&mut a, "RollRightErase");
+    let q = a.event(json!({"kind":"up","x":to.0,"y":to.1}));
+    assert_eq!(q["args"]["eventIds"], json!([1]));
+    assert!(a.context.is_none());
+    assert_eq!(a.tool(), 0);
+    settle(&mut a);
+    // Without a drag the right button still opens the note's menu.
+    let p = center(&a, "note2");
+    a.event(json!({"kind":"down","right":true,"x":p.0,"y":p.1,"count":1}));
+    assert!(a.context.is_none());
+    let q = a.event(json!({"kind":"up","x":p.0+1,"y":p.1}));
+    assert!(q["op"].is_null() && a.context.is_some());
+    a.event(json!({"kind":"key","key":"escape"}));
+    // A double-click deletes the note under it.
     let p = center(&a, "note3");
     assert_eq!(gesture(&mut a, p, 0, 0, 2)["args"]["eventIds"], json!([3]));
 }

@@ -47,9 +47,11 @@ constexpr int kMaxBatchMidiEvents = 16384;
 struct Reference {
     int step = -1;
     juce::StringArray path;
+    juce::String prefix;
 };
 
-/// `{"$ref": "N.field"}`, the only shape a reference takes; a number in the path indexes an array.
+/// `{"$ref": "N.field"}`; a number in the path indexes an array. `track:N.id` names the routing
+/// endpoint of a track an earlier step made.
 std::optional<juce::String> referenceText(const juce::var& value) {
     const auto* object = value.getDynamicObject();
     if (object == nullptr || object->getProperties().size() != 1 || !object->hasProperty("$ref"))
@@ -58,10 +60,11 @@ std::optional<juce::String> referenceText(const juce::var& value) {
 }
 
 std::optional<Reference> parseReference(const juce::String& text) {
-    auto parts = juce::StringArray::fromTokens(text, ".", "");
+    const juce::String prefix = text.startsWith("track:") ? "track:" : "";
+    auto parts = juce::StringArray::fromTokens(text.substring(prefix.length()), ".", "");
     if (parts.size() < 2 || !parts[0].containsOnly("0123456789") || parts[0].isEmpty())
         return std::nullopt;
-    Reference reference{parts[0].getIntValue(), {}};
+    Reference reference{parts[0].getIntValue(), {}, prefix};
     parts.remove(0);
     if (parts.contains(""))
         return std::nullopt;
@@ -156,7 +159,7 @@ HandlerResult validateBatch(const juce::var& input, const RequestContext& contex
                      reference->path, true)["type"]
                     .toString();
             if (type == "integer")
-                return 0;
+                return reference->prefix.isEmpty() ? juce::var(0) : juce::var(reference->prefix + "0");
             if (type == "string")
                 return "ref";
             referenceError = Error{ErrorCode::ValidationFailed,
@@ -204,6 +207,8 @@ HandlerResult batchApply(MagdaApi& api, const juce::var& input, const RequestCon
                 walk(results[static_cast<std::size_t>(reference->step)], reference->path, false);
             if (value.isVoid())
                 missing = text;
+            else if (reference->prefix.isNotEmpty())
+                value = reference->prefix + value.toString();
             return value;
         };
         const auto params = substitute(steps[index]["params"], resolve);

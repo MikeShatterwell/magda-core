@@ -8,13 +8,18 @@ namespace magda {
 // input clock. Hover and transport telemetry must not keep a save waiting.
 struct AutosaveActivity {
     void noteInput(juce::int64 now) {
-        quietAt = now + 1000;
+        quietAt = now + 2500;
     }
 
     void beginCapture(juce::int64 now, juce::int64 remaining) {
-        // Spend at most six seconds of the existing deferral budget, even
-        // when a continuous gesture spans the whole capture.
-        deadline = now + juce::jlimit<juce::int64>(0, 6000, remaining);
+        // Wait for a pause for as long as the save may be deferred. One read
+        // can hold the message thread for 330 ms (18 plug-ins, 2026-12-23).
+        deadline = now + juce::jmax<juce::int64>(0, remaining);
+    }
+
+    // Forced reads mid-gesture are spread out: single hitches, not one long stall.
+    int gapMs(juce::int64 now) const {
+        return now < quietAt ? 500 : 32;
     }
 
     int waitMs(juce::int64 now) const {

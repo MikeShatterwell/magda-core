@@ -279,6 +279,7 @@ impl Workspace {
         if key == "escape" {
             self.rack.panel.draft = None;
             if self.timeline_ui.draft.is_some()
+                || self.timeline_ui.scrub.is_some()
                 || self.notes.draft.is_some()
                 || self.notes.brush.is_some()
             {
@@ -558,6 +559,7 @@ impl Workspace {
             return self.roll_action("rollTool", roll::ORDER[i - 1] as i64);
         }
         match key.as_str() {
+            "`" | "~" => self.action("studioFocus"),
             "spacebar" | "space" => self.action("play"),
             "home" => self.action("home"),
             "v" => self.action("miniScope"),
@@ -898,6 +900,12 @@ impl Workspace {
                 if kind == "drag"
                     && let Some(p) = &self.press
                 {
+                    if p.target == "playhead" {
+                        if (x - p.x).hypot(y - p.y) > 3. || self.timeline_ui.scrub.is_some() {
+                            self.scrub_to(x);
+                        }
+                        return V::Null;
+                    }
                     if p.scrollbar.is_some() {
                         self.move_bar(&p.clone(), x, y);
                         return V::Null;
@@ -1066,10 +1074,12 @@ impl Workspace {
                         let target = self.target(x, y);
                         let (what, k) = split(&target);
                         if self.page == Notes
-                            && matches!(self.tool(), 1 | 4)
+                            && self.clip()["type"] == "midi"
                             && matches!(what, "note" | "pitch")
                         {
                             self.context = None;
+                            self.notes.menu = None;
+                            self.rebuild = true;
                             self.press = Some(self.pressed(target, 0, e));
                             self.roll_down(x, y, true);
                             return V::Null;
@@ -1117,13 +1127,12 @@ impl Workspace {
                                 self.context = Some((x as i32, y as i32));
                             }
                             "lane" | "track" => {
+                                if !self.timeline_ui.picked.contains(&k) {
+                                    self.timeline_ui.picked.clear();
+                                }
                                 self.track = k;
                                 self.group.clear();
                                 self.clip = -1;
-                                self.context = Some((x as i32, y as i32));
-                            }
-                            "note" => {
-                                self.notes.select(k, false, true);
                                 self.context = Some((x as i32, y as i32));
                             }
                             _ => self.context = None,
@@ -1145,6 +1154,7 @@ impl Workspace {
                 let edge = self.edge(what, k, x);
                 self.press = Some(self.pressed(target, edge, e));
                 self.roll_down(x, y, false);
+                self.grab_playhead(yes(&e["shift"]));
             }
             "up" => {
                 self.rack.panel.draft = None;
@@ -1165,11 +1175,13 @@ impl Workspace {
                 if let Some(p) = self.press.take() {
                     self.status.clear();
                     self.rebuild = true;
-                    let reply = if p.revision == id(&self.model["revision"]) {
-                        self.release(p, x, y, yes(&e["shift"]))
-                    } else {
-                        V::Null
-                    };
+                    // Moving the playhead edits nothing, so no change can outdate it.
+                    let reply =
+                        if p.target == "playhead" || p.revision == id(&self.model["revision"]) {
+                            self.release(p, x, y, yes(&e["shift"]))
+                        } else {
+                            V::Null
+                        };
                     // An accepted edit stays drawn until the host confirms it.
                     if reply["op"].is_null() {
                         self.drop_drafts();
@@ -1197,10 +1209,21 @@ impl Workspace {
             target,
         }
     }
-    fn release(&mut self, p: Press, x: f64, y: f64, shift: bool) -> V {
+    fn release(&mut self, mut p: Press, x: f64, y: f64, shift: bool) -> V {
         let dx = x - p.x;
         let dy = y - p.y;
         let drag = dx.hypot(dy) > 3.;
+        if p.target == "playhead" {
+            if let Some(beat) = self.timeline_ui.scrub.take() {
+                self.transport["positionBeats"] = json!(beat);
+                return op("transport.seek", json!({"positionBeats":beat}));
+            }
+            // A click on the line belongs to the lane behind it.
+            p.target = self.target(p.x, p.y);
+            if p.target == "ruler" || p.revision != id(&self.model["revision"]) {
+                return V::Null;
+            }
+        }
         let (what, k) = split(&p.target);
         if let Some(reply) = self.roll_up(&p) {
             return reply;
@@ -1585,6 +1608,11 @@ impl Workspace {
                 return op("workspace.mix", json!({(field):value}));
             }
             "device" => return self.release_slot(&p, x, y),
+            "track" if self.page == Arrange && (p.ctrl || shift) => {
+                self.pick_track(k, shift);
+                return V::Null;
+            }
+            "solo" if p.ctrl => return self.solo_only(k),
             "soundView" if !drag => return self.sound_press(k as usize, x, y, p.clicks),
             "param" if p.clicks >= 2 => return self.rack_action("rackReset", k as usize),
             "param" if !drag && self.params[k as usize]["scale"] == "boolean" => {
@@ -1620,6 +1648,7 @@ impl Workspace {
         self.notes.brush = None;
         self.notes.erased.clear();
         self.timeline_ui.draft = None;
+        self.timeline_ui.scrub = None;
         self.nav.drag = None;
     }
     /// What a drag in progress would set, for the readout beside the pointer.
@@ -1672,6 +1701,7 @@ impl Workspace {
                     format!("{name}   {}", at(self.origin() + n(&e["beat"])))
                 })
             }
+            "playhead" => Some(at(self.timeline_ui.scrub?)),
             "ruler" => {
                 let (a, z) = (self.snap(self.beat(p.x)), self.snap(self.beat(x)));
                 Some(format!("{} to {}", at(a.min(z)), at(a.max(z))))
@@ -1831,6 +1861,16 @@ impl Workspace {
         }
         if what.starts_with("dock") || what == "popout" {
             return self.dock_action(what, k);
+        }
+        if what == "foldTrack" {
+            self.fold_track(k);
+            return V::Null;
+        }
+        if what == "soloAll" {
+            return self.solo_all();
+        }
+        if matches!(what, "busNew" | "sendNew" | "sendTo") {
+            return self.bus_action(what, k);
         }
         if what == "autoGroup" {
             let set = if self.page == Arrange {
@@ -2350,6 +2390,7 @@ impl Workspace {
                 self.graph = Default::default();
                 self.catalog = V::Null;
                 self.group.clear();
+                self.timeline_ui.picked.clear();
                 self.track = k;
                 self.clip = -1;
                 self.notes.reset();
@@ -2366,6 +2407,9 @@ impl Workspace {
                     "arm" => "recordArmed",
                     _ => "soloed",
                 };
+                if let Some(all) = self.switch_picked(k, field) {
+                    return all;
+                }
                 return op(
                     "tracks.update",
                     json!({"trackId":k,(field):!yes(&t[field])}),

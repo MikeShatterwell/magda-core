@@ -3,9 +3,40 @@ use super::*;
 use view::PageMarkup;
 
 impl Workspace {
+    /// Leave a stub for each lane this window already holds, so that a long
+    /// automation curve is not copied into every window on every edit.
+    pub(super) fn thin_lanes(&self, next: &mut V) {
+        let old: std::collections::HashMap<_, _> = rows(&self.model["lanes"])
+            .iter()
+            .map(|l| (id(&l["id"]), l))
+            .collect();
+        for lane in next["lanes"].as_array_mut().into_iter().flatten() {
+            let k = id(&lane["id"]);
+            if old.get(&k).is_some_and(|l| **l == *lane) {
+                *lane = json!({"id":k,"retain":true});
+            }
+        }
+    }
+    fn retain_lanes(&mut self, next: &mut V) {
+        // A held gesture is checked against the old lanes afterwards.
+        let held = self.press.is_some();
+        let Some(old) = self.model["lanes"].as_array_mut() else {
+            return;
+        };
+        let mut old: std::collections::HashMap<_, _> =
+            old.iter_mut().map(|l| (id(&l["id"]), l)).collect();
+        for lane in next["lanes"].as_array_mut().into_iter().flatten() {
+            if yes(&lane["retain"])
+                && let Some(kept) = old.get_mut(&id(&lane["id"]))
+            {
+                *lane = if held { kept.clone() } else { kept.take() };
+            }
+        }
+    }
     // A retained array belongs to the last delivered snapshot for this
     // particular window. Moving it avoids reparsing every note on every mix edit.
     pub(super) fn retain_events(&mut self, next: &mut V) {
+        self.retain_lanes(next);
         let Some(incoming) = next["clips"].as_array_mut() else {
             return;
         };

@@ -73,7 +73,7 @@ class RuinHost final : public juce::Component,
     std::unique_ptr<RuinSurface> surface;
     std::optional<remote::Revision> displayed;
     RuinClips clipCache;
-    juce::Image buffer;
+    RuinCanvas canvas;
     std::unique_ptr<ruin_analysis::Reader> analyzer;
     int songFocus = -1;
     int diskTick = 0;
@@ -1219,15 +1219,14 @@ class RuinHost final : public juce::Component,
         if (surface && !failed && !busy)
             surface->post(data);
     }
-    void receive(juce::var action, juce::Image frame, bool ok) {
+    void receive(juce::var action, RuinFrame frame, bool ok) {
         if (failed)
             return;
         if (!ok)
             return fail();
-        if (frame.isValid() && frame.getBounds() == getLocalBounds()) {
-            buffer = std::move(frame);
-            repaint();
-        }
+        if (frame.width > 0)
+            canvas.apply(frame, *this);
+        pace.note(pace.render, frame.milliseconds);
         if (!action.isObject() || !isVisible() || (floating && !floating->isVisible()))
             return;
         if (auto* stream = remote::LiveEdits::active;
@@ -1890,7 +1889,34 @@ class RuinHost final : public juce::Component,
         }
         deliver(event);
     }
+    // Frames that took longer than two refreshes, and where the time went.
+    struct Pace {
+        double host = 0, render = 0, paint = 0, since = 0;
+        int slow = 0;
+        void note(double& worst, double spent) {
+            worst = juce::jmax(worst, spent);
+            slow += spent > 33.0;
+        }
+        void report(double now) {
+            if (now - since < 10000.0)
+                return;
+            if (slow > 0)
+                juce::Logger::writeToLog(
+                    "[Ruin] " + juce::String(slow) + " slow frames in 10 s. Worst: host " +
+                    juce::String(host, 1) + " ms, render " + juce::String(render, 1) +
+                    " ms, paint " + juce::String(paint, 1) + " ms");
+            *this = {};
+            since = now;
+        }
+    } pace;
     void refreshWorkspace() {
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        sendFrame();
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        pace.note(pace.host, now - began);
+        pace.report(now);
+    }
+    void sendFrame() {
         if (busy || !isVisible() || failed || (floating && !floating->isVisible())) {
             if (floating && !floating->isVisible())
                 analyzer.reset();
@@ -2286,10 +2312,11 @@ class RuinHost final : public juce::Component,
     void paint(juce::Graphics& g) override {
         if (getWidth() <= 0 || getHeight() <= 0 || failed)
             return;
-        if (buffer.getBounds() != getLocalBounds())
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        if (canvas.bounds() != getLocalBounds())
             g.fillAll(juce::Colour(0xff0d141f));
-        if (buffer.isValid())
-            g.drawImageAt(buffer, 0, 0);
+        canvas.draw(g);
+        pace.note(pace.paint, juce::Time::getMillisecondCounterHiRes() - began);
     }
 
   public:
@@ -2308,7 +2335,7 @@ class RuinHost final : public juce::Component,
         if (!create || !destroy || !send || !pixels)
             return;
         surface = std::make_unique<RuinSurface>(
-            create, destroy, send, pixels, [this](juce::var action, juce::Image image, bool ok) {
+            create, destroy, send, pixels, [this](juce::var action, RuinFrame image, bool ok) {
                 receive(std::move(action), std::move(image), ok);
             });
         diagnostics = remote::makeLiveDiagnosticsSource(e, remote::makeLiveMeterSource(e));

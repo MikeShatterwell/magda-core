@@ -92,6 +92,10 @@ pub(super) struct Timeline {
     pub position: Option<(f64, f64, i32)>,
     pub track_type: usize,
     pub after_create: Option<i64>,
+    /// Track headers chosen together with Ctrl or Shift.
+    pub picked: std::collections::BTreeSet<i64>,
+    pub soloed: Vec<i64>,
+    pub new_bus: bool,
     pub notes: Option<usize>,
     /// Piano roll row height, or 0 for the default.
     pub key: i32,
@@ -100,6 +104,8 @@ pub(super) struct Timeline {
     /// The key and scale card is open.
     pub scales: bool,
     pub draft: Option<curves::Draft>,
+    /// Where a drag holds the playhead, until the button is let go.
+    pub scrub: Option<f64>,
     /// Lane readings that changed since the last paint.
     pub read: Vec<String>,
     pub now: std::collections::HashMap<i64, String>,
@@ -349,6 +355,57 @@ impl Workspace {
             self.position_tracks();
         }
     }
+    /// The playhead in song beats, as drawn.
+    pub(super) fn position(&self) -> f64 {
+        self.timeline_ui
+            .scrub
+            .unwrap_or_else(|| n(&self.transport["positionBeats"]))
+    }
+    pub(super) fn on_playhead(&self, x: f64, reach: f64) -> bool {
+        let at = self.at(self.position() - self.origin());
+        at >= self.left() as f64 && (x - at).abs() <= reach
+    }
+    /// The lower half of the ruler sets the loop. The rest moves the playhead.
+    pub(super) fn on_loop_strip(&self, y: f64) -> bool {
+        y >= (self.ruler_top() + 20) as f64
+    }
+    /// Turn a plain press on the ruler or the playhead into moving the playhead.
+    pub(super) fn grab_playhead(&mut self, shift: bool) {
+        let Some(p) = &self.press else { return };
+        if shift || p.ctrl || p.alt || self.editing.is_some() {
+            return;
+        }
+        let near = match input::split(&p.target).0 {
+            "ruler" => self.on_playhead(p.x, 7.),
+            "lane" => {
+                if self.page != Arrange
+                    || self.tool() != 0
+                    || p.clicks > 1
+                    || !self.on_playhead(p.x, 4.)
+                {
+                    return;
+                }
+                true
+            }
+            _ => return,
+        };
+        if !near && self.on_loop_strip(p.y) {
+            return;
+        }
+        // A press elsewhere on the ruler brings the playhead to it at once.
+        let x = p.x;
+        if let Some(p) = &mut self.press {
+            p.target = "playhead".into();
+        }
+        if !near {
+            self.scrub_to(x);
+        }
+    }
+    pub(super) fn scrub_to(&mut self, x: f64) {
+        let x = x.clamp(self.left() as f64, self.end() as f64);
+        self.timeline_ui.scrub = Some(self.snap(self.beat(x)).max(0.) + self.origin());
+        self.rebuild = true;
+    }
     // Content moves away from a resting pointer. Its highlight returns with
     // the next move, and is repainted wherever that element has gone.
     fn drop_hover(&mut self) {
@@ -435,8 +492,7 @@ impl Workspace {
             let area = (left, RULER, right - left, height - 10);
             raster::shift_time(&mut self.frame, self.w, area, dx);
             // The playhead moves with the bars but overhangs both edges.
-            let beat = n(&self.transport["positionBeats"]);
-            let x = self.at(beat).round() as i32;
+            let x = self.at(self.position()).round() as i32;
             for edge in [left, end] {
                 if (x - edge).abs() < 14 || (x + dx - edge).abs() < 14 {
                     self.strips
