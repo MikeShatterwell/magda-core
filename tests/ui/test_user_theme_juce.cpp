@@ -104,6 +104,7 @@ class UserThemeTest final : public juce::UnitTest {
             expect(loaded->palette[idx(ColourRole::TEXT_PRIMARY)] ==
                    darkBase[idx(ColourRole::TEXT_PRIMARY)]);
             expect(loaded->warnings.size() == 2, "one unknown key + one bad colour");
+            expect(loaded->applied == 2, "only the two valid roles count as applied");
         }
 
         beginTest("base:light inherits the light table");
@@ -137,6 +138,25 @@ class UserThemeTest final : public juce::UnitTest {
             expect(!loadThemeFile(file).has_value());
             file.deleteFile();
             expect(!loadThemeFile(file).has_value(), "non-existent file");
+        }
+
+        beginTest("A JSON object that sets no role reports nothing applied, and size is capped");
+        {
+            auto file = juce::File::createTempFile(".json");
+            file.replaceWithText(R"({"lanes": [1, 2], "colours": {"bogusRole": "#123456"}})");
+            const auto loaded = loadThemeFile(file);
+            expect(loaded.has_value());
+            expect(loaded->applied == 0, "import refuses a file like this");
+            file.replaceWithText(R"({"syntaxColours": {"dslTokenKeyword": "#0055AA"}})");
+            expect(loadThemeFile(file)->applied == 1, "a syntax colour alone is a theme");
+            {
+                juce::FileOutputStream out(file);
+                expect(out.openedOk() && out.setPosition(kMaxThemeFileBytes));
+                out.writeByte(' ');
+            }
+            expect(file.getSize() > kMaxThemeFileBytes);
+            expect(!loadThemeFile(file).has_value(), "oversized file is not read");
+            file.deleteFile();
         }
 
         beginTest("Template round-trips to an identical base palette");

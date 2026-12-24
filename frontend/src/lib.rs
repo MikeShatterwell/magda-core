@@ -429,7 +429,7 @@ impl Workspace {
             }
         }
         // Drawing goes on while an earlier note is still being confirmed.
-        if self.roll_survives(&data)
+        if (self.roll_survives(&data) || self.dialog_press())
             && let Some(p) = self.press.as_mut()
         {
             p.revision = id(&data["revision"]);
@@ -444,6 +444,8 @@ impl Workspace {
             self.form = None;
             self.modulation = Default::default();
             self.console = Default::default();
+            self.sound.forget();
+            self.visuals.clear();
             self.recent = Default::default();
             self.studio.data = V::Null;
             self.close_gallery();
@@ -494,7 +496,7 @@ impl Workspace {
             self.context = None;
             self.graph.remove = false;
             self.route = V::Null;
-            if self.music.open {
+            if self.music.open && !(concurrent && self.music.keep_draft()) {
                 self.music = Default::default();
                 self.status = "Project changed. Reopen Music to review the current content.".into();
             }
@@ -1353,7 +1355,7 @@ impl Workspace {
     }
 }
 
-// A null return means failure. Never let an unwind cross a native stack frame.
+// A null return ends the session. Never let an unwind cross a native stack frame.
 #[unsafe(no_mangle)]
 pub extern "C" fn magda_ui_create(version: i32) -> *mut shell::Shell {
     if version != 2 {
@@ -1381,17 +1383,25 @@ pub unsafe extern "C" fn magda_ui_event(
     state: *mut shell::Shell,
     input: *const c_char,
 ) -> *const c_char {
-    catch_unwind(AssertUnwindSafe(|| {
-        if input.is_null() {
-            return None;
-        }
-        let ui = unsafe { state.as_mut() }?;
+    let (Some(ui), false) = (unsafe { state.as_mut() }, input.is_null()) else {
+        return std::ptr::null();
+    };
+    let reply = catch_unwind(AssertUnwindSafe(|| {
         let reply =
             ui.event(serde_json::from_slice(unsafe { CStr::from_ptr(input) }.to_bytes()).ok()?);
-        ui.result = if reply.is_null() {
-            CString::default()
+        if reply.is_null() {
+            Some(CString::default())
         } else {
-            CString::new(reply.to_string()).ok()?
+            CString::new(reply.to_string()).ok()
+        }
+    }));
+    catch_unwind(AssertUnwindSafe(|| {
+        ui.result = match reply {
+            Ok(Some(text)) => {
+                ui.good(false);
+                text
+            }
+            failed => ui.fault(false, &cause(failed.err()))?,
         };
         Some(ui.result.as_ptr())
     }))
@@ -1399,17 +1409,47 @@ pub unsafe extern "C" fn magda_ui_event(
     .flatten()
     .unwrap_or_default()
 }
+// The host ends the session on null. One panic answers with a reply it can
+// carry on from, and null is kept for faults that keep coming.
+fn cause(panic: Option<Box<dyn std::any::Any + Send>>) -> String {
+    let Some(panic) = panic else {
+        return "The interface could not answer.".into();
+    };
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "The interface stopped unexpectedly.".into())
+}
 /// # Safety
 /// Borrow the opaque BGRA pixels only until the next call on this exclusive handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn magda_ui_pixels(state: *mut shell::Shell, w: i32, h: i32) -> *const u8 {
-    catch_unwind(AssertUnwindSafe(|| {
-        let ui = unsafe { state.as_mut() }?;
-        if w <= 0 || h <= 0 || (w, h) != ui.size() {
+    let size = usize::try_from(w)
+        .ok()
+        .zip(usize::try_from(h).ok())
+        .and_then(|(w, h)| w.checked_mul(h)?.checked_mul(4))
+        .filter(|size| *size > 0);
+    let (Some(ui), Some(size)) = (unsafe { state.as_mut() }, size) else {
+        return std::ptr::null();
+    };
+    let frame = catch_unwind(AssertUnwindSafe(|| {
+        if (w, h) != ui.size() {
             return None;
         }
         let frame = ui.render()?;
-        (frame.len() == w as usize * h as usize * 4).then_some(frame.as_ptr())
+        (frame.len() == size).then_some(frame.as_ptr())
+    }));
+    // The host copies this many bytes, so a failed frame still hands it that many.
+    catch_unwind(AssertUnwindSafe(|| match frame {
+        Ok(Some(frame)) => {
+            ui.good(true);
+            Some(frame)
+        }
+        failed => {
+            ui.fault(true, &cause(failed.err()))?;
+            Some(ui.spare(size).as_ptr())
+        }
     }))
     .ok()
     .flatten()

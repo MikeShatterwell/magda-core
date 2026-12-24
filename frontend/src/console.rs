@@ -7,6 +7,8 @@ use view::PageMarkup;
 pub(super) struct Console {
     pub data: V,
     pub draft: Option<Edit>,
+    // A reply to a request made before Close must not bring the dialog back.
+    pub wanted: bool,
     scroll: usize,
     choices: V,
     selected: Option<usize>,
@@ -19,6 +21,9 @@ impl Console {
             self.draft = None;
             self.error.clear();
             self.scroll = 0;
+        }
+        if !self.wanted {
+            return;
         }
         if !s(&data["error"]).is_empty() {
             self.error = s(&data["error"]).to_owned();
@@ -61,7 +66,10 @@ impl Workspace {
         let d = &c.data;
         let request = |mode: &str| op("workspace.console", json!({"mode":mode}));
         match key {
-            "chatOpen" => return request("open"),
+            "chatOpen" => {
+                c.wanted = true;
+                return request("open");
+            }
             "chatProvider" if !yes(&d["busy"]) => return request("providers"),
             "chatBack" => {
                 c.choices = V::Null;
@@ -81,6 +89,7 @@ impl Workspace {
                 c.selected = key[10..].parse().ok();
             }
             "chatClose" | "chatOutside" => {
+                c.wanted = false;
                 c.choices = V::Null;
                 c.data = V::Null;
                 c.error.clear();

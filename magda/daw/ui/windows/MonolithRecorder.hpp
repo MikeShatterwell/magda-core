@@ -338,16 +338,18 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
     juce::File take, output;
     juce::ChildProcess worker;
     bool recording = false, processing = false;
-    double started = 0;
+    double started = 0, building = 0;
+    // A take is at most five minutes. A build still running after ten is stuck.
+    static constexpr double kBuildLimitMs = 600000.0;
 
     void update(const juce::String& message) {
         status.setText(message, juce::dontSendNotification);
-        record.setButtonText(recording ? "Stop & build" : "Record master");
+        record.setButtonText(processing ? "Cancel build"
+                                        : recording ? "Stop & build" : "Record master");
         record.setColour(juce::TextButton::buttonColourId,
-                         juce::Colour(recording ? 0xffbd4047 : 0xff24695e));
+                         juce::Colour(recording || processing ? 0xffbd4047 : 0xff24695e));
         history.setEnabled(!processing && !recording && history.getNumItems() > 0);
         refreshSampleControls();
-        record.setEnabled(!processing);
         rebuild.setEnabled(!processing && !recording && take.existsAsFile());
         reveal.setEnabled(!processing && output.existsAsFile());
         raw.setEnabled(!recording && take.existsAsFile());
@@ -368,11 +370,21 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             "--gap-db", juce::String(-gate.getSelectedId()),
             "--key",    pitch.getSelectedId() == 1 ? juce::String("keep") : pitch.getText()};
         processing = worker.start(args, 0);
+        building = juce::Time::getMillisecondCounterHiRes();
         update(processing ? "Removing silence and levelling slices..."
                           : "Cannot start Python. Raw take saved.");
     }
+    // The raw take is already on disk, so stopping the build loses nothing.
+    void stopBuild(const juce::String& message) {
+        worker.kill();
+        processing = false;
+        output = {};
+        update(message);
+    }
 
     void toggle() {
+        if (processing)
+            return stopBuild("Build cancelled. Raw take saved.");
         auto* engine = TrackManager::getInstance().getAudioEngine();
         if (recording) {
             recording = false;
@@ -431,6 +443,9 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
                                   : error);
             }
             scan(output);
+        } else if (processing &&
+                   juce::Time::getMillisecondCounterHiRes() - building > kBuildLimitMs) {
+            stopBuild("Build timed out. Raw take saved.");
         }
     }
 
@@ -632,7 +647,7 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             stopPreview();
         if (action == "record" && !recording && !processing)
             toggle();
-        else if (action == "stop" && recording)
+        else if (action == "stop" && (recording || processing))
             toggle();
         else if (action == "rebuild" && rebuild.isEnabled())
             build();

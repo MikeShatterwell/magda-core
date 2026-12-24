@@ -52,6 +52,9 @@ pub(super) struct Sound {
     mouse: Option<(i32, i32)>,
     first: usize,
     beat: u8,
+    /// Frames still owed after the last change. Readings refresh every third.
+    settle: u8,
+    playhead: f64,
     pub shown: HashMap<&'static str, String>,
 }
 fn level(db: f64) -> f32 {
@@ -121,7 +124,15 @@ impl Sound {
             ..Default::default()
         };
     }
-    fn spectra(&mut self, data: &V) {
+    /// Another project is another song. Keep the layout, drop what was heard.
+    pub fn forget(&mut self) {
+        self.energy.clear();
+        self.first = 0;
+        self.clear();
+    }
+    /// Whether the picture changed.
+    fn spectra(&mut self, data: &V) -> bool {
+        let mut moved = !self.tracks.is_empty();
         for v in self.tracks.values_mut().flatten() {
             *v = (*v - 0.05).max(0.);
         }
@@ -132,12 +143,16 @@ impl Sound {
             }
         }
         self.tracks.retain(|_, line| line.iter().any(|&v| v > 0.));
+        moved |= !self.tracks.is_empty();
         if let Some(stereo) = data["stereo"].as_array() {
-            self.phase = stereo
+            let phase: Vec<_> = stereo
                 .iter()
                 .map(|v| v.as_f64().map(|v| v as f32))
                 .collect();
+            moved |= phase != self.phase;
+            self.phase = phase;
         }
+        moved
     }
 }
 
@@ -176,56 +191,79 @@ impl Workspace {
             self.sound.health = data["health"].clone();
             self.rebuild |= self.sound.loads;
         }
+        // The host sends a frame of silence too. Painting each one keeps an
+        // idle page uploading the whole surface, so follow what changed.
+        let mut moved = false;
         if data.is_object() {
+            moved = self.visuals.active();
             self.visuals.read(data, pulse);
+            moved |= self.visuals.active();
             let line = self.visuals.line();
             let s = &mut self.sound;
+            moved |= s.ceiling.len() != 96;
             s.ceiling.resize(96, 0.);
             for (p, v) in s.ceiling.iter_mut().zip(line) {
-                *p = (*p - 0.0012).max(v);
+                let next = (*p - 0.0012).max(v);
+                moved |= next != *p;
+                *p = next;
             }
             if data["dots"].is_array() {
                 let fixed = |v: &V| (n(v) / 32767.) as f32;
-                s.dots.push_front(
-                    rows(&data["dots"])
-                        .chunks_exact(2)
-                        .take(256)
-                        .map(|p| (fixed(&p[0]), fixed(&p[1])))
-                        .collect(),
-                );
+                let dots: Vec<_> = rows(&data["dots"])
+                    .chunks_exact(2)
+                    .take(256)
+                    .filter_map(|p| Some((fixed(p.first()?), fixed(p.get(1)?))))
+                    .collect();
+                moved |= s.dots.len() < 5 || s.dots.iter().any(|d| *d != dots);
+                s.dots.push_front(dots);
                 s.dots.truncate(5);
             } else {
-                s.dots.pop_back();
+                moved |= s.dots.pop_back().is_some();
             }
             if let Some(v) = data["peak"].as_f64() {
-                s.peak = Some(s.peak.unwrap_or(v).max(v));
+                let peak = Some(s.peak.unwrap_or(v).max(v));
+                moved |= peak != s.peak;
+                s.peak = peak;
             }
             if pulse {
                 s.beat = s.beat.wrapping_add(1);
+                // Rows past the end of either history draw as silence.
+                moved |= s.fall.iter().any(|row| *row != line)
+                    || (s.fall.len() < WATERFALL && line != [0.; 96]);
                 s.fall.push_front(line);
                 s.fall.truncate(WATERFALL);
                 if s.beat.is_multiple_of(2) {
-                    s.loud.push_back(
-                        ["momentary", "short"].map(|k| data[k].as_f64().map(|v| v as f32)),
-                    );
+                    let loud = ["momentary", "short"].map(|k| data[k].as_f64().map(|v| v as f32));
+                    moved |= s.loud.iter().any(|v| *v != loud)
+                        || (s.loud.len() < 720 && loud != [None; 2]);
+                    s.loud.push_back(loud);
                     if s.loud.len() > 720 {
                         s.loud.pop_front();
                     }
                 }
                 if yes(&self.transport["playing"]) {
                     let key = (n(&self.transport["positionBeats"]) * 2.) as i32;
-                    s.energy
-                        .insert(key, line.iter().copied().fold(0., f32::max));
+                    let heard = line.iter().copied().fold(0., f32::max);
+                    moved |= s.energy.insert(key, heard) != Some(heard);
                 }
             }
             for key in ["momentary", "short", "integrated", "correlation"] {
+                moved |= s.data[key] != data[key];
                 s.data[key] = data[key].clone();
             }
-            self.visuals.dirty = true;
+            let playhead = n(&self.transport["positionBeats"]);
+            moved |= std::mem::replace(&mut s.playhead, playhead) != playhead;
         }
         if spectra.is_object() {
-            self.sound.spectra(spectra);
+            moved |= self.sound.spectra(spectra);
+        }
+        let s = &mut self.sound;
+        if moved {
+            s.settle = 3;
+        }
+        if s.settle > 0 {
             self.visuals.dirty = true;
+            s.settle -= u8::from(pulse && !moved);
         }
     }
     fn gutter(&self) -> i32 {

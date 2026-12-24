@@ -61,28 +61,37 @@ class Map {
     }
 
   public:
-    void annotate(const juce::var& devices) {
-        bool found = false;
+    // Device rows are built once for every view. Mark the samplers while they are new.
+    static void flag(const juce::var& devices) {
         if (auto* list = devices.getArray())
             for (auto& entry : *list) {
                 auto path =
                     remote::toChainNodePath(remote::devicePathFromJson(entry["devicePath"]));
-                if (!path || !supported(*path))
-                    continue;
-                entry.getDynamicObject()->setProperty("sampler", true);
-                if (current != path)
-                    continue;
-                found = true;
-                shown = sampler_edits::zones(*path);
-                juce::Array<juce::var> items;
-                for (const auto& z : shown)
-                    items.add(encode(z));
-                entry.getDynamicObject()->setProperty("sampleMap", items);
+                if (path && supported(*path))
+                    entry.getDynamicObject()->setProperty("sampler", true);
             }
-        if (!found) {
-            current.reset();
-            shown.clear();
+    }
+    // The open sample map belongs to this view, so its zones go on a copy of the shared row.
+    juce::var overlay(const juce::var& devices) {
+        const auto* list = devices.getArray();
+        for (int i = 0; current && list && i < list->size(); ++i) {
+            const auto& entry = list->getReference(i);
+            auto path = remote::toChainNodePath(remote::devicePathFromJson(entry["devicePath"]));
+            if (current != path || !supported(*path))
+                continue;
+            shown = sampler_edits::zones(*path);
+            juce::Array<juce::var> items;
+            for (const auto& z : shown)
+                items.add(encode(z));
+            auto own = entry.clone();
+            own.getDynamicObject()->setProperty("sampleMap", items);
+            juce::Array<juce::var> rows(*list);
+            rows.set(i, own);
+            return rows;
         }
+        current.reset();
+        shown.clear();
+        return devices;
     }
     bool apply(const juce::var& args) {
         const auto mode = args["mode"].toString();

@@ -40,7 +40,8 @@ std::string resolveBaseId(const juce::var& baseVar, std::vector<std::string>& wa
 // colour and syntax maps share exactly one code path.
 template <typename PaletteT, typename FindFn>
 void applyColourMap(const juce::DynamicObject& source, PaletteT& palette, FindFn&& find,
-                    const char* roleKind, std::vector<std::string>& warnings) {
+                    const char* roleKind, std::vector<std::string>& warnings,
+                    std::size_t& applied) {
     for (const auto& entry : source.getProperties()) {
         const auto key = entry.name.toString();
         const auto role = find(key);
@@ -56,6 +57,7 @@ void applyColourMap(const juce::DynamicObject& source, PaletteT& palette, FindFn
             continue;
         }
         palette[static_cast<std::size_t>(*role)] = colour->getARGB();
+        ++applied;
     }
 }
 
@@ -92,11 +94,12 @@ std::optional<LoadedTheme> loadThemeFromText(const juce::String& text, std::stri
         theme.name = theme.id;
 
     if (auto* colours = obj->getProperty("colours").getDynamicObject())
-        applyColourMap(*colours, theme.palette, &findColourRole, "colour", theme.warnings);
+        applyColourMap(*colours, theme.palette, &findColourRole, "colour", theme.warnings,
+                       theme.applied);
 
     if (auto* syntax = obj->getProperty("syntaxColours").getDynamicObject())
         applyColourMap(*syntax, theme.syntaxPalette, &findSyntaxColourRole, "syntax",
-                       theme.warnings);
+                       theme.warnings, theme.applied);
 
     return theme;
 }
@@ -120,7 +123,7 @@ const FactoryThemeAsset kFactoryThemeAssets[] = {
 }  // namespace
 
 std::optional<LoadedTheme> loadThemeFile(const juce::File& file) {
-    if (!file.existsAsFile())
+    if (!file.existsAsFile() || file.getSize() > kMaxThemeFileBytes)
         return std::nullopt;
 
     return loadThemeFromText(file.loadFileAsString(),
@@ -161,6 +164,8 @@ std::vector<ThemeFileEntry> scanUserThemes() {
         return entries;
 
     for (const auto& file : dir.findChildFiles(juce::File::findFiles, false, "*.json")) {
+        if (file.getSize() > kMaxThemeFileBytes)
+            continue;
         ThemeFileEntry entry;
         entry.id = file.getFileNameWithoutExtension().toStdString();
         entry.file = file;

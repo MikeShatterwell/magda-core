@@ -13,6 +13,7 @@
 #include "magda/daw/ui/windows/RuinParameters.hpp"
 #include "magda/daw/ui/windows/RuinPads.hpp"
 #include "magda/daw/ui/windows/RuinPattern.hpp"
+#include "magda/daw/ui/windows/RuinProjection.hpp"
 #include "magda/daw/ui/windows/RuinExplore.hpp"
 #include "magda/daw/ui/windows/RuinFlow.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
@@ -264,13 +265,16 @@ class RuinWorkspaceTest final : public juce::UnitTest {
         beginTest("Only unchanged MIDI arrays are reused between desktop frames");
         {
             magda::RuinClips cache;
+            magda::RuinClips::View view;
             magda::ClipInfo clip;
             clip.id = 4;
             clip.midiNotes.emplace_back().noteNumber = 63;
+            auto whole = [&](magda::ClipId) { return magda::RuinClips::whole(clip, nullptr); };
             auto project = [&] {
-                auto entry = cache.append(clip, nullptr);
+                cache.begin();
+                cache.append(clip, nullptr);
                 cache.finish();
-                return entry;
+                return view.choose(cache, whole)[0];
             };
             expectEquals(project()["notes"].size(), 1);
             clip.name = "Edited";
@@ -283,6 +287,71 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             expectEquals(project()["midiEvents"].size(), 2);
             cache.finish();
             expectEquals(project()["midiEvents"].size(), 2);
+        }
+        beginTest("Views share one clip projection and each still starts from a full copy");
+        {
+            magda::RuinClips cache;
+            magda::RuinClips::View main, panel, late;
+            magda::ClipInfo clip;
+            clip.id = 9;
+            clip.midiNotes.emplace_back().noteNumber = 60;
+            int built = 0;
+            bool present = true;
+            auto whole = [&](magda::ClipId) {
+                ++built;
+                return present ? magda::RuinClips::whole(clip, nullptr) : juce::var();
+            };
+            auto build = [&] {
+                cache.begin();
+                cache.append(clip, nullptr);
+                cache.finish();
+            };
+            build();
+            const auto first = main.choose(cache, whole)[0];
+            const auto second = panel.choose(cache, whole)[0];
+            expectEquals(built, 1);
+            expect(first.getDynamicObject() == second.getDynamicObject());
+            expectEquals(first["notes"].size(), 1);
+            build();
+            expect(static_cast<bool>(main.choose(cache, whole)[0]["retainMidi"]));
+            expect(static_cast<bool>(panel.choose(cache, whole)[0]["retainMidi"]));
+            expectEquals(built, 1);
+            // Shown again on the same build, a view still holds what it was sent.
+            expect(static_cast<bool>(main.choose(cache, whole)[0]["retainMidi"]));
+            // A view that opens later has nothing retained, so it needs the events.
+            expectEquals(late.choose(cache, whole)[0]["notes"].size(), 1);
+            expectEquals(built, 2);
+            // The panel misses the build with the edit and still gets the new events.
+            clip.midiNotes.front().noteNumber = 61;
+            build();
+            expectEquals(static_cast<int>(main.choose(cache, whole)[0]["notes"][0]["note"]), 61);
+            build();
+            expect(static_cast<bool>(main.choose(cache, whole)[0]["retainMidi"]));
+            expectEquals(static_cast<int>(panel.choose(cache, whole)[0]["notes"][0]["note"]), 61);
+            // Removed and restored with equal events is a new clip to every view.
+            cache.begin();
+            cache.finish();
+            expectEquals(main.choose(cache, whole).size(), 0);
+            build();
+            expectEquals(main.choose(cache, whole)[0]["notes"].size(), 1);
+            // A clip that vanished before a view could copy it is left out, then sent whole.
+            clip.midiNotes.front().noteNumber = 62;
+            build();
+            present = false;
+            expectEquals(main.choose(cache, whole).size(), 0);
+            present = true;
+            build();
+            expectEquals(static_cast<int>(main.choose(cache, whole)[0]["notes"][0]["note"]), 62);
+            // Audio rows carry no retained events: every view takes the one shared row.
+            magda::ClipInfo audio;
+            audio.id = 10;
+            audio.content = magda::AudioClipModel{};
+            cache.begin();
+            auto& row = cache.append(audio, nullptr);
+            cache.finish();
+            expect(row.version == 0 && row.full.isObject());
+            expect(main.choose(cache, whole)[0].getDynamicObject() == row.full.getDynamicObject());
+            expect(panel.choose(cache, whole)[0].getDynamicObject() == row.full.getDynamicObject());
         }
         beginTest("Late disk observations cannot attach to a different open project");
         {
@@ -1015,20 +1084,171 @@ class RustDesktopTest final : public juce::UnitTest {
             const auto ask = []() {
                 return bus::question("Changes", "Project", "Save", "Discard", "Cancel");
             };
+            auto oldReveal = std::move(bus::reveal);
+            int revealed = 0;
+            bus::reveal = [&] { ++revealed; };
             bus::waitForChoice = {};
             expectEquals(ask(), 0);
+            // Nobody was asked: the caller must not take this 0 for a Cancel.
+            expect(!bus::asked);
+            expectEquals(revealed, 1);
             for (int choice : {0, 1, 2}) {
                 bus::waitForChoice = [&](const auto& n) {
                     expectEquals(ask(), 0);
+                    expect(!bus::asked);
                     bus::respond(n->id, choice);
                 };
+                revealed = 0;
                 expectEquals(ask(), choice);
+                // A Cancel the person chose counts as asked, unlike the nested refusal.
+                expect(bus::asked);
+                expectEquals(revealed, 1);
                 expect(bus::pending.empty());
             }
             bus::waitForChoice = [](const auto&) {};
+            revealed = 0;
             expectEquals(ask(), 0);
+            expect(!bus::asked);
+            expectEquals(revealed, 0);
             expect(bus::pending.empty());
             bus::waitForChoice = std::move(oldWait);
+            bus::reveal = std::move(oldReveal);
+        }
+        beginTest("A lost surface answers every decision and keeps progress notices");
+        {
+            namespace bus = magda::ruin_prompts;
+            int permission = -1, removal = -1, cancelled = 0;
+            juce::StringArray shown;
+            bus::post("Remote access", "Allow?", "Allow", {}, "Deny",
+                      [&](int choice) { permission = choice; });
+            auto work = bus::post("Export", "Working", {}, {}, "Cancel", [&](int) { ++cancelled; },
+                                  true);
+            bus::post("Plug-in missing", "Details", "OK");
+            bus::post("Delete tracks", "Sure?", "Delete", {}, "Cancel",
+                      [&](int choice) { removal = choice; });
+            bus::abandon([&](const bus::Notice& notice) { shown.add(notice.title); });
+            expectEquals(permission, 0);
+            expectEquals(removal, 0);
+            expect(shown == juce::StringArray{"Plug-in missing"});
+            expectEquals(cancelled, 0);
+            expectEquals(static_cast<int>(bus::pending.size()), 1);
+            expect(bus::pending.front() == work);
+            bus::finish(work);
+            expect(bus::pending.empty());
+
+            magda::RuinRestarts restarts;
+            expect(restarts.allow(0.0));
+            expect(restarts.allow(1000.0));
+            expect(!restarts.allow(2000.0));
+            expect(restarts.allow(2000.0 + magda::RuinRestarts::windowMs + 1.0));
+        }
+        beginTest("A section of the shared projection is rebuilt only when its topics moved");
+        {
+            namespace p = magda::ruin_projection;
+            using Topic = magda::remote::Topic;
+            using Changes = std::vector<magda::remote::ChangeSource::Change>;
+            p::Topics topics;
+            expect(topics.moved({Topic::Clips}, {}));
+            auto at = topics.stamp(5);
+            expect(!topics.moved({Topic::Clips, Topic::Devices, Topic::Automation}, at));
+            expect(!topics.settled(6));
+            // A selection click bumps the revision and leaves every heavy section alone.
+            topics.note(Changes{{Topic::Selection, 6, false}}, 6);
+            expect(topics.settled(6));
+            expect(!topics.moved({Topic::Clips, Topic::Devices, Topic::Automation}, at));
+            topics.note(Changes{{Topic::Clips, 7, false}}, 7);
+            expect(topics.moved({Topic::Project, Topic::Clips}, at));
+            expect(!topics.moved({Topic::Project, Topic::Devices}, at));
+            // A handler marks one revision ahead. A build that lands between the mark
+            // and the commit must still see the change afterwards.
+            topics.note(Changes{{Topic::Devices, 8, false}}, 7);
+            const auto between = topics.stamp(7);
+            expect(topics.moved({Topic::Devices}, between));
+            expect(!topics.moved({Topic::Devices}, topics.stamp(8)));
+            // A parameter move marks its topic with no bump at all.
+            const auto idle = topics.stamp(8);
+            topics.note(Changes{{Topic::Devices, 8, false}}, 8);
+            expect(topics.moved({Topic::Devices}, idle));
+            // A project boundary moves everything, whatever it lists.
+            const auto before = topics.stamp(8);
+            topics.note(Changes{{Topic::Project, 9, true}}, 9);
+            expect(topics.moved({Topic::Automation}, before));
+            expect(!topics.moved({Topic::Automation}, topics.stamp(9)));
+
+            magda::remote::ChangeSource source;
+            magda::remote::Revision rev = 3;
+            auto shared = p::Shared::watch(source, [&] { return rev; });
+            expect(shared->needsAll(3, 0, -1) && !shared->current(3, 0, -1));
+            shared->commit(3, 0, -1);
+            expect(shared->current(3, 0, -1) && shared->build == 1);
+            expect(!shared->current(3, 1, -1) && shared->needsAll(3, 1, -1));
+            expect(!shared->current(3, 0, 2) && shared->needsAll(3, 0, 2));
+            // Until the change source reports a bump, nothing is known about it.
+            rev = 4;
+            source.markChanged(Topic::Selection, 4);
+            expect(!shared->current(4, 0, -1) && shared->needsAll(4, 0, -1));
+            source.flush();
+            expect(!shared->needsAll(4, 0, -1));
+            shared->commit(4, 0, -1);
+            shared->stale = true;
+            expect(!shared->current(4, 0, -1) && shared->needsAll(4, 0, -1));
+            shared->commit(4, 0, -1);
+            // A waveform still loading asks for the clips again, once a second.
+            shared->pendingPeaks = true;
+            shared->peaksAt = 1000.0;
+            expect(!shared->retryPeaks(1500.0) && shared->current(4, 0, -1));
+            expect(shared->retryPeaks(2100.0));
+            expect(!shared->current(4, 0, -1) && !shared->needsAll(4, 0, -1));
+            expect(!shared->retryPeaks(4000.0));
+            shared.reset();
+            source.markChanged(Topic::Clips, 5);
+            source.flush();
+        }
+        beginTest("Waveform peaks are read once for each source range and thumbnail");
+        {
+            struct Thumb {
+                mutable int queries = 0;
+                juce::int64 hash = 1;
+                double total = 2.0;
+                int getNumChannels() const {
+                    return 2;
+                }
+                juce::int64 getHashCode() const {
+                    return hash;
+                }
+                double getTotalLength() const {
+                    return total;
+                }
+                void getApproximateMinMax(double, double, int, float& low, float& high) const {
+                    ++queries;
+                    low = -1.0f;
+                    high = 0.25f;
+                }
+            } thumb;
+            magda::ruin_projection::Peaks peaks;
+            const auto first = peaks.read("a.wav", 0.0, 1.0, thumb);
+            expectEquals(first.size(), 256);
+            expectEquals(static_cast<int>(first[0]), 255);
+            expectEquals(thumb.queries, 512);
+            peaks.read("a.wav", 0.0, 1.0, thumb);
+            expectEquals(thumb.queries, 512);
+            peaks.read("a.wav", 0.5, 1.0, thumb);
+            expectEquals(thumb.queries, 1024);
+            expectEquals(peaks.size(), 2);
+            // The file was decoded again: same address, new content.
+            thumb.hash = 2;
+            peaks.read("a.wav", 0.0, 1.0, thumb);
+            expectEquals(thumb.queries, 1536);
+            thumb.total = 3.0;
+            peaks.read("a.wav", 0.0, 1.0, thumb);
+            expectEquals(thumb.queries, 2048);
+            peaks.sweep();
+            expectEquals(peaks.size(), 2);
+            peaks.read("a.wav", 0.5, 1.0, thumb);
+            peaks.sweep();
+            expectEquals(peaks.size(), 1);
+            peaks.forget("a.wav", 0.5, 1.0);
+            expectEquals(peaks.size(), 0);
         }
         beginTest("Ruin indexes a disposable sound folder with explicit confirmation");
         {

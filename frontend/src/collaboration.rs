@@ -191,6 +191,23 @@ impl Workspace {
             _ => false,
         }
     }
+    // These dialogs act on their own state alone, so a held button outlives a
+    // project change. Losing it drops Cancel while an agent is committing.
+    pub(super) fn dialog_press(&self) -> bool {
+        let Some(p) = &self.press else { return false };
+        [
+            (self.notices.data.is_object(), "notice"),
+            (self.models.data.is_object(), "model"),
+            (self.controllers.data.is_object(), "ctl"),
+            (self.clients.data.is_object(), "client"),
+            (self.providers.is_object(), "provider"),
+            (self.recent.data.is_object(), "recent"),
+            (self.console.data.is_object(), "chat"),
+        ]
+        .iter()
+        .find(|dialog| dialog.0)
+        .is_some_and(|dialog| p.target.starts_with(dialog.1))
+    }
     pub(super) fn compatible_field(&self, next: &V) -> bool {
         match self.editing.as_deref() {
             Some("Track name") => {

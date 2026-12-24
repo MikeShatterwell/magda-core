@@ -531,8 +531,14 @@ pub struct Shell {
     saved: V,
     w: i32,
     h: i32,
+    /// What recent failed events and failed frames have cost. See `FAULT`.
+    faults: [u32; 2],
     pub result: CString,
 }
+
+// A fault costs this much and each good call pays one back, so a third fault
+// within a few hundred calls still ends the session for the host to take over.
+const FAULT: u32 = 256;
 
 /// Replies that open or fill a dialog of the frame.
 const FRAME_KINDS: [&str; 20] = [
@@ -586,6 +592,7 @@ impl Shell {
             saved: V::Null,
             w: 0,
             h: 0,
+            faults: [0; 2],
             result: CString::default(),
         }
     }
@@ -721,6 +728,11 @@ impl Shell {
             }
         }
         if let Some(name) = reply["op"].as_str() {
+            // A window can ask for a dialog that the frame shows.
+            if reply["args"]["mode"] == "open" {
+                self.chrome.console.wanted |= name == "workspace.console";
+                self.chrome.models.wanted |= name == "workspace.models";
+            }
             self.asked.insert(name.to_owned(), region);
             self.owner = region;
             let action =
@@ -1567,6 +1579,36 @@ impl Shell {
         }
         self.all = false;
         (self.frame.len() == size).then_some(&self.frame)
+    }
+
+    pub fn good(&mut self, frame: bool) {
+        let cost = &mut self.faults[usize::from(frame)];
+        *cost = cost.saturating_sub(1);
+    }
+    /// Carry on after a panic or a failed frame: let go of what was held and
+    /// draw everything again. `None` once faults come too close together.
+    pub fn fault(&mut self, frame: bool, cause: &str) -> Option<CString> {
+        let cost = &mut self.faults[usize::from(frame)];
+        *cost = cost.saturating_add(FAULT);
+        if *cost > 2 * FAULT {
+            return None;
+        }
+        (self.press, self.grab, self.drop, self.all) = (None, None, None, true);
+        self.fed.retain(|k| self.panes.contains_key(k));
+        self.dialog = self.dialog.filter(|k| self.fed.contains(k));
+        for w in std::iter::once(&mut self.chrome).chain(self.panes.values_mut()) {
+            w.press = None;
+            w.rebuild = true;
+        }
+        let paint = !frame && self.w > 0 && self.h > 0;
+        CString::new(json!({"paint":paint,"fault":cause}).to_string()).ok()
+    }
+    /// The last whole frame while it still fits, else the backdrop.
+    pub fn spare(&mut self, size: usize) -> &[u8] {
+        if self.frame.len() != size {
+            self.frame = [27, 20, 16, 255].repeat(size / 4);
+        }
+        &self.frame
     }
 }
 

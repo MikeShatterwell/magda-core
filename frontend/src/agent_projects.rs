@@ -94,53 +94,93 @@ fn artifacts(v: &mut V) {
         }
     }
 }
+// Nothing prunes the folder for certain and it is read every two seconds, so
+// a pass opens at most this many of the newest records.
+const RECORDS: usize = 256;
+/// What each record held when last read. An unchanged file is not opened again.
+#[derive(Default)]
+struct Scan {
+    seen: HashMap<PathBuf, (SystemTime, u64, Option<V>)>,
+}
+fn seconds(time: std::io::Result<SystemTime>) -> Option<i64> {
+    let since = time.ok()?.duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_secs()).ok()
+}
+#[cfg(test)]
 fn read_activity(dir: &Path, stamp: i64) -> Vec<V> {
-    let Ok(files) = fs::read_dir(dir) else {
-        return vec![];
-    };
-    let mut jobs = vec![];
-    for entry in files.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json")
-            || !entry.file_type().is_ok_and(|ty| ty.is_file())
-        {
-            continue;
-        }
-        let Ok(file) = fs::File::open(path) else {
-            continue;
+    Scan::default().read(dir, stamp)
+}
+impl Scan {
+    fn read(&mut self, dir: &Path, stamp: i64) -> Vec<V> {
+        let before = std::mem::take(&mut self.seen);
+        let Ok(files) = fs::read_dir(dir) else {
+            return vec![];
         };
-        let Some(modified) = file
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        else {
-            continue;
-        };
-        let age = stamp - modified.as_secs() as i64;
-        if !(-60..86400).contains(&age) {
-            continue;
-        }
-        let Ok(mut v) = serde_json::from_reader::<_, V>(file.take(32768)) else {
-            continue;
-        };
-        if s(&v["name"]).is_empty()
-            || s(&v["folder"]).is_empty()
-            || !(0..=stamp + 60).contains(&id(&v["started"]))
-            || !(0..=stamp + 60).contains(&id(&v["updated"]))
-        {
-            continue;
-        }
-        if active(&v) {
-            if age > 45 {
-                v["phase"] = json!("interrupted");
-                v["updated"] = json!(modified.as_secs());
+        // The listing's own times are free. They only rule old records out.
+        let mut recent = vec![];
+        for entry in files.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
             }
-        } else if !matches!(s(&v["phase"]), "complete" | "failed") {
-            continue;
+            let listed = entry.metadata().ok().filter(fs::Metadata::is_file);
+            if let Some(at) = listed.and_then(|m| seconds(m.modified()))
+                && (-60..86400).contains(&(stamp - at))
+            {
+                recent.push((at, path));
+            }
         }
-        jobs.push(v);
+        recent.sort_unstable_by(|a, b| b.cmp(a));
+        recent.truncate(RECORDS);
+        let mut jobs = vec![];
+        for (_, path) in recent {
+            let Ok(data) = fs::metadata(&path) else {
+                continue;
+            };
+            let (Ok(modified), size) = (data.modified(), data.len()) else {
+                continue;
+            };
+            let record = match before.get(&path) {
+                Some((time, length, record)) if (*time, *length) == (modified, size) => {
+                    record.clone()
+                }
+                _ => fs::File::open(&path)
+                    .ok()
+                    .and_then(|f| serde_json::from_reader::<_, V>(f.take(32768)).ok()),
+            };
+            self.seen.insert(path, (modified, size, record.clone()));
+            if let Some(v) = record
+                && let Some(at) = seconds(Ok(modified))
+                && let Some(v) = current(v, stamp, at)
+            {
+                jobs.push(v);
+            }
+        }
+        collapse(jobs)
     }
+}
+/// A record as it stands at `stamp`, when it is one to show.
+fn current(mut v: V, stamp: i64, modified: i64) -> Option<V> {
+    let age = stamp - modified;
+    if !(-60..86400).contains(&age)
+        || s(&v["name"]).is_empty()
+        || s(&v["folder"]).is_empty()
+        || !(0..=stamp + 60).contains(&id(&v["started"]))
+        || !(0..=stamp + 60).contains(&id(&v["updated"]))
+    {
+        return None;
+    }
+    if active(&v) {
+        if age > 45 {
+            v["phase"] = json!("interrupted");
+            v["updated"] = json!(modified);
+        }
+    } else if !matches!(s(&v["phase"]), "complete" | "failed") {
+        return None;
+    }
+    Some(v)
+}
+fn collapse(mut jobs: Vec<V>) -> Vec<V> {
     jobs.sort_by_key(|v| {
         (
             !active(v),
@@ -201,8 +241,9 @@ impl Reader {
         let thread = thread::Builder::new()
             .name("MAGDA agent projects".into())
             .spawn(move || {
+                let mut scan = Scan::default();
                 loop {
-                    let jobs = read_activity(&dir, now());
+                    let jobs = scan.read(&dir, now());
                     if let Err(mpsc::TrySendError::Disconnected(_)) = out.try_send(jobs) {
                         break;
                     }
@@ -765,6 +806,51 @@ mod checks {
             2
         );
         assert!(read_activity(&root, stamp + 86500).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn unchanged_records_are_not_read_again_and_a_crowded_folder_is_capped() {
+        let root =
+            std::env::temp_dir().join(format!("magda-scan-{}-{}", std::process::id(), now()));
+        fs::create_dir(&root).unwrap();
+        let stamp = now();
+        let record = |name: &str| {
+            json!({"phase":"complete","started":stamp-120,"updated":stamp,"name":name,"agent":"Composer","folder":"D:/Mix"}).to_string()
+        };
+        let touch = |path: &Path, time: SystemTime| {
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(time).unwrap();
+        };
+        let path = root.join("first.json");
+        fs::write(&path, record("One")).unwrap();
+        let mut scan = Scan::default();
+        assert_eq!(scan.read(&root, stamp)[0]["name"], "One");
+
+        // Same time and size, so the record comes from memory and not the file.
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&path, record("Two")).unwrap();
+        touch(&path, time);
+        assert_eq!(scan.read(&root, stamp)[0]["name"], "One");
+        assert_eq!(read_activity(&root, stamp)[0]["name"], "Two");
+        touch(&path, time + Duration::from_secs(30));
+        assert_eq!(scan.read(&root, stamp)[0]["name"], "Two");
+
+        // A record past its day is neither opened nor remembered.
+        let old = root.join("old.json");
+        fs::write(&old, record("Old")).unwrap();
+        touch(&old, time - Duration::from_secs(2 * 86400));
+        assert_eq!(scan.read(&root, stamp).len(), 1);
+        assert!(!scan.seen.contains_key(&old));
+
+        for i in 0..RECORDS + 4 {
+            fs::write(root.join(format!("{i}.json")), record("More")).unwrap();
+        }
+        scan.read(&root, stamp);
+        assert_eq!(scan.seen.len(), RECORDS);
+        assert!(scan.seen.contains_key(&path));
+        fs::remove_file(&path).unwrap();
+        scan.read(&root, stamp);
+        assert!(!scan.seen.contains_key(&path));
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -46,6 +46,7 @@
 #include "RuinPattern.hpp"
 #include "RuinPlugins.hpp"
 #include "RuinProject.hpp"
+#include "RuinProjection.hpp"
 #include "RuinPrompts.hpp"
 #include "RuinSampler.hpp"
 #include "RuinScan.hpp"
@@ -64,6 +65,7 @@ class RuinHost final : public juce::Component,
                        public juce::FileDragAndDropTarget,
                        public AppCommandLink,
                        private juce::ComponentListener,
+                       private juce::ChangeListener,
                        private juce::KeyListener {
     MainWindow& window;
     juce::Component& previous;
@@ -73,7 +75,16 @@ class RuinHost final : public juce::Component,
     juce::DynamicLibrary library;
     std::unique_ptr<RuinSurface> surface;
     std::optional<remote::Revision> displayed;
-    RuinClips clipCache;
+    // Detached views take the main window's projection, so it is built once for all.
+    std::shared_ptr<ruin_projection::Shared> projection = ruin_projection::Shared::watch(
+        service.changes(), [&source = service] { return source.currentRevision(); });
+    RuinClips::View clipView;
+    std::uint64_t shownBuild = 0, shownDevices = 0;
+    // The model changed with no revision or topic to show for it.
+    void invalidate() {
+        displayed.reset();
+        projection->stale = true;
+    }
     RuinCanvas canvas;
     std::unique_ptr<ruin_analysis::Reader> analyzer;
     int songFocus = -1;
@@ -359,7 +370,7 @@ class RuinHost final : public juce::Component,
                     if (!ok)
                         self->configDraft = draft;
                     else
-                        self->displayed.reset();
+                        self->invalidate();
                     self->deliver(reply);
                 });
             });
@@ -367,7 +378,8 @@ class RuinHost final : public juce::Component,
     }
     ruin_controllers::Session controllers;
     ruin_sampler::Map samplerMap;
-    ruin_pattern::Editor patterns;
+    // Guards pattern edits against the device rows of the shared projection.
+    std::shared_ptr<ruin_pattern::Editor> patterns = std::make_shared<ruin_pattern::Editor>();
     ruin_access::Tree accessibility;
     bool accessibilityDirty = true;
     int accessibilityTick = 0;
@@ -394,15 +406,39 @@ class RuinHost final : public juce::Component,
     bool busy = false;
     bool deciding = false;
     juce::String lastToast;
+    // A decision is waiting. A minimised window must come back so it can be made.
+    void reveal() {
+        if (floating)
+            return;
+        if (window.isMinimised())
+            window.setMinimised(false);
+        window.toFront(true);
+    }
+    int raisedNotice = 0;
+    void raiseForNotice() {
+        if (ruin_prompts::pending.empty())
+            return;
+        const auto& front = *ruin_prompts::pending.front();
+        // Raise once for each notice, and never for progress, so minimising again holds.
+        if (front.working || front.id == raisedNotice)
+            return;
+        raisedNotice = front.id;
+        reveal();
+    }
     void waitForChoice(const ruin_prompts::Ticket& ticket) {
 #if JUCE_MODAL_LOOPS_PERMITTED
-        if (!isShowing() || failed || deciding)
+        if (failed || deciding)
+            return;
+        raisedNotice = ticket->id;
+        reveal();
+        if (!isShowing())
             return;
         juce::ScopedValueSetter<bool> waiting(deciding, true);
         juce::ScopedValueSetter<bool> acceptInput(busy, false);
         showNotice();
         auto* loop = juce::MessageManager::getInstance();
-        while (!failed && isShowing() && !ruin_prompts::pending.empty() &&
+        // Minimising must not answer for the person, so only a hidden workspace ends the wait.
+        while (!failed && isVisible() && window.isVisible() && !ruin_prompts::pending.empty() &&
                ruin_prompts::pending.front() == ticket && loop->runDispatchLoopUntil(16)) {
         }
         ruin_prompts::finish(ticket);
@@ -413,9 +449,10 @@ class RuinHost final : public juce::Component,
     juce::String settingsAtOpen;
 
     std::shared_ptr<int> viewRevision = std::make_shared<int>(0);
-    int lastViewRevision = -1;
     std::unique_ptr<juce::KeyPressMappingSet> defaults;
     std::shared_ptr<std::atomic<int>> mediaRequest = std::make_shared<std::atomic<int>>(0);
+    // Its own counter: starting a preview must not drop a folder listing in flight.
+    std::shared_ptr<std::atomic<int>> previewRequest = std::make_shared<std::atomic<int>>(0);
     std::unique_ptr<juce::ThreadPool> mediaWorker;
     std::unique_ptr<ruin_media::Preview> preview;
     juce::String agentPreview;
@@ -424,6 +461,7 @@ class RuinHost final : public juce::Component,
         agentPreview.clear();
         auditioning = false;
         ++*mediaRequest;
+        ++*previewRequest;
         preview.reset();
     }
     std::optional<remote::Revision> frozenRevision;
@@ -701,15 +739,39 @@ class RuinHost final : public juce::Component,
             return;
         }
         if (mode == "play") {
-            auto reply = message("preview");
-            double duration = 0;
-            if (auto* io = engine.getAudioIO(); io && File::isAbsolutePath(path)) {
-                if (!preview)
-                    preview = std::make_unique<ruin_media::Preview>(*io);
-                duration = preview->play(File(path), static_cast<float>(args["gain"]));
+            auto* io = engine.getAudioIO();
+            if (!io || !File::isAbsolutePath(path)) {
+                auto reply = message("preview");
+                reply.getDynamicObject()->setProperty("duration", 0.0);
+                return deliver(reply);
             }
-            reply.getDynamicObject()->setProperty("duration", duration);
-            deliver(reply);
+            if (!preview)
+                preview = std::make_unique<ruin_media::Preview>(*io);
+            preview->stop();
+            auto generation = previewRequest;
+            const auto request = ++*generation;
+            if (!mediaWorker)
+                mediaWorker = std::make_unique<juce::ThreadPool>(1);
+            // Opening a file on a sleeping or network drive can take seconds.
+            mediaWorker->addJob([self = SafePointer<RuinHost>(this), generation, request,
+                                 file = File(path), gain = static_cast<float>(args["gain"])] {
+                if (*generation != request)
+                    return;
+                auto reader = std::make_shared<std::unique_ptr<juce::AudioFormatReader>>();
+                if (file.existsAsFile() && ruin_media::isAudio(file)) {
+                    juce::AudioFormatManager formats;
+                    formats.registerBasicFormats();
+                    reader->reset(formats.createReaderFor(file));
+                }
+                juce::MessageManager::callAsync([self, generation, request, reader, gain] {
+                    if (!self || *generation != request || !self->preview)
+                        return;
+                    auto reply = message("preview");
+                    reply.getDynamicObject()->setProperty(
+                        "duration", self->preview->play(std::move(*reader), gain));
+                    self->deliver(reply);
+                });
+            });
         }
     }
     // The workspace names every note to hold. Anything it stops naming is released.
@@ -764,19 +826,39 @@ class RuinHost final : public juce::Component,
     static juce::File dockFile() {
         return paths::dataDir().getChildFile("Workspaces").getChildFile("Ruin-current.json");
     }
+    // File::replaceWithText renames its temp file in even after a short write, so a
+    // full disk would truncate the layout. Keep the old file unless all of it landed.
+    static bool replaceLayout(const juce::File& file, const juce::String& text) {
+        juce::TemporaryFile temp(file, juce::TemporaryFile::useHiddenFile);
+        {
+            juce::FileOutputStream out(temp.getFile());
+            if (!out.openedOk() || !out.writeText(text, false, false, "\r\n"))
+                return false;
+            out.flush();
+            if (out.getStatus().failed())
+                return false;
+        }
+        return temp.overwriteTargetFileWithTemporary();
+    }
     void openPanel(const juce::var& args) {
         const int page = args["page"];
         if (floating || page < 0 || page > 14)
             return;
         auto& panel = panels[page];
+        // A panel whose surface stopped can only paint its last frame. Build it again.
+        if (panel && static_cast<RuinHost*>(panel->getContentComponent())->failed)
+            panel.reset();
         if (!panel) {
             panel = std::make_unique<FloatingPanel>("MAGDA / " + args["title"].toString());
             auto view = std::make_unique<RuinHost>(window, engine, service, panel.get());
             if (!view->surface) {
                 panel.reset();
+                ruin_prompts::toast("This panel could not open. See the log for details.", 4000);
                 return;
             }
             view->viewRevision = viewRevision;
+            view->projection = projection;
+            view->patterns = patterns;
             view->models = models;
             view->scanner = scanner;
             view->plugins = plugins;
@@ -805,8 +887,21 @@ class RuinHost final : public juce::Component,
         failed = true;
         if (recorder)
             recorder->detachDesktop();
+        if (floating) {
+            juce::Logger::writeToLog("[Ruin] A detached panel stopped after an error");
+            ruin_prompts::toast("A detached panel stopped after an error. Open it again.", 5000);
+            return showWorkspace(false);
+        }
         juce::Logger::writeToLog("[Ruin] Workspace unavailable, restoring previous view");
         showWorkspace(false);
+        // Nobody can answer in a surface that is gone. Messages move to native boxes.
+        ruin_prompts::abandon([](const ruin_prompts::Notice& notice) {
+            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::InfoIcon, notice.title,
+                                                   notice.body);
+        });
+        // The owner replaces this host, so it must be off the stack first.
+        if (onFailure)
+            juce::MessageManager::callAsync(onFailure);
     }
     // Translate the host command catalogue on demand. Retain the actual callbacks
     // for submenus (including extension commands) instead of parsing translated titles.
@@ -867,11 +962,13 @@ class RuinHost final : public juce::Component,
                     juce::String selected, status;
                     if (importing) {
                         auto dest = dir.getChildFile(file.getFileName());
-                        if (!file.hasFileExtension("json") || file.getSize() > 4 * 1024 * 1024 ||
-                            !loadThemeFile(file) ||
-                            ThemeManager::isBuiltInTheme(
-                                file.getFileNameWithoutExtension().toStdString()))
+                        const auto theme =
+                            file.hasFileExtension("json") ? loadThemeFile(file) : std::nullopt;
+                        if (!theme || ThemeManager::isBuiltInTheme(
+                                          file.getFileNameWithoutExtension().toStdString()))
                             status = "Invalid theme or reserved name.";
+                        else if (theme->applied == 0)
+                            status = "No theme colours found in this file.";
                         else if (file != dest && dest.exists())
                             status = "Name in use. Rename the file.";
                         else if (file != dest &&
@@ -1200,7 +1297,7 @@ class RuinHost final : public juce::Component,
                     if (file.existsAsFile() && !static_cast<bool>(args["replace"]))
                         put(reply, "error", "Layout already exists. Choose Replace to update it.");
                     else if (base.createDirectory().failed() ||
-                             !file.replaceWithText(juce::JSON::toString(args["layout"])))
+                             !replaceLayout(file, juce::JSON::toString(args["layout"])))
                         put(reply, "error", "Could not save this layout.");
                     else
                         put(reply, "saved", true);
@@ -1221,9 +1318,21 @@ class RuinHost final : public juce::Component,
         if (surface && !failed && !busy)
             surface->post(data);
     }
+    // Counts frames of receive() on the stack. Shared, because an action may delete this.
+    std::shared_ptr<int> entered = std::make_shared<int>(0);
+    struct Entered {
+        std::shared_ptr<int> depth;
+        explicit Entered(std::shared_ptr<int> count) : depth(std::move(count)) {
+            ++*depth;
+        }
+        ~Entered() {
+            --*depth;
+        }
+    };
     void receive(juce::var action, RuinFrame frame, bool ok) {
         if (failed)
             return;
+        const Entered inside(entered);
         if (!ok)
             return fail();
         if (frame.width > 0)
@@ -1272,7 +1381,7 @@ class RuinHost final : public juce::Component,
         if (!floating && action["dock"].isObject()) {
             const auto file = dockFile();
             if (file.getParentDirectory().createDirectory().failed() ||
-                !file.replaceWithText(juce::JSON::toString(action["dock"], true)))
+                !replaceLayout(file, juce::JSON::toString(action["dock"], true)))
                 juce::Logger::writeToLog("[Ruin] Could not save the window layout");
         }
         if (action.hasProperty("sessionVisible"))
@@ -1306,6 +1415,12 @@ class RuinHost final : public juce::Component,
         }
         if (!ruin_prompts::pending.empty())
             return;
+        // An earlier action is inside a nested message loop. A second one would
+        // change the model in the middle of the first.
+        if (busy) {
+            ruin_prompts::toast("Still working. Try again in a moment.", 2000);
+            return;
+        }
         if (op == "workspace.monolith") {
             const auto& args = action["args"];
             const auto mode = args["mode"].toString();
@@ -1322,11 +1437,13 @@ class RuinHost final : public juce::Component,
             if (action["args"]["field"] == "ir")
                 stopPreview();
             bool ok = false;
-            if (displayed == service.currentRevision() &&
+            // The pattern guard holds the newest device rows. This view must show them.
+            if (shownDevices == projection->devicesBuild &&
+                displayed == service.currentRevision() &&
                 displayed ==
                     static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]))) {
                 juce::ScopedValueSetter<bool> guard(busy, true);
-                ok = patterns.apply(action["args"]);
+                ok = patterns->apply(action["args"]);
             }
             if (!ok)
                 ruin_prompts::toast(
@@ -1566,7 +1683,7 @@ class RuinHost final : public juce::Component,
                 ProjectManager::getInstance().setKeyScale(
                     static_cast<int>(args["root"]), static_cast<int>(args["quality"]), scale,
                     static_cast<bool>(args["lock"]));
-            displayed.reset();
+            invalidate();
             refreshWorkspace();
             return;
         }
@@ -1576,7 +1693,7 @@ class RuinHost final : public juce::Component,
             if (displayed != service.currentRevision() || displayed != revision ||
                 !ruin_automation::write(action["args"]))
                 ruin_prompts::toast("The automation changed first. Try the edit again.", 3000);
-            displayed.reset();
+            invalidate();
             refreshWorkspace();
             return;
         }
@@ -1588,7 +1705,7 @@ class RuinHost final : public juce::Component,
                 window.selectWorkspaceRange({{static_cast<double>(action["args"]["start"])},
                                              {static_cast<double>(action["args"]["end"])}});
             }
-            displayed.reset();
+            invalidate();
             refreshWorkspace();
             return;
         }
@@ -1803,44 +1920,141 @@ class RuinHost final : public juce::Component,
 
     // Reuse decoded source peaks. Ruin decides how and where to draw them.
     ruin_pads::Samples padSamples;
-    bool pendingPeaks = false;
-    int peakRetry = 0;
-    void addPeaks(juce::var& clips) {
-        pendingPeaks = false;
-        if (auto* list = clips.getArray()) {
-            for (auto& clip : *list) {
-                if (clip["audio"].isObject())
-                    ruin_wave::append(clip);
-                const auto audio = clip["audio"];
-                const auto path = audio["source"]["path"].toString();
-                if (path.isEmpty())
-                    continue;
-                auto* thumb = AudioThumbnailManager::getInstance().getThumbnail(path);
-                if (!thumb)
-                    continue;
-                if (!thumb->isFullyLoaded()) {
-                    pendingPeaks = true;
-                    continue;
-                }
-                const double start = audio["sourceStartSeconds"];
-                const double length = audio["sourceLengthSeconds"];
-                if (length <= 0)
-                    continue;
-                juce::Array<juce::var> peaks;
-                constexpr int bins = 256;
-                for (int i = 0; i < bins; ++i) {
-                    float peak = 0;
-                    for (int c = 0; c < juce::jmin(2, thumb->getNumChannels()); ++c) {
-                        float low = 0, high = 0;
-                        thumb->getApproximateMinMax(start + i * length / bins,
-                                                    start + (i + 1) * length / bins, c, low, high);
-                        peak = juce::jmax(peak, std::abs(low), std::abs(high));
-                    }
-                    peaks.add(juce::roundToInt(juce::jlimit(0.f, 1.f, peak) * 255));
-                }
-                clip.getDynamicObject()->setProperty("peaks", peaks);
-            }
+    void addPeaks(juce::var& clip) {
+        if (clip["audio"].isObject())
+            ruin_wave::append(clip);
+        const auto audio = clip["audio"];
+        const auto path = audio["source"]["path"].toString();
+        if (path.isEmpty())
+            return;
+        auto* thumb = AudioThumbnailManager::getInstance().getThumbnail(path);
+        const double start = audio["sourceStartSeconds"];
+        const double length = audio["sourceLengthSeconds"];
+        if (!thumb || !std::isfinite(start) || !std::isfinite(length) || length <= 0)
+            return;
+        if (!thumb->isFullyLoaded()) {
+            projection->pendingPeaks = true;
+            projection->peaks.forget(path, start, length);
+            return;
         }
+        clip.getDynamicObject()->setProperty("peaks",
+                                             projection->peaks.read(path, start, length, *thumb));
+    }
+    const juce::String& pictureFor(const juce::String& name) {
+        auto& known = projection->pictures;
+        auto found = known.find(name);
+        if (found == known.end()) {
+            const auto file = plugin_thumbs::fileFor(name);
+            found = known
+                        .emplace(name, file.existsAsFile() ? file.getFullPathName() : juce::String())
+                        .first;
+        }
+        return found->second;
+    }
+    // A picture was taken. Look again for the ones that were missing.
+    void changeListenerCallback(juce::ChangeBroadcaster*) override {
+        if (std::erase_if(projection->pictures,
+                          [](const auto& item) { return item.second.isEmpty(); }) > 0)
+            projection->devicesDue = true;
+    }
+    // Every view shares one projection of a revision. A section is rebuilt only when
+    // one of its topics moved, or when something changed that no topic reports.
+    void rebuild(remote::Revision rev, const remote::RequestContext& context) {
+        using Topic = remote::Topic;
+        namespace h = remote::handlers;
+        auto& shared = *projection;
+        auto& api = engine.getMagdaApi();
+        // Topics reach listeners up to 33 ms after a bump. Ask now rather than rebuild all.
+        if (rev != shared.revision && !shared.topics.settled(rev))
+            service.changes().flush();
+        const bool all = shared.needsAll(rev, *viewRevision, songFocus);
+        juce::NamedValueSet base;
+        base.set("revision", static_cast<juce::int64>(rev));
+        auto project = h::projectGet(api, {}, context).value;
+        const auto& info = ProjectManager::getInstance().getCurrentProjectInfo();
+        ruin_settings::put(project, "keyScale", info.keyScale);
+        ruin_settings::put(project, "keyLock", info.keyLock);
+        base.set("project", project);
+        base.set("ost", ruin_song::current.snapshot(
+                            ProjectManager::getInstance().getCurrentProjectFile()));
+        const auto selection = window.exportTimeSelection();
+        auto& config = Config::getInstance();
+        base.set("preferences", ruin_settings::preferences(config));
+        base.set("appearance", appearance());
+        base.set("leftWidth", config.getLeftPanelWidth());
+        base.set("rightWidth", config.getRightPanelWidth());
+        base.set("lowerHeight", config.getBottomPanelHeight());
+        base.set("rangeStart", selection.start.value);
+        base.set("rangeEnd", selection.end.value);
+        auto trackRows = h::tracksList(api, {}, context).value;
+        if (auto* list = trackRows.getArray())
+            for (auto& row : *list)
+                if (auto* track = TrackManager::getInstance().getTrack(int(row["id"]))) {
+                    ruin_settings::put(row, "flowOutput", track->audioOutputDevice);
+                    if (track->multiOutLink)
+                        ruin_settings::put(row, "sourceTrack", track->multiOutLink->sourceTrackId);
+                    juce::Array<juce::var> sends;
+                    for (const auto& send : track->sends)
+                        if (send.enabled && send.destTrackId != INVALID_TRACK_ID) {
+                            auto item = ruin_settings::object();
+                            ruin_settings::put(item, "target", send.destTrackId);
+                            ruin_settings::put(item, "gain", send.level);
+                            ruin_settings::put(item, "pre", send.preFader);
+                            sends.add(item);
+                        }
+                    ruin_settings::put(row, "flowSends", sends);
+                }
+        base.set("tracks", trackRows);
+        base.set("selection", h::selectionGet(api, {}, context).value);
+        base.set("markers", markers());
+        shared.base = std::move(base);
+        if (all || shared.clipsDue ||
+            shared.topics.moved({Topic::Project, Topic::Tracks, Topic::Clips, Topic::Transport,
+                                 Topic::Session},
+                                shared.clipsAt)) {
+            shared.clipsAt = shared.topics.stamp(rev);
+            shared.pendingPeaks = false;
+            shared.peaksAt = juce::Time::getMillisecondCounterHiRes();
+            const auto* tempo = api.project().tempoMap();
+            shared.clips.begin();
+            for (const auto& track : api.tracks().getTracks())
+                for (const auto id : api.clips().getClipsOnTrack(track.id))
+                    if (const auto* clip = api.clips().getClip(id)) {
+                        auto& row = shared.clips.append(*clip, tempo);
+                        if (row.version == 0)
+                            addPeaks(row.full);
+                    }
+            shared.clips.finish();
+            shared.peaks.sweep();
+        }
+        if (all || shared.devicesDue ||
+            shared.topics.moved({Topic::Project, Topic::Tracks, Topic::Devices},
+                                shared.devicesAt)) {
+            shared.devicesAt = shared.topics.stamp(rev);
+            const auto graph = h::devicesList(api, {}, context).value;
+            ruin_sampler::Map::flag(graph["devices"]);
+            patterns->annotate(graph["devices"]);
+            padSamples.annotate(graph["devices"], graph["pads"]);
+            if (const auto* devices = graph["devices"].getArray())
+                for (auto device : *devices)
+                    if (device["format"].toString() != "internal")
+                        if (const auto& picture = pictureFor(device["name"].toString());
+                            picture.isNotEmpty())
+                            ruin_settings::put(device, "picture", picture);
+            shared.graph = graph;
+            shared.devicesBuild = shared.build + 1;
+        }
+        if (all || shared.topics.moved({Topic::Project, Topic::Tracks, Topic::Devices,
+                                        Topic::Automation, Topic::Transport},
+                                       shared.automationAt)) {
+            shared.automationAt = shared.topics.stamp(rev);
+            const auto lanes = h::automationListLanes(api, {}, context).value;
+            const auto clips = h::automationListClips(api, {}, context).value;
+            ruin_automation::annotate(lanes, clips);
+            shared.lanes = lanes;
+            shared.automationClips = clips;
+        }
+        shared.commit(rev, *viewRevision, songFocus);
     }
     juce::String lastNotice;
     bool showNotice() {
@@ -1933,9 +2147,17 @@ class RuinHost final : public juce::Component,
         pace.report(now);
     }
     void sendFrame() {
-        if (busy || !isVisible() || failed || (floating && !floating->isVisible())) {
+        // A minimised window is visible but not showing. Nobody sees its frames.
+        const bool hidden = floating ? !floating->isShowing() : !isShowing();
+        if (busy || failed || hidden) {
             if (floating && !floating->isVisible())
                 analyzer.reset();
+            if (!floating && !failed && isVisible() && window.isMinimised()) {
+                raiseForNotice();
+                // Playback can start from a controller or an agent while nobody looks.
+                if (agentPreview.isNotEmpty() && (engine.isPlaying() || engine.isRecording()))
+                    stopPreview();
+            }
             return;
         }
         // Input, playback and visualizers run at display cadence. Keep slow
@@ -2027,21 +2249,16 @@ class RuinHost final : public juce::Component,
         namespace h = remote::handlers;
         auto& api = engine.getMagdaApi();
         auto rev = service.currentRevision();
-        if (songFocus != ruin_song::current.focus) {
-            songFocus = ruin_song::current.focus;
+        songFocus = ruin_song::current.focus;
+        if (pulse)
+            projection->retryPeaks(now);
+        // Another view may already have built this revision. Then this one only takes it.
+        if (!projection->current(rev, *viewRevision, songFocus) || shownBuild != projection->build)
             displayed.reset();
-        }
-        if (lastViewRevision != *viewRevision) {
-            lastViewRevision = *viewRevision;
-            displayed.reset();
-        }
-        if (pulse && pendingPeaks && ++peakRetry >= 24) {
-            peakRetry = 0;
-            displayed.reset();
-        }
+        const bool snapshot = displayed != rev;
         if (pulse)
             sampleDisk();
-        auto frame = message(displayed == rev ? "tick" : "snapshot");
+        auto frame = message(snapshot ? "snapshot" : "tick");
         ruin_settings::put(frame, "uiPulse", pulse);
         if (sound.isObject())
             ruin_settings::put(frame, "sound", sound);
@@ -2097,7 +2314,7 @@ class RuinHost final : public juce::Component,
         obj.setProperty("transport", transport);
         obj.setProperty("mix", masterState());
         obj.setProperty("meters", h::metersRead(api, {}, context).value);
-        if (displayed != rev || (pulse && sessionVisible && ++sessionTick >= 5)) {
+        if (snapshot || (pulse && sessionVisible && ++sessionTick >= 5)) {
             sessionTick = 0;
             obj.setProperty("session", h::sessionGet(api, {}, context).value);
             obj.setProperty("capture", h::sessionRecordingCapabilities(api, {}, context).value);
@@ -2113,82 +2330,25 @@ class RuinHost final : public juce::Component,
             }
             obj.setProperty("recordings", jobs);
         }
-        if (displayed != rev) {
-            obj.setProperty("revision", static_cast<juce::int64>(rev));
-            obj.setProperty("project", h::projectGet(api, {}, context).value);
-            const auto& info = ProjectManager::getInstance().getCurrentProjectInfo();
-            auto project = frame["project"];
-            ruin_settings::put(project, "keyScale", info.keyScale);
-            ruin_settings::put(project, "keyLock", info.keyLock);
-            obj.setProperty("ost", ruin_song::current.snapshot(
-                                       ProjectManager::getInstance().getCurrentProjectFile()));
-            const auto selection = window.exportTimeSelection();
-            auto& config = Config::getInstance();
-            obj.setProperty("preferences", ruin_settings::preferences(config));
-            obj.setProperty("appearance", appearance());
-            obj.setProperty("leftWidth", config.getLeftPanelWidth());
-            obj.setProperty("rightWidth", config.getRightPanelWidth());
-            obj.setProperty("lowerHeight", config.getBottomPanelHeight());
-            obj.setProperty("rangeStart", selection.start.value);
-            obj.setProperty("rangeEnd", selection.end.value);
-            auto trackRows = h::tracksList(api, {}, context).value;
-            if (auto* list = trackRows.getArray())
-                for (auto& row : *list)
-                    if (auto* track = TrackManager::getInstance().getTrack(int(row["id"]))) {
-                        ruin_settings::put(row, "flowOutput", track->audioOutputDevice);
-                        if (track->multiOutLink)
-                            ruin_settings::put(row, "sourceTrack", track->multiOutLink->sourceTrackId);
-                        juce::Array<juce::var> sends;
-                        for (const auto& send : track->sends)
-                            if (send.enabled && send.destTrackId != INVALID_TRACK_ID) {
-                                auto item = ruin_settings::object();
-                                ruin_settings::put(item, "target", send.destTrackId);
-                                ruin_settings::put(item, "gain", send.level);
-                                ruin_settings::put(item, "pre", send.preFader);
-                                sends.add(item);
-                            }
-                        ruin_settings::put(row, "flowSends", sends);
-                    }
-            obj.setProperty("tracks", trackRows);
-            juce::Array<juce::var> items;
+        if (snapshot) {
+            if (!projection->current(rev, *viewRevision, songFocus))
+                rebuild(rev, context);
+            for (const auto& item : projection->base)
+                obj.setProperty(item.name, item.value);
             const auto* tempo = api.project().tempoMap();
-            for (const auto& track : api.tracks().getTracks())
-                for (const auto id : api.clips().getClipsOnTrack(track.id))
-                    if (const auto* clip = api.clips().getClip(id)) {
-                        auto entry = clipCache.append(*clip, tempo);
-                        if (clip->isMidi()) {
-                            auto& out = *entry.getDynamicObject();
-                            out.setProperty("trimBeats", clip->loopEnabled ? clip->midiOffset
-                                                                          : clip->midiTrimOffset);
-                            if (clip->loopEnabled) {
-                                out.setProperty("periodBeats", clip->effectiveLoopLengthBeats());
-                                out.setProperty("loopBase", clip->loopStartBeats);
-                            }
-                        }
-                        items.add(entry);
-                    }
-            clipCache.finish();
-            juce::var clips(items);
-            addPeaks(clips);
-            obj.setProperty("clips", clips);
-            obj.setProperty("selection", h::selectionGet(api, {}, context).value);
-            const auto graph = h::devicesList(api, {}, context).value;
-            samplerMap.annotate(graph["devices"]);
-            patterns.annotate(graph["devices"]);
-            pendingPeaks |= !padSamples.annotate(graph["devices"], graph["pads"]);
-            if (const auto* devices = graph["devices"].getArray())
-                for (auto device : *devices)
-                    if (device["format"].toString() != "internal")
-                        if (const auto file = plugin_thumbs::fileFor(device["name"].toString());
-                            file.existsAsFile())
-                            ruin_settings::put(device, "picture", file.getFullPathName());
-            for (auto key : {"devices", "racks", "chains", "pads"})
+            obj.setProperty("clips", clipView.choose(projection->clips, [&](ClipId id) {
+                const auto* clip = api.clips().getClip(id);
+                return clip ? RuinClips::whole(*clip, tempo) : juce::var();
+            }));
+            const auto& graph = projection->graph;
+            obj.setProperty("devices", samplerMap.overlay(graph["devices"]));
+            for (auto key : {"racks", "chains", "pads"})
                 obj.setProperty(key, graph[key]);
-            obj.setProperty("markers", markers());
-            obj.setProperty("lanes", h::automationListLanes(api, {}, context).value);
-            obj.setProperty("automationClips", h::automationListClips(api, {}, context).value);
-            ruin_automation::annotate(frame["lanes"], frame["automationClips"]);
+            obj.setProperty("lanes", projection->lanes);
+            obj.setProperty("automationClips", projection->automationClips);
             displayed = rev;
+            shownBuild = projection->build;
+            shownDevices = projection->devicesBuild;
         }
         deliver(frame);
     }
@@ -2204,7 +2364,8 @@ class RuinHost final : public juce::Component,
             recorder->detachDesktop();
         if (!show)
             for (auto& p : panels)
-                p.second->setVisible(false);
+                if (p.second)
+                    p.second->setVisible(false);
         if (show && (!surface || failed))
             return;
         window.setMenuBar(show ? nullptr : MenuManager::getInstance().getMenuBarModel());
@@ -2220,7 +2381,7 @@ class RuinHost final : public juce::Component,
         previous.resized();
         setVisible(show);
         if (show) {
-            displayed.reset();
+            invalidate();
             setBounds(previous.getBounds());
             toFront(true);
             grabKeyboardFocus();
@@ -2337,20 +2498,34 @@ class RuinHost final : public juce::Component,
     }
 
   public:
+    // Called after the main workspace stops on an error, so its owner can replace it.
+    std::function<void()> onFailure;
+    // False while a call from the surface or a decision is still on the stack.
+    bool idle() const {
+        return *entered == 0 && !busy && !deciding;
+    }
+    bool attached() const {
+        return surface != nullptr && !failed;
+    }
     RuinHost(MainWindow& w, AudioEngine& e, remote::RemoteApiService& s,
              FloatingPanel* panel = nullptr)
         : window(w), previous(*w.getContentComponent()), engine(e), service(s), floating(panel) {
         const auto dir =
             juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
-        if (!library.open(dir.getChildFile("magda_frontend.dll").getFullPathName()))
+        if (!library.open(dir.getChildFile("magda_frontend.dll").getFullPathName())) {
+            juce::Logger::writeToLog("[Ruin] magda_frontend.dll could not be loaded from " +
+                                     dir.getFullPathName());
             return;
+        }
         auto create = reinterpret_cast<void* (*)(int)>(library.getFunction("magda_ui_create"));
         auto destroy =
             reinterpret_cast<RuinSurface::Destroy>(library.getFunction("magda_ui_destroy"));
         auto send = reinterpret_cast<RuinSurface::Send>(library.getFunction("magda_ui_event"));
         auto pixels = reinterpret_cast<RuinSurface::Pixels>(library.getFunction("magda_ui_pixels"));
-        if (!create || !destroy || !send || !pixels)
+        if (!create || !destroy || !send || !pixels) {
+            juce::Logger::writeToLog("[Ruin] magda_frontend.dll lacks a workspace entry point");
             return;
+        }
         surface = std::make_unique<RuinSurface>(
             create, destroy, send, pixels, [this](juce::var action, RuinFrame image, bool ok) {
                 receive(std::move(action), std::move(image), ok);
@@ -2372,11 +2547,16 @@ class RuinHost final : public juce::Component,
             surface->post(msg);
         }
         daw::engine_host::DesktopLoad::current = &loadState;
+        plugin_thumbs::changes().addChangeListener(this);
         ruin_prompts::waitForChoice =
             [self = SafePointer<RuinHost>(this)](const ruin_prompts::Ticket& n) {
                 if (self)
                     self->waitForChoice(n);
             };
+        ruin_prompts::reveal = [self = SafePointer<RuinHost>(this)] {
+            if (self)
+                self->reveal();
+        };
         window.addChildComponent(this);
         previous.addComponentListener(this);
         window.addKeyListener(this);
@@ -2401,10 +2581,14 @@ class RuinHost final : public juce::Component,
             if (!floating) {
                 ruin_prompts::enabled = false;
                 ruin_prompts::waitForChoice = {};
+                ruin_prompts::reveal = {};
                 ruin_prompts::toastText.clear();
                 ruin_prompts::reviewClient.clear();
                 ruin_prompts::declineReviews();
-                ruin_prompts::pending.clear();
+                // Progress notices outlive this host. A replacement shows them again.
+                std::erase_if(ruin_prompts::pending,
+                              [](const auto& ticket) { return !ticket->working; });
+                plugin_thumbs::changes().removeChangeListener(this);
                 window.removeKeyListener(this);
                 previous.removeComponentListener(this);
                 window.removeChildComponent(this);

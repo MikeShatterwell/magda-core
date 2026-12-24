@@ -39,15 +39,19 @@ struct Preview {
         player.setSource(nullptr);
         transport.setSource(nullptr);
     }
-    double play(const File& file, float gain) {
+    void stop() {
         transport.stop();
         transport.setSource(nullptr);
         source.reset();
+    }
+    double play(const File& file, float gain) {
+        stop();
         if (!file.existsAsFile() || !isAudio(file))
             return 0;
         return play(std::unique_ptr<juce::AudioFormatReader>(formats.createReaderFor(file)), gain);
     }
     double play(std::unique_ptr<juce::AudioFormatReader> reader, float gain) {
+        stop();
         if (!reader || reader->lengthInSamples <= 0 || reader->sampleRate <= 0)
             return 0;
         const auto rate = reader->sampleRate;

@@ -4,6 +4,8 @@ use view::PageMarkup;
 #[derive(Default)]
 pub(super) struct Models {
     pub data: V,
+    // A list sent before Close must not bring the dialog back.
+    pub wanted: bool,
     index: usize,
     confirm: V,
 }
@@ -12,6 +14,9 @@ impl Models {
         &self.data["entries"][self.index]
     }
     pub fn receive(&mut self, data: V) {
+        if !self.wanted {
+            return;
+        }
         if data["entries"][self.index]["action"] != self.row()["action"]
             || data["entries"][self.index]["source"] != self.row()["source"]
         {
@@ -21,7 +26,10 @@ impl Models {
     }
     pub fn action(&mut self, key: &str, i: usize) -> V {
         match key {
-            "modelOpen" => return op("workspace.models", json!({"mode":"open"})),
+            "modelOpen" => {
+                self.wanted = true;
+                return op("workspace.models", json!({"mode":"open"}));
+            }
             "modelOutside" | "modelClose" => {
                 *self = Self::default();
                 return op("workspace.models", json!({"mode":"close"}));
