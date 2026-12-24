@@ -1413,6 +1413,14 @@ impl Shell {
                     self.send(Some(k), data.clone(), &mut out);
                 }
             }
+            // Every window with a list of files learns about them.
+            "samples" => {
+                for k in self.fed.clone() {
+                    if self.panes[&k].library.open || self.panes[&k].kit.open {
+                        self.send(Some(k), data.clone(), &mut out);
+                    }
+                }
+            }
             k if FRAME_KINDS.contains(&k) || k == "themeChoices" => {
                 self.send(None, data, &mut out);
             }

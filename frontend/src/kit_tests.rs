@@ -13,7 +13,8 @@ fn sample(file: &str, seconds: f64, bite: f64) -> V {
             (250. * (-t * bite).exp() * (0.72 + 0.28 * (t * 210.).sin().abs())) as i64
         })
         .collect();
-    json!({"path":file,"file":file.rsplit('/').next(),"zones":1,"missing":false,"seconds":seconds,"peaks":peaks})
+    json!({"path":file,"file":file.rsplit('/').next(),"zones":1,"missing":false,"seconds":seconds,"peaks":peaks,
+        "shift":0,"rate":48000,"channels":2})
 }
 fn project() -> V {
     let mut v = example();
@@ -302,4 +303,133 @@ fn the_kit_reads_well_at_every_size() {
             center(&a, name);
         }
     }
+}
+/// C minor, a pad that sounds near A0 and what the host learned about the folder.
+fn pitched(w: i32, h: i32) -> Workspace {
+    let mut a = kit(w, h);
+    next(&mut a, |v| {
+        v["project"]["keyRoot"] = json!(0);
+        v["project"]["keyQuality"] = json!("minor");
+        v["pads"][0]["sample"]["note"] = json!(35.1);
+    });
+    a.event(controls());
+    a.event(notes(FOLDER));
+    a
+}
+fn notes(folder: &str) -> V {
+    let names = files();
+    let items: Vec<V> = rows(&names["entries"])
+        .iter()
+        .skip(1)
+        .enumerate()
+        .map(|(i, row)| {
+            let file = s(&row["path"]).rsplit('/').next().unwrap();
+            let mut v = sample(
+                &format!("{folder}/{file}"),
+                0.3 + i as f64 * 0.21,
+                3. + (i % 5) as f64,
+            );
+            match i % 6 {
+                0 => v["named"] = json!("A minor"),
+                5 => {}
+                _ => v["note"] = json!(30.98 + i as f64),
+            }
+            v
+        })
+        .collect();
+    json!({"kind":"samples","items":items})
+}
+
+#[test]
+fn a_pad_tunes_to_the_song_in_one_click() {
+    let mut a = pitched(1280, 760);
+    // Recorded at 35.1 and turned down two semitones, it sounds just above A0.
+    assert!((a.kit_pitch().unwrap() - 33.1).abs() < 1e-9);
+    assert_eq!(samples::spell_fully(33.1), "A0 +10 ct");
+    // C minor has A#, not A. G# is a little further.
+    assert_eq!(a.kit_goal(), Some(34.));
+    check_frame(&mut a, "KitKey");
+    let tune = click(&mut a, "kitTune");
+    assert_eq!(tune["op"], "workspace.pad");
+    assert_eq!(
+        tune["args"],
+        json!({"gridPath":path(1),"padIndex":0,"pitch":-1.,"fine":-10.})
+    );
+    // Without a key it goes to the nearest note.
+    next(&mut a, |v| v["project"]["keyRoot"] = V::Null);
+    a.event(controls());
+    assert_eq!(a.kit_goal(), Some(33.));
+    // A sound with no clear note cannot be tuned.
+    next(&mut a, |v| v["pads"][0]["sample"]["note"] = V::Null);
+    a.event(controls());
+    assert!(a.doc.element_by_id("kitTune").is_none());
+}
+#[test]
+fn the_shelf_shows_notes_and_keeps_to_the_key() {
+    let mut a = pitched(1280, 760);
+    let all = a.kit.shelf.visible.len();
+    click(&mut a, "kitKey");
+    let scale = a.song_scale();
+    assert!(a.kit.shelf.visible.len() < all);
+    for row in 1..a.kit.shelf.visible.len() {
+        let entry = a.kit.shelf.entry(row);
+        assert!(samples::fits(a.sounds.get(&entry["path"]), scale));
+    }
+    // Folders stay, so there is always a way on.
+    assert!(yes(&a.kit.shelf.entry(0)["dir"]));
+    click(&mut a, "kitKey");
+    assert_eq!(a.kit.shelf.visible.len(), all);
+    a.kit.shelf.data["roots"] = json!(["D:/", "D:/Samples"]);
+    click(&mut a, "kitPlaces");
+    assert_eq!(click(&mut a, "kitRow0")["args"]["path"], "D:/");
+}
+#[test]
+fn the_browser_sorts_filters_and_loads_by_note() {
+    let mut a = pitched(1280, 760);
+    click(&mut a, "samples");
+    let mut list = files();
+    list["roots"] = json!(["D:/Music", "D:/Samples", "D:/"]);
+    a.event(list);
+    click(&mut a, "libItem3");
+    check_frame(&mut a, "Browser");
+    let name = |a: &Workspace, row: usize| {
+        let item = a.doc.element_by_id(&format!("libItem{row}"));
+        assert!(item.is_some());
+        s(&a.library.entry(row)["name"]).to_owned()
+    };
+    assert_eq!(name(&a, 0), "Electronic");
+    // The wheel looks around without choosing or playing anything.
+    let p = center(&a, "libItem5");
+    assert!(a.event(json!({"kind":"wheel","x":p.0,"y":p.1,"dy":-1}))["op"].is_null());
+    assert!(a.doc.element_by_id("libItem0").is_none());
+    click(&mut a, "libSort1");
+    assert_eq!(name(&a, 1), "Kick 02 Oak.wav");
+    click(&mut a, "libSort1");
+    assert_eq!(name(&a, 1), "Kick 17 Wide.wav");
+    assert_eq!(name(&a, 0), "Electronic");
+    click(&mut a, "libKey");
+    let scale = a.song_scale();
+    assert!(samples::fits(
+        a.sounds.get(&a.library.entry(1)["path"]),
+        scale
+    ));
+    check_frame(&mut a, "BrowserKey");
+    let hear = click(&mut a, "libHear2");
+    assert_eq!(
+        (s(&hear["args"]["mode"]), &hear["args"]["path"]),
+        ("play", &a.library.entry(2)["path"])
+    );
+    assert_eq!(click(&mut a, "libCrumb1")["args"]["path"], "D:/Samples");
+    a.event(files());
+    // Two clicks on a file use it.
+    let p = center(&a, "libItem2");
+    assert_eq!(gesture(&mut a, p, 0, 0, 2)["op"], "clips.loadSample");
+}
+#[test]
+fn notes_are_spelled_from_c3_at_sixty() {
+    assert_eq!(samples::spell(60.), ("C3".into(), 0));
+    assert_eq!(samples::spell(23.6), ("C0".into(), -40));
+    assert_eq!(samples::spell(11.), ("B-2".into(), 0));
+    assert_eq!(samples::length(0.05), "50 ms");
+    assert_eq!(samples::length(75.), "1:15");
 }

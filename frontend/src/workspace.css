@@ -275,10 +275,27 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .slotIn { background:#080a0d; border:1px solid #050608; border-bottom-color:#4b5561; border-radius:5px; }
 .slotIn.on { border:1px solid #ffb468; }
 .finder { color:#b9c4d0; font-size:12px; }
-.tag { background:#232932; border-radius:4px; padding:0 8px 0 30px; color:#dbe2ea; font-size:12px; }
+.tag { background:#232932; border-radius:4px; padding:0 46px 0 30px; color:#dbe2ea; font-size:12px; }
 .tag:hover { background:#3a4350; color:white; }
 .tag.folder { color:#e9cfa2; }
 .tag.on { background:linear-gradient(180deg,#ffcb91,#f2a052); color:#2c1702; font-weight:700; }
 .listen { border-radius:50%; }
 .listen:hover { background:#00000066; }
 .shelfBar { background:#6a7685; border-radius:2px; }
+.lcdText.faint { color:#17332c99; }
+.softKey { justify-content:center; color:#d6efe5; background:#1d4138; border-radius:3px; font-size:11px; font-weight:700; }
+.softKey:hover { background:#0c2a22; color:white; }
+.noteTag { justify-content:flex-end; color:#b4c0cd; font-size:11px; font-weight:650; }
+.noteTag.fits { color:#83f1d9; }
+.noteTag.stated { color:#7f8c9b; font-weight:500; }
+.noteTag.dark { color:#4a2a0a; }
+.crumb { color:#aab6c5; font-size:11px; padding:0 5px; border-radius:4px; }
+.crumb:hover { background:#26364a; color:white; }
+.crumb.here { color:#eef4fb; font-weight:650; }
+.column { color:#8f9db0; font-size:10px; font-weight:650; letter-spacing:0.8px; border-radius:4px; padding:0 4px; }
+.column:hover { background:#223044; color:#dbe6f2; }
+.column.on { color:#83f1d9; }
+.fileRow { border-radius:5px; }
+.fileRow:hover { background:#1d2b3d; }
+.fileRow.sel { background:#20443f; }
+.waveWell { background:#0d1520; border-radius:5px; }

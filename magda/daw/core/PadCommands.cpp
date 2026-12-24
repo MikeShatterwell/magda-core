@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -53,34 +54,52 @@ void restoreChannelMix(const std::vector<EditPadsCommand::ChannelMix>& mixes) {
 }
 
 /// Puts @p pads back. A device that stays keeps its running instance, so it is
-/// handed whatever state the snapshot gave back to it, such as its sample.
+/// handed whatever the snapshot gave back to it, such as its sample or its tuning.
 void restorePads(const ChainNodePath& gridPath, const PadRack& pads) {
     auto& tm = TrackManager::getInstance();
-    std::map<DeviceId, juce::String> before;
+    struct Kept {
+        juce::String state;
+        std::map<int, float> values;
+    };
+    std::map<DeviceId, Kept> before;
     if (const auto* live = tm.getPads(gridPath))
         for (const auto& chain : live->chains)
             for (const auto& element : chain.elements)
-                if (isDevice(element))
-                    before[getDevice(element).id] = getDevice(element).pluginState;
+                if (isDevice(element)) {
+                    const auto& device = getDevice(element);
+                    auto& kept = before[device.id];
+                    kept.state = device.pluginState;
+                    for (const auto& parameter : device.parameters)
+                        kept.values[parameter.paramIndex] = parameter.currentValue;
+                }
 
     tm.setPads(gridPath, pads);
 
     const auto* live = tm.getPads(gridPath);
     if (live == nullptr)
         return;
-    std::vector<ChainNodePath> changed;
+    std::vector<ChainNodePath> states;
+    std::vector<std::tuple<ChainNodePath, int, float>> values;
     for (const auto& chain : live->chains)
         for (const auto& element : chain.elements) {
             if (!isDevice(element) || getDevice(element).format != PluginFormat::Internal)
                 continue;
             const auto& device = getDevice(element);
-            if (const auto was = before.find(device.id);
-                was != before.end() && was->second != device.pluginState)
-                changed.push_back(
-                    TrackManager::padChainPath(gridPath, chain.id).withDevice(device.id));
+            const auto was = before.find(device.id);
+            if (was == before.end())
+                continue;
+            const auto path = TrackManager::padChainPath(gridPath, chain.id).withDevice(device.id);
+            if (was->second.state != device.pluginState)
+                states.push_back(path);
+            for (const auto& parameter : device.parameters)
+                if (const auto old = was->second.values.find(parameter.paramIndex);
+                    old != was->second.values.end() && old->second != parameter.currentValue)
+                    values.emplace_back(path, parameter.paramIndex, parameter.currentValue);
         }
-    for (const auto& path : changed)
+    for (const auto& path : states)
         PluginService::getInstance().projectAuthoredStateAt(path);
+    for (const auto& [path, index, value] : values)
+        tm.setDeviceParameterValue(path, index, value);
 }
 
 /// A pad's level in dB or its pan, from its channel once it has one.

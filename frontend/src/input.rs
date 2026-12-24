@@ -1658,7 +1658,10 @@ impl Workspace {
                     if what == "slot" && p.clicks < 2 {
                         return V::Null;
                     }
-                    return self.action(&p.target);
+                    self.nav.clicks = p.clicks;
+                    let reply = self.action(&p.target);
+                    self.nav.clicks = 0;
+                    return reply;
                 }
             }
         }
@@ -1876,6 +1879,7 @@ impl Workspace {
             return self.studio_action(what, k as usize);
         }
         if self.library.open || what == "samples" {
+            self.library.twice = self.nav.clicks >= 2;
             return self.library_action(
                 if what == "libExit" { "libClose" } else { what },
                 k as usize,

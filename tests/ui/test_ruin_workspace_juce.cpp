@@ -796,7 +796,8 @@ class RustDesktopTest final : public juce::UnitTest {
         snapshot();
         event(R"({"kind":"size","width":1280,"height":760})");
         expect(pixels(ui.get(), 1280, 760) != nullptr);
-        expect(pixels(ui.get(), 1279, 760) == nullptr);
+        // A frame of the wrong size is answered with a blank one that is safe to copy.
+        expect(pixels(ui.get(), 1279, 760) != nullptr);
         gesture(30, 157, 0, 1, "tracks.update");
         gesture(264, 137, 0, 2, "clips.createMidi");
         gesture(292, 138, 24, 1, "clips.move");
@@ -1585,6 +1586,37 @@ class RustDesktopTest final : public juce::UnitTest {
         expect(edit(R"({"mode":"move","index":0,"before":0.55,"source":0.7,"gain":-4.0})"));
         expect(!edit(R"({"mode":"remove","index":0,"before":0.55,"source":0.7})"));
         expect(edit(R"({"mode":"remove","index":0,"before":0.7,"source":0.7})"));
+        beginTest("Sample details name the note a file holds, and none for noise");
+        {
+            const auto make = [](juce::Random* noise, double hz) {
+                std::vector<float> x(48000);
+                for (size_t i = 0; i < x.size(); ++i) {
+                    const double t = i / 48000.0;
+                    x[i] = static_cast<float>(
+                        std::exp(-t * 6) *
+                        (noise ? noise->nextFloat() * 2 - 1
+                               : std::sin(2 * juce::MathConstants<double>::pi * hz * t)));
+                }
+                return x;
+            };
+            for (const double note : {28.0, 41.3, 60.0, 83.0}) {
+                const auto found = fundamental::detect(
+                    make(nullptr, 440 * std::pow(2, (note - 69) / 12)), 48000);
+                expect(found.has_value());
+                if (found)
+                    expectWithinAbsoluteError(found->note, note, .08);
+            }
+            juce::Random random(5);
+            expect(!fundamental::detect(make(&random, 0), 48000));
+            // A drum: one ringing tone under overtones that share no period with it.
+            auto drum = make(nullptr, 82.4);
+            const auto ring = make(nullptr, 191.3), upper = make(nullptr, 287.9);
+            const auto hiss = make(&random, 0);
+            for (size_t i = 0; i < drum.size(); ++i)
+                drum[i] += ring[i] * .35f + upper[i] * .3f + hiss[i] * .3f;
+            const auto found = fundamental::detect(drum, 48000);
+            expect(found && std::abs(found->note - 40) < .3);
+        }
         beginTest("A pad's sample changes in one undo step and keeps the rest of the pad");
         {
             auto& tm = TrackManager::getInstance();
@@ -1646,12 +1678,13 @@ class RustDesktopTest final : public juce::UnitTest {
                          second.getFile().getFileNameWithoutExtension());
 
             // What the interface is told about the pad.
-            ruin_pads::Samples samples;
+            juce::SharedResourcePointer<ruin_samples::Cache> samples;
+            samples->read(second.getFile());
             auto pad = ruin_settings::object();
             ruin_settings::put(
                 pad, "devicePaths",
                 juce::Array<juce::var>{remote::toJson(remote::makeDevicePathDto(kept))});
-            expect(samples.annotate({}, juce::Array<juce::var>{pad}));
+            ruin_pads::annotate(*samples, {}, juce::Array<juce::var>{pad});
             expectEquals(pad["sample"]["file"].toString(), second.getFile().getFileName());
             expectWithinAbsoluteError(double(pad["sample"]["seconds"]), 1., .001);
             expectEquals(pad["sample"]["peaks"].size(), 240);
@@ -1662,6 +1695,23 @@ class RustDesktopTest final : public juce::UnitTest {
             expectEquals(release(), before);
             expect(UndoManager::getInstance().redo());
             expectEquals(juce::String(source()), second.getFile().getFullPathName());
+
+            // Tuning is one step too, and undo puts both knobs back.
+            auto args = ruin_settings::object();
+            ruin_settings::put(args, "gridPath", remote::toJson(remote::makeDevicePathDto(grid)));
+            ruin_settings::put(args, "padIndex", 3);
+            ruin_settings::put(args, "pitch", -2);
+            ruin_settings::put(args, "fine", 35);
+            const auto knob = [&](int index) {
+                return tm.getDeviceInChainByPath(kept)->findParameterByIndex(index)->currentValue;
+            };
+            using Sampler = daw::audio::MagdaSamplerPlugin;
+            expect(ruin_pads::tune(args).isEmpty());
+            expectEquals(knob(Sampler::kPitch), -2.f);
+            expectEquals(knob(Sampler::kFine), 35.f);
+            expect(UndoManager::getInstance().undo());
+            expectEquals(knob(Sampler::kPitch), 0.f);
+            expectEquals(knob(Sampler::kFine), 0.f);
 
             // A file that cannot be read leaves the pad and the history alone.
             expect(ask(3, text.getFile()).isNotEmpty());

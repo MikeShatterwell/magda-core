@@ -9,6 +9,8 @@ const ROW: i32 = 26;
 const PADS: usize = 64;
 /// Sampler parameters by index, in the order they matter for a drum.
 const KNOBS: [i64; 5] = [4, 0, 1, 2, 3];
+const PITCH: i64 = 4;
+const FINE: i64 = 5;
 const START: i64 = 7;
 const END: i64 = 8;
 
@@ -26,6 +28,8 @@ struct Shelf {
     waiting: bool,
     visible: Vec<usize>,
     top: usize,
+    /// Only files in the song's key.
+    keyed: bool,
 }
 #[derive(Default)]
 pub(super) struct Kit {
@@ -49,6 +53,12 @@ fn same(a: &str, b: &str) -> bool {
 }
 fn folder(path: &str) -> &str {
     path.rfind(['/', '\\']).map_or("", |i| &path[..i])
+}
+/// A folder's own name, or the drive when it is one.
+pub(super) fn folder_name(path: &str) -> &str {
+    path.rsplit(['/', '\\'])
+        .find(|t| !t.is_empty())
+        .unwrap_or("Samples")
 }
 fn stem(file: &str) -> &str {
     file.rfind('.')
@@ -81,14 +91,17 @@ impl Shelf {
             json!({"mode":"database","path":self.path,"query":self.query,"tags":false,"offset":0,"shape":"","seed":-1}),
         )
     }
-    fn filter(&mut self) {
+    fn filter(&mut self, sounds: &samples::Sounds, scale: Option<scales::Scale>) {
         let words = self.query.to_lowercase();
         self.visible = rows(&self.data["entries"])
             .iter()
             .enumerate()
             .filter(|(_, v)| {
                 let name = s(&v["name"]).to_lowercase();
-                self.indexed || words.split_whitespace().all(|w| name.contains(w))
+                (self.indexed || words.split_whitespace().all(|w| name.contains(w)))
+                    && (!self.keyed
+                        || yes(&v["dir"])
+                        || samples::fits(sounds.get(&v["path"]), scale))
             })
             .map(|(i, _)| i)
             .collect();
@@ -382,10 +395,70 @@ impl Workspace {
             items.sort_by_cached_key(|e| (!yes(&e["dir"]), s(&e["name"]).to_lowercase()));
         }
         shelf.data = data;
-        shelf.filter();
+        self.kit_filter();
         if let Some(row) = self.kit.shelf.row_of(self.kit_file()) {
             self.kit_show_row(row);
         }
+    }
+    fn kit_filter(&mut self) {
+        let scale = self.song_scale();
+        self.kit.shelf.filter(&self.sounds, scale);
+    }
+    /// Notes have come in, which can change what the key filter lets through.
+    pub(super) fn kit_refresh(&mut self) {
+        if self.kit.open && self.kit.shelf.keyed {
+            let top = self.kit.shelf.top;
+            self.kit_filter();
+            let last = self
+                .kit
+                .shelf
+                .visible
+                .len()
+                .saturating_sub(self.kit_lines());
+            self.kit.shelf.top = top.min(last);
+        }
+    }
+    /// The pitch the pad plays at, once tuned.
+    fn kit_pitch(&self) -> Option<f64> {
+        let sample = &self.kit_pad(self.kit.pad)["sample"];
+        let (pitch, fine) = self.kit_tuning()?;
+        (id(&sample["zones"]) < 2).then_some(())?;
+        Some(sample["note"].as_f64()? + n(&sample["shift"]) + pitch + fine / 100.)
+    }
+    fn kit_tuning(&self) -> Option<(f64, f64)> {
+        let voice = self.kit_voice(self.kit.pad)?;
+        yes(&self.model["devices"][voice]["sampler"]).then_some(())?;
+        let read = |index| Some(self.kit_reading(self.kit_param(index)?));
+        Some((read(PITCH)?, read(FINE)?))
+    }
+    fn kit_reading(&self, k: usize) -> f64 {
+        match self.rack.panel.draft {
+            Some((held, value)) if held == k => value,
+            _ => n(&self.params[k]["currentValue"]),
+        }
+    }
+    /// The nearest note to tune the pad to: one in the song's key, when it has one.
+    fn kit_goal(&self) -> Option<f64> {
+        let now = self.kit_pitch()?;
+        Some(
+            self.song_scale()
+                .map_or(now.round(), |k| k.closest(now) as f64),
+        )
+    }
+    fn kit_tune(&mut self) -> V {
+        let (Some(now), Some(goal), Some((pitch, fine))) =
+            (self.kit_pitch(), self.kit_goal(), self.kit_tuning())
+        else {
+            return V::Null;
+        };
+        let total = pitch + fine / 100. + goal - now;
+        let whole = total.round().clamp(-24., 24.);
+        let cents = ((total - whole) * 100.).round().clamp(-100., 100.);
+        self.kit_strike(self.kit.pad);
+        op(
+            "workspace.pad",
+            json!({"gridPath":self.kit.grid,"padIndex":self.kit.pad,"pitch":whole,"fine":cents}),
+        )
     }
     pub(super) fn kit_action(&mut self, what: &str, k: i64) -> V {
         self.rebuild = true;
@@ -413,6 +486,7 @@ impl Workspace {
         match what {
             "kitPad" => return self.kit_select(row),
             "kitBank" => return self.kit_select(row.min(3) * 16 + self.kit.pad % 16),
+            "kitTune" => return self.kit_tune(),
             "kitHit" => self.kit_strike(self.kit.pad),
             "kitPrev" => return self.kit_step(false),
             "kitNext" => return self.kit_step(true),
@@ -461,6 +535,25 @@ impl Workspace {
                 self.kit.shelf.asked = None;
                 return self.kit_follow();
             }
+            "kitKey" if self.song_scale().is_none() && !self.kit.shelf.keyed => {
+                self.status = "Set the song's key in the piano roll first.".into();
+            }
+            "kitKey" => {
+                self.kit.shelf.keyed = !self.kit.shelf.keyed;
+                self.kit_filter();
+            }
+            "kitPlaces" => {
+                let shelf = &mut self.kit.shelf;
+                shelf.indexed = false;
+                shelf.query.clear();
+                shelf.path = "Places".into();
+                let roots: Vec<V> = rows(&shelf.data["roots"])
+                    .iter()
+                    .map(|root| json!({"name":folder_name(s(root)),"path":root,"dir":true}))
+                    .collect();
+                shelf.data["entries"] = V::Array(roots);
+                self.kit_filter();
+            }
             "kitFind" => self.kit.shelf.typing = true,
             "kitAll" if self.kit.shelf.indexed => return self.kit_action("kitHome", 0),
             "kitAll" => return self.kit.shelf.search(),
@@ -506,7 +599,7 @@ impl Workspace {
                         shelf.query.extend(text);
                     }
                     if !shelf.indexed {
-                        shelf.filter();
+                        self.kit_filter();
                     }
                 }
             }
@@ -829,9 +922,16 @@ impl Workspace {
         b.rect("lcdGlass nohit", (x, y, w, h));
         let pad = self.kit_pad(self.kit.pad);
         let sample = &pad["sample"];
-        let number = format!("PAD {}", self.kit.pad + 1);
-        b.text("lcdText right", (x + w - 72, y + 6, 60, 17), &number);
-        let title = (x + 12, y + 5, w - 84, 19);
+        // The note is what the pad sounds at now, with its tuning.
+        let known = sample["seconds"].is_number() && !yes(&sample["missing"]);
+        let (reading, class) = match self.kit_pitch() {
+            Some(note) => (samples::spell_fully(note), "lcdText big right"),
+            None if known && w >= 260 => ("No clear note".into(), "lcdText faint right"),
+            None => (String::new(), "lcdText right"),
+        };
+        let side = if reading.is_empty() { 0 } else { 92 };
+        b.text(class, (x + w - side - 12, y + 5, side, 19), &reading);
+        let title = (x + 12, y + 5, w - side - 24, 19);
         if !sample.is_object() {
             let (name, line) = if yes(&pad["populated"]) {
                 (
@@ -845,7 +945,11 @@ impl Workspace {
             b.text("lcdText", (x + 12, y + 28, w - 24, 20), line);
             return;
         }
-        b.text("lcdText big", title, s(&sample["file"]));
+        b.text(
+            "lcdText big",
+            title,
+            &format!("{}  {}", self.kit.pad + 1, s(&sample["file"])),
+        );
         let area = self.lcd_area();
         let (l, t, ww, wh) = area;
         if yes(&sample["missing"]) {
@@ -871,21 +975,40 @@ impl Workspace {
                 b.add(name, "", (edge - 6, t, 14, wh), "", "");
                 b.controls.push((name.into(), tip.into()));
             }
-            let text = format!("{start:.3} to {end:.3} s");
-            if h >= 74 {
-                b.text("lcdText", (l, foot, ww - 74, 16), &text);
+            let text = format!("{start:.3} to {end:.3} of {long:.2} s");
+            if h >= 74 && ww >= 260 {
+                b.text("lcdText", (l, foot, ww - 108, 16), &text);
             }
         }
         if h < 74 {
             return;
         }
         let zones = id(&sample["zones"]);
-        let text = if zones > 1 {
-            format!("{zones} samples")
+        if let (Some(now), Some(goal)) = (self.kit_pitch(), self.kit_goal()) {
+            let area = (l + ww - 100, foot - 2, 100, 19);
+            if (goal - now).abs() < 0.015 {
+                let keyed = self.song_scale().is_some();
+                let text = if keyed { "In key" } else { "In tune" };
+                b.text("lcdText right", area, text);
+            } else {
+                let text = format!("Tune to {}", samples::spell(goal).0);
+                b.add("kitTune", "softKey", area, &text, "");
+                b.controls.retain(|c| c.0 != "kitTune");
+                let tip = self.song_scale().map_or("The nearest note".into(), |k| {
+                    format!("The nearest note in {}", k.title())
+                });
+                b.controls.push(("kitTune".into(), tip));
+            }
         } else {
-            format!("{long:.2} s")
-        };
-        b.text("lcdText right", (l + ww - 72, foot, 72, 16), &text);
+            let text = if zones > 1 {
+                format!("{zones} samples")
+            } else if ww < 260 {
+                format!("{long:.2} s")
+            } else {
+                String::new()
+            };
+            b.text("lcdText right", (l + ww - 90, foot, 90, 16), &text);
+        }
     }
     fn kit_deck(&self, b: &mut PageMarkup, plan: &Plan) {
         let (x, y, w, h) = plan.deck;
@@ -1013,6 +1136,11 @@ impl Workspace {
             let text = match draft {
                 // Drum attacks are a few milliseconds, which reads as 0.00 s.
                 _ if s(&p["unit"]) == "s" && now < 0.1 => format!("{:.0} ms", now * 1000.),
+                _ if sampler && p["index"] == PITCH && self.kit_tuning().is_some() => {
+                    let (whole, cents) = self.kit_tuning().unwrap_or_default();
+                    let text = format!("{:+.2}", whole + cents / 100.);
+                    format!("{} st", text.trim_end_matches('0').trim_end_matches('.'))
+                }
                 Some(v) => instrument::display(p, v, true),
                 None => chain::reading(p),
             };
@@ -1033,11 +1161,14 @@ impl Workspace {
     fn kit_shelf(&self, b: &mut PageMarkup, (x, y, w, h): Bounds) {
         let shelf = &self.kit.shelf;
         b.rect("well nohit", (x, y, w, h));
+        let places = w >= 230;
         for (i, (name, shape, tip)) in [
             ("kitUp", icons::UP, "Up to the folder above"),
             ("kitHome", icons::HOMING, "Back to this pad's folder"),
+            ("kitPlaces", icons::FOLDER, "Pinned folders and drives"),
         ]
         .into_iter()
+        .take(if places { 3 } else { 2 })
         .enumerate()
         {
             let area = (x + 6 + i as i32 * 31, y + 6, 28, 24);
@@ -1046,13 +1177,29 @@ impl Workspace {
         let place = if shelf.indexed {
             "All samples"
         } else {
-            shelf
-                .path
-                .rsplit(['/', '\\'])
-                .find(|t| !t.is_empty())
-                .unwrap_or("Samples")
+            folder_name(&shelf.path)
         };
-        b.text("label", (x + 72, y + 6, w - 78, 24), place);
+        let left = if places { 103 } else { 72 };
+        b.text("label", (x + left, y + 6, w - left - 62, 24), place);
+        b.add(
+            "kitKey",
+            if shelf.keyed {
+                "hardKey down"
+            } else {
+                "hardKey"
+            },
+            (x + w - 57, y + 6, 52, 24),
+            "In key",
+            "",
+        );
+        b.controls.retain(|c| c.0 != "kitKey");
+        let tip = self
+            .song_scale()
+            .map_or("Set the song's key in the piano roll first".into(), |k| {
+                format!("Only samples that fit {}", k.title())
+            });
+        b.controls.push(("kitKey".into(), tip));
+        let scale = self.song_scale();
         let all = if w >= 215 { 78 } else { 40 };
         b.add(
             "kitFind",
@@ -1107,6 +1254,16 @@ impl Workspace {
                 if dir { name } else { stem(name) },
                 "",
             );
+            let details = self.sounds.get(&entry["path"]);
+            if !dir && let Some((note, heard)) = samples::tag(details) {
+                let class = match (on, heard && samples::fits(details, scale)) {
+                    (true, _) => "noteTag dark",
+                    (_, true) => "noteTag fits",
+                    _ if heard => "noteTag",
+                    _ => "noteTag stated",
+                };
+                b.text(class, (x + w - 50, t, 38, ROW - 3), &note);
+            }
             let mark = (x + 9, t + 1, 21, ROW - 5);
             if dir {
                 icons::draw(b, mark, 13, icons::FOLDER, "#d9ae70");
@@ -1126,6 +1283,8 @@ impl Workspace {
             "Reading files..."
         } else if !error.is_empty() {
             error
+        } else if total == 0 && shelf.keyed {
+            "Nothing here fits the song's key."
         } else if total == 0 && !shelf.query.is_empty() && !shelf.indexed {
             "Not here. Enter searches every folder."
         } else if total == 0 {
@@ -1182,7 +1341,7 @@ fn knob(
     });
     b.text("engraved", (x, y + 62, w, 15), text);
 }
-fn wave(b: &mut PageMarkup, sample: &V, (x, y, w, h): Bounds, ink: [u8; 4]) {
+pub(super) fn wave(b: &mut PageMarkup, sample: &V, (x, y, w, h): Bounds, ink: [u8; 4]) {
     let peaks = rows(&sample["peaks"]);
     if peaks.is_empty() || w < 4 || h < 4 {
         return;

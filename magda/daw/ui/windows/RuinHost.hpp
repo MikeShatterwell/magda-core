@@ -380,7 +380,6 @@ class RuinHost final : public juce::Component,
     ruin_sampler::Map samplerMap;
     // Guards pattern edits against the device rows of the shared projection.
     std::shared_ptr<ruin_pattern::Editor> patterns = std::make_shared<ruin_pattern::Editor>();
-    std::shared_ptr<ruin_pads::Samples> padSamples = std::make_shared<ruin_pads::Samples>();
     ruin_access::Tree accessibility;
     bool accessibilityDirty = true;
     int accessibilityTick = 0;
@@ -687,6 +686,27 @@ class RuinHost final : public juce::Component,
             });
         });
     }
+    // Fill in each listed file's length, waveform and note as they are worked out.
+    void describe(const juce::var& entries, const std::shared_ptr<std::atomic<int>>& generation,
+                  int request) {
+        juce::StringArray paths;
+        if (const auto* list = entries.getArray())
+            for (const auto& entry : *list)
+                if (!entry["dir"])
+                    paths.add(entry["path"].toString());
+        paths.sortNatural();
+        samples->list(
+            paths, [generation, request] { return *generation == request; },
+            [self = SafePointer<RuinHost>(this), generation, request](juce::var items) {
+                juce::MessageManager::callAsync([self, generation, request, items] {
+                    if (!self || *generation != request)
+                        return;
+                    auto reply = message("samples");
+                    reply.getDynamicObject()->setProperty("items", items);
+                    self->deliver(reply);
+                });
+            });
+    }
     void media(const juce::var& args) {
         using File = juce::File;
         const auto mode = args["mode"].toString();
@@ -735,6 +755,7 @@ class RuinHost final : public juce::Component,
                         return;
                     ruin_media::locations(result);
                     self->deliver(result);
+                    self->describe(result["entries"], generation, request);
                 });
             });
             return;
@@ -860,7 +881,6 @@ class RuinHost final : public juce::Component,
             view->viewRevision = viewRevision;
             view->projection = projection;
             view->patterns = patterns;
-            view->padSamples = padSamples;
             view->models = models;
             view->scanner = scanner;
             view->plugins = plugins;
@@ -1476,7 +1496,8 @@ class RuinHost final : public juce::Component,
             juce::String error;
             {
                 juce::ScopedValueSetter<bool> guard(busy, true);
-                error = ruin_pads::setSample(action["args"]);
+                error = action["args"].hasProperty("pitch") ? ruin_pads::tune(action["args"])
+                                                            : ruin_pads::setSample(action["args"]);
             }
             if (error.isNotEmpty())
                 ruin_prompts::toast(error, 3500);
@@ -1921,6 +1942,7 @@ class RuinHost final : public juce::Component,
     }
 
     // Reuse decoded source peaks. Ruin decides how and where to draw them.
+    juce::SharedResourcePointer<ruin_samples::Cache> samples;
     void addPeaks(juce::var& clip) {
         if (clip["audio"].isObject())
             ruin_wave::append(clip);
@@ -2035,8 +2057,8 @@ class RuinHost final : public juce::Component,
             const auto graph = h::devicesList(api, {}, context).value;
             ruin_sampler::Map::flag(graph["devices"]);
             patterns->annotate(graph["devices"]);
-            shared.pendingPads = !padSamples->annotate(graph["devices"], graph["pads"]);
-            shared.padsAt = juce::Time::getMillisecondCounterHiRes();
+            shared.samplesAt = samples->version();
+            ruin_pads::annotate(*samples, graph["devices"], graph["pads"]);
             if (const auto* devices = graph["devices"].getArray())
                 for (auto device : *devices)
                     if (device["format"].toString() != "internal")
@@ -2254,8 +2276,8 @@ class RuinHost final : public juce::Component,
         songFocus = ruin_song::current.focus;
         if (pulse)
             projection->retryPeaks(now);
-        if (pulse)
-            projection->retryPads(now);
+        if (pulse && projection->samplesAt != samples->version())
+            projection->devicesDue = true;
         // Another view may already have built this revision. Then this one only takes it.
         if (!projection->current(rev, *viewRevision, songFocus) || shownBuild != projection->build)
             displayed.reset();

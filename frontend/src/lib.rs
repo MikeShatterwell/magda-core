@@ -51,6 +51,7 @@ mod raster;
 mod recent;
 mod roll;
 mod sampler;
+mod samples;
 mod scales;
 mod session;
 mod shell;
@@ -223,6 +224,7 @@ pub struct Workspace {
     gain: gain::Gain,
     indexer: indexer::Indexer,
     library: library::Library,
+    sounds: samples::Sounds,
     lane_menu: automation::LaneMenu,
     folded: bool,
     marker: i64,
@@ -312,6 +314,7 @@ impl Workspace {
             gain: Default::default(),
             indexer: Default::default(),
             library: Default::default(),
+            sounds: Default::default(),
             lane_menu: Default::default(),
             folded: false,
             marker: -1,
@@ -784,12 +787,14 @@ impl Workspace {
             }
             "library" => {
                 if self.library.open {
-                    self.library.receive(data);
+                    let scale = self.song_scale();
+                    self.library.receive(data, &self.sounds, scale);
                 } else {
                     self.kit_files(data);
                 }
                 self.rebuild = true;
             }
+            "samples" => self.sounds_arrived(data),
             "preview" => {
                 let d = n(&data["duration"]);
                 self.library.notice = if d > 0. {

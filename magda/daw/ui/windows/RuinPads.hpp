@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include <juce_audio_formats/juce_audio_formats.h>
-
-#include <map>
-
 #include "../../api/remote_handlers.hpp"
 #include "../../audio/plugins/MagdaSamplerPlugin.hpp"
 #include "../../audio/sampling/SamplerModelEdits.hpp"
@@ -11,6 +7,7 @@
 #include "../../core/PadCommands.hpp"
 #include "../../core/SamplerDevices.hpp"
 #include "../../core/TrackManager.hpp"
+#include "RuinSamples.hpp"
 #include "RuinSettings.hpp"
 
 namespace magda::ruin_pads {
@@ -18,103 +15,72 @@ inline std::optional<ChainNodePath> pathOf(const juce::var& json) {
     return remote::toChainNodePath(remote::devicePathFromJson(json));
 }
 
-/// Waveforms for the pads' files, kept until a file changes.
-class Samples {
-    struct Entry {
-        juce::int64 stamp = -1, checked = 0;
-        double seconds = 0;
-        juce::Array<juce::var> peaks;
-    };
-    std::map<juce::String, Entry> entries;
-    juce::AudioFormatManager formats;
-    static constexpr int kBins = 240;
-
-    void read(const juce::File& file, Entry& entry) {
-        entry.seconds = 0;
-        entry.peaks.clear();
-        const std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
-        if (!reader || reader->lengthInSamples <= 0 || reader->sampleRate <= 0)
-            return;
-        entry.seconds = static_cast<double>(reader->lengthInSamples) / reader->sampleRate;
-        // A long file is sampled within each bin, so a kit never waits on a whole song.
-        const auto span = juce::jlimit<juce::int64>(1, 4096, reader->lengthInSamples / kBins);
-        for (int i = 0; i < kBins; ++i) {
-            juce::Range<float> levels[2];
-            reader->readMaxLevels(reader->lengthInSamples * i / kBins, span, levels,
-                                  juce::jmin(2, static_cast<int>(reader->numChannels)));
-            float peak = 0;
-            for (const auto& level : levels)
-                peak = juce::jmax(peak, std::abs(level.getStart()), std::abs(level.getEnd()));
-            entry.peaks.add(juce::roundToInt(juce::jmin(1.f, peak) * 255));
-        }
-    }
-
-    /// False when the file still has to be read and this pass is out of time.
-    bool refresh(const juce::File& file, Entry& entry, juce::uint32 start) {
-        const auto now = juce::Time::currentTimeMillis();
-        if (now - entry.checked < 2000)
-            return true;
-        if (juce::Time::getMillisecondCounter() - start > 25)
-            return false;
-        entry.checked = now;
-        const auto stamp =
-            file.existsAsFile() ? file.getLastModificationTime().toMilliseconds() : 0;
-        if (stamp != entry.stamp) {
-            entry.stamp = stamp;
-            read(file, entry);
-        }
-        return true;
-    }
-
-  public:
-    Samples() {
-        formats.registerBasicFormats();
-    }
-
-    /// Marks the Drum Grids and says what each pad plays. False while files are left to read.
-    bool annotate(const juce::var& devices, const juce::var& pads) {
-        using ruin_settings::put;
-        auto& tracks = TrackManager::getInstance();
-        if (auto* list = devices.getArray())
-            for (auto row : *list)
-                if (const auto path = pathOf(row["devicePath"]))
-                    if (const auto* device = tracks.getDeviceInChainByPath(*path);
-                        device && isPadRackDevice(device->pluginId))
-                        put(row, "kit", true);
-        auto* list = pads.getArray();
-        if (!list)
-            return true;
-        const auto start = juce::Time::getMillisecondCounter();
-        bool complete = true;
-        for (auto pad : *list) {
-            const auto* paths = pad["devicePaths"].getArray();
-            if (!paths)
+/// Marks the Drum Grids and says what each pad plays. A file not known yet is read in the
+/// background, and the cache's version moves when it is ready.
+inline void annotate(ruin_samples::Cache& cache, const juce::var& devices, const juce::var& pads) {
+    using ruin_settings::put;
+    auto& tracks = TrackManager::getInstance();
+    if (auto* list = devices.getArray())
+        for (auto row : *list)
+            if (const auto path = pathOf(row["devicePath"]))
+                if (const auto* device = tracks.getDeviceInChainByPath(*path);
+                    device && isPadRackDevice(device->pluginId))
+                    put(row, "kit", true);
+    auto* list = pads.getArray();
+    if (!list)
+        return;
+    for (auto pad : *list) {
+        const auto* paths = pad["devicePaths"].getArray();
+        if (!paths)
+            continue;
+        for (const auto& json : *paths) {
+            const auto path = pathOf(json);
+            const auto* device = path ? tracks.getDeviceInChainByPath(*path) : nullptr;
+            if (!device || !sampler_devices::isSampler(device->pluginId))
                 continue;
-            for (const auto& json : *paths) {
-                const auto path = pathOf(json);
-                const auto* device = path ? tracks.getDeviceInChainByPath(*path) : nullptr;
-                if (!device || !sampler_devices::isSampler(device->pluginId))
-                    continue;
-                const auto zones = sampler_edits::zones(*path);
-                if (zones.empty() || !juce::File::isAbsolutePath(zones.front().source))
-                    break;
-                const juce::File file(zones.front().source);
-                auto& entry = entries[file.getFullPathName()];
-                complete &= refresh(file, entry, start);
-                auto sample = ruin_settings::object();
-                put(sample, "path", file.getFullPathName());
-                put(sample, "file", file.getFileName());
-                put(sample, "zones", static_cast<int>(zones.size()));
-                put(sample, "missing", entry.stamp == 0);
-                put(sample, "seconds", entry.seconds);
-                put(sample, "peaks", entry.peaks);
-                put(pad, "sample", sample);
+            const auto zones = sampler_edits::zones(*path);
+            if (zones.empty() || !juce::File::isAbsolutePath(zones.front().source))
                 break;
-            }
+            const juce::File file(zones.front().source);
+            auto sample = ruin_settings::object();
+            put(sample, "path", file.getFullPathName());
+            put(sample, "file", file.getFileName());
+            put(sample, "zones", static_cast<int>(zones.size()));
+            // How far the pad's own note moves the file from the pitch it was recorded at.
+            put(sample, "shift", static_cast<int>(pad["rootNote"]) - zones.front().rootNote);
+            cache.want(file);
+            if (const auto details = cache.find(file.getFullPathName()))
+                ruin_samples::describe(sample, *details);
+            put(pad, "sample", sample);
+            break;
         }
-        return complete;
     }
-};
+}
+
+/// Sets a pad's tuning in one undo step. Returns what went wrong, or nothing.
+inline juce::String tune(const juce::var& args) {
+    using Sampler = daw::audio::MagdaSamplerPlugin;
+    auto& tracks = TrackManager::getInstance();
+    const auto grid = pathOf(args["gridPath"]);
+    const auto* pad = grid ? tracks.getPad(*grid, static_cast<int>(args["padIndex"])) : nullptr;
+    const double pitch = args["pitch"], fine = args["fine"];
+    if (!pad || !std::isfinite(pitch) || !std::isfinite(fine))
+        return "This pad is no longer in the project.";
+    for (const auto& element : pad->elements) {
+        if (!isDevice(element) || !sampler_devices::isSampler(getDevice(element).pluginId))
+            continue;
+        const auto voice =
+            TrackManager::padChainPath(*grid, pad->id).withDevice(getDevice(element).id);
+        editPads(*grid, "Tune Pad", [&] {
+            tracks.setDeviceParameterValue(voice, Sampler::kPitch,
+                                           static_cast<float>(juce::jlimit(-24.0, 24.0, pitch)));
+            tracks.setDeviceParameterValue(voice, Sampler::kFine,
+                                           static_cast<float>(juce::jlimit(-100.0, 100.0, fine)));
+        });
+        return {};
+    }
+    return "This pad does not play a sample.";
+}
 
 /// Puts a file on a pad in one undo step. The pad keeps its level, effects and envelope.
 /// Returns what went wrong, or nothing.

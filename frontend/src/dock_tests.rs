@@ -537,7 +537,10 @@ fn a_window_opens_the_chat_and_a_late_reply_cannot_reopen_it() {
     assert!(!a.chrome.console.data.is_object());
     let mut out = Reply::default();
     a.act(Some(ARRANGE), "chatOpen", &mut out);
-    assert_eq!(a.queue.back().map(|v| &v["op"]), Some(&json!("workspace.console")));
+    assert_eq!(
+        a.queue.back().map(|v| &v["op"]),
+        Some(&json!("workspace.console"))
+    );
     a.event(chat.clone());
     assert!(a.chrome.console.data.is_object());
     a.event(json!({"kind":"key","key":"escape"}));

@@ -87,8 +87,10 @@ inline juce::var list(const File& dir, const std::atomic<int>& generation, int r
         row.setProperty("name", file.getFileName());
         row.setProperty("dir", item.isDirectory());
         row.setProperty("path", file.getFullPathName());
-        if (!item.isDirectory())
+        if (!item.isDirectory()) {
             row.setProperty("size", File::descriptionOfSizeInBytes(item.getFileSize()));
+            row.setProperty("bytes", item.getFileSize());
+        }
         entries.add(entry);
     }
     o.setProperty("entries", std::move(entries));
@@ -225,6 +227,7 @@ inline juce::var database(const juce::var& args, const std::atomic<int>& generat
                     fields.add(juce::String(part));
             for (const auto& tag : hit.tags)
                 fields.addIfNotAlreadyThere(juce::String(tag));
+            put(v, "bytes", static_cast<juce::int64>(hit.sizeBytes));
             put(v, "detail", fields.joinIntoString("  /  "));
             put(v, "metadata", metadata(hit));
             items.add(v);

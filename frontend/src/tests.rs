@@ -4466,10 +4466,7 @@ fn a_silent_sound_page_stops_painting_and_wakes_for_sound() {
     assert!(frames > 200, "{frames}");
     assert!(a.event(silent).is_null());
     assert_eq!(a.sound.shown["soundM"], "--");
-    assert_eq!(
-        a.sound.shown["soundReadout"],
-        "Press Play to see the mix."
-    );
+    assert_eq!(a.sound.shown["soundReadout"], "Press Play to see the mix.");
     assert_eq!(a.event(sound_frame(3))["paint"], true);
 }
 
