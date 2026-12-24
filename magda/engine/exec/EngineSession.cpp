@@ -199,6 +199,10 @@ EngineSession::Result EngineSession::publish(std::shared_ptr<const RenderPlan> p
     // goes live.
     values_.nonRealtimeReplace(prepared->values);
 
+    // A new epoch resolves whole, and the next values publish is measured from its table.
+    publishedParams_ = prepared->values.params;
+    publishedDelta_ = prepared->values.paramsDelta;
+
     // The panics this plan owes devices it rerouted, written now that nothing
     // can refuse it and before it renders a block. The epoch is what keeps the
     // one still playing from spending them: it is carrying the old route, and
@@ -376,6 +380,16 @@ EngineSession::Result EngineSession::publishValues(PlanValues values) {
         // makes an input audible arrives here, with no prepare to notice that
         // nothing is bound to it (#2612).
         auto messages = live_->executor.reportUnboundInputs(&values);
+
+        // What this table moved since the last, so the next block resolves that rather than
+        // every parameter the project declares.
+        values.paramsDelta =
+            publishedParams_ != nullptr && values.params != nullptr
+                ? extendParamTableDelta(*publishedParams_, publishedDelta_, *values.params)
+                : nullptr;
+        publishedParams_ = values.params;
+        publishedDelta_ = values.paramsDelta;
+
         if (renderAhead_ != nullptr)
             renderAhead_->setValues(std::make_shared<const PlanValues>(values));
         values_.nonRealtimeReplace(std::move(values));

@@ -300,3 +300,58 @@ TEST_CASE("Embedded local backend rejects native tools explicitly", "[llm][tools
     CHECK_FALSE(response.success);
     CHECK(response.error.contains("not supported"));
 }
+
+namespace {
+
+/// A local port that accepts connections and never answers them.
+struct SilentServer {
+    SilentServer() {
+        REQUIRE(listener.createListener(0, "127.0.0.1"));
+    }
+
+    llm::ProviderConfig config() const {
+        auto result = configFor(llm::Provider::OpenAIChat);
+        result.baseUrl = "http://127.0.0.1:" + juce::String(listener.getBoundPort()) + "/v1";
+        return result;
+    }
+
+    juce::StreamingSocket listener;
+};
+
+}  // namespace
+
+TEST_CASE("A request waiting on a silent server is abandoned once cancellation is requested",
+          "[llm][cancel]") {
+    const SilentServer server;
+    const auto client = llm::LLMClientFactory::create(server.config());
+    llm::Request request;
+    request.userMessage = "hello";
+
+    const auto started = juce::Time::getMillisecondCounter();
+    const llm::ScopedCancellation cancellation(
+        [started] { return juce::Time::getMillisecondCounter() - started > 300; });
+    const auto response = client->sendRequest(request);
+
+    CHECK_FALSE(response.success);
+    CHECK(response.error == "Cancelled");
+    CHECK(juce::Time::getMillisecondCounter() - started < 5000);
+}
+
+TEST_CASE("A streaming request waiting on a silent server is abandoned the same way",
+          "[llm][cancel]") {
+    const SilentServer server;
+    const auto client = llm::LLMClientFactory::create(server.config());
+    llm::Request request;
+    request.userMessage = "hello";
+
+    const auto started = juce::Time::getMillisecondCounter();
+    const llm::ScopedCancellation cancellation(
+        [started] { return juce::Time::getMillisecondCounter() - started > 300; });
+    const auto response = client->sendStreamingRequest(request, [](const juce::String&) {
+        return true;
+    });
+
+    CHECK_FALSE(response.success);
+    CHECK(response.error == "Cancelled");
+    CHECK(juce::Time::getMillisecondCounter() - started < 5000);
+}

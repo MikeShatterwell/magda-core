@@ -5,6 +5,7 @@
 #include <juce_core/juce_core.h>
 #include <juce_graphics/juce_graphics.h>
 
+#include <cmath>
 #include <type_traits>
 
 #include "../../core/ControlTarget.hpp"
@@ -41,6 +42,12 @@ template <typename E>
     requires std::is_enum_v<E>
 void writeField(juce::DynamicObject* o, const char* k, E v) {
     o->setProperty(k, static_cast<int>(v));
+}
+
+/// A loaded loop length, or 0 (the whole clip) when it is not finite or under a millionth
+/// of a beat: a shorter pass never advances the engine's walk over passes.
+inline double loadedLoopLength(double length) {
+    return std::isfinite(length) && length >= 1.0e-6 ? length : 0.0;
 }
 
 /** @brief A macro or mod link's target, also what a pre-#1149 single `target` held. */

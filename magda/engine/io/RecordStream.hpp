@@ -6,7 +6,9 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_dsp/juce_dsp.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -120,6 +122,9 @@ class RecordStream final : public RecordDrain {
      * Dropped whole rather than in part, because half a block leaves a hole
      * in the middle of a file that nothing downstream can see; a count of
      * lost samples is a fact the finished take can carry.
+     *
+     * The sink is handed silence of the dropped length in the block's place,
+     * so what follows a drop stays at its own sample in the take.
      */
     bool writeAudio(juce::dsp::AudioBlock<const float> audio, int numSamples);
 
@@ -140,7 +145,8 @@ class RecordStream final : public RecordDrain {
      * @brief Move one chunk to the sink. On the record thread.
      *
      * Returns whether it did anything, so a thread servicing several streams
-     * can tell a busy round from an idle one. A failed write drops the chunk
+     * can tell a busy round from an idle one. A chunk is queued audio or the
+     * silence standing in for a dropped run. A failed write drops the chunk
      * rather than holding it: the take is already broken, and a queue nobody
      * drains would stop the audio thread writing the next one.
      */
@@ -156,7 +162,7 @@ class RecordStream final : public RecordDrain {
     void finish();
 
     /// Samples the disk could not keep up with. Read from any thread; a take
-    /// reporting more than zero has a hole in it.
+    /// reporting more than zero has that much silence where they were.
     std::int64_t samplesLost() const {
         return samplesLost_.load(std::memory_order_relaxed);
     }
@@ -181,7 +187,23 @@ class RecordStream final : public RecordDrain {
     }
 
   private:
+    /// A run of dropped samples: silence the sink is owed before queue
+    /// position `at`.
+    struct Gap {
+        std::uint64_t at = 0;
+        std::int64_t length = 0;
+    };
+
+    static constexpr std::size_t kGapCapacity = 64;
+
     int contiguousAudioToDrain(std::uint64_t read, std::uint64_t available) const;
+
+    /// Name the silence owed before @p at. False when the lane is full, and
+    /// the caller keeps dropping so the order holds.
+    bool publishGap(std::uint64_t at, std::int64_t length);
+
+    /// Hand the sink @p numSamples of silence, a chunk at a time.
+    void writeSilence(std::int64_t numSamples);
 
     RecordSink& sink_;
 
@@ -197,6 +219,22 @@ class RecordStream final : public RecordDrain {
     std::atomic<std::uint64_t> audioRead_{0};
     std::atomic<std::uint64_t> midiWrite_{0};
     std::atomic<std::uint64_t> midiRead_{0};
+
+    /// Published before the audio that follows the gap, and read after the
+    /// audio write position: a drain never passes a gap it cannot see.
+    std::array<Gap, kGapCapacity> gaps_{};
+    std::atomic<std::uint64_t> gapWrite_{0};
+    std::atomic<std::uint64_t> gapRead_{0};
+
+    /// Dropped samples not yet named in the lane. The audio thread's, until
+    /// finish() takes what a take ended owing.
+    std::atomic<std::int64_t> owed_{0};
+
+    /// How much of the head gap the sink already has. The record thread's.
+    std::int64_t gapDone_ = 0;
+
+    /// One chunk of zeros, sized at construction.
+    juce::AudioBuffer<float> silence_;
 
     std::atomic<std::int64_t> samplesLost_{0};
     std::atomic<std::int64_t> eventsLost_{0};

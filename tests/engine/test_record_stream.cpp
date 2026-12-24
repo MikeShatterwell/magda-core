@@ -161,12 +161,164 @@ TEST_CASE("A stalled writer costs samples, and says how many", "[engine][record]
     }
     stream.finish();
 
-    REQUIRE(sink.left.size() == static_cast<std::size_t>(written));
+    // The refused samples are handed over as silence, so the take is as long
+    // as it was played and nothing after a hole would have moved up into it.
+    REQUIRE(sink.left.size() == static_cast<std::size_t>(written + refused));
     for (std::size_t sample = 0; sample < sink.left.size(); ++sample)
-        CHECK(sink.left[sample] == static_cast<float>(sample));
+        CHECK(sink.left[sample] ==
+              (sample < static_cast<std::size_t>(written) ? static_cast<float>(sample) : 0.0f));
 
     // And it recovers: a stall is a hole, not the end of the take.
     CHECK(writeBlock(stream, countingBlock(1, kBlockSize, 0)));
+}
+
+TEST_CASE("What follows a dropped block stays at its own sample", "[engine][record]") {
+    constexpr int kBlockSize = 128;
+
+    CollectingSink sink;
+    RecordStream stream(sink, {1, 1024, 64, 256});
+
+    // Sample n of the take carries n + 1, so silence is only ever a hole.
+    std::vector<float> expected;
+    const auto offer = [&](int numSamples) {
+        const auto from = static_cast<int>(expected.size());
+        const auto kept = writeBlock(stream, countingBlock(1, numSamples, from + 1));
+
+        for (auto sample = 0; sample < numSamples; ++sample)
+            expected.push_back(kept ? static_cast<float>(from + sample + 1) : 0.0f);
+
+        return kept;
+    };
+
+    const auto drainAll = [&] {
+        while (stream.drain()) {
+        }
+    };
+
+    SECTION("in the middle of a take") {
+        for (auto block = 0; block < 8; ++block)
+            REQUIRE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+
+        drainAll();
+        for (auto block = 0; block < 4; ++block)
+            REQUIRE(offer(kBlockSize));
+
+        CHECK(stream.samplesLost() == 2 * kBlockSize);
+    }
+
+    SECTION("at the very start") {
+        // A first block the queue cannot hold at all.
+        REQUIRE_FALSE(offer(2048));
+        REQUIRE(offer(kBlockSize));
+
+        CHECK(stream.samplesLost() == 2048);
+    }
+
+    SECTION("twice in one take") {
+        for (auto block = 0; block < 8; ++block)
+            REQUIRE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+
+        drainAll();
+        for (auto block = 0; block < 8; ++block)
+            REQUIRE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+
+        drainAll();
+        REQUIRE(offer(kBlockSize));
+
+        CHECK(stream.samplesLost() == 3 * kBlockSize);
+    }
+
+    SECTION("at the very end") {
+        for (auto block = 0; block < 8; ++block)
+            REQUIRE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+    }
+
+    SECTION("with the queue drained while it is written") {
+        // One drain frees two blocks' room, so a second hole is named while
+        // the first is still queued behind audio the sink has not had yet.
+        for (auto block = 0; block < 8; ++block)
+            REQUIRE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+
+        REQUIRE(stream.drain());
+        REQUIRE(offer(kBlockSize));
+        REQUIRE(offer(kBlockSize));
+        REQUIRE_FALSE(offer(kBlockSize));
+
+        REQUIRE(stream.drain());
+        REQUIRE(offer(kBlockSize));
+        REQUIRE(offer(kBlockSize));
+    }
+
+    stream.finish();
+
+    REQUIRE(sink.left.size() == expected.size());
+    for (std::size_t sample = 0; sample < expected.size(); ++sample) {
+        INFO("sample " << sample);
+        REQUIRE(sink.left[sample] == expected[sample]);
+    }
+}
+
+TEST_CASE("More holes than the queue can name still land in order", "[engine][record]") {
+    // One sample offered and one drained a round, with the queue full from the
+    // start: every other sample is refused, so holes outrun the sink until
+    // there is nowhere left to name one and the next block is refused for it.
+    CollectingSink sink;
+    RecordStream stream(sink, {1, 1024, 64, 1});
+
+    std::vector<float> expected;
+    const auto offer = [&] {
+        const auto value = static_cast<float>(expected.size() + 1);
+        const auto kept = writeBlock(stream, countingBlock(1, 1, static_cast<int>(value)));
+        expected.push_back(kept ? value : 0.0f);
+    };
+
+    for (auto sample = 0; sample < 1024; ++sample)
+        offer();
+
+    for (auto round = 0; round < 4000; ++round) {
+        offer();
+        stream.drain();
+        offer();
+    }
+
+    stream.finish();
+
+    CHECK(stream.samplesLost() > 64);
+    REQUIRE(sink.left.size() == expected.size());
+    for (std::size_t sample = 0; sample < expected.size(); ++sample) {
+        INFO("sample " << sample);
+        REQUIRE(sink.left[sample] == expected[sample]);
+    }
+}
+
+TEST_CASE("A hole in a take the sink has refused is not written either", "[engine][record]") {
+    CollectingSink sink;
+    sink.fails = true;
+    RecordStream stream(sink, {1, 1024, 64, 256});
+
+    constexpr int kBlockSize = 128;
+    for (auto block = 0; block < 8; ++block)
+        REQUIRE(writeBlock(stream, countingBlock(1, kBlockSize, block * kBlockSize)));
+    REQUIRE_FALSE(writeBlock(stream, countingBlock(1, kBlockSize, 0)));
+
+    while (stream.drain()) {
+    }
+    REQUIRE(writeBlock(stream, countingBlock(1, kBlockSize, 0)));
+    REQUIRE_FALSE(writeBlock(stream, countingBlock(1, 2048, 0)));
+    stream.finish();
+
+    // Broken once: neither the hole in the queue nor the one the take ended
+    // on is offered to a sink that has already given up.
+    CHECK(stream.failed());
+    CHECK(sink.audioWrites == 1);
+    CHECK(stream.samplesLost() == kBlockSize + 2048);
 }
 
 TEST_CASE("A write the sink refuses breaks the take rather than the queue", "[engine][record]") {

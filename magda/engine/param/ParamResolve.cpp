@@ -388,14 +388,23 @@ void resolveOneParam(const ParamTable& table, ResolvedParams& out, const ModRunt
 }  // namespace
 
 void resolveParams(const ParamTable& table, ResolvedParams& out, std::span<ModContribution> links,
-                   std::span<ParamSegment> segments, const BlockInfo& block, ModRuntime* mods) {
-    resolveParamSteps(table, out, links, segments, block, mods, table.order, table.movingOrder);
+                   std::span<ParamSegment> segments, const BlockInfo& block, ModRuntime* mods,
+                   const ParamTableDelta* delta) {
+    resolveParamSteps(table, out, links, segments, block, mods, table.order, table.movingOrder,
+                      delta);
 }
 
 void resolveParamSteps(const ParamTable& table, ResolvedParams& out,
                        std::span<ModContribution> links, std::span<ParamSegment> segments,
                        const BlockInfo& block, ModRuntime* mods, std::span<const ParamStep> order,
-                       std::span<const ParamStep> movingOrder) {
+                       std::span<const ParamStep> movingOrder, const ParamTableDelta* delta,
+                       int side) {
+    // A values publish is a new table that moved a knob or two. Where the delta connects it to
+    // the table these values came from, they are kept and only what it names is owed.
+    const auto owed = delta != nullptr && table.size() == out.size()
+                          ? delta->owedSince(out.resolvedSerial(), table.serial)
+                          : std::nullopt;
+
     // Emptied first, and then refused. A table that does not fit is not a
     // reason to keep rendering last block's values: those were resolved for a
     // parameter set this one no longer has, and a device reading them would be
@@ -404,7 +413,8 @@ void resolveParamSteps(const ParamTable& table, ResolvedParams& out,
     // Kept instead for the table they were resolved from, whose undriven
     // parameters resolve to the same stored value every block.
     const bool kept =
-        table.size() == out.size() && out.beginBlockKeeping(block.numSamples, table.serial);
+        table.size() == out.size() &&
+        out.beginBlockKeeping(block.numSamples, owed ? out.resolvedSerial() : table.serial);
 
     // Indexed by the same ParamId, so a size that disagrees is two things
     // prepared against different tables. Refused whole: half a table of
@@ -426,6 +436,19 @@ void resolveParamSteps(const ParamTable& table, ResolvedParams& out,
     // Nothing behind the modifiers, so what a link reads is the table's own
     // value rather than an index into a runtime sized for another list.
     const ModRuntime* reading = runnable ? mods : nullptr;
+
+    // First, since a driven parameter below may read one of these as its source. Only the
+    // undriven ones, which read nothing; a driven one is in the moving order already.
+    if (kept && owed)
+        for (const auto param : *owed) {
+            const auto index = static_cast<std::size_t>(param);
+            if (param < 0 || param >= table.size() || index >= table.driven.size() ||
+                table.driven[index] != 0)
+                continue;
+            if (side >= 0 && index < table.paramSide.size() && table.paramSide[index] != side)
+                continue;
+            resolveOneParam(table, out, reading, links, segments, block, param);
+        }
 
     for (const auto& step : kept ? movingOrder : order) {
         switch (step.kind) {

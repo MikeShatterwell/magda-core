@@ -860,6 +860,8 @@ AIChatConsoleContent::RequestThread::RequestThread(AIChatConsoleContent& owner,
       drummerContext_(std::move(drummerContext)) {}
 
 void AIChatConsoleContent::RequestThread::run() {
+    // Stop closes any HTTP call this thread is blocked in, instead of waiting for the server.
+    const llm::ScopedCancellation stopHttp([this] { return threadShouldExit(); });
     auto message = message_.toStdString();
     auto safeThis = juce::Component::SafePointer<AIChatConsoleContent>(&owner_);
 
@@ -1593,33 +1595,47 @@ AIChatConsoleContent::~AIChatConsoleContent() {
     if (themeAgent_)
         themeAgent_->requestCancel();
 
-    // Stop the background thread with a timeout
+    // Wait with no timeout: one would force-kill a thread that may hold a lock or this object.
+    // A thread still inside an HTTP call returns when that call's own timeout ends it.
     if (requestThread_) {
-        requestThread_->signalThreadShouldExit();
-        if (!requestThread_->stopThread(5000))
-            DBG("AIChatConsole: Warning - request thread did not stop within timeout");
+        requestThread_->stopThread(-1);
         requestThread_.reset();
     }
 
     if (controllerThread_) {
-        controllerThread_->signalThreadShouldExit();
-        if (!controllerThread_->stopThread(5000))
-            DBG("AIChatConsole: Warning - controller thread did not stop within timeout");
+        controllerThread_->stopThread(-1);
         controllerThread_.reset();
     }
 
     if (themeThread_) {
-        themeThread_->signalThreadShouldExit();
-        if (!themeThread_->stopThread(5000))
-            DBG("AIChatConsole: Warning - theme thread did not stop within timeout");
+        themeThread_->stopThread(-1);
         themeThread_.reset();
     }
 
     if (ascendThread_) {
-        ascendThread_->signalThreadShouldExit();
-        ascendThread_->stopThread(5000);
+        ascendThread_->stopThread(-1);
         ascendThread_.reset();
     }
+
+    for (auto& thread : retiredThreads_)
+        thread->stopThread(-1);
+    retiredThreads_.clear();
+}
+
+void AIChatConsoleContent::retireThread(std::unique_ptr<juce::Thread> thread) {
+    if (thread == nullptr)
+        return;
+    thread->signalThreadShouldExit();
+    if (!thread->waitForThreadToExit(200))
+        retiredThreads_.push_back(std::move(thread));
+}
+
+bool AIChatConsoleContent::previousRequestStillStopping() {
+    retiredThreads_.erase(
+        std::remove_if(retiredThreads_.begin(), retiredThreads_.end(),
+                       [](const auto& thread) { return !thread->isThreadRunning(); }),
+        retiredThreads_.end());
+    return !retiredThreads_.empty();
 }
 
 // ============================================================================
@@ -1663,11 +1679,7 @@ void AIChatConsoleContent::AscendRequestThread::run() {
 
 void AIChatConsoleContent::startAscendRequest(const juce::String& text,
                                               const juce::String& shown) {
-    if (ascendThread_) {
-        ascendThread_->signalThreadShouldExit();
-        ascendThread_->stopThread(2000);
-        ascendThread_.reset();
-    }
+    retireThread(std::move(ascendThread_));
 
     juce::String message;
     requestRoute_ = magda::Config::getInstance().getAscendCode();
@@ -1861,10 +1873,12 @@ void AIChatConsoleContent::sendMessage(const juce::String& text) {
     if (requestThread_ && requestThread_->isThreadRunning()) {
         if (agentOrchestrator_)
             agentOrchestrator_->cancel();
-        requestThread_->signalThreadShouldExit();
-        if (!requestThread_->stopThread(2000))
-            DBG("AIChatConsole: Warning - previous request thread did not stop within timeout");
-        requestThread_.reset();
+        retireThread(std::move(requestThread_));
+    }
+    // The orchestrator is shared, so a stopped request has to be gone before the next starts.
+    if (previousRequestStillStopping()) {
+        appendToChat("[Still stopping the previous request. Try again in a moment.]\n");
+        return;
     }
 
     // Resolve @alias mentions to real plugin names before sending to the LLM
@@ -1916,17 +1930,11 @@ void AIChatConsoleContent::cancelRequest() {
     if (agentOrchestrator_)
         agentOrchestrator_->cancel();
 
-    if (requestThread_ && requestThread_->isThreadRunning()) {
-        requestThread_->signalThreadShouldExit();
-        requestThread_->stopThread(3000);
-        requestThread_.reset();
-    }
-    if (ascendThread_ && ascendThread_->isThreadRunning()) {
-        // Only the wait ends here; the turn itself carries on inside Ascend Code.
-        ascendThread_->signalThreadShouldExit();
-        ascendThread_->stopThread(3000);
-        ascendThread_.reset();
-    }
+    if (requestThread_ && requestThread_->isThreadRunning())
+        retireThread(std::move(requestThread_));
+    // Only the wait ends here; the turn itself carries on inside Ascend Code.
+    if (ascendThread_ && ascendThread_->isThreadRunning())
+        retireThread(std::move(ascendThread_));
 
     stopTimer();
     processing_ = false;
@@ -3756,6 +3764,7 @@ AIChatConsoleContent::ControllerRequestThread::ControllerRequestThread(
       livePortNames_(std::move(livePortNames)) {}
 
 void AIChatConsoleContent::ControllerRequestThread::run() {
+    const llm::ScopedCancellation stopHttp([this] { return threadShouldExit(); });
     auto safeThis = juce::Component::SafePointer<AIChatConsoleContent>(&owner_);
 
     if (threadShouldExit() || !owner_.controllerAgent_)
@@ -3788,9 +3797,11 @@ void AIChatConsoleContent::startControllerGeneration(const juce::String& descrip
     if (controllerThread_ && controllerThread_->isThreadRunning()) {
         if (controllerAgent_)
             controllerAgent_->requestCancel();
-        controllerThread_->signalThreadShouldExit();
-        controllerThread_->stopThread(2000);
-        controllerThread_.reset();
+        retireThread(std::move(controllerThread_));
+    }
+    if (previousRequestStillStopping()) {
+        appendToChat("[Still stopping the previous request. Try again in a moment.]\n");
+        return;
     }
     if (controllerAgent_)
         controllerAgent_->resetCancel();
@@ -4023,6 +4034,7 @@ AIChatConsoleContent::ThemeRequestThread::ThemeRequestThread(AIChatConsoleConten
     : juce::Thread("MAGDA-ThemeAgent"), owner_(owner), description_(std::move(description)) {}
 
 void AIChatConsoleContent::ThemeRequestThread::run() {
+    const llm::ScopedCancellation stopHttp([this] { return threadShouldExit(); });
     auto safeThis = juce::Component::SafePointer<AIChatConsoleContent>(&owner_);
 
     if (threadShouldExit() || !owner_.themeAgent_)
@@ -4132,9 +4144,11 @@ void AIChatConsoleContent::startThemeGeneration(const juce::String& description)
     if (themeThread_ && themeThread_->isThreadRunning()) {
         if (themeAgent_)
             themeAgent_->requestCancel();
-        themeThread_->signalThreadShouldExit();
-        themeThread_->stopThread(2000);
-        themeThread_.reset();
+        retireThread(std::move(themeThread_));
+    }
+    if (previousRequestStillStopping()) {
+        appendToChat("[Still stopping the previous request. Try again in a moment.]\n");
+        return;
     }
     if (themeAgent_)
         themeAgent_->resetCancel();

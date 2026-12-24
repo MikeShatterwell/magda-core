@@ -69,6 +69,10 @@ class ProjectApi {
     virtual juce::File saveTargetFor(const juce::File& requested) const = 0;
     /** Save to the existing target. Never opens a file chooser. */
     virtual bool saveProject() = 0;
+    /** Why the last save failed, in the app's own words; empty when it is not known. */
+    virtual juce::String lastSaveError() const {
+        return {};
+    }
     // Invoked by live client dispatch on the message thread. The live adapter
     // captures the current edit and releases the dispatcher during file I/O.
     virtual void saveProjectInBackground(std::function<void(bool, const juce::String&)> done) {

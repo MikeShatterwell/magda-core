@@ -751,6 +751,32 @@ TEST_CASE("A stale expected revision is rejected as a conflict", "[remote][servi
     REQUIRE(api.project_.info.tempo == 140.0);
 }
 
+TEST_CASE("A selection change does not make an expected revision stale",
+          "[remote][service][revisions][selection]") {
+    const MessageThreadRelaxation relaxation;
+    MockMagdaApi api;
+    RemoteApiService service(api);
+
+    auto seen = fullyGrantedContext();
+    seen.expectedRevision = service.currentRevision();
+    service.noteModelChanged(Topic::Selection);
+    service.noteModelChanged(Topic::Selection);
+    REQUIRE(service.currentRevision() == *seen.expectedRevision + 2);
+
+    REQUIRE(run(service, "project.setTempo", object({{"tempo", 90.0}}), seen).ok);
+    REQUIRE(api.project_.info.tempo == 90.0);
+
+    // The write above was a real edit, so the same expectation is now behind it.
+    const auto late = run(service, "project.setTempo", object({{"tempo", 140.0}}), seen);
+    REQUIRE(errorCodeOf(late) == "conflict");
+
+    auto ahead = fullyGrantedContext();
+    ahead.expectedRevision = service.currentRevision() + 1;
+    REQUIRE(errorCodeOf(run(service, "project.setTempo", object({{"tempo", 140.0}}), ahead)) ==
+            "conflict");
+    REQUIRE(api.project_.info.tempo == 90.0);
+}
+
 TEST_CASE("Retrying a completed write does not apply it twice", "[remote][service][idempotency]") {
     const MessageThreadRelaxation relaxation;
     MockMagdaApi api;
@@ -1473,6 +1499,53 @@ TEST_CASE("Live hosted parameters bypass mirrors and guard writes across preset 
     device.aiSoundDesignerParameters.clear();
     CHECK(errorCodeOf(run(service, "devices.setParameter", write)) == "permission_denied");
     CHECK(api.devices_.parameterWrites.size() == 1);
+}
+
+TEST_CASE("A batch of guarded writes lists a hosted plugin's parameters once per pass",
+          "[remote][service][devices][kontakt]") {
+    const MessageThreadRelaxation relaxation;
+    MockMagdaApi api;
+    const auto path = ChainNodePath::topLevelDevice(1, 5);
+    auto& device = api.devices_.devices[path];
+    device = makeFilterDevice();
+    device.parameters[0].paramIndex = 2;
+    device.parameters[1].paramIndex = 5;
+    device.aiSoundDesignerParameters = {2, 5};
+
+    struct CountingEngine final : magda::test::TestAudioEngine {
+        HostParameters reported;
+        mutable int describes = 0;
+        HostParameters describeDeviceParameters(const ChainNodePath&) const override {
+            ++describes;
+            return reported;
+        }
+    } engine;
+    engine.reported.parameters = device.parameters;
+    auto& tracks = TrackManager::getInstance();
+    auto* previous = tracks.getAudioEngine();
+    const juce::ScopeGuard restore{[&] { tracks.setAudioEngine(previous); }};
+    tracks.setAudioEngine(&engine);
+    RemoteApiService service(api);
+
+    juce::Array<juce::var> writes;
+    const auto add = [&](int index, const char* name, double value) {
+        auto write = pathInput(path);
+        write.getDynamicObject()->setProperty("parameterIndex", index);
+        write.getDynamicObject()->setProperty("expectedName", name);
+        write.getDynamicObject()->setProperty("value", value);
+        writes.add(write);
+    };
+    add(2, "Cutoff", 1000.0);
+    add(5, "Drive", 10.0);
+    add(2, "Cutoff", 1200.0);
+    add(5, "Drive", 20.0);
+
+    const auto result = run(service, "devices.setParameters", object({{"writes", juce::var(writes)}}));
+    REQUIRE(result.ok);
+    CHECK(result.result.size() == 4);
+    CHECK(api.devices_.parameterWrites.size() == 4);
+    // One pass checks every write and one echoes them; it was two listings per write.
+    CHECK(engine.describes == 2);
 }
 
 #if JUCE_WINDOWS && JUCE_PLUGINHOST_VST3

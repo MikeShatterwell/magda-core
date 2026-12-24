@@ -4,9 +4,12 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <memory>
+#include <new>
 #include <optional>
 #include <string>
 #include <vector>
@@ -699,6 +702,50 @@ TEST_CASE("A looped clip repeats its notes and ends each pass", "[engine][clip][
         CHECK(ons[i].beat() == Approx(static_cast<double>(i) * 2.0).margin(1e-9));
 }
 
+TEST_CASE("A loop too short to count passes of is no loop, and the block returns",
+          "[engine][clip][midi]") {
+    // At beat 100 a 1e-15 beat loop is past 2^53 passes in: the pass counter stopped moving and
+    // no pass had any extent, so the fold never left its loop on the audio thread.
+    magda::engine::MidiFold fold;
+    fold.loopEnabled = true;
+    fold.loopLengthBeats = 1.0e-15;
+
+    magda::engine::MidiFoldPass passes[magda::engine::kMaxFoldPassesPerBlock];
+    REQUIRE(magda::engine::foldBlock(fold, 100.0, 100.25, 200.0, passes) == 1);
+    CHECK(passes[0].contentStart == Approx(100.0));
+    CHECK(passes[0].contentEnd == Approx(100.25));
+
+    // The shortest loop that is one still folds, to the cap and no further.
+    fold.loopLengthBeats = magda::engine::kMinLoopBeats;
+    CHECK(magda::engine::foldBlock(fold, 100.0, 100.25, 200.0, passes) ==
+          magda::engine::kMaxFoldPassesPerBlock);
+
+    // And through the compile, which says so: the clip plays its notes once.
+    auto clip = makeMidiClip(1, 0.0, 200.0);
+    clip.midiNotes.push_back(note(60, 100.0, 1.0));
+    clip.loopEnabled = true;
+    clip.loopStartBeats = 0.0;
+    clip.loopLengthBeats = 1.0e-15;
+
+    const auto snapshot =
+        compileClipSnapshot({ClipLane{kTrack, {clip}}}, {}, makeTempoMap());
+    REQUIRE(snapshot.tracks.size() == 1);
+    REQUIRE(snapshot.tracks[0].midi.size() == 1);
+    CHECK_FALSE(snapshot.tracks[0].midi[0].fold.loopEnabled);
+    CHECK(std::ranges::any_of(snapshot.diagnostics, [](const std::string& line) {
+        return line.find("too short to repeat") != std::string::npos;
+    }));
+
+    Rig rig;
+    rig.publish({clip});
+
+    Recorder recorder;
+    rig.roll(blockOf(99.0), blockOf(102.0), recorder);
+
+    CHECK(recorder.noteOns().size() == 1);
+    CHECK(recorder.hanging().empty());
+}
+
 TEST_CASE("A note running past the loop end is cut there", "[engine][clip][midi]") {
     // The note is clipped to the pass and what is left is kept.
     auto clip = makeMidiClip(1, 0.0, 4.0);
@@ -1006,6 +1053,51 @@ TEST_CASE("A swap that hands a sounding pitch to another clip does not hang it",
     // the second clip's own off was legal when it came.
     CHECK(recorder.noteOns().size() == 2);
     CHECK(recorder.noteOffs().size() == 2);
+    CHECK(recorder.hanging().empty());
+}
+
+TEST_CASE("A snapshot allocated where an unseen one was freed still reconciles",
+          "[engine][clip][midi]") {
+    // Three publishes with no block between the last two, and the third built at the address
+    // of the first, which is what an allocator does with a block it has just been given back.
+    // The address alone then says nothing changed, and the deleted note is never ended.
+    alignas(ClipSnapshot) std::array<std::byte, sizeof(ClipSnapshot)> storage{};
+    const auto compiled = [](std::vector<ClipInfo> clips) {
+        return compileClipSnapshot({ClipLane{kTrack, std::move(clips)}}, {}, makeTempoMap());
+    };
+    const auto inPlace = [&storage, &compiled](std::vector<ClipInfo> clips) {
+        auto* made = new (storage.data()) ClipSnapshot(compiled(std::move(clips)));
+        return std::shared_ptr<const ClipSnapshot>(
+            made, [](const ClipSnapshot* snapshot) { snapshot->~ClipSnapshot(); });
+    };
+
+    ClipSnapshotFeed feed;
+    ClipMidiSource source(kTrack, feed);
+    source.prepare(RenderContext{kSampleRate, kBlockSize, 2});
+
+    Recorder recorder;
+    const auto roll = [&](int first, int last) {
+        for (auto index = first; index <= last; ++index) {
+            juce::MidiBuffer buffer;
+            magda::test::renderBlock(source, feed, Rig::blockAt(index, index != 0), buffer);
+            recorder.add(index, buffer);
+        }
+    };
+
+    auto clip = makeMidiClip(1, 0.0, 8.0);
+    clip.midiNotes.push_back(note(60, 0.0, 6.0));
+    feed.publish(inPlace({clip}));
+    roll(0, blockOf(2.0));
+    REQUIRE(recorder.noteOns().size() == 1);
+
+    // The publish the source never renders, which frees the first.
+    feed.publish(std::make_shared<const ClipSnapshot>(compiled({clip})));
+
+    // And the edit that deletes the sounding note, at the first's address.
+    feed.publish(inPlace({makeMidiClip(1, 0.0, 8.0)}));
+    roll(blockOf(2.0) + 1, blockOf(2.0) + 2);
+
+    CHECK(recorder.noteOffs().size() == 1);
     CHECK(recorder.hanging().empty());
 }
 

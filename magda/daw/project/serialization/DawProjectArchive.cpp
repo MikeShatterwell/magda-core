@@ -113,7 +113,12 @@ bool DawProjectArchive::writeToFile(const juce::File& file, const ProjectDocumen
             return false;
         }
 
+        // The builder does not report every short write; the stream's status does.
         output.flush();
+        if (output.getStatus().failed()) {
+            error = "Failed to write DAWproject archive: " + output.getStatus().getErrorMessage();
+            return false;
+        }
     }
 
     if (!tempFile.overwriteTargetFileWithTemporary()) {

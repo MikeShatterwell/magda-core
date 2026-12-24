@@ -2841,6 +2841,10 @@ TEST_CASE("Project metadata fields roundtrip", "[project][serialization][metadat
         CHECK(loaded.keyLock);
         // The older key menu knows only major and minor.
         auto& projects = ProjectManager::getInstance();
+        // Left unsaved, these edits make the next test's New Project ask to save and wait.
+        const juce::ScopeGuard discard{[&projects] {
+            projects.closeProject(ProjectManager::UnsavedChangesPolicy::Discard);
+        }};
         projects.setKeyScale(9, 1, "hirajoshi", true);
         projects.setKey(4, 1);
         CHECK(projects.getCurrentProjectInfo().keyScale == "hirajoshi");
@@ -4516,4 +4520,267 @@ TEST_CASE("The preset names a device and a track show survive a roundtrip",
     REQUIRE(ProjectSerializer::deserializeDeviceInfo(
         ProjectSerializer::serializeDeviceInfo(plainDevice), plainDeviceLoaded));
     CHECK(plainDeviceLoaded.presetName.isEmpty());
+}
+
+namespace {
+
+/// A file stream that refuses every write once @p room bytes went through, as a full disk does.
+class FillingDisk final : public juce::FileOutputStream {
+  public:
+    FillingDisk(const juce::File& file, std::size_t room, std::size_t& taken)
+        : juce::FileOutputStream(file), room_(room), taken_(taken) {}
+
+    bool write(const void* data, size_t size) override {
+        if (size > room_)
+            return false;
+        room_ -= size;
+        taken_ += size;
+        return juce::FileOutputStream::write(data, size);
+    }
+
+  private:
+    std::size_t room_;
+    std::size_t& taken_;
+};
+
+juce::DynamicObject* projectSettingsOf(juce::var& json) {
+    return json.getDynamicObject()->getProperty("project").getDynamicObject();
+}
+
+}  // namespace
+
+TEST_CASE("A project write that fails part-way leaves the saved file as it was",
+          "[project][serialization][file][m5-project-1]") {
+    ProjectTestFixture fixture;
+    const auto file = fixture.createTempFile(".mgd");
+
+    ProjectInfo info;
+    info.name = "Before";
+    juce::String error;
+    REQUIRE(ProjectSerializer::writeProjectJson(file, ProjectSerializer::serializeProject(info), 6,
+                                                error));
+    juce::MemoryBlock before;
+    REQUIRE(file.loadFileAsData(before));
+
+    // Bytes that do not compress, so the write reaches the disk in several pieces.
+    juce::MemoryBlock noise(150000);
+    juce::Random(1771).fillBitsRandomly(noise.getData(), noise.getSize());
+    info.name = "After";
+    auto json = ProjectSerializer::serializeProject(info);
+    json.getDynamicObject()->setProperty("padding", noise.toBase64Encoding());
+
+    std::size_t taken = 0;
+    const ProjectSerializer::SinkOpener fillsUp =
+        [&taken](const juce::File& target) -> std::unique_ptr<juce::FileOutputStream> {
+        return std::make_unique<FillingDisk>(target, 40000, taken);
+    };
+    CHECK_FALSE(ProjectSerializer::writeProjectJson(file, json, 6, error, nullptr, fillsUp));
+    CHECK(error.isNotEmpty());
+    CHECK(taken > 0);
+
+    juce::MemoryBlock after;
+    REQUIRE(file.loadFileAsData(after));
+    CHECK(after == before);
+    StagedProjectData staged;
+    REQUIRE(ProjectSerializer::loadAndStage(file, staged));
+    CHECK(staged.info.name == "Before");
+    CHECK(file.getParentDirectory()
+              .findChildFiles(juce::File::findFiles, false,
+                              file.getFileNameWithoutExtension() + "_temp*")
+              .isEmpty());
+
+    // The same document through a disk with room is the save that replaces the file.
+    REQUIRE(ProjectSerializer::writeProjectJson(file, json, 6, error));
+    REQUIRE(ProjectSerializer::loadAndStage(file, staged));
+    CHECK(staged.info.name == "After");
+}
+
+TEST_CASE("A number that is not finite does not make the saved project unloadable",
+          "[project][serialization][m5-project-6]") {
+    ProjectTestFixture fixture;
+    const auto file = fixture.createTempFile(".mgd");
+    auto& tracks = TrackManager::getInstance();
+    const auto trackId = tracks.createTrack("Hot", TrackType::Media);
+    tracks.getTrack(trackId)->volume = std::numeric_limits<float>::infinity();
+    tracks.getTrack(trackId)->pan = std::numeric_limits<float>::quiet_NaN();
+
+    ProjectInfo info;
+    info.tempo = std::numeric_limits<double>::quiet_NaN();
+    juce::String error;
+
+    SECTION("it is written as a number") {
+        REQUIRE(ProjectSerializer::writeProjectJson(file, ProjectSerializer::serializeProject(info),
+                                                    6, error));
+        StagedProjectData staged;
+        const bool loaded = ProjectSerializer::loadAndStage(file, staged);
+        INFO(ProjectSerializer::getLastError());
+        REQUIRE(loaded);
+        CHECK(staged.info.tempo == Approx(120.0));
+        REQUIRE(staged.tracks.size() == 1);
+        CHECK(staged.tracks[0].volume == Approx(0.0));
+        CHECK(staged.tracks[0].pan == Approx(0.0));
+    }
+
+    SECTION("a file that already holds null in its place loads with the default") {
+        tracks.getTrack(trackId)->volume = 0.5f;
+        tracks.getTrack(trackId)->pan = 0.0f;
+        info.tempo = 97.0;
+        auto json = ProjectSerializer::serializeProject(info);
+        projectSettingsOf(json)->setProperty("tempo", juce::var());
+        auto* track = json["tracks"].getArray()->getReference(0).getDynamicObject();
+        REQUIRE(track != nullptr);
+        track->setProperty("volume", juce::var());
+        REQUIRE(ProjectSerializer::writeProjectJson(file, json, 6, error));
+
+        StagedProjectData staged;
+        const bool loaded = ProjectSerializer::loadAndStage(file, staged);
+        INFO(ProjectSerializer::getLastError());
+        REQUIRE(loaded);
+        CHECK(staged.info.tempo == Approx(120.0));
+        REQUIRE(staged.tracks.size() == 1);
+        CHECK(staged.tracks[0].volume == Approx(TrackInfo{}.volume));
+
+        // A number that is not there at all is still a file MAGDA does not read.
+        projectSettingsOf(json)->removeProperty("tempo");
+        REQUIRE(ProjectSerializer::writeProjectJson(file, json, 6, error));
+        CHECK_FALSE(ProjectSerializer::loadAndStage(file, staged));
+    }
+}
+
+TEST_CASE("A project's tempo, time signature and loop lengths load inside what the engine takes",
+          "[project][serialization]") {
+    ProjectTestFixture fixture;
+    const auto trackId = TrackManager::getInstance().createTrack("MIDI", TrackType::Media);
+
+    ClipInfo clip;
+    clip.id = 93;
+    clip.trackId = trackId;
+    clip.setMidiContent();
+    clip.view = ClipView::Arrangement;
+    clip.loopEnabled = true;
+    clip.setPlacementBeats(0.0, 16.0);
+    clip.loopLengthBeats = 4.0;
+    ClipManager::getInstance().restoreClip(clip);
+
+    ProjectInfo info;
+    auto json = ProjectSerializer::serializeProject(info);
+    projectSettingsOf(json)->setProperty("tempo", -5.0);
+    juce::Array<juce::var> signature;
+    signature.add(7);
+    signature.add(0);
+    projectSettingsOf(json)->setProperty("timeSignature", juce::var(signature));
+    auto* clipObj = json["clips"].getArray()->getReference(0).getDynamicObject();
+    REQUIRE(clipObj != nullptr);
+    clipObj->setProperty("loopLengthBeats", 1.0e-15);
+
+    ProjectInfo loaded;
+    const bool decoded = ProjectSerializer::deserializeProject(json, loaded);
+    INFO(ProjectSerializer::getLastError());
+    REQUIRE(decoded);
+    CHECK(loaded.tempo == Approx(120.0));
+    CHECK(loaded.timeSignatureNumerator == 7);
+    CHECK(loaded.timeSignatureDenominator == 1);
+    const auto* restored = ClipManager::getInstance().getClip(clip.id);
+    REQUIRE(restored != nullptr);
+    CHECK(restored->loopLengthBeats == 0.0);
+}
+
+TEST_CASE("Automation whose track or device is not in the file is dropped on load",
+          "[project][serialization][automation][m3-core-3]") {
+    ProjectTestFixture fixture;
+    auto& tracks = TrackManager::getInstance();
+    auto& automation = AutomationManager::getInstance();
+
+    const auto goneTrack = tracks.createTrack("Deleted later", TrackType::Media);
+    const auto keptTrack = tracks.createTrack("Kept", TrackType::Media);
+    DeviceInfo fx;
+    fx.name = "FX";
+    fx.pluginId = "fx";
+    const auto keptDevice = tracks.addDeviceToTrack(keptTrack, fx);
+    const auto goneDevice = tracks.addDeviceToTrack(keptTrack, fx);
+    REQUIRE(keptDevice != goneDevice);
+
+    const auto onGoneTrack =
+        automation.createLane(ControlTarget::trackVolume(goneTrack), AutomationLaneType::ClipBased);
+    REQUIRE(automation.createClip(onGoneTrack, 0.0, 4.0) != INVALID_AUTOMATION_CLIP_ID);
+    const auto onGoneDevice = automation.createLane(
+        ControlTarget::pluginParam(ChainNodePath::topLevelDevice(keptTrack, goneDevice), 0),
+        AutomationLaneType::Absolute);
+    const auto onKeptDevice = automation.createLane(
+        ControlTarget::pluginParam(ChainNodePath::topLevelDevice(keptTrack, keptDevice), 0),
+        AutomationLaneType::Absolute);
+    const auto onKeptTrack =
+        automation.createLane(ControlTarget::trackVolume(keptTrack), AutomationLaneType::ClipBased);
+    REQUIRE(automation.createClip(onKeptTrack, 0.0, 4.0) != INVALID_AUTOMATION_CLIP_ID);
+    const auto onTempo = automation.createLane(ControlTarget::tempo(), AutomationLaneType::Absolute);
+
+    // The automation as it was saved, beside the tracks as they are after the deletions.
+    ProjectInfo info;
+    auto json = ProjectSerializer::serializeProject(info);
+    tracks.removeDeviceFromTrack(keptTrack, goneDevice);
+    tracks.deleteTrack(goneTrack);
+    const auto afterDeletions = ProjectSerializer::serializeProject(info);
+    json.getDynamicObject()->setProperty("tracks", afterDeletions["tracks"]);
+    REQUIRE(json["automation"]["lanes"].getArray()->size() == 5);
+
+    ProjectInfo loaded;
+    const bool decoded = ProjectSerializer::deserializeProject(json, loaded);
+    INFO(ProjectSerializer::getLastError());
+    REQUIRE(decoded);
+
+    CHECK(automation.getLane(onGoneTrack) == nullptr);
+    CHECK(automation.getLane(onGoneDevice) == nullptr);
+    CHECK(automation.getLane(onKeptDevice) != nullptr);
+    CHECK(automation.getLane(onKeptTrack) != nullptr);
+    CHECK(automation.getLane(onTempo) != nullptr);
+    REQUIRE(automation.getClips().size() == 1);
+    CHECK(automation.getClips()[0].laneId == onKeptTrack);
+}
+
+TEST_CASE("A recording that cannot move out of the temp media folder is kept and moved later",
+          "[project][autosave][m5-project-3]") {
+    ScopedTestDataDir dataDir("magda-unmoved-media-test");
+    ProjectTestFixture fixture;
+    auto& projects = ProjectManager::getInstance();
+    if (projects.isDirty())
+        REQUIRE(projects.saveProjectAs(fixture.createTempProjectFile(".mgd")));
+    REQUIRE(projects.newProject());
+
+    const auto tempMedia = projects.getMediaDirectory();
+    const auto moves = projects.getRecordingsDirectory().getChildFile("moves.wav");
+    const auto stuck = projects.getRecordingsDirectory().getChildFile("takes/stuck.wav");
+    REQUIRE(stuck.getParentDirectory().createDirectory());
+    REQUIRE(moves.replaceWithText("moves"));
+    REQUIRE(stuck.replaceWithText("stuck"));
+
+    // A file where the take's folder has to go, so that one recording cannot land.
+    const auto destination = fixture.createTempProjectFile(".mgd");
+    const auto savedProject = ProjectTestFixture::wrappedPath(destination);
+    const auto savedMedia = savedProject.getParentDirectory().getChildFile(
+        savedProject.getFileNameWithoutExtension() + "_Media");
+    const auto savedRecordings = savedMedia.getChildFile("recordings");
+    REQUIRE(savedRecordings.createDirectory());
+    const auto inTheWay = savedRecordings.getChildFile("takes");
+    REQUIRE(inTheWay.replaceWithText("in the way"));
+
+    REQUIRE(projects.saveProjectAs(destination));
+    CHECK(savedRecordings.getChildFile("moves.wav").loadFileAsString() == "moves");
+    REQUIRE(stuck.existsAsFile());
+    CHECK(stuck.loadFileAsString() == "stuck");
+
+    // The stale sweep spares such a folder for as long as the project's media folder exists.
+    const auto sweepRoot = testTempRoot().getNonexistentChildFile("magda-kept-media-sweep", "");
+    const juce::ScopeGuard removeSweepRoot{[sweepRoot] { sweepRoot.deleteRecursively(); }};
+    const auto keptElsewhere = sweepRoot.getChildFile("MAGDA/UnsavedProject_kept");
+    REQUIRE(tempMedia.copyDirectoryTo(keptElsewhere));
+    const auto old = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 8);
+    std::filesystem::last_write_time(keptElsewhere.getFullPathName().toStdString(), old);
+    ProjectManager::cleanupStaleTempDirectories({}, sweepRoot);
+    CHECK(keptElsewhere.getChildFile(stuck.getRelativePathFrom(tempMedia)).existsAsFile());
+
+    // With the way clear, the next save of the same project moves it and drops the temp folder.
+    REQUIRE(inTheWay.deleteFile());
+    REQUIRE(projects.saveProject());
+    CHECK(savedRecordings.getChildFile("takes/stuck.wav").loadFileAsString() == "stuck");
+    CHECK_FALSE(tempMedia.exists());
 }

@@ -985,23 +985,30 @@ class AISettingsPages::LocalPage : public juce::Component, private juce::Timer {
             statusLabel_.setText("Loading...", juce::dontSendNotification);
             statusLabel_.setColour(juce::Label::textColourId, juce::Colours::yellow);
 
-            std::thread([this, cfg]() {
+            // A load can outlive the Settings window, so the page is reached through a SafePointer.
+            juce::Component::SafePointer<LocalPage> self(this);
+            std::thread([self, cfg]() {
                 std::string errorMessage;
                 bool ok = LlamaModelManager::getInstance().loadModel(cfg, &errorMessage);
-                juce::MessageManager::callAsync([this, ok, cfg, errorMessage]() {
-                    loadButton_.setEnabled(true);
+                juce::MessageManager::callAsync([self, ok, cfg, errorMessage]() {
                     if (ok) {
                         auto& config = Config::getInstance();
                         config.setLocalModelPath(cfg.modelPath);
                         config.setLocalLlamaGpuLayers(cfg.gpuLayers);
                         config.setLocalLlamaContextSize(cfg.contextSize);
-                        updateStatus();
+                    }
+                    if (self == nullptr)
+                        return;
+                    self->loadButton_.setEnabled(true);
+                    if (ok) {
+                        self->updateStatus();
                     } else {
-                        statusLabel_.setText(errorMessage.empty()
-                                                 ? juce::String("Failed to load model")
-                                                 : juce::String(errorMessage),
-                                             juce::dontSendNotification);
-                        statusLabel_.setColour(juce::Label::textColourId, juce::Colours::red);
+                        self->statusLabel_.setText(errorMessage.empty()
+                                                       ? juce::String("Failed to load model")
+                                                       : juce::String(errorMessage),
+                                                   juce::dontSendNotification);
+                        self->statusLabel_.setColour(juce::Label::textColourId,
+                                                     juce::Colours::red);
                     }
                 });
             }).detach();

@@ -10,6 +10,7 @@ class Worker final : private juce::Thread,
     HANDLE parent = nullptr;
     juce::AudioPluginFormatManager formats;
     std::unique_ptr<juce::AudioPluginInstance> plugin;
+    juce::CriticalSection starting;
     juce::MidiBuffer midi;
     bool prepared = false;
     class Window final : public juce::DocumentWindow {
@@ -41,7 +42,10 @@ class Worker final : private juce::Thread,
         pos.setTimeSignature(TimeSignature{s.numerator, s.denominator});
         return pos;
     }
-    void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}
+    void audioProcessorChanged(juce::AudioProcessor* changed, const ChangeDetails& how) override {
+        if (how.latencyChanged)
+            link.data->latency = changed->getLatencySamples();
+    }
     void audioProcessorParameterChanged(juce::AudioProcessor*, int i, float v) override {
         if (i < 0 || i >= link.data->params)
             return;
@@ -69,6 +73,10 @@ class Worker final : private juce::Thread,
     }
     void render() {
         auto& s = *link.data;
+        if (!plugin) {
+            s.fault = Fault::configuration;
+            return;
+        }
         juce::ScopedNoDenormals noDenormals;
         const juce::ScopedLock lock(plugin->getCallbackLock());
         pending();
@@ -76,23 +84,59 @@ class Worker final : private juce::Thread,
         if (!prepared || s.frames < 1 || s.frames > maxFrames || channels > maxChannels ||
             channels < 1 || plugin->getTotalNumInputChannels() != s.inputs ||
             plugin->getTotalNumOutputChannels() != s.outputs) {
-            fail("Unsupported audio configuration");
+            s.fault = Fault::configuration;
             return;
         }
+        if (const bool offline = s.offline.load(); offline != plugin->isNonRealtime())
+            plugin->setNonRealtime(offline);
+        if (s.resetWanted.exchange(false))
+            plugin->reset();
         float* pointers[maxChannels];
         for (int c = 0; c < channels; ++c)
             pointers[c] = s.audio[c];
         juce::AudioBuffer<float> audio(pointers, channels, s.frames);
         unpackMidi(s, midi);
         plugin->processBlock(audio, midi);
-        if (!packMidi(s, midi))
-            fail("MIDI return buffer full");
+        s.fault = packMidi(s, midi) ? Fault::none : Fault::midiFull;
     }
     void fail(const juce::String& message) {
         message.copyToUTF8(link.data->error, sizeof(link.data->error));
     }
+    void showEditor() {
+        auto& s = *link.data;
+        if (!plugin)
+            return;
+        if (!s.editorWanted.load()) {
+            editor.reset();
+            s.editorOpen = false;
+            return;
+        }
+        if (!editor)
+            if (auto* ui = plugin->createEditorIfNeeded())
+                editor = std::make_unique<Window>(s, ui, plugin->getName());
+        if (editor) {
+            editor->setVisible(true);
+            editor->toFront(true);
+            s.editorOpen = true;
+        }
+    }
+    static int describe(juce::AudioProcessor& plugin, bool input, BusInfo* out) {
+        int count = 0;
+        for (int b = 0; b < plugin.getBusCount(input) && count < maxBuses; ++b)
+            if (auto* bus = plugin.getBus(input, b); bus->getNumberOfChannels() > 0) {
+                bus->getName().copyToUTF8(out[count].name, sizeof(out[count].name));
+                out[count++].channels = bus->getNumberOfChannels();
+            }
+        return count;
+    }
     void control() {
         auto& s = *link.data;
+        if (!plugin && s.command != Command::start) {
+            fail("No plugin loaded");
+            return;
+        }
+        // A block the host gave up waiting for can still be rendering on the audio thread.
+        const juce::ScopedLock lock(plugin ? plugin->getCallbackLock() : starting);
         if (plugin)
             pending();
         switch (s.command) {
@@ -121,6 +165,8 @@ class Worker final : private juce::Thread,
                     fail("Unsupported channel or parameter count");
                     break;
                 }
+                s.inputBuses = describe(*plugin, true, s.inputBus);
+                s.outputBuses = describe(*plugin, false, s.outputBus);
                 for (int i = 0; i < s.params; ++i) {
                     auto* param = plugin->getHostedParameter(i);
                     auto& p = s.param[i];
@@ -129,6 +175,7 @@ class Worker final : private juce::Thread,
                     param->getParameterID().copyToUTF8(p.id, sizeof(p.id));
                     p.steps = param->getNumSteps();
                     p.initial = param->getDefaultValue();
+                    p.automatable = param->isAutomatable();
                     p.requested = -1.f;
                     p.edited = false;
                 }
@@ -150,9 +197,6 @@ class Worker final : private juce::Thread,
                     plugin->releaseResources();
                 prepared = false;
                 break;
-            case Command::reset:
-                plugin->reset();
-                break;
             case Command::save: {
                 juce::MemoryBlock state;
                 plugin->getStateInformation(state);
@@ -170,42 +214,31 @@ class Worker final : private juce::Thread,
                     plugin->setStateInformation(s.state, s.stateSize);
                 snapshot();
                 break;
-            case Command::open:
-                if (!editor)
-                    if (auto* ui = plugin->createEditorIfNeeded())
-                        editor = std::make_unique<Window>(s, ui, plugin->getName());
-                if (editor) {
-                    editor->setVisible(true);
-                    editor->toFront(true);
-                    s.editorOpen = true;
-                }
-                break;
-            case Command::close:
-                editor.reset();
-                s.editorOpen = false;
-                break;
             default:
                 break;
         }
     }
     void run() override {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-        HANDLE handles[] = {link.request, parent};
+        HANDLE handles[] = {link.audio, link.request, link.editor, parent};
         while (!threadShouldExit()) {
-            auto result = WaitForMultipleObjects(2, handles, FALSE, 250);
+            auto result = WaitForMultipleObjects(4, handles, FALSE, 250);
             if (result == WAIT_TIMEOUT)
                 continue;
-            if (result != WAIT_OBJECT_0 || threadShouldExit() ||
-                link.data->command == Command::quit)
+            if (threadShouldExit())
                 break;
-            if (link.data->command == Command::process) {
+            if (result == WAIT_OBJECT_0) {
                 render();
-                SetEvent(link.done);
-            } else {
+                SetEvent(link.audioDone);
+            } else if (result == WAIT_OBJECT_0 + 1 && link.data->command != Command::quit) {
                 juce::MessageManager::callAsync([this] {
                     control();
                     SetEvent(link.done);
                 });
+            } else if (result == WAIT_OBJECT_0 + 2) {
+                juce::MessageManager::callAsync([this] { showEditor(); });
+            } else {
+                break;
             }
         }
         juce::JUCEApplicationBase::quit();

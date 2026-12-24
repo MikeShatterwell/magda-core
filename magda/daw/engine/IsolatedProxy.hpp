@@ -8,7 +8,14 @@ struct Session {
     Link link;
     juce::ChildProcess process;
     std::atomic<bool> failed{false};
+    // A block still with the worker owns the shared audio and MIDI until its reply is taken.
+    std::atomic<bool> outstanding{false};
+    std::atomic<unsigned> late{0};
+    juce::uint32 sentAt = 0;
+    juce::CriticalSection control;
+    static constexpr juce::uint32 stuckMs = 5000;
     bool send(Command command, int timeout = 5000) {
+        const juce::ScopedLock one(control);
         if (failed.load())
             return false;
         auto& s = *link.data;
@@ -19,13 +26,46 @@ struct Session {
         while (true) {
             DWORD interval = (DWORD)std::min(timeout - (int)elapsed, 50);
             auto result = WaitForSingleObject(link.done, interval);
-            if (result == WAIT_OBJECT_0 && s.error[0] == 0)
-                return true;
+            // An error it answered with is that command's alone: the worker is alive.
+            if (result == WAIT_OBJECT_0)
+                return s.error[0] == 0;
             elapsed += interval;
             if (result != WAIT_TIMEOUT || elapsed >= (DWORD)timeout || !process.isRunning())
                 break;
         }
         failed = true;
+        return false;
+    }
+    void miss() {
+        ++late;
+        // Late is not dead: only a gone process or a block held for seconds ends the session.
+        if (!process.isRunning() || juce::Time::getMillisecondCounter() - sentAt > stuckMs)
+            failed = true;
+    }
+    bool await(int timeout) {
+        for (int waited = 0;; waited += 50) {
+            if (WaitForSingleObject(link.audioDone, (DWORD)juce::jlimit(0, 50, timeout - waited)) ==
+                WAIT_OBJECT_0) {
+                outstanding = false;
+                return true;
+            }
+            if (waited + 50 >= timeout || !process.isRunning())
+                return false;
+        }
+    }
+    bool ready(int timeout) {
+        if (!outstanding.load() || await(timeout))
+            return true;
+        miss();
+        return false;
+    }
+    bool exchange(int timeout) {
+        sentAt = juce::Time::getMillisecondCounter();
+        outstanding = true;
+        SetEvent(link.audio);
+        if (await(timeout))
+            return true;
+        miss();
         return false;
     }
     bool start(const juce::PluginDescription& d, double rate, int block, juce::String& error) {
@@ -95,26 +135,98 @@ class Proxy final : public juce::AudioPluginInstance, private juce::Timer {
         float getValueForText(const juce::String& v) const override {
             return juce::jlimit(0.f, 1.f, v.getFloatValue());
         }
+        // In process the slot order skips these, so reporting them would renumber every later slot.
+        bool isAutomatable() const override {
+            return p.automatable;
+        }
     };
     juce::PluginDescription desc;
     std::unique_ptr<Session> session;
     Shared& s;
     juce::MemoryBlock saved;
+    // Releases from blocks the worker was too late to take, for the next one it does.
+    juce::MidiBuffer held;
+    int heldBytes = 0;
+    bool panic = false;
+    unsigned lateSeen = 0;
+    juce::uint32 lateAt = 0;
+    static constexpr int heldLimit = 16384, heldEvent = 16;
+    // The plugin's own buses: folded into one, a sidechain input reads as part of the main bus.
     static BusesProperties buses(const Shared& data) {
         BusesProperties result;
-        if (data.inputs)
-            result.addBus(true, "Input", juce::AudioChannelSet::canonicalChannelSet(data.inputs),
-                          true);
-        result.addBus(false, "Output", juce::AudioChannelSet::canonicalChannelSet(data.outputs),
-                      true);
+        const auto add = [&](bool input, const BusInfo* bus, int count, int total,
+                             const char* name) {
+            int sum = 0;
+            for (int b = 0; b < count && b < maxBuses; ++b)
+                sum += bus[b].channels;
+            if (count < 1 || count > maxBuses || sum != total) {
+                if (total > 0)
+                    result.addBus(input, name, juce::AudioChannelSet::canonicalChannelSet(total),
+                                  true);
+                return;
+            }
+            for (int b = 0; b < count; ++b)
+                result.addBus(input, juce::String::fromUTF8(bus[b].name),
+                              juce::AudioChannelSet::canonicalChannelSet(bus[b].channels), true);
+        };
+        add(true, data.inputBus, data.inputBuses, data.inputs, "Input");
+        add(false, data.outputBus, data.outputBuses, data.outputs, "Output");
         return result;
+    }
+    void say(const char* what) const {
+        juce::Logger::writeToLog("[engine] isolated plugin \"" + desc.name + "\" " + what);
+    }
+    void hold(const juce::MidiBuffer& midi) {
+        for (const auto event : midi) {
+            // Only what ends sound: a note-on played late is a wrong note.
+            const int status = event.data[0] & 0xF0;
+            const int second = event.numBytes == 3 ? event.data[1] : -1;
+            const bool ends =
+                event.numBytes == 3 &&
+                (status == 0x80 || (status == 0x90 && event.data[2] == 0) ||
+                 (status == 0xB0 && (second == 64 || second == 120 || second == 123)));
+            if (!ends || panic)
+                continue;
+            if (heldBytes + heldEvent > heldLimit) {
+                held.clear();
+                heldBytes = 0;
+                panic = true;
+                continue;
+            }
+            held.addEvent(event.data, event.numBytes, 0);
+            heldBytes += heldEvent;
+        }
+    }
+    bool packHeld(const juce::MidiBuffer& midi) {
+        s.midiSize = 0;
+        bool packed = true;
+        for (int channel = 0; panic && channel < 16; ++channel) {
+            const unsigned char off[] = {(unsigned char)(0xB0 | channel), 123, 0};
+            packed = appendMidi(s, off, 3, 0) && packed;
+        }
+        packed = appendMidi(s, held) && appendMidi(s, midi) && packed;
+        held.clear();
+        heldBytes = 0;
+        panic = !packed;
+        return packed;
     }
     void timerCallback() override {
         if (!session->process.isRunning())
             session->failed = true;
         if (session->failed) {
+            say("lost its worker; it passes audio unprocessed until reloaded");
             stopTimer();
             return;
+        }
+        // The plugin can move its latency at any time; JUCE tells the host's listener from here.
+        if (const int latency = s.latency.load(); latency != getLatencySamples())
+            setLatencySamples(latency);
+        if (const auto late = session->late.load(); late != lateSeen) {
+            const auto now = juce::Time::getMillisecondCounter();
+            if (lateSeen == 0 || now - lateAt > 2000)
+                say("answered late; its blocks pass unprocessed until it catches up");
+            lateSeen = late;
+            lateAt = now;
         }
         for (int i = 0; i < s.params; ++i) {
             auto& p = s.param[i];
@@ -132,29 +244,50 @@ class Proxy final : public juce::AudioPluginInstance, private juce::Timer {
             setSize(390, 105);
             status.setBounds(12, 4, 366, 48);
             open.setBounds(12, 58, 366, 32);
-            open.onClick = [this] { proxy.editorCommand(Command::open); };
+            open.onClick = [this] { proxy.showEditor(true); };
             open.onClick();
             timerCallback();
             startTimer(350);
         }
         ~Editor() override {
-            proxy.editorCommand(Command::close);
+            proxy.showEditor(false);
         }
         void timerCallback() override {
-            bool failed = proxy.session->failed.load();
-            status.setText(failed               ? "Worker stopped. Reload the plugin to restart it."
-                           : proxy.s.editorOpen ? "Editor running in a separate process"
-                                                : "Isolated VST3 active",
-                           juce::dontSendNotification);
+            const auto health = proxy.health();
+            bool failed = health == Health::stopped;
+            juce::String text = proxy.s.editorOpen ? "Editor running in a separate process"
+                                                   : "Isolated VST3 active";
+            if (failed)
+                text = "Worker stopped. Reload the plugin to restart it.";
+            else if (health == Health::refused)
+                text = "Worker cannot run this channel layout. Audio passes unprocessed.";
+            else if (health == Health::behind)
+                text = "Worker is answering late: " + juce::String(proxy.lateBlocks()) +
+                       " blocks passed unprocessed";
+            status.setText(text, juce::dontSendNotification);
             open.setEnabled(!failed);
         }
     };
-    void editorCommand(Command cmd) {
-        const juce::ScopedLock lock(getCallbackLock());
-        session->send(cmd);
+    // Asked, not waited for: the worker opens it on its own message thread while audio runs.
+    void showEditor(bool wanted) {
+        s.editorWanted = wanted;
+        SetEvent(session->link.editor);
     }
 
   public:
+    enum class Health { running, behind, refused, stopped };
+    Health health() const {
+        if (session->failed)
+            return Health::stopped;
+        if (s.fault.load() == Fault::configuration)
+            return Health::refused;
+        if (lateSeen != 0 && juce::Time::getMillisecondCounter() - lateAt < 2000)
+            return Health::behind;
+        return Health::running;
+    }
+    unsigned lateBlocks() const {
+        return session->late.load();
+    }
     Proxy(const juce::PluginDescription& d, std::unique_ptr<Session> worker)
         : AudioPluginInstance(buses(*worker->link.data)),
           desc(d),
@@ -163,6 +296,7 @@ class Proxy final : public juce::AudioPluginInstance, private juce::Timer {
         for (int i = 0; i < s.params; ++i)
             addHostedParameter(std::make_unique<Control>(s.param[i]));
         setLatencySamples(s.latency);
+        held.ensureSize(heldLimit);
         startTimerHz(25);
     }
     ~Proxy() override {
@@ -200,18 +334,30 @@ class Proxy final : public juce::AudioPluginInstance, private juce::Timer {
         return {};
     }
     void changeProgramName(int, const juce::String&) override {}
+    // A bounce can borrow this instance without preparing it again, so the mode cannot wait.
+    void setNonRealtime(bool offline) noexcept override {
+        AudioPluginInstance::setNonRealtime(offline);
+        s.offline = offline;
+    }
     void prepareToPlay(double rate, int block) override {
-        s.rate = rate;
-        s.block = block;
-        s.offline = isNonRealtime();
-        if (session->send(Command::prepare, 30000))
+        bool prepared = false;
+        {
+            const juce::ScopedLock lock(getCallbackLock());
+            s.rate = rate;
+            s.block = block;
+            s.offline = isNonRealtime();
+            prepared = session->send(Command::prepare, 30000);
+        }
+        if (prepared)
             setLatencySamples(s.latency);
     }
     void releaseResources() override {
+        const juce::ScopedLock lock(getCallbackLock());
         session->send(Command::release);
     }
+    // Taken up by the worker's next block: a call that waited could time out behind its editor.
     void reset() override {
-        session->send(Command::reset, 500);
+        s.resetWanted = true;
     }
     void getStateInformation(juce::MemoryBlock& dest) override {
         const juce::ScopedLock lock(getCallbackLock());
@@ -238,7 +384,16 @@ class Proxy final : public juce::AudioPluginInstance, private juce::Timer {
                 audio.clear(i, 0, audio.getNumSamples());
         };
         if (session->failed || audio.getNumSamples() > maxFrames || audio.getNumSamples() <= 0 ||
-            audio.getNumChannels() < std::max(s.inputs, s.outputs) || !packMidi(s, midi)) {
+            audio.getNumChannels() < std::max(s.inputs, s.outputs)) {
+            bypass();
+            return;
+        }
+        if (!session->ready(s.offline ? 30000 : 0)) {
+            hold(midi);
+            bypass();
+            return;
+        }
+        if (!packHeld(midi)) {
             bypass();
             return;
         }
@@ -261,13 +416,21 @@ class Proxy final : public juce::AudioPluginInstance, private juce::Timer {
             else
                 juce::FloatVectorOperations::clear(s.audio[c], s.frames);
         }
-        if (!session->send(Command::process, s.offline ? 30000 : 80)) {
+        // Realtime waits one block's length at most: past that the device would have missed
+        // its deadline in process too, and the other tracks should not miss theirs with it.
+        const int budget =
+            juce::jlimit(2, 30, (int)std::ceil(1000. * s.frames / std::max(1., s.rate)));
+        if (!session->exchange(s.offline ? 30000 : budget) ||
+            s.fault.load() == Fault::configuration) {
             bypass();
             return;
         }
         for (int c = 0; c < s.outputs; ++c)
             audio.copyFrom(c, 0, s.audio[c], s.frames);
-        unpackMidi(s, midi);
+        if (s.fault.load() == Fault::none)
+            unpackMidi(s, midi);
+        else
+            midi.clear();
     }
 };
 inline std::unique_ptr<juce::AudioPluginInstance> make(const juce::PluginDescription& d,

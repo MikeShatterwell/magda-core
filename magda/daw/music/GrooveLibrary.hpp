@@ -81,8 +81,8 @@ class GrooveLibrary {
                                                  float strength = 1.0f) const;
 
     /**
-     * @brief Add @p groove, or replace the one of that name. False when it names nothing
-     * or carries no lateness to apply.
+     * @brief Add @p groove, or replace the one of that name. False when it names nothing,
+     * carries no lateness to apply or has no step per beat. Lateness is kept within -1 to 1.
      */
     bool upsert(const GrooveTemplateData& groove);
 

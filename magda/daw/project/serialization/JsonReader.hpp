@@ -32,6 +32,8 @@ struct DecodeIssue {
 class DecodeLog {
   public:
     void add(const juce::String& path, const juce::String& message);
+    /// A field read as its default instead of failing the decode.
+    void warn(const juce::String& path, const juce::String& message);
 
     bool ok() const noexcept {
         return issues_.empty();
@@ -41,11 +43,16 @@ class DecodeLog {
         return issues_;
     }
 
+    const std::vector<DecodeIssue>& warnings() const noexcept {
+        return warnings_;
+    }
+
     /** @brief The first issue as "path: message", and how many more there are. */
     juce::String summary() const;
 
   private:
     std::vector<DecodeIssue> issues_;
+    std::vector<DecodeIssue> warnings_;
 };
 
 /** @brief Convert @p value to @p out when its JSON type fits; false leaves @p out alone. */
@@ -117,7 +124,11 @@ class ObjectReader {
             return false;
         const auto value = object_->getProperty(key);
         if (value.isVoid()) {
-            fail(key, "missing");
+            // JUCE wrote a NaN or infinity as null: the default stands in.
+            if (std::is_floating_point_v<T> && object_->hasProperty(key))
+                log_->warn(pathOf(key), "not a finite number, read as the default");
+            else
+                fail(key, "missing");
             return false;
         }
         if (decodeValue(value, out))
@@ -183,7 +194,11 @@ class ObjectReader {
                 T value{};
                 if (decodeValue(element, value))
                     out.push_back(std::move(value));
-                else
+                else if (std::is_floating_point_v<T> && element.isVoid()) {
+                    // A null number keeps its place, as in required().
+                    log_->warn(elementPath, "not a finite number, read as 0");
+                    out.push_back(std::move(value));
+                } else
                     log_->add(elementPath, mismatch(value, element));
             },
             required);

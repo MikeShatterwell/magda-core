@@ -4,10 +4,16 @@
 #include "automation_parser.hpp"
 
 #include "../daw/core/aliases/ParamSigilParser.hpp"
+#include "music_helpers.hpp"
 
 namespace magda {
 
 namespace {
+
+// Model-written numbers: "inf", "nan" and 1e999 read as 0 rather than reaching a lane.
+double number(const juce::String& s) {
+    return music::finiteOrZero(s.getDoubleValue());
+}
 
 /** Parse "key=value" into two trimmed halves. Returns false if no '='. */
 bool splitKV(const juce::String& token, juce::String& key, juce::String& value) {
@@ -37,7 +43,7 @@ bool parseTarget(const juce::String& value, AutoTarget& out, juce::String& err) 
     if (v.startsWithIgnoreCase("laneId:")) {
         auto num = v.fromFirstOccurrenceOf(":", false, false);
         out.kind = AutoTarget::Kind::LaneId;
-        out.laneId = num.getIntValue();
+        out.laneId = music::parseIntClamped(num.toRawUTF8());
         if (out.laneId == INVALID_AUTOMATION_LANE_ID) {
             err = "Invalid laneId: " + v;
             return false;
@@ -161,8 +167,8 @@ bool parseFreeformPoints(const juce::String& value, std::vector<AutoFreeformPoin
             return false;
         }
         AutoFreeformPoint p;
-        p.beat = inner.substring(0, comma).getDoubleValue();
-        p.value = inner.substring(comma + 1).getDoubleValue();
+        p.beat = number(inner.substring(0, comma));
+        p.value = number(inner.substring(comma + 1));
         out.push_back(p);
         i = close + 1;
     }
@@ -215,11 +221,11 @@ std::vector<AutoInstruction> AutomationParser::parse(const juce::String& text) {
                         return {};
                     }
                 } else if (k.equalsIgnoreCase("id")) {
-                    op.clipId = v.getIntValue();
+                    op.clipId = music::parseIntClamped(v.toRawUTF8());
                 } else if (k.equalsIgnoreCase("start")) {
-                    op.startBeat = v.getDoubleValue();
+                    op.startBeat = number(v);
                 } else if (k.equalsIgnoreCase("length")) {
-                    op.lengthBeats = v.getDoubleValue();
+                    op.lengthBeats = number(v);
                 } else if (k.equalsIgnoreCase("from_start")) {
                     if (!parseBool(v, op.fromStart)) {
                         lastError_ = "from_start must be true or false";
@@ -236,7 +242,7 @@ std::vector<AutoInstruction> AutomationParser::parse(const juce::String& text) {
                     }
                     op.hasLooping = true;
                 } else if (k.equalsIgnoreCase("loop_length")) {
-                    op.loopLengthBeats = v.getDoubleValue();
+                    op.loopLengthBeats = number(v);
                     op.hasLoopLength = true;
                 } else if (k.equalsIgnoreCase("points")) {
                     juce::String err;
@@ -332,21 +338,21 @@ std::vector<AutoInstruction> AutomationParser::parse(const juce::String& text) {
                     return {};
                 }
             } else if (k.equalsIgnoreCase("start"))
-                op.startBeat = v.getDoubleValue();
+                op.startBeat = number(v);
             else if (k.equalsIgnoreCase("end"))
-                op.endBeat = v.getDoubleValue();
+                op.endBeat = number(v);
             else if (k.equalsIgnoreCase("min"))
-                op.minV = v.getDoubleValue();
+                op.minV = number(v);
             else if (k.equalsIgnoreCase("max"))
-                op.maxV = v.getDoubleValue();
+                op.maxV = number(v);
             else if (k.equalsIgnoreCase("from"))
-                op.fromV = v.getDoubleValue();
+                op.fromV = number(v);
             else if (k.equalsIgnoreCase("to"))
-                op.toV = v.getDoubleValue();
+                op.toV = number(v);
             else if (k.equalsIgnoreCase("cycles"))
-                op.cycles = v.getDoubleValue();
+                op.cycles = number(v);
             else if (k.equalsIgnoreCase("duty"))
-                op.duty = v.getDoubleValue();
+                op.duty = number(v);
         }
 
         if (op.endBeat <= op.startBeat) {

@@ -19,6 +19,7 @@
 #include "api/device_api.hpp"
 #include "api/magda_api.hpp"
 #include "api/project_api.hpp"
+#include "api/project_api_live.hpp"
 #include "api/remote_api.hpp"
 #include "api/remote_openrpc.hpp"
 #include "api/track_api.hpp"
@@ -27,6 +28,7 @@
 #include "engine/AudioEngine.hpp"
 #include "project/ProjectInfo.hpp"
 #include "project/ProjectManager.hpp"
+#include "project/serialization/ProjectSerializer.hpp"
 #include "version.hpp"
 
 namespace {
@@ -153,7 +155,14 @@ juce::var trackToJson(magda::MagdaApi& api, const magda::TrackInfo& track) {
     return value;
 }
 
-juce::String dumpProjectJson(magda::MagdaApi& api) {
+juce::var stringsToJson(const juce::StringArray& strings) {
+    juce::Array<juce::var> values;
+    for (const auto& text : strings)
+        values.add(text);
+    return values;
+}
+
+juce::String dumpProjectJson(magda::MagdaApi& api, const magda::ProjectLoadProblems& problems) {
     const auto& project = api.project().getCurrentProjectInfo();
     auto value = magda::remote::toJson(magda::remote::makeProjectDto(
         project, api.project().hasOpenProject(), api.project().isDirty(),
@@ -165,6 +174,11 @@ juce::String dumpProjectJson(magda::MagdaApi& api) {
         tracks.add(trackToJson(api, track));
     root->setProperty("tracks", tracks);
 
+    auto* loadProblems = new juce::DynamicObject();
+    loadProblems->setProperty("missingMedia", stringsToJson(problems.missingMedia));
+    loadProblems->setProperty("unavailableDevices", stringsToJson(problems.unavailableDevices));
+    root->setProperty("loadProblems", juce::var(loadProblems));
+
     return juce::JSON::toString(value, true);
 }
 
@@ -175,7 +189,8 @@ struct CommandResult {
 
 class CommandDispatcher {
   public:
-    explicit CommandDispatcher(magda::AudioEngine& engine) : engine_(engine) {}
+    CommandDispatcher(magda::AudioEngine& engine, magda::ProjectLoadProblems loadProblems)
+        : engine_(engine), loadProblems_(std::move(loadProblems)) {}
 
     struct CommandSpec {
         const char* name;
@@ -233,7 +248,7 @@ class CommandDispatcher {
     }
 
     void dumpJson() {
-        std::cout << dumpProjectJson(engine_.getMagdaApi()) << "\n";
+        std::cout << dumpProjectJson(engine_.getMagdaApi(), loadProblems_) << "\n";
     }
 
   private:
@@ -271,6 +286,8 @@ class CommandDispatcher {
         auto trackId = takeInt(tokens, index, "delete-track requires <track-id>");
         if (!trackId)
             return fail(lastParseError_);
+        if (engine_.getMagdaApi().tracks().getTrack(*trackId) == nullptr)
+            return fail("delete-track: unknown track " + juce::String(*trackId));
         engine_.getMagdaApi().tracks().deleteTrack(*trackId);
         return {};
     }
@@ -430,8 +447,12 @@ class CommandDispatcher {
             return fail(lastParseError_);
         if (*length <= 0.0)
             return fail("add-midi-clip requires a positive length");
+        if (engine_.getMagdaApi().tracks().getTrack(*trackId) == nullptr)
+            return fail("add-midi-clip: unknown track " + juce::String(*trackId));
 
         auto id = engine_.getMagdaApi().clips().createMidiClipBeats(*trackId, *start, *length);
+        if (id == magda::INVALID_CLIP_ID)
+            return fail("add-midi-clip: track " + juce::String(*trackId) + " did not take the clip");
         std::cout << "clip " << id << "\n";
         return {};
     }
@@ -440,6 +461,8 @@ class CommandDispatcher {
         auto clipId = takeInt(tokens, index, "delete-clip requires <clip-id>");
         if (!clipId)
             return fail(lastParseError_);
+        if (engine_.getMagdaApi().clips().getClip(*clipId) == nullptr)
+            return fail("delete-clip: unknown clip " + juce::String(*clipId));
         engine_.getMagdaApi().clips().deleteClip(*clipId);
         return {};
     }
@@ -617,6 +640,7 @@ class CommandDispatcher {
     }
 
     magda::AudioEngine& engine_;
+    magda::ProjectLoadProblems loadProblems_;
     juce::String lastParseError_;
 };
 
@@ -636,6 +660,10 @@ void printUsage(std::ostream& out) {
         << "                   [--dither off|tpdf|shaped] [--bitrate <kbps> | --vbr <0-9>]\n"
         << "  magda-cli openrpc [--out <file.json>]\n"
         << "\n"
+        << "run, exec and render refuse a project whose media or devices are missing here.\n"
+        << "  --allow-missing-media        load without the missing media files\n"
+        << "  --allow-unavailable-devices  load without the devices this machine lacks\n"
+        << "\n"
         << "Commands:\n";
 
     for (const auto& spec : CommandDispatcher::commandSpecs())
@@ -643,7 +671,24 @@ void printUsage(std::ostream& out) {
             out << "  " << spec.usage << "\n";
 }
 
+/// The CLI's form of project.open's missingMediaPolicy and unavailableDevicePolicy.
+struct LoadPolicy {
+    bool allowMissingMedia = false;
+    bool allowUnavailableDevices = false;
+};
+
+bool takeLoadPolicyFlag(const juce::String& arg, LoadPolicy& policy) {
+    if (arg == "--allow-missing-media")
+        policy.allowMissingMedia = true;
+    else if (arg == "--allow-unavailable-devices")
+        policy.allowUnavailableDevices = true;
+    else
+        return false;
+    return true;
+}
+
 struct RunOptions {
+    LoadPolicy loadPolicy;
     juce::File input;
     juce::File output;
     juce::File commandFile;
@@ -653,6 +698,7 @@ struct RunOptions {
 };
 
 struct RenderOptions {
+    LoadPolicy loadPolicy;
     bool instrumentStems = false;
     juce::File input;
     juce::File output;
@@ -666,7 +712,53 @@ struct RenderOptions {
     std::optional<int> vbrQuality;
 };
 
-bool loadProjectForCli(const juce::File& input, HeadlessEngineSession& session) {
+/** Reports what @p input needs that is missing here, and whether @p policy lets the load go on. */
+bool inspectProjectForCli(const juce::File& input, HeadlessEngineSession& session,
+                          const LoadPolicy& policy, magda::ProjectLoadProblems& problems) {
+    magda::StagedProjectData staged;
+    // A file that does not stage is left for the load itself to report.
+    if (!input.existsAsFile() || !magda::ProjectSerializer::loadAndStage(input, staged))
+        return true;
+
+    std::vector<juce::String> available;
+    bool scannedPlugins = false;
+    for (const auto& entry : session.engine().getMagdaApi().devices().getCatalog()) {
+        available.push_back(entry.catalogId);
+        scannedPlugins = scannedPlugins || entry.format != magda::PluginFormat::Internal;
+    }
+
+    problems = magda::inspectProjectLoad(staged, available);
+    for (const auto& path : problems.missingMedia)
+        std::cerr << "Missing media: " << path << "\n";
+    for (const auto& device : problems.unavailableDevices)
+        std::cerr << "Unavailable device: " << device << "\n";
+
+    bool allowed = true;
+    if (!problems.missingMedia.isEmpty() && !policy.allowMissingMedia) {
+        std::cerr << "Refusing to load: " << problems.missingMedia.size()
+                  << " media file(s) are missing; pass --allow-missing-media to load without them\n";
+        allowed = false;
+    }
+    if (!problems.unavailableDevices.isEmpty() && !policy.allowUnavailableDevices) {
+        // With no scanned plugins the catalogue cannot tell a missing plugin from an unscanned one.
+        if (scannedPlugins) {
+            std::cerr << "Refusing to load: " << problems.unavailableDevices.size()
+                      << " device(s) are not available here; pass --allow-unavailable-devices to "
+                         "load without them\n";
+            allowed = false;
+        } else {
+            std::cerr << "No scanned plugins are known here, so the devices above were not "
+                         "treated as a reason to refuse\n";
+        }
+    }
+    return allowed;
+}
+
+bool loadProjectForCli(const juce::File& input, HeadlessEngineSession& session,
+                       const LoadPolicy& policy, magda::ProjectLoadProblems& problems) {
+    if (!inspectProjectForCli(input, session, policy, problems))
+        return false;
+
     auto& projectManager = magda::ProjectManager::getInstance();
     if (!projectManager.loadProject(input, [&session](const magda::ProjectInfo& info) {
             restoreProjectTiming(session.engine(), info);
@@ -752,10 +844,47 @@ magda::OfflineRenderResult runOffMessageThread(magda::OfflineRenderTask& task) {
     return result;
 }
 
+/** Render beside the destination and move into place on success, so a failure leaves no file. */
+magda::OfflineRenderResult renderToFile(magda::OfflineRenderSession& session,
+                                        magda::OfflineRenderRequest request) {
+    juce::TemporaryFile temporary(request.destination);
+    request.destination = temporary.getFile();
+    auto task = session.createTask(request);
+    if (task == nullptr)
+        return {false, "the audio engine could not prepare an offline render"};
+
+    const auto result = runOffMessageThread(*task);
+    task.reset();
+    if (!result.success)
+        return result;
+    if (!temporary.getFile().existsAsFile() || temporary.getFile().getSize() <= 0)
+        return {false, "the render did not produce a file"};
+    if (!temporary.overwriteTargetFileWithTemporary())
+        return {false, "could not move the render to " +
+                           temporary.getTargetFile().getFullPathName()};
+    return result;
+}
+
 bool renderProjectAudio(magda::AudioEngine& engine, const RenderOptions& options) {
     if (!engine.hasActiveEdit()) {
         std::cerr << "No edit is loaded for rendering\n";
         return false;
+    }
+
+    const auto stemFile = [&options](magda::TrackId trackId) {
+        return options.output.getSiblingFile(options.output.getFileNameWithoutExtension() +
+                                             "-track-" + juce::String(trackId) +
+                                             options.output.getFileExtension());
+    };
+    // Stems are never replaced, so say so before the mix is rendered rather than after.
+    if (options.instrumentStems) {
+        auto& api = engine.getMagdaApi();
+        for (const auto& track : api.tracks().getTracks())
+            if (!api.clips().getClipsOnTrack(track.id).empty() && stemFile(track.id).exists()) {
+                std::cerr << "Instrument stem already exists and is not replaced: "
+                          << stemFile(track.id).getFullPathName() << "\n";
+                return false;
+            }
     }
 
     if (!prepareOutputFile(options.output))
@@ -782,26 +911,20 @@ bool renderProjectAudio(magda::AudioEngine& engine, const RenderOptions& options
         request.oneShot = true;
 
     auto session = engine.createOfflineRenderSession(false);
-    auto task = session ? session->createTask(request) : nullptr;
-    if (task == nullptr) {
+    if (session == nullptr) {
         std::cerr << "Audio engine could not prepare an offline render\n";
         return false;
     }
 
-    const auto result = runOffMessageThread(*task);
+    const auto result = renderToFile(*session, request);
     if (!result.success) {
         std::cerr << "Render failed: " << result.error << "\n";
-        return false;
-    }
-    if (!options.output.existsAsFile() || options.output.getSize() <= 0) {
-        std::cerr << "Render did not produce a file: " << options.output.getFullPathName() << "\n";
         return false;
     }
 
     if (options.instrumentStems) {
         // Keep the entire routing graph (including sends and automation) while
         // restricting each pass to the clips of one source track.
-        task.reset();
         auto& api = engine.getMagdaApi();
         for (const auto& track : api.tracks().getTracks()) {
             request.clipIds.clear();
@@ -809,14 +932,11 @@ bool renderProjectAudio(magda::AudioEngine& engine, const RenderOptions& options
                 request.clipIds.push_back(id);
             if (request.clipIds.empty())
                 continue;
-            request.destination = options.output.getSiblingFile(
-                options.output.getFileNameWithoutExtension() + "-track-" + juce::String(track.id)
-                + options.output.getFileExtension());
-            if (request.destination.exists())
-                return false;
-            auto stem = session->createTask(request);
-            if (!stem || !runOffMessageThread(*stem).success) {
-                std::cerr << "Instrument render failed for track " << track.id << "\n";
+            request.destination = stemFile(track.id);
+            const auto stem = renderToFile(*session, request);
+            if (!stem.success) {
+                std::cerr << "Instrument render failed for track " << track.id << ": "
+                          << stem.error << "\n";
                 return false;
             }
         }
@@ -878,10 +998,11 @@ int runCli(const RunOptions& options) {
         return 1;
     }
 
-    if (!loadProjectForCli(options.input, session))
+    magda::ProjectLoadProblems loadProblems;
+    if (!loadProjectForCli(options.input, session, options.loadPolicy, loadProblems))
         return 1;
 
-    CommandDispatcher dispatcher(session.engine());
+    CommandDispatcher dispatcher(session.engine(), std::move(loadProblems));
     if (options.hasCommandFile && !executeCommandFile(dispatcher, options.commandFile))
         return 1;
     if (!options.execTokens.isEmpty() && !executeCommandTokens(dispatcher, options.execTokens))
@@ -945,7 +1066,7 @@ int runRoundTrip(const juce::StringArray& args) {
             options.hasCommandFile = true;
         } else if (args[i] == "--dump-json") {
             options.dumpJson = true;
-        } else {
+        } else if (!takeLoadPolicyFlag(args[i], options.loadPolicy)) {
             printUsage(std::cerr);
             return 2;
         }
@@ -1045,7 +1166,7 @@ int renderProject(const juce::StringArray& args) {
                 return 2;
             }
             options.vbrQuality = level;
-        } else {
+        } else if (!takeLoadPolicyFlag(args[i], options.loadPolicy)) {
             printUsage(std::cerr);
             return 2;
         }
@@ -1068,8 +1189,13 @@ int renderProject(const juce::StringArray& args) {
         return 1;
     }
 
-    if (!loadProjectForCli(options.input, session))
+    magda::ProjectLoadProblems loadProblems;
+    if (!loadProjectForCli(options.input, session, options.loadPolicy, loadProblems))
         return 1;
+    if (!loadProblems.missingMedia.isEmpty() || !loadProblems.unavailableDevices.isEmpty())
+        std::cout << "Rendering without " << loadProblems.missingMedia.size()
+                  << " missing media file(s) and " << loadProblems.unavailableDevices.size()
+                  << " unavailable device(s)\n";
 
     const auto& info = magda::ProjectManager::getInstance().getCurrentProjectInfo();
     const auto* tempo = session.engine().tempoMap();
@@ -1115,7 +1241,7 @@ int execCommands(const juce::StringArray& args) {
             options.output = fileFromArg(args[i]);
         } else if (args[i] == "--dump-json") {
             options.dumpJson = true;
-        } else {
+        } else if (!takeLoadPolicyFlag(args[i], options.loadPolicy)) {
             options.execTokens.add(args[i]);
         }
     }

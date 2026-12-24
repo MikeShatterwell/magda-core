@@ -140,6 +140,41 @@ TEST_CASE("Project open canonicalises its absolute source path",
     CHECK(api.project_.openAsyncCalls == 1);
 }
 
+TEST_CASE("A refused project open names the policy that blocked it",
+          "[remote][service][project-file]") {
+    TempPath source(".mgd");
+    REQUIRE(source.file.replaceWithText("project"));
+    MockMagdaApi api;
+    RemoteApiService service(api);
+    api.project_.openAsyncResult.status = ProjectFileOperationStatus::Conflict;
+
+    api.project_.openAsyncResult.missingMediaCount = 3;
+    const auto media = run(service, "project.open", openInput(source.file.getFullPathName()));
+    REQUIRE(media.ok);
+    CHECK(media.result["state"].toString() == "failed");
+    CHECK(media.result["error"]["code"].toString() == "conflict");
+    const auto mediaMessage = media.result["error"]["message"].toString();
+    CHECK(mediaMessage.contains("3 media file(s) are missing"));
+    CHECK(mediaMessage.contains("missingMediaPolicy \"allow\""));
+    CHECK_FALSE(mediaMessage.contains("autosavePolicy"));
+    CHECK(media.result["error"]["details"]["blockedBy"][0].toString() == "missingMediaPolicy");
+
+    api.project_.openAsyncResult.missingMediaCount = 0;
+    api.project_.openAsyncResult.unavailableDeviceCount = 2;
+    const auto devices = run(service, "project.open", openInput(source.file.getFullPathName()));
+    REQUIRE(devices.ok);
+    CHECK(devices.result["error"]["message"].toString().contains(
+        "unavailableDevicePolicy \"allow\""));
+
+    // With nothing counted, the autosave and unsaved-changes policies are what is left.
+    api.project_.openAsyncResult.unavailableDeviceCount = 0;
+    const auto other = run(service, "project.open", openInput(source.file.getFullPathName()));
+    REQUIRE(other.ok);
+    const auto otherMessage = other.result["error"]["message"].toString();
+    CHECK(otherMessage.contains("autosavePolicy"));
+    CHECK(otherMessage.contains("dirtyPolicy"));
+}
+
 #if !JUCE_WINDOWS
 TEST_CASE("Project open resolves symbolic links", "[remote][service][project-file][2886]") {
     TempPath source(".mgd");

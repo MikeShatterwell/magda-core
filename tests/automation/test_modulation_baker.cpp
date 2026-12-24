@@ -356,6 +356,8 @@ TEST_CASE("BakeModulationCommand - execute/undo round-trip with link disable",
     REQUIRE(pts[1].beatPosition == Approx(2.0));
     REQUIRE(pts[1].value == Approx(0.6));
     REQUIRE(pts[2].beatPosition == Approx(4.0));
+    const auto bakedFirstId = pts[1].id;
+    const auto bakedSecondId = pts[2].id;
     REQUIRE(autoMgr.getLane(laneId)->authorityState == AutomationAuthorityState::Reading);
     REQUIRE_FALSE(LinkModeManager::getInstance().isInLinkMode());
 
@@ -385,6 +387,16 @@ TEST_CASE("BakeModulationCommand - execute/undo round-trip with link disable",
         REQUIRE(link != nullptr);
         REQUIRE(link->enabled);
     }
+
+    // Redo bakes the same points back, so a later step on one of them still finds it.
+    REQUIRE(undoMgr.redo());
+    const auto& redone = autoMgr.getLane(laneId)->absolutePoints;
+    REQUIRE(redone.size() == 4);
+    CHECK(redone[1].id == bakedFirstId);
+    CHECK(redone[2].id == bakedSecondId);
+    CHECK(redone[1].value == Approx(0.6));
+    REQUIRE(undoMgr.undo());
+    CHECK(autoMgr.getLane(laneId)->absolutePoints.size() == before.size());
 }
 
 TEST_CASE("BakeModulationToClipCommand - activates the lane and restores disabled state on undo",

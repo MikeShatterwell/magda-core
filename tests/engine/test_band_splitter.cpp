@@ -4,10 +4,12 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <vector>
 
 #include "exec/BandSplitter.hpp"
+#include "exec/KeyFilter.hpp"
 
 // The multiband rack's crossover: bands sum back flat, and each band keeps its own range.
 
@@ -112,4 +114,54 @@ TEST_CASE("BandSplitter unconfigured passes the input through the lowest band", 
     const auto split = run(splitter, 440.0, 3, 4);
     CHECK(rms(split.bands[0]) == Catch::Approx(rms(split.input)));
     CHECK(rms(split.bands[1]) == 0.0);
+}
+
+TEST_CASE("BandSplitter recovers from a block that was not finite", "[band_splitter]") {
+    BandSplitter splitter;
+    splitter.prepare(kRate, kBlock);
+    splitter.setCrossovers(std::vector<Crossover>{{180.0f}, {3200.0f}});
+
+    for (const float bad : {std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::quiet_NaN()}) {
+        std::vector<float> in(kBlock, 0.25f);
+        in[kBlock / 2] = bad;
+        std::vector<std::vector<float>> out(3, std::vector<float>(kBlock));
+        const float* inputs[] = {in.data()};
+        float* outputs[] = {out[0].data(), out[1].data(), out[2].data()};
+        splitter.process(inputs, outputs, kBlock);
+        for (const auto& band : out)
+            for (const float sample : band)
+                REQUIRE(std::isfinite(sample));
+    }
+
+    const auto split = run(splitter, 700.0, 3);
+    CHECK(sumRms(split) == Catch::Approx(rms(split.input)).epsilon(0.01));
+}
+
+TEST_CASE("KeyFilter recovers from a block that was not finite", "[band_splitter][key_filter]") {
+    magda::engine::KeyFilter filter;
+    filter.prepare(kRate);
+    filter.setCutoffs(100.0f, 8000.0f);
+
+    for (const float bad : {std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::quiet_NaN()}) {
+        std::vector<float> key(kBlock, 0.25f);
+        key[kBlock / 2] = bad;
+        filter.process(key.data(), 0, kBlock);
+        for (const float sample : key)
+            REQUIRE(std::isfinite(sample));
+    }
+
+    // A tone inside the band comes back at its own level once the transient is gone.
+    std::vector<float> heard;
+    long n = 0;
+    for (int block = 0; block < 32; ++block) {
+        std::vector<float> key(kBlock);
+        for (auto& sample : key)
+            sample = static_cast<float>(std::sin(2.0 * std::numbers::pi * 1000.0 * n++ / kRate));
+        filter.process(key.data(), 0, kBlock);
+        if (block >= 16)
+            heard.insert(heard.end(), key.begin(), key.end());
+    }
+    CHECK(rms(heard) == Catch::Approx(std::sqrt(0.5)).epsilon(0.05));
 }

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <magda/sdk/dsp/Biquad.hpp>
 
 namespace magda::engine {
@@ -63,7 +64,8 @@ class KeyFilter {
         const bool high = highPassHz_ > 0.0f;
         const bool low = lowPassHz_ > 0.0f;
         for (int n = 0; n < numSamples; ++n) {
-            double x = samples[n];
+            // A non-finite sample would stay in the registers, which outlive every plan swap.
+            double x = std::isfinite(samples[n]) ? samples[n] : 0.0f;
             if (high)
                 x = sdk::processBiquad(high_, highState_[c], x);
             if (low)

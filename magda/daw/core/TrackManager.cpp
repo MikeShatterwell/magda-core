@@ -15,6 +15,7 @@
 #include "../engine/AudioEngine.hpp"
 #include "../engine/PluginService.hpp"
 #include "../project/ProjectManager.hpp"
+#include "AutomationManager.hpp"
 #include "ChainWalk.hpp"
 #include "ClipManager.hpp"
 #include "DeviceState.hpp"
@@ -224,7 +225,82 @@ void enforcePostFxAnalysisDeviceOrder(std::vector<PostFxChainElement>& elements)
     });
 }
 
+// The three device lists count their ids separately, so a node is (section, id).
+enum ChainNodeSection { FxDeviceNode, PostFxDeviceNode, AnalysisDeviceNode, RackNode };
+
+std::set<std::pair<int, int>> chainNodesOn(const TrackInfo& track) {
+    std::set<std::pair<int, int>> nodes;
+    chain_walk::forEachNode(
+        track.chain.fxChainElements, ChainNodePath::trackLevel(track.id), chain_walk::Pads::Enter,
+        [&nodes](const DeviceInfo& device, const ChainNodePath&) {
+            nodes.insert({FxDeviceNode, device.id});
+        },
+        [&nodes](const RackInfo& rack, const ChainNodePath& rackPath) {
+            // A pad rack is handed over under its grid's path and has no id of its own.
+            if (rackPath.getType() == ChainNodeType::Rack)
+                nodes.insert({RackNode, rack.id});
+            return chain_walk::Descend::Into;
+        });
+    for (const auto& element : track.chain.postFxChainElements)
+        nodes.insert({PostFxDeviceNode, element.device.id});
+    for (const auto& element : track.chain.mixerAnalysisElements)
+        nodes.insert({AnalysisDeviceNode, element.device.id});
+    return nodes;
+}
+
+/// The device or rack @p target stands on, or nothing when it needs only its track.
+std::optional<std::pair<int, int>> chainNodeOf(const AutomationTarget& target) {
+    const auto& path = target.devicePath;
+    if (const auto deviceId = path.getDeviceId(); deviceId != INVALID_DEVICE_ID)
+        return std::pair<int, int>{path.isPostFx()          ? PostFxDeviceNode
+                                   : path.isMixerAnalysis() ? AnalysisDeviceNode
+                                                            : FxDeviceNode,
+                                   deviceId};
+    if (!path.steps.empty() && path.steps.back().type == ChainStepType::Rack)
+        return std::pair<int, int>{RackNode, path.steps.back().id};
+    return std::nullopt;
+}
+
+bool isAutomationOfTrack(const AutomationTarget& target, TrackId trackId) {
+    return !target.isEditScoped() && target.devicePath.trackId == trackId;
+}
+
+/// A track's automation leaves with it; restoreTrack() brings it back.
+void detachAutomationOfTrack(TrackId trackId) {
+    AutomationManager::getInstance().detachLanes(
+        [trackId](const AutomationTarget& target) { return isAutomationOfTrack(target, trackId); });
+}
+
 }  // namespace
+
+TrackManager::AutomationFollowsChain::AutomationFollowsChain(const TrackManager& tracks,
+                                                             TrackId trackId)
+    : manager_(tracks), trackId_(trackId) {
+    if (const auto* track = manager_.getTrack(trackId_))
+        before_ = chainNodesOn(*track);
+}
+
+TrackManager::AutomationFollowsChain::~AutomationFollowsChain() {
+    const auto* track = manager_.getTrack(trackId_);
+    if (track == nullptr)
+        return;
+    const auto now = chainNodesOn(*track);
+    if (now == before_)
+        return;
+
+    const auto nodeOf = [this](const AutomationTarget& target) {
+        return isAutomationOfTrack(target, trackId_) ? chainNodeOf(target) : std::nullopt;
+    };
+    auto& automation = AutomationManager::getInstance();
+    automation.detachLanes([&](const AutomationTarget& target) {
+        const auto node = nodeOf(target);
+        return node && before_.contains(*node) && !now.contains(*node);
+    });
+    automation.reattachLanes([&](const AutomationTarget& target) {
+        const auto node = nodeOf(target);
+        return node && now.contains(*node);
+    });
+}
 
 TrackManager& TrackManager::getInstance() {
     static TrackManager instance;
@@ -438,7 +514,8 @@ TrackId TrackManager::ensureChordTrack() {
     return createTrack("", TrackType::Chord);
 }
 
-TrackId TrackManager::groupTracks(const std::vector<TrackId>& trackIds, const juce::String& name) {
+TrackId TrackManager::groupTracks(const std::vector<TrackId>& trackIds, const juce::String& name,
+                                  TrackId reuseGroupId) {
     if (trackIds.size() < 2)
         return INVALID_TRACK_ID;
 
@@ -511,7 +588,14 @@ TrackId TrackManager::groupTracks(const std::vector<TrackId>& trackIds, const ju
         }
     }
 
+    // Made under the id asked for when it is free, with the counter kept above it.
+    const bool reuseId = reuseGroupId > 0 && getTrack(reuseGroupId) == nullptr;
+    const int nextTrackId = nextTrackId_;
+    if (reuseId)
+        nextTrackId_ = reuseGroupId;
     TrackId groupId = createGroupTrack(name);
+    if (reuseId)
+        nextTrackId_ = std::max(nextTrackId, reuseGroupId + 1);
     if (groupId == INVALID_TRACK_ID)
         return INVALID_TRACK_ID;
 
@@ -605,6 +689,31 @@ std::vector<TrackId> TrackManager::ungroupTrack(TrackId groupId) {
     return children;
 }
 
+void TrackManager::restoreGroupTrack(const TrackInfo& group, TrackRestorePosition position) {
+    if (getTrack(group.id) != nullptr)
+        return;
+
+    BatchScope batch;
+    restoreTrack(group, position);
+
+    // Ungrouping handed each child to the group's own parent; take it back from there.
+    for (auto childId : group.childIds) {
+        auto* child = getTrack(childId);
+        if (child == nullptr)
+            continue;
+        if (auto* formerParent = getTrack(child->parentId))
+            std::erase(formerParent->childIds, childId);
+        child->parentId = group.id;
+        child->audioOutputDevice = "track:" + juce::String(group.id);
+        notifyTrackPropertyChanged(childId);
+        syncMultiOutChildOutputsForSource(childId);
+    }
+
+    if (auto* restored = getTrack(group.id))
+        std::erase_if(restored->childIds, [this](TrackId id) { return getTrack(id) == nullptr; });
+    notifyTracksChanged();
+}
+
 void TrackManager::deleteTrack(TrackId trackId) {
     // The master track is permanent and must never be deleted. getTrack()
     // returns a valid pointer for MASTER_TRACK_ID, so the null check below
@@ -689,6 +798,15 @@ void TrackManager::deleteTrack(TrackId trackId) {
     for (auto senderId : midiOutputSenders)
         setTrackMidiOutput(senderId, "");
 
+    // A track routed into this one falls back to the master. Pad channels are
+    // left to the pad sync, which owns their route.
+    std::vector<TrackId> audioOutputSenders;
+    for (const auto& t : tracks_)
+        if (t.id != trackId && !t.padLink && t.audioOutputDevice == trackInputId)
+            audioOutputSenders.push_back(t.id);
+    for (auto senderId : audioOutputSenders)
+        setTrackAudioOutput(senderId, "master");
+
     // Clear sidechain configs (devices and racks) referencing this track on
     // every other track including master, like the send / input-routing
     // sweeps above - otherwise the UI keeps showing a source that no longer
@@ -705,6 +823,9 @@ void TrackManager::deleteTrack(TrackId trackId) {
                         clearedDevices.push_back(device.id);
                         cleared = true;
                     }
+                    if (device.pads)
+                        for (auto& pad : device.pads->chains)
+                            cleared = self(self, pad.elements) || cleared;
                 } else if (magda::isRack(element)) {
                     auto& rack = magda::getRack(element);
                     if (rack.sidechain.sourceTrackId == trackId) {
@@ -717,22 +838,42 @@ void TrackManager::deleteTrack(TrackId trackId) {
             }
             return cleared;
         };
+        // By path: a post-FX id repeats one of the main chain's.
+        std::vector<ChainNodePath> clearedPostFx;
+        const auto clearInPostFx = [&](TrackInfo& t) {
+            bool cleared = false;
+            for (auto& element : t.chain.postFxChainElements) {
+                if (element.device.sidechain.sourceTrackId != trackId)
+                    continue;
+                element.device.sidechain = {};
+                clearedPostFx.push_back(ChainNodePath::postFxDevice(t.id, element.device.id));
+                cleared = true;
+            }
+            return cleared;
+        };
         std::vector<TrackId> sidechainAffectedTracks;
         for (auto& t : tracks_) {
             if (t.id == trackId)
                 continue;
-            if (clearInElements(clearInElements, t.chain.fxChainElements))
+            const bool inFx = clearInElements(clearInElements, t.chain.fxChainElements);
+            if (clearInPostFx(t) || inFx)
                 sidechainAffectedTracks.push_back(t.id);
         }
-        if (clearInElements(clearInElements, masterTrack_.chain.fxChainElements))
+        const bool inMasterFx =
+            clearInElements(clearInElements, masterTrack_.chain.fxChainElements);
+        if (clearInPostFx(masterTrack_) || inMasterFx)
             sidechainAffectedTracks.push_back(MASTER_TRACK_ID);
         for (auto deviceId : clearedDevices)
             notifyDevicePropertyChanged(findDevicePath(deviceId));
+        for (const auto& path : clearedPostFx)
+            notifyDevicePropertyChanged(path);
         // Re-sync the affected tracks' modifiers/sidechain caches (mirrors
         // setSidechainSource / setRackSidechainSource).
         for (auto affectedId : sidechainAffectedTracks)
             notifyDeviceModifiersChanged(affectedId);
     }
+
+    detachAutomationOfTrack(trackId);
 
     // Remove the track itself
     const auto matchesId = [trackId](const TrackInfo& t) { return t.id == trackId; };
@@ -866,6 +1007,8 @@ void TrackManager::deactivateMultiOutPair(TrackId parentTrackId, DeviceId device
     if (trackToRemove == INVALID_TRACK_ID)
         return;
 
+    detachAutomationOfTrack(trackToRemove);
+
     // Removing the child track removes the assignment: the link went with it,
     // and there is no second copy to clear (#2220).
     const auto matchesId = [trackToRemove](const TrackInfo& t) { return t.id == trackToRemove; };
@@ -937,6 +1080,11 @@ void collectSidechainsInto(const std::vector<ChainElement>& elements,
                                      ? ChainNodePath::topLevelDevice(parentChain.trackId, device.id)
                                      : parentChain.withDevice(device.id),
                                  device.sidechain});
+            if (device.pads)
+                for (const auto& pad : device.pads->chains)
+                    collectSidechainsInto(
+                        pad.elements, ChainNodePath::padChain(parentChain.trackId, device.id, pad.id),
+                        doomed, found);
             continue;
         }
 
@@ -972,12 +1120,19 @@ ExternalTrackRouting TrackManager::externalRoutingInto(const std::vector<TrackId
         });
         if (sendsIn || listensToADoomedTrack(track.audioInputDevice) ||
             listensToADoomedTrack(track.midiInputDevice) ||
-            listensToADoomedTrack(track.midiOutputDevice))
+            listensToADoomedTrack(track.midiOutputDevice) ||
+            listensToADoomedTrack(track.audioOutputDevice))
             routing.tracks.push_back({track.id, track.sends, track.audioInputDevice,
-                                      track.midiInputDevice, track.midiOutputDevice});
+                                      track.midiInputDevice, track.midiOutputDevice,
+                                      track.audioOutputDevice});
 
         collectSidechainsInto(track.chain.fxChainElements, ChainNodePath::trackLevel(track.id),
                               doomed, routing.sidechains);
+        for (const auto& element : track.chain.postFxChainElements)
+            if (doomed.count(element.device.sidechain.sourceTrackId) == 1)
+                routing.sidechains.push_back(
+                    {ChainNodePath::postFxDevice(track.id, element.device.id),
+                     element.device.sidechain});
     };
 
     for (const auto& track : tracks_)
@@ -999,14 +1154,13 @@ void TrackManager::restoreExternalRouting(const ExternalTrackRouting& routing) {
         setTrackMidiInput(entry.trackId, entry.midiInputDevice);
         if (entry.midiOutputDevice.startsWith("track:"))
             setTrackMidiOutput(entry.trackId, entry.midiOutputDevice);
+        if (entry.audioOutputDevice.startsWith("track:"))
+            setTrackAudioOutput(entry.trackId, entry.audioOutputDevice);
     }
 
-    for (const auto& entry : routing.sidechains) {
-        if (entry.nodePath.getType() == ChainNodeType::Rack)
-            setRackSidechainSource(entry.nodePath, entry.config.sourceTrackId, entry.config.type);
-        else if (const auto deviceId = entry.nodePath.getDeviceId(); deviceId != INVALID_DEVICE_ID)
-            setSidechainSource(deviceId, entry.config.sourceTrackId, entry.config.type);
-    }
+    // The whole config by path: trim, filters, listen, note range and tap point came off too.
+    for (const auto& entry : routing.sidechains)
+        setSidechainConfigByPath(entry.nodePath, entry.config);
 }
 
 void TrackManager::restoreTrack(const TrackInfo& trackInfo, TrackRestorePosition position) {
@@ -1052,8 +1206,21 @@ void TrackManager::restoreTrack(const TrackInfo& trackInfo, TrackRestorePosition
         }
     }
 
-    // Register for MIDI input monitoring (no-op for input-less tracks).
-    startMidiMonitoring(trackInfo, "all");
+    // Monitor the input the track is routed from (no-op for input-less tracks):
+    // "all" showed every controller's activity on a track set to one, or to none.
+    if (const auto* restored = getTrack(trackInfo.id))
+        startMidiMonitoring(*restored, restored->midiInputDevice);
+
+    // The automation that left with the track, for whatever of it still has its device.
+    if (const auto* restored = getTrack(trackInfo.id)) {
+        const auto nodes = chainNodesOn(*restored);
+        AutomationManager::getInstance().reattachLanes([&](const AutomationTarget& target) {
+            if (!isAutomationOfTrack(target, trackInfo.id))
+                return false;
+            const auto node = chainNodeOf(target);
+            return !node || nodes.contains(*node);
+        });
+    }
 
     notifyTracksChanged();
     DBG("Restored track: " << trackInfo.name << " (id=" << trackInfo.id << ")");
@@ -2477,6 +2644,7 @@ DeviceId TrackManager::findMixerAnalysisDevice(TrackId trackId,
 }
 
 void TrackManager::removeDeviceFromTrack(TrackId trackId, DeviceId deviceId) {
+    const AutomationFollowsChain automation(*this, trackId);
     if (auto* track = getTrack(trackId)) {
         auto& elements = track->chain.fxChainElements;
         const auto matchesDeviceId = [deviceId](const ChainElement& e) {
@@ -2770,6 +2938,7 @@ void TrackManager::clearSelectionsUnderRack(const RackInfo& rack, const ChainNod
 }
 
 void TrackManager::removeRackFromTrack(TrackId trackId, RackId rackId) {
+    const AutomationFollowsChain automation(*this, trackId);
     if (auto* track = getTrack(trackId)) {
         auto& elements = track->chain.fxChainElements;
         const auto matchesRackId = [rackId](const ChainElement& e) {
@@ -3015,6 +3184,7 @@ ChainId TrackManager::addChainToRack(const ChainNodePath& rackPath, const juce::
 }
 
 void TrackManager::removeChainFromRack(TrackId trackId, RackId rackId, ChainId chainId) {
+    const AutomationFollowsChain automation(*this, trackId);
     if (auto* rack = getRack(trackId, rackId)) {
         auto& chains = rack->chains;
         const auto matchesChainId = [chainId](const ChainInfo& c) { return c.id == chainId; };
@@ -3054,6 +3224,8 @@ void TrackManager::removeChainByPath(const ChainNodePath& chainPath) {
         rackPath.steps.push_back(chainPath.steps[i]);
     }
 
+    const AutomationFollowsChain automation(*this, chainPath.trackId);
+
     // Find the rack and remove the chain
     if (auto* rack = getRackByPath(rackPath)) {
         auto& chains = rack->chains;
@@ -3074,6 +3246,7 @@ void TrackManager::removeChainByPath(const ChainNodePath& chainPath) {
 
 bool TrackManager::insertChainIntoRackByPath(const ChainNodePath& rackPath, ChainInfo chain,
                                              int index) {
+    const AutomationFollowsChain automation(*this, rackPath.trackId);
     auto* rack = getRackByPath(rackPath);
     if (rack == nullptr || chain.id == INVALID_CHAIN_ID)
         return false;
@@ -3187,7 +3360,8 @@ const ChainInfo* TrackManager::getChain(TrackId trackId, RackId rackId, ChainId 
 
 void TrackManager::setChainOutput(const ChainNodePath& chainPath, int outputIndex) {
     if (auto* chain = getChainByPath(chainPath)) {
-        chain->outputIndex = outputIndex;
+        // The range a saved project is read back in, so no caller can store what a reload changes.
+        chain->outputIndex = juce::jlimit(0, kPadBusCount - 1, outputIndex);
         notifyTrackDevicesChanged(chainPath.trackId);
     }
 }
@@ -3565,6 +3739,8 @@ void TrackManager::createDefaultTracks(int count) {
 void TrackManager::clearAllTracks() {
     tracks_.clear();
     padChannelStash_.clear();
+    // Ids restart below, so a lane kept for an undo would come back on a stranger.
+    AutomationManager::getInstance().discardDetachedLanes();
     masterTrack_.chain.fxChainElements.clear();
     masterTrack_.chain.postFxChainElements.clear();
     masterTrack_.chain.mixerAnalysisElements.clear();

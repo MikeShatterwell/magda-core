@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace magda::engine {
 
@@ -97,7 +98,13 @@ bool CaptureHistory::writeDisk(std::int64_t firstFrame, int frames) {
         done += count;
         slot = 0;
     }
-    out_->flush();
+
+    // A seek hands JUCE's buffered tail to the OS, which is all a reader's own
+    // handle needs. flush() would also sync the disk, several times a second on
+    // the thread every take drains on, for a scratch file nothing must survive.
+    if (!out_->setPosition(0))
+        return false;
+
     return out_->getStatus().wasOk();
 }
 
@@ -123,23 +130,26 @@ bool CaptureHistory::readDisk(std::int64_t firstFrame, std::int64_t frames,
     if (in.failedToOpen())
         return false;
 
-    std::vector<float> data(static_cast<std::size_t>(frames * numChannels_));
+    // A piece at a time: a second whole copy of a long range is memory it may
+    // not have, and its byte count does not fit the int a stream reads by.
+    const auto pieceFrames = std::min(frames, kDrainFrames);
+    std::vector<float> data(static_cast<std::size_t>(pieceFrames * numChannels_));
     const auto bytesPerFrame = static_cast<std::int64_t>(numChannels_ * sizeof(float));
     auto slot = firstFrame % diskCapacity_;
     for (std::int64_t done = 0; done < frames;) {
-        const auto count = std::min(frames - done, diskCapacity_ - slot);
+        const auto count = std::min({frames - done, diskCapacity_ - slot, kDrainFrames});
         const auto bytes = static_cast<int>(count * bytesPerFrame);
-        if (!in.setPosition(slot * bytesPerFrame) ||
-            in.read(data.data() + done * numChannels_, bytes) != bytes)
+        if (!in.setPosition(slot * bytesPerFrame) || in.read(data.data(), bytes) != bytes)
             return false;
-        done += count;
-        slot = 0;
-    }
 
-    for (int channel = 0; channel < numChannels_; ++channel) {
-        auto* dest = out.getWritePointer(channel, outOffset);
-        for (std::int64_t i = 0; i < frames; ++i)
-            dest[i] = data[static_cast<std::size_t>(i * numChannels_ + channel)];
+        for (int channel = 0; channel < numChannels_; ++channel) {
+            auto* dest = out.getWritePointer(channel, outOffset + static_cast<int>(done));
+            for (std::int64_t i = 0; i < count; ++i)
+                dest[i] = data[static_cast<std::size_t>(i * numChannels_ + channel)];
+        }
+
+        done += count;
+        slot = (slot + count) % diskCapacity_;
     }
     return true;
 }
@@ -149,6 +159,10 @@ bool CaptureHistory::read(std::int64_t firstFrame, std::int64_t frames,
     if (!onDisk() || firstFrame >= ring_.oldestReadable())
         return ring_.read(firstFrame, frames, out);
     if (frames <= 0 || firstFrame + frames > ring_.writtenFrames())
+        return false;
+
+    // A buffer counts its samples in an int; readInPieces is for a longer range.
+    if (frames > std::numeric_limits<int>::max())
         return false;
 
     const auto diskEnd = diskWritten_.load(std::memory_order_acquire);
@@ -170,6 +184,25 @@ bool CaptureHistory::read(std::int64_t firstFrame, std::int64_t frames,
 
     // A drain may have lapped the oldest frames while they were copied.
     return firstFrame >= oldestOnDisk();
+}
+
+CaptureHistory::Pieces CaptureHistory::readInPieces(
+    std::int64_t firstFrame, std::int64_t frames,
+    const std::function<bool(const juce::AudioBuffer<float>&)>& take) const {
+    if (frames <= 0)
+        return Pieces::gone;
+
+    juce::AudioBuffer<float> piece;
+    for (std::int64_t done = 0; done < frames;) {
+        const auto count = std::min(frames - done, kDrainFrames);
+        if (!read(firstFrame + done, count, piece))
+            return Pieces::gone;
+        if (!take(piece))
+            return Pieces::stopped;
+
+        done += count;
+    }
+    return Pieces::whole;
 }
 
 std::vector<float> CaptureHistory::peaks(std::int64_t first, std::int64_t end, int slices) const {

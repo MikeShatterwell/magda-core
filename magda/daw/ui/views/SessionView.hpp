@@ -15,6 +15,7 @@
 
 #include "../components/tracks/ChordFoldControls.hpp"
 #include "../components/tracks/TrackSeparatorView.hpp"
+#include "../utils/ParkedWatcher.hpp"
 #include "../utils/TrackNamesSnapshot.hpp"
 #include "audio/MidiBridge.hpp"
 #include "audio/io/AudioIOControl.hpp"
@@ -65,7 +66,7 @@ class SessionView : public juce::Component,
     // Timer callback for meter updates
     void timerCallback() override;
 
-    /// Rebuilds on being shown if a track was renamed since the last build.
+    /// Rebuilds on being shown if it dropped its columns or a track was renamed since.
     void visibilityChanged() override;
 
     // TrackManagerListener
@@ -318,6 +319,8 @@ class SessionView : public juce::Component,
     // View mode state
     const ViewMode currentViewMode_ = ViewMode::Live;  // the only mode the view is on screen in
     TrackNamesSnapshot namesAtBuild_;
+    bool columnsParked_ = false;  // Dropped while nobody could see them; built on show.
+    std::unordered_map<TrackId, int> parkedColumnWidths_;  // What the dropped columns had.
     std::vector<TrackId> visibleTrackIds_;
 
     // Selection
@@ -411,6 +414,11 @@ class SessionView : public juce::Component,
 
     // Audio engine for metering (not owned)
     AudioEngine* audioEngine_ = nullptr;
+
+    /// The meter and blink timer runs only while the view is on screen.
+    void runTimerWhileShown();
+    // Last, so it is gone before anything its callback reads.
+    ParkedWatcher parked_{*this, [this] { visibilityChanged(); }};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SessionView)
 };

@@ -551,7 +551,11 @@ void MidiDrawerComponent::showAddLaneMenu() {
     menu.addSeparator();
     menu.addItem(100, "Custom CC...");
 
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [this](int result) {
+    juce::Component::SafePointer<MidiDrawerComponent> safe(this);
+    const auto options = juce::PopupMenu::Options().withTargetComponent(this);
+    menu.showMenuAsync(options, [safe, this](int result) {
+        if (safe == nullptr)
+            return;
         switch (result) {
             case 1:
                 addPitchBendTab();
@@ -580,8 +584,8 @@ void MidiDrawerComponent::showAddLaneMenu() {
                 alert->addButton("Cancel", 0);
                 // enterModalState with deleteWhenDismissed=true handles cleanup
                 alert->enterModalState(
-                    true, juce::ModalCallbackFunction::create([this, alert](int result) {
-                        if (result == 1) {
+                    true, juce::ModalCallbackFunction::create([safe, this, alert](int result) {
+                        if (result == 1 && safe != nullptr) {
                             int cc = alert->getTextEditorContents("cc").getIntValue();
                             cc = juce::jlimit(0, 127, cc);
                             addCCTab(cc);

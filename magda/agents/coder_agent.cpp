@@ -6,6 +6,7 @@
 #include <juce_events/juce_events.h>
 
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 
 #include "../daw/api/magda_api.hpp"
@@ -68,9 +69,14 @@ class FaustCoderAgent : public CoderAgent {
         struct ApplyState {
             juce::String status;
             juce::WaitableEvent done;
+            std::mutex lock;
+            bool abandoned = false;
         };
         auto state = std::make_shared<ApplyState>();
         mm.callAsync([state, applyOnce]() {
+            const std::scoped_lock guard(state->lock);
+            if (state->abandoned)
+                return;
             // Uncaught here runs on the message thread and would propagate into
             // JUCE's dispatch loop instead of just failing this apply (#2395).
             try {
@@ -83,15 +89,22 @@ class FaustCoderAgent : public CoderAgent {
             state->done.signal();
         });
 
+        // Once this has answered "cancelled" or "timed out", the queued apply must not happen.
+        const auto giveUp = [&state](const char* reason) -> juce::String {
+            const std::scoped_lock guard(state->lock);
+            state->abandoned = true;
+            return state->done.wait(0) ? state->status : juce::String(reason);
+        };
+
         constexpr int sliceMs = 50;
         constexpr int maxMs = 5000;
         for (int waited = 0; waited < maxMs; waited += sliceMs) {
             if (state->done.wait(sliceMs))
                 return state->status;
             if (shouldStop_.load())
-                return "cancelled";
+                return giveUp("cancelled");
         }
-        return "apply timed out";
+        return giveUp("apply timed out");
     }
 
     void requestCancel() override {

@@ -1002,6 +1002,37 @@ TEST_CASE("Remote API input validation returns structured issues",
         REQUIRE(error.has_value());
         REQUIRE(error->issues.front().path == "$.note");
         REQUIRE(error->issues.front().code == "maximum");
+        // The caller is a model that retries on what the message says (m4-api-13).
+        REQUIRE(error->issues.front().message.contains("127"));
+    }
+
+    SECTION("a message carries the limit or the allowed values") {
+        juce::var schema;
+        REQUIRE(juce::JSON::parse(
+                    R"({"type":"object","additionalProperties":false,"properties":{
+                        "format":{"type":"string","enum":["wav","flac"]},
+                        "tempo":{"type":"number","minimum":20,"maximum":999},
+                        "gain":{"type":"number","exclusiveMinimum":0},
+                        "name":{"type":"string","minLength":2,"maxLength":4},
+                        "notes":{"type":"array","minItems":1,"maxItems":2}}})",
+                    schema)
+                    .wasOk());
+        const auto messageFor = [&schema](const char* field, const juce::var& value) {
+            const auto issues = validateJson(object({{field, value}}), schema);
+            REQUIRE(issues.size() == 1);
+            return issues.front().message;
+        };
+        CHECK(messageFor("format", "mp3").contains("\"wav\", \"flac\""));
+        CHECK(messageFor("tempo", 5).contains("minimum of 20"));
+        CHECK(messageFor("tempo", 5000).contains("maximum of 999"));
+        CHECK(messageFor("gain", 0).contains("minimum of 0"));
+        CHECK(messageFor("name", "a").contains("length of 2"));
+        CHECK(messageFor("name", "abcdef").contains("length of 4"));
+        CHECK(messageFor("notes", juce::Array<juce::var>{}).contains("minimum of 1"));
+        CHECK(messageFor("notes", juce::Array<juce::var>{1, 2, 3}).contains("count of 2"));
+        const auto unknown = messageFor("fromat", "wav");
+        CHECK(unknown.contains("format"));
+        CHECK(unknown.contains("tempo"));
     }
 
     SECTION("ids cannot overflow their C++ representation") {

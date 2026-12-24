@@ -148,14 +148,11 @@ class SignalsmithClipStretcher final : public ClipStretcher {
         if (out <= 0)
             return;
 
-        if (in <= 0) {
-            output.clear();
-            return;
-        }
-
+        // A cell slow enough to cross no source sample still owes its output: the library
+        // carries on from what it holds, where a cleared cell is a hole in a tape stop.
         const auto* const* sources = pointers_.gather(input);
         auto* const* destinations = pointers_.gather(output);
-        stretch_.process(sources, in, destinations, out);
+        stretch_.process(sources, std::max(in, 0), destinations, out);
     }
 
   private:
@@ -577,11 +574,6 @@ class ResamplingClipStretcher final : public ClipStretcher {
         if (out <= 0)
             return;
 
-        if (in <= 0) {
-            output.clear();
-            return;
-        }
-
         for (std::size_t channel = 0; channel < output.getNumChannels(); ++channel) {
             const auto source = std::min(channel, input.getNumChannels() - 1);
             const auto* kept =
@@ -590,10 +582,11 @@ class ResamplingClipStretcher final : public ClipStretcher {
             auto* destination = output.getChannelPointer(channel);
 
             // History first, then this block's input: one array, so a position
-            // that falls across the join needs no special case.
+            // that falls across the join needs no special case. A cell slow enough
+            // to cross no source sample has no input, and lands inside the history.
             const auto at = [kept, fresh, in](int index) {
-                if (index < kHistory)
-                    return kept[std::max(index, 0)];
+                if (index < kHistory || in <= 0)
+                    return kept[std::clamp(index, 0, kHistory - 1)];
                 return fresh[std::min(index - kHistory, in - 1)];
             };
 
@@ -607,7 +600,7 @@ class ResamplingClipStretcher final : public ClipStretcher {
         }
 
         // What the next block will reach back into.
-        for (auto channel = 0; channel < channels_; ++channel) {
+        for (auto channel = 0; in > 0 && channel < channels_; ++channel) {
             const auto source =
                 std::min(static_cast<std::size_t>(channel), input.getNumChannels() - 1);
             const auto taken = std::min(in, kHistory);

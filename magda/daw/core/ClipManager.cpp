@@ -24,6 +24,7 @@
 #include "GridDivision.hpp"
 #include "MidiFileWriter.hpp"
 #include "RangesHelpers.hpp"
+#include "SelectionManager.hpp"
 #include "TempoUtils.hpp"
 #include "TimeStretchModes.hpp"
 #include "TrackManager.hpp"
@@ -45,6 +46,15 @@ double currentProjectTempoOrDefault() {
 
 const ProjectDefaults& currentProjectDefaults() {
     return ProjectManager::getInstance().getCurrentProjectInfo().defaults;
+}
+
+/// Zero means "no loop length set". A positive length under one tick at 960 PPQ
+/// is not a musical value, and one near zero stalls the engine's loop fold.
+double flooredMidiLoopLengthBeats(double beats) {
+    constexpr double kMinLoopLengthBeats = 1.0 / 960.0;
+    if (!(beats > 0.0) || !std::isfinite(beats))
+        return 0.0;
+    return std::max(beats, kMinLoopLengthBeats);
 }
 
 /// The file length is what ties a tempo to a beat count, so fill it from the
@@ -325,7 +335,7 @@ ClipId ClipManager::createAudioClipBeats(TrackId trackId, double startBeats, dou
     }
 
     ClipInfo clip;
-    clip.id = nextClipId_++;
+    clip.id = allocateClipId();
     clip.trackId = trackId;
     clip.setAudioContent();
     clip.view = view;
@@ -468,7 +478,7 @@ ClipId ClipManager::createRecordedAudioClip(TrackId trackId, RecordedAudioClipDa
     }
 
     ClipInfo clip;
-    clip.id = nextClipId_++;
+    clip.id = allocateClipId();
     clip.trackId = trackId;
     clip.setAudioContent();
     clip.view = view;
@@ -523,7 +533,7 @@ ClipId ClipManager::createMidiClipBeats(TrackId trackId, double startBeats, doub
     }
 
     ClipInfo clip;
-    clip.id = nextClipId_++;
+    clip.id = allocateClipId();
     clip.trackId = trackId;
     clip.setMidiContent();
     clip.view = view;
@@ -578,7 +588,7 @@ ClipId ClipManager::createRecordedMidiClip(TrackId trackId, RecordedMidiClipData
     }
 
     ClipInfo clip;
-    clip.id = nextClipId_++;
+    clip.id = allocateClipId();
     clip.trackId = trackId;
     clip.setMidiContent();
     clip.view = view;
@@ -640,7 +650,7 @@ ClipId ClipManager::createCapturedSessionClip(const ClipInfo& source, double sta
     normalisedSource.setPlacementBeats(0.0, source.sessionCycleBeats(bpm));
 
     ClipInfo captured = normalisedSource;
-    captured.id = nextClipId_++;
+    captured.id = allocateClipId();
     captured.view = ClipView::Arrangement;
     captured.linkGroupId = 0;
     captured.stackOrder = 0;
@@ -720,7 +730,9 @@ void ClipManager::deleteClip(ClipId clipId) {
 }
 
 void ClipManager::restoreClip(const ClipInfo& clipInfo) {
-    if (clips_.count(clipInfo.id))
+    // A default ClipInfo is what a snapshot of a missing clip holds; storing it
+    // would plant a phantom clip under the invalid id.
+    if (clipInfo.id == INVALID_CLIP_ID || clips_.count(clipInfo.id))
         return;
 
     clips_[clipInfo.id] = clipInfo;
@@ -1179,7 +1191,7 @@ ClipId ClipManager::duplicateClip(ClipId clipId) {
     }
 
     ClipInfo newClip = *original;
-    newClip.id = nextClipId_++;
+    newClip.id = allocateClipId();
     // Link-group members share their name (the UI adds a per-instance #index),
     // so only unlinked duplicates get the " Copy" suffix.
     newClip.name = original->linkGroupId != 0 ? original->name : original->name + " Copy";
@@ -1222,7 +1234,7 @@ ClipId ClipManager::duplicateClipAtBeats(ClipId clipId, double startBeat, TrackI
     }
 
     ClipInfo newClip = *original;
-    newClip.id = nextClipId_++;
+    newClip.id = allocateClipId();
     newClip.name = original->linkGroupId != 0 ? original->name : original->name + " Copy";
 
     // Use specified track or keep same track
@@ -1266,7 +1278,7 @@ ClipId ClipManager::duplicateClipAt(ClipId clipId, double startTime, TrackId tra
 
 int ClipManager::ensureLinkGroup(ClipInfo& clip) {
     if (clip.linkGroupId == 0) {
-        clip.linkGroupId = nextLinkGroupId_++;
+        clip.linkGroupId = allocateLinkGroupId();
         indexClipGroup(clip.id, clip.linkGroupId);
     }
     return clip.linkGroupId;
@@ -1543,7 +1555,7 @@ ClipId ClipManager::splitClipAtBeat(ClipId clipId, double splitBeat, double temp
 
     // Create right half as new clip; both halves keep the clip's name (#3339).
     ClipInfo rightClip = *clip;
-    rightClip.id = nextClipId_++;
+    rightClip.id = allocateClipId();
     ClipOperations::setBeatPlacement(rightClip, clip->placement.startBeat + leftLengthBeats,
                                      rightLengthBeats, bpm);
 
@@ -1962,8 +1974,8 @@ void ClipManager::setLoopLength(ClipId clipId, double loopLength, double bpm) {
     if (auto* clip = getClip(clipId)) {
         if (clip->isMidi()) {
             const double projectBpm = isValidBpm(bpm) ? bpm : currentProjectTempoOrDefault();
-            clip->loopLengthBeats =
-                projectBpm > 0.0 ? (juce::jmax(0.0, loopLength) * projectBpm) / 60.0 : 0.0;
+            const double beats = (loopLength * projectBpm) / 60.0;
+            clip->loopLengthBeats = projectBpm > 0.0 ? flooredMidiLoopLengthBeats(beats) : 0.0;
         } else if (auto* event = clip->primaryEvent()) {
             event->setLoopLengthSeconds(loopLength);
             sanitizeAudioClip(*clip);
@@ -2046,7 +2058,7 @@ void ClipManager::setMidiLoopLengthBeats(ClipId clipId, double loopLengthBeats, 
             return;
 
         juce::ignoreUnused(bpm);
-        clip->loopLengthBeats = juce::jmax(0.0, loopLengthBeats);
+        clip->loopLengthBeats = flooredMidiLoopLengthBeats(loopLengthBeats);
         notifyClipPropertyChanged(clipId);
     }
 }
@@ -2068,7 +2080,8 @@ void ClipManager::relocateLoopRegion(ClipId clipId, double loopStart, double loo
         } else if (clip->isMidi()) {
             const double projectBpm = isValidBpm(bpm) ? bpm : currentProjectTempoOrDefault();
             clip->loopStartBeats = (juce::jmax(0.0, loopStart) * projectBpm) / 60.0;
-            clip->loopLengthBeats = (juce::jmax(0.0, loopLength) * projectBpm) / 60.0;
+            clip->loopLengthBeats =
+                flooredMidiLoopLengthBeats((loopLength * projectBpm) / 60.0);
         }
 
         notifyClipPropertyChanged(clipId);
@@ -3123,6 +3136,7 @@ bool ClipManager::addMidiNote(ClipId clipId, const MidiNote& note) {
             auto clippedNote = note;
             if (!ClipOperations::clipMidiNoteToVisibleRange(*clip, clippedNote))
                 return false;
+            ClipOperations::keepMidiNoteInRange(clippedNote);
 
             if (clippedNote.id == INVALID_EVENT_ID)
                 clippedNote.id = clip->allocateMidiEventId();
@@ -3236,6 +3250,13 @@ std::vector<ClipInfo> ClipManager::getArrangementClips() const {
 size_t ClipManager::getArrangementClipCount() const {
     return static_cast<size_t>(
         std::ranges::count_if(clips_ | std::views::values, isArrangementClip));
+}
+
+std::vector<ClipId> ClipManager::getArrangementClipIds() const {
+    auto ids = clips_ | std::views::values | std::views::filter(isArrangementClip) |
+               std::views::transform(&ClipInfo::id) | toStd<std::vector<ClipId>>();
+    std::ranges::sort(ids);
+    return ids;
 }
 
 std::vector<ClipInfo> ClipManager::getSessionClips() const {
@@ -3525,6 +3546,8 @@ void ClipManager::notifyClipsChanged() {
             listener->clipsChanged();
         }
     }
+    // Last, so views have rebuilt before the selection tells them a clip is gone.
+    SelectionManager::getInstance().dropDeletedClips();
 }
 
 void ClipManager::notifyClipPropertyChanged(ClipId clipId) {
@@ -3594,6 +3617,57 @@ void ClipManager::endBatch() {
                 listener->clipPropertiesChanged(ids);
         }
     }
+    if (structuralChange)
+        SelectionManager::getInstance().dropDeletedClips();
+}
+
+ClipManager::ScopedIdReplay::ScopedIdReplay(IdReplay& ids) {
+    auto& manager = ClipManager::getInstance();
+    if (manager.idReplaySource_ != nullptr)
+        return;
+    ids_ = &ids;
+    manager.idReplaySource_ = ids_;
+    manager.idReplayUsed_ = {};
+}
+
+ClipManager::ScopedIdReplay::~ScopedIdReplay() {
+    if (ids_ == nullptr)
+        return;
+    auto& manager = ClipManager::getInstance();
+    *ids_ = std::move(manager.idReplayUsed_);
+    manager.idReplayUsed_ = {};
+    manager.idReplaySource_ = nullptr;
+}
+
+ClipId ClipManager::allocateClipId() {
+    if (idReplaySource_ == nullptr)
+        return nextClipId_++;
+
+    const auto index = idReplayUsed_.clipIds.size();
+    const auto& recorded = idReplaySource_->clipIds;
+    // A recorded id that is taken means this run no longer matches the first.
+    const bool reuse = index < recorded.size() && !clips_.contains(recorded[index]);
+    const ClipId id = reuse ? recorded[index] : nextClipId_;
+    nextClipId_ = std::max(nextClipId_, id + 1);
+    idReplayUsed_.clipIds.push_back(id);
+    return id;
+}
+
+int ClipManager::allocateLinkGroupId() {
+    if (idReplaySource_ == nullptr)
+        return nextLinkGroupId_++;
+
+    const auto index = idReplayUsed_.linkGroupIds.size();
+    const auto& recorded = idReplaySource_->linkGroupIds;
+    const auto inUse = [this](int groupId) {
+        return std::ranges::any_of(
+            clips_, [groupId](const auto& entry) { return entry.second.linkGroupId == groupId; });
+    };
+    const bool reuse = index < recorded.size() && !inUse(recorded[index]);
+    const int id = reuse ? recorded[index] : nextLinkGroupId_;
+    nextLinkGroupId_ = std::max(nextLinkGroupId_, id + 1);
+    idReplayUsed_.linkGroupIds.push_back(id);
+    return id;
 }
 
 ClipManager::ScopedListenerMuteForTests::ScopedListenerMuteForTests() {

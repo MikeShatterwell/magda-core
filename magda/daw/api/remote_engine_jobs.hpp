@@ -16,6 +16,8 @@ enum class EngineJobResultStatus { Succeeded, Cancelled, Failed };
 
 struct EngineJobResult {
     EngineJobResultStatus status = EngineJobResultStatus::Failed;
+    /// The engine's own reason for a failure, when it gave one.
+    juce::String error;
 };
 
 struct MasterCaptureSnapshot {

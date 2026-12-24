@@ -5,7 +5,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <cmath>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -422,6 +424,65 @@ TEST_CASE("A level reaches its modifier the block after the one it was in",
     CHECK(resolve() > 0.0f);
 }
 
+TEST_CASE("A follower recovers from a block that was not finite", "[engine][mod][feeds]") {
+    const auto filtered = GENERATE(false, true);
+    CAPTURE(filtered);
+    auto track = trackWithModifier(ModType::Follower, LFOTriggerMode::Free);
+    track.mods[0].followerHpEnabled = filtered;
+
+    const std::vector<TrackInfo> tracks{track};
+    const auto master = makeMaster();
+    const auto plan = compileRenderPlan(tracks, master);
+    const auto table = compileParamTable(plan, tracks, master, {});
+    REQUIRE(table.modifiers.size() == 1);
+    REQUIRE(table.modifiers.front().follower.highPass == filtered);
+
+    ModRuntime mods;
+    mods.prepare(table, magda::engine::RenderContext{kSampleRate, kBlock, 2});
+
+    BlockInfo block;
+    block.numSamples = kBlock;
+
+    magda::engine::ResolvedParams values;
+    values.prepare(table.size());
+    std::vector<magda::engine::ModContribution> links(
+        static_cast<std::size_t>(std::max(table.maxLinksPerParam, 1)));
+    std::vector<magda::engine::ParamSegment> segments(
+        static_cast<std::size_t>(magda::engine::ResolvedParams::kDefaultSegmentCapacity));
+
+    const auto resolve = [&] {
+        magda::engine::resolveParams(table, values, links, segments, block, &mods);
+        return mods.value(0);
+    };
+
+    for (const float bad : {std::numeric_limits<float>::infinity(),
+                            std::numeric_limits<float>::quiet_NaN()}) {
+        std::vector<float> spiked(static_cast<std::size_t>(kBlock), 0.0f);
+        spiked[kBlock / 2] = bad;
+        mods.detectSource(0, table, spiked);
+        CHECK(std::isfinite(resolve()));
+    }
+
+    // Quiet again, then a source it should follow: an alternating one, which a high pass keeps.
+    const std::vector<float> silent(static_cast<std::size_t>(kBlock), 0.0f);
+    for (int blocks = 0; blocks < 200; ++blocks) {
+        mods.detectSource(0, table, silent);
+        resolve();
+    }
+    CHECK(resolve() == approx(0.0f));
+
+    std::vector<float> loud(static_cast<std::size_t>(kBlock));
+    for (std::size_t i = 0; i < loud.size(); ++i)
+        loud[i] = i % 2 == 0 ? 0.5f : -0.5f;
+    float followed = 0.0f;
+    for (int blocks = 0; blocks < 200; ++blocks) {
+        mods.detectSource(0, table, loud);
+        followed = resolve();
+    }
+    CHECK(std::isfinite(followed));
+    CHECK(followed > 0.1f);
+}
+
 TEST_CASE("A modifier that listens to nothing carries no source", "[engine][mod][feeds]") {
     // The rule that decides whether an edge is emitted at all. A free-running
     // LFO on a sidechained device is not a reason to carry that track's audio
@@ -464,6 +525,58 @@ TEST_CASE("A note only reaches the modifiers waiting for one", "[engine][mod][fe
     const auto listeners = mods.listenersOf(1);
     REQUIRE(listeners.size() == 1);
     CHECK(listeners.front() == 0);
+}
+
+TEST_CASE("A modifier switched to a note trigger between plans hears the next note",
+          "[engine][mod][feeds]") {
+    // Two envelopes on one track, each driving a device. The first already waits for notes, so
+    // the track's tap is in the plan and switching the second changes no op.
+    auto track = trackWithModifier(ModType::Envelope, LFOTriggerMode::MIDI);
+    track.recordArmed = true;
+    track.inputMonitor = InputMonitorMode::In;
+    track.midiInputDevice = "test";
+    track.chain.fxChainElements.push_back(makeDeviceElement(makeDevice(8)));
+
+    auto second = track.mods[0];
+    second.id = track.mods[0].id + 1;
+    second.triggerMode = LFOTriggerMode::Free;
+    second.links.clear();
+    second.links.push_back(ModLink{
+        ControlTarget::pluginParam(ChainNodePath::topLevelDevice(1, 8), 0), 1.0f, false, true});
+    track.mods.push_back(second);
+
+    ScriptedMidi midi;
+    Session session({track}, &midi);
+    REQUIRE(session.published);
+
+    const auto tableOf = [&] {
+        return compileParamTable(*session.plan, session.tracks, session.master, {});
+    };
+    const auto before = tableOf();
+
+    session.tracks[0].mods[1].triggerMode = LFOTriggerMode::MIDI;
+    const auto after = tableOf();
+    CHECK(after.layoutFingerprint == before.layoutFingerprint);
+    CHECK(after.modifierFingerprint != before.modifierFingerprint);
+
+    magda::engine::PlanValues values;
+    magda::engine::resolvePlanValues(*session.plan, session.tracks, session.master, values);
+    REQUIRE(session.session.publishValues(std::move(values)).published);
+
+    // The last device in the chain is the second envelope's, so the master is its gate.
+    const auto settle = [&] {
+        session.render();
+        return session.render();
+    };
+    settle();
+
+    for (int note = 0; note < 2; ++note) {
+        midi.pending.addEvent(juce::MidiMessage::noteOn(1, 60, 1.0f), 0);
+        CHECK(settle() == approx(1.0f));
+
+        midi.pending.addEvent(juce::MidiMessage::noteOff(1, 60), 0);
+        CHECK(settle() == approx(0.0f));
+    }
 }
 
 TEST_CASE("A cross-track modifier is triggered by the notes it listens to",

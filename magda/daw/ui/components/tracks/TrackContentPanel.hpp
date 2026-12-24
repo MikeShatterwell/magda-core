@@ -16,6 +16,7 @@
 #include "../../interaction/ArrangementPan.hpp"
 #include "../../layout/LayoutConfig.hpp"
 #include "../../state/TimelineController.hpp"
+#include "HiddenRebuildGate.hpp"
 #include "core/AutomationManager.hpp"
 #include "core/ClipManager.hpp"
 #include "core/ClipTypes.hpp"
@@ -474,6 +475,11 @@ class TrackContentPanel : public juce::Component,
     // Clip management
     std::vector<std::unique_ptr<ClipComponent>> clipComponents_;
     void rebuildClipComponents();
+    void rebuildClipComponentsNow();
+    /// Ends a drag whose component is about to go, so its preview is not left in the model.
+    void cancelClipDrags();
+    // Clip components are dropped while the old UI is parked behind Ruin and built on show.
+    HiddenRebuildGate clipRebuildGate_{*this, [this] { rebuildClipComponentsNow(); }};
     /** @brief Place the clip components; `refreshOverlaps` also recomputes overlap ranges. */
     void updateClipComponentPositions(bool refreshOverlaps = true);
     /** @brief Match child z-order to the lane stacking order (#2003) without a rebuild. */

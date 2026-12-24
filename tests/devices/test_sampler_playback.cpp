@@ -489,6 +489,33 @@ TEST_CASE("A held note loops between the loop markers past the sample's end",
     }
 }
 
+TEST_CASE("A note that starts inside or past the loop plays every pass of it",
+          "[devices][sampler][loop]") {
+    using namespace magda::daw::audio;
+    constexpr double kRate = 44100.0;
+    auto zone = rampZone(1024, kRate);
+    zone.regionFromParameters = true;
+    const auto held = [&](double startFrame) {
+        ZoneSynth synth({zone}, kRate);
+        synth.voice().setParameterRegion(
+            {startFrame / kRate, 1024 / kRate, true, 256 / kRate, 512 / kRate});
+        return synth.play(60, 1.0f, 2048);
+    };
+
+    // Inside the loop: the first pass runs from the start frame, later ones from the loop start.
+    const auto inside = held(400);
+    CHECK(inside.getSample(0, 0) == 401.0f);
+    CHECK(inside.getSample(0, 112) == 257.0f);
+    // Past the loop end: it wraps into the loop at once and sounds there.
+    const auto past = held(800);
+    for (const auto* output : {&inside, &past})
+        for (int i = 112; i < 2048; ++i) {
+            const float value = output->getSample(0, i);
+            REQUIRE(value >= 257.0f);
+            REQUIRE(value <= 512.0f);
+        }
+}
+
 TEST_CASE("The pitch envelope bends a note by its amount", "[devices][sampler][3096]") {
     using namespace magda::daw::audio;
     constexpr double kRate = 44100.0;

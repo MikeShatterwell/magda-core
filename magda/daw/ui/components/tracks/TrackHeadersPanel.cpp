@@ -7,10 +7,12 @@
 #include "ui/themes/Ruin.hpp"
 #include "api/live_edits.hpp"
 #include "TrackRowHeight.hpp"
+#include "ArrangementRows.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <ranges>
 #include <utility>
 
@@ -256,6 +258,30 @@ class SessionModeButton : public juce::Component {
 }  // namespace
 
 namespace {
+int laneRowHeight(const AutomationLaneInfo& lane, double verticalZoom) {
+    return lane.expanded ? AutomationLaneComponent::HEADER_HEIGHT +
+                               static_cast<int>(lane.height * verticalZoom) +
+                               AutomationLaneComponent::RESIZE_HANDLE_HEIGHT
+                         : AutomationLaneComponent::HEADER_HEIGHT;
+}
+
+/// Height of the first `count` rows a pending rebuild will lay out, read from the model.
+int modelRowsHeight(ViewMode mode, double verticalZoom, int count) {
+    const auto& automation = AutomationManager::getInstance();
+    int total = 0;
+    for (const auto& row : arrangementRows(mode)) {
+        if (count-- <= 0)
+            break;
+        total += static_cast<int>(row.height * verticalZoom);
+        if (!automation.areLanesShownFor(row.trackId))
+            continue;
+        for (const auto laneId : automation.getLanesForTrack(row.trackId))
+            if (const auto* lane = automation.getLane(laneId); lane != nullptr && lane->visible)
+                total += laneRowHeight(*lane, verticalZoom);
+    }
+    return total;
+}
+
 class AutomationDisclosure final : public juce::TextButton {
   public:
     std::function<void()> manage;
@@ -600,7 +626,10 @@ TrackHeadersPanel::TrackHeadersPanel(AudioEngine* audioEngine) : audioEngine_(au
 }
 
 void TrackHeadersPanel::midiDeviceListChanged() {
-    juce::MessageManager::callAsync([this]() { refreshInputSelectors(); });
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer(this)]() {
+        if (safe != nullptr)
+            safe->refreshInputSelectors();
+    });
 }
 
 void TrackHeadersPanel::hardwareChannelsChanged() {
@@ -622,6 +651,23 @@ TrackHeadersPanel::~TrackHeadersPanel() {
     ViewModeController::getInstance().removeListener(this);
     AutomationManager::getInstance().removeListener(this);
     Config::getInstance().removeListener(this);
+}
+
+void TrackHeadersPanel::parkedChanged(bool parked) {
+    if (parked) {
+        stopTimer();
+        return;
+    }
+    // The rings filled while nothing read them; what they hold is not what plays now.
+    if (audioEngine_ != nullptr) {
+        auto& meters = audioEngine_->meters();
+        MeterData stale;
+        for (auto& header : trackHeaders) {
+            drainPeak(meters.arrangement, header->trackId, stale);
+            header->lastMidiCounter = meters.midiActivity.getActivityCounter(header->trackId);
+        }
+    }
+    startTimerHz(30);
 }
 
 void TrackHeadersPanel::timerCallback() {
@@ -961,6 +1007,20 @@ void TrackHeadersPanel::setupRoutingCallbacks(TrackHeader& header, TrackId track
 }
 
 void TrackHeadersPanel::tracksChanged() {
+    if (headerRebuildGate_.defer())
+        return;
+    rebuildTrackHeaders();
+}
+
+void TrackHeadersPanel::rebuildTrackHeaders() {
+    // The rows are renumbered below, so a gesture holding row indices ends here.
+    isResizing = false;
+    resizeAllTracks_ = false;
+    resizingTrackIndex = -1;
+    deferredSingleSelectIndex_ = -1;
+    if (draggedTrackIndex_ >= 0)
+        resetDragState();
+
     // Clear existing track headers
     for (auto& header : trackHeaders) {
         removeChildComponent(header->nameLabel.get());
@@ -1618,6 +1678,7 @@ void TrackHeadersPanel::lookAndFeelChanged() {
 }
 
 void TrackHeadersPanel::selectTrack(int index) {
+    headerRebuildGate_.flush();
     if (index >= 0 && index < static_cast<int>(trackHeaders.size())) {
         selectedTrackIndices_.clear();
         selectedTrackIndices_.insert(index);
@@ -1664,10 +1725,12 @@ void TrackHeadersPanel::multiTrackSelectionChanged(const std::unordered_set<Trac
 }
 
 int TrackHeadersPanel::getNumTracks() const {
+    headerRebuildGate_.flush();
     return static_cast<int>(trackHeaders.size());
 }
 
 void TrackHeadersPanel::setTrackHeight(int trackIndex, int height) {
+    headerRebuildGate_.flush();
     if (trackIndex >= 0 && trackIndex < static_cast<int>(trackHeaders.size())) {
         height = trackHeaders[trackIndex]->isSeparator
                      ? juce::jlimit(kSeparatorRowHeight, kMaxSeparatorRowHeight, height)
@@ -1692,6 +1755,7 @@ void TrackHeadersPanel::setTrackHeight(int trackIndex, int height) {
 }
 
 int TrackHeadersPanel::getTrackHeight(int trackIndex) const {
+    headerRebuildGate_.flush();
     if (trackIndex >= 0 && trackIndex < static_cast<int>(trackHeaders.size())) {
         return trackHeaders[trackIndex]->height;
     }
@@ -1699,6 +1763,8 @@ int TrackHeadersPanel::getTrackHeight(int trackIndex) const {
 }
 
 int TrackHeadersPanel::getTotalTracksHeight() const {
+    if (headerRebuildGate_.pending())
+        return modelRowsHeight(currentViewMode_, verticalZoom, std::numeric_limits<int>::max());
     int totalHeight = 0;
     for (size_t i = 0; i < trackHeaders.size(); ++i) {
         totalHeight += getTrackTotalHeight(static_cast<int>(i));
@@ -1707,6 +1773,8 @@ int TrackHeadersPanel::getTotalTracksHeight() const {
 }
 
 int TrackHeadersPanel::getTrackYPosition(int trackIndex) const {
+    if (headerRebuildGate_.pending())
+        return modelRowsHeight(currentViewMode_, verticalZoom, trackIndex);
     int yPosition = 0;
     for (int i = 0; i < trackIndex && i < static_cast<int>(trackHeaders.size()); ++i) {
         yPosition += getTrackTotalHeight(i);
@@ -1739,13 +1807,8 @@ int TrackHeadersPanel::getVisibleAutomationLanesHeight(TrackId trackId) const {
         auto& manager = AutomationManager::getInstance();
         for (auto laneId : it->second) {
             const auto* lane = manager.getLane(laneId);
-            if (lane && lane->visible) {
-                int laneHeight = lane->expanded ? (AutomationLaneComponent::HEADER_HEIGHT +
-                                                   static_cast<int>(lane->height * verticalZoom) +
-                                                   AutomationLaneComponent::RESIZE_HANDLE_HEIGHT)
-                                                : AutomationLaneComponent::HEADER_HEIGHT;
-                totalHeight += laneHeight;
-            }
+            if (lane && lane->visible)
+                totalHeight += laneRowHeight(*lane, verticalZoom);
         }
     }
 
@@ -1793,6 +1856,8 @@ void TrackHeadersPanel::updateAutomationButtonStates() {
 }
 
 void TrackHeadersPanel::automationLanesChanged() {
+    if (headerRebuildGate_.defer())
+        return;
     syncAutomationLaneVisibility();
     rebuildLaneHeaderButtons();
     updateTrackHeaderLayout();
@@ -1802,6 +1867,8 @@ void TrackHeadersPanel::automationLanesChanged() {
 }
 
 void TrackHeadersPanel::automationLanePropertyChanged(AutomationLaneId /*laneId*/) {
+    if (headerRebuildGate_.defer())
+        return;
     syncAutomationLaneVisibility();
     rebuildLaneHeaderButtons();
     updateTrackHeaderLayout();
@@ -3269,7 +3336,8 @@ void TrackHeadersPanel::mouseDrag(const juce::MouseEvent& event) {
     }
 
     // Handle vertical track height resizing
-    if (isResizing && resizingTrackIndex >= 0) {
+    if (isResizing && resizingTrackIndex >= 0 &&
+        resizingTrackIndex < static_cast<int>(trackHeaders.size())) {
         // Heights are stored unzoomed, so un-scale the drag to keep the edge under the mouse.
         const int deltaY = juce::roundToInt((event.y - resizeStartY) / verticalZoom);
         // setTrackHeight applies each row's own limits.
@@ -3703,7 +3771,9 @@ void TrackHeadersPanel::showContextMenu(int trackIndex, juce::Point<int> positio
     menu.showMenuAsync(
         juce::PopupMenu::Options().withTargetScreenArea(
             localAreaToGlobal(juce::Rectangle<int>(position.x, position.y, 1, 1))),
-        [this, trackId = header.trackId](int result) {
+        [safe = juce::Component::SafePointer(this), this, trackId = header.trackId](int result) {
+            if (safe == nullptr)
+                return;
             // Force-dismiss the menu synchronously. JUCE's item-click path only
             // exits modal state and relies on async component destruction, which
             // leaves the popup visually lingering until the next input event.
@@ -3872,7 +3942,7 @@ void TrackHeadersPanel::calculateDropTarget(int /*mouseX*/, int mouseY) {
     dropTargetType_ = DropTargetType::None;
     dropTargetIndex_ = -1;
 
-    if (draggedTrackIndex_ < 0 || trackHeaders.empty())
+    if (draggedTrackIndex_ < 0 || draggedTrackIndex_ >= static_cast<int>(trackHeaders.size()))
         return;
 
     // The chord track has the top row whatever the track list says (#3228).
@@ -3978,7 +4048,8 @@ bool TrackHeadersPanel::canDropIntoGroup(int draggedIndex, int targetGroupIndex)
 }
 
 void TrackHeadersPanel::executeDrop() {
-    if (draggedTrackIndex_ < 0 || dropTargetType_ == DropTargetType::None)
+    if (draggedTrackIndex_ < 0 || draggedTrackIndex_ >= static_cast<int>(trackHeaders.size()) ||
+        dropTargetType_ == DropTargetType::None)
         return;
 
     auto& trackManager = TrackManager::getInstance();
@@ -4107,7 +4178,8 @@ void TrackHeadersPanel::executeDrop() {
             // Next track goes after this one
             insertAt = trackManager.getTrackIndex(trackId) + 1;
         }
-    } else if (dropTargetType_ == DropTargetType::OntoGroup && dropTargetIndex_ >= 0) {
+    } else if (dropTargetType_ == DropTargetType::OntoGroup && dropTargetIndex_ >= 0 &&
+               dropTargetIndex_ < static_cast<int>(trackHeaders.size())) {
         TrackId groupId = trackHeaders[dropTargetIndex_]->trackId;
         for (auto trackId : tracksToMove) {
             undo.executeCommand(std::make_unique<AddTrackToGroupCommand>(trackId, groupId));

@@ -571,15 +571,63 @@ juce::var Config::toVar() const {
     return juce::var(root.get());
 }
 
+namespace {
+/// Whether two settings would be written the same; juce::var compares objects by identity.
+bool sameSetting(const juce::var& a, const juce::var& b) {
+    return juce::JSON::toString(a) == juce::JSON::toString(b);
+}
+
+// The GUI and a CLI worker share config.json and each writes its whole state, so a setting
+// this process has not changed since it last read or wrote the file keeps the value on disk.
+juce::var keepingOtherProcessChanges(const juce::var& state, const juce::var& synced,
+                                     const juce::var& disk) {
+    const auto* onDisk = disk.getDynamicObject();
+    if (onDisk == nullptr || state.getDynamicObject() == nullptr ||
+        synced.getDynamicObject() == nullptr)
+        return state;
+
+    auto merged = state.clone();
+    auto* written = merged.getDynamicObject();
+    for (const auto& setting : onDisk->getProperties()) {
+        const auto& mine = state[setting.name];
+        const auto& before = synced[setting.name];
+        if (sameSetting(mine, before))
+            written->setProperty(setting.name, setting.value);
+        else if (mine.getDynamicObject() != nullptr)
+            written->setProperty(setting.name,
+                                 keepingOtherProcessChanges(mine, before, setting.value));
+    }
+    return merged;
+}
+
+// Kept beside the file: the next save writes defaults over what might have been repaired.
+void keepUnreadableConfig(const juce::File& configFile, const juce::String& why) {
+    const auto kept = configFile.getSiblingFile(
+        configFile.getFileName() + ".corrupt-" +
+        juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S"));
+    const bool copied = configFile.copyFileTo(kept);
+    juce::Logger::writeToLog("[config] " + configFile.getFullPathName() + " could not be read (" +
+                             why + "); using defaults" +
+                             (copied ? ", the file is kept as " + kept.getFileName()
+                                     : juce::String(", and it could not be copied aside")));
+}
+}  // namespace
+
 void Config::save() {
     auto configFile = magda::paths::configFile();
     configFile.getParentDirectory().createDirectory();
 
-    auto json = juce::JSON::toString(toVar());
-    if (!configFile.replaceWithText(json))
-        DBG("Config::save - failed to write " + configFile.getFullPathName());
-    else
+    const auto state = toVar();
+    juce::var disk;
+    if (juce::JSON::parse(configFile.loadFileAsString(), disk).failed())
+        disk = juce::var();
+    auto json = juce::JSON::toString(keepingOtherProcessChanges(state, synced_, disk));
+    if (!configFile.replaceWithText(json)) {
+        juce::Logger::writeToLog("[config] failed to write " + configFile.getFullPathName());
+    } else {
+        synced_ = state;
         DBG("Config::save - " + configFile.getFullPathName());
+    }
 
     // A listener can destroy others (e.g. a view rebuilding its buttons), so each is
     // checked against the live list before it is called.
@@ -595,6 +643,7 @@ void Config::save() {
 
 void Config::load() {
     auto configFile = magda::paths::configFile();
+    synced_ = juce::var();
     if (!configFile.existsAsFile()) {
         DBG("Config::load - file not found, using defaults: " + configFile.getFullPathName());
         return;
@@ -603,15 +652,16 @@ void Config::load() {
     juce::var parsed;
     auto result = juce::JSON::parse(configFile.loadFileAsString(), parsed);
     if (result.failed()) {
-        DBG("Config::load - JSON parse error: " + result.getErrorMessage());
+        keepUnreadableConfig(configFile, result.getErrorMessage());
         return;
     }
 
     if (parsed.getDynamicObject() == nullptr) {
-        DBG("Config::load - unexpected JSON root type");
+        keepUnreadableConfig(configFile, "its root is not an object");
         return;
     }
     fromVar(parsed);
+    synced_ = toVar();
     DBG("Config::load - " + configFile.getFullPathName());
 }
 

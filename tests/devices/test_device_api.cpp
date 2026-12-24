@@ -843,6 +843,53 @@ TEST_CASE("The three sections hand out the same DeviceId", "[device-api][inspect
     CHECK(analysisId == topLevelId);
 }
 
+TEST_CASE("A sidechain edit by path reaches the device it names and not its namesake",
+          "[device-api][sidechains]") {
+    // The slot's panel passed a bare id, which is looked up in the main chain only:
+    // a post-fader device's edits went to the main-chain device sharing its number.
+    auto& tracks = TrackManager::getInstance();
+    const auto trackId = freshTrack("Track");
+    const auto sourceId = tracks.createTrack("Source", TrackType::Media);
+
+    DeviceInfo effect;
+    effect.name = "Reusable effect";
+    effect.pluginId = "template-effect";
+    const auto topLevelId = tracks.addDeviceToTrack(trackId, effect);
+    const auto postFxId = tracks.addDeviceToPostFx(trackId, effect);
+    REQUIRE(postFxId == topLevelId);
+
+    const auto topLevelPath = ChainNodePath::topLevelDevice(trackId, topLevelId);
+    const auto postFxPath = ChainNodePath::postFxDevice(trackId, postFxId);
+    tracks.setSidechainSource(postFxPath, sourceId, SidechainConfig::Type::Audio);
+    tracks.setSidechainTapPoint(postFxPath, ModTapPoint::PreFx);
+    tracks.setSidechainGainDb(postFxPath, -6.0f);
+    tracks.setSidechainListen(postFxPath, true);
+    tracks.setSidechainHighPass(postFxPath, true, 180.0f);
+    tracks.setSidechainLowPass(postFxPath, true, 2400.0f);
+    tracks.setSidechainNoteRange(postFxPath, 72, 36);
+
+    const auto* postFx = tracks.getDeviceInChainByPath(postFxPath);
+    const auto* topLevel = tracks.getDeviceInChainByPath(topLevelPath);
+    REQUIRE(postFx != nullptr);
+    REQUIRE(topLevel != nullptr);
+    CHECK(postFx->sidechain.sourceTrackId == sourceId);
+    CHECK(postFx->sidechain.type == SidechainConfig::Type::Audio);
+    CHECK(postFx->sidechain.tapPoint == ModTapPoint::PreFx);
+    CHECK(postFx->sidechain.gainDb == -6.0f);
+    CHECK(postFx->sidechain.listen);
+    CHECK(postFx->sidechain.highPassEnabled);
+    CHECK(postFx->sidechain.highPassHz == 180.0f);
+    CHECK(postFx->sidechain.lowPassEnabled);
+    CHECK(postFx->sidechain.lowPassHz == 2400.0f);
+    CHECK(postFx->sidechain.noteLow == 36);
+    CHECK(postFx->sidechain.noteHigh == 72);
+    CHECK_FALSE(topLevel->sidechain.isConfigured());
+
+    tracks.clearSidechain(postFxPath);
+    CHECK_FALSE(tracks.getDeviceInChainByPath(postFxPath)->sidechain.isConfigured());
+    CHECK_FALSE(tracks.getDeviceInChainByPath(topLevelPath)->sidechain.isConfigured());
+}
+
 TEST_CASE("A duplicated track's devices are re-keyed away from the originals",
           "[device-api][inspection]") {
     auto& tracks = TrackManager::getInstance();

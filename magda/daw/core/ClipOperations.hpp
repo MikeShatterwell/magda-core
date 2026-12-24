@@ -191,7 +191,17 @@ class ClipOperations {
         return target >= start ? std::optional{target} : std::nullopt;
     }
 
+    /// Store a new note as the engine plays it: pitch 0 to 127, velocity 1 to 127.
+    static inline void keepMidiNoteInRange(MidiNote& note) {
+        note.noteNumber = std::clamp(note.noteNumber, 0, 127);
+        note.velocity = std::clamp(note.velocity, 1, 127);
+    }
+
     static inline bool clipMidiNoteToVisibleRange(const ClipInfo& clip, MidiNote& note) {
+        // Every test below is false for a beat that is not a number, which would let it in.
+        if (!std::isfinite(note.startBeat) || !std::isfinite(note.lengthBeats))
+            return false;
+
         auto range = getMidiVisibleRange(clip);
         if (range.lengthBeats <= 0.0 || note.lengthBeats <= 0.0)
             return false;

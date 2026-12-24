@@ -836,7 +836,9 @@ void DrumGridUI::showPadContextMenu(int padIndex, juce::Point<int> screenPos) {
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetScreenArea(
                            juce::Rectangle<int>(screenPos.x, screenPos.y, 1, 1)),
-                       [this, padIndex](int result) {
+                       [safe = juce::Component::SafePointer(this), this, padIndex](int result) {
+                           if (safe == nullptr)
+                               return;
                            if (result == 1 && onAnalyzePadRoleRequested)
                                onAnalyzePadRoleRequested(padIndex);
                            else if (result == 2 && onClearRequested)

@@ -59,6 +59,7 @@ void ClockCore::countSegment(const TempoMap& tempo, std::int64_t samples, int of
     block.sampleRate = sampleRate_;
     block.continuous = continuous_;
     block.started = false;
+    block.wrapped = false;
     block.tempo = &tempo;
 
     // The count's own seconds, which end on the cursor.
@@ -251,6 +252,7 @@ void ClockCore::waitSegment(const TempoMap& tempo, std::int64_t samples, int off
     block.sampleRate = sampleRate_;
     block.continuous = continuous_;
     block.started = false;
+    block.wrapped = false;
     block.tempo = &tempo;
 
     segment.startSample = offset;
@@ -320,6 +322,7 @@ std::span<const ClockCore::Segment> ClockCore::advance(const TransportSnapshot& 
         segment.block.sampleRate = sampleRate_;
         segment.block.continuous = continuous_;
         segment.block.started = false;
+        segment.block.wrapped = false;
         segment.block.tempo = &tempo;
         segment.startSample = 0;
         segment.countingIn = false;

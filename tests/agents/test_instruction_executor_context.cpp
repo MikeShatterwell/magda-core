@@ -4,6 +4,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
+
 #include "magda/agents/compact_parser.hpp"
 #include "magda/agents/instruction_executor.hpp"
 #include "magda/daw/api/magda_api_live.hpp"
@@ -389,4 +391,105 @@ TEST_CASE("InstructionExecutor: bar-based clip creation honours the project time
     const auto& created = api.clips_.midiCreations.front();
     CHECK(created.startBeats == Catch::Approx(3.0));
     CHECK(created.lengthBeats == Catch::Approx(12.0));
+}
+
+// ============================================================================
+// Model-written numbers (m4-api-2)
+// ============================================================================
+
+TEST_CASE("InstructionExecutor: ARP with a zero or non-numeric step is refused",
+          "[compact][hardening]") {
+    using magda::test::MockMagdaApi;
+
+    for (const char* line : {"ARP C4 major 0 0 8", "ARP C4 major 0 eighth 8",
+                             "ARP C4 major 0 -0.5 8", "ARP C4 major 0 nan 8"}) {
+        MockMagdaApi api;
+        api.selection_.selectedTrack = 10;
+
+        CompactParser parser;
+        InstructionExecutor exec(api);
+        INFO(line);
+        REQUIRE_FALSE(exec.execute(parseOrFail(parser, line)));
+        // Refused before a clip is auto-created for it.
+        REQUIRE(api.clips_.midiCreations.empty());
+        REQUIRE(api.undo_.executeCalls == 0);
+    }
+}
+
+TEST_CASE("InstructionExecutor: ARP fill past the note cap is refused whole",
+          "[compact][hardening]") {
+    using magda::test::MockMagdaApi;
+
+    MockMagdaApi api;
+    api.selection_.selectedTrack = 10;
+
+    CompactParser parser;
+    InstructionExecutor exec(api);
+    // 100 beats at 0.01 is 10000 notes.
+    REQUIRE_FALSE(exec.execute(parseOrFail(parser, "ARP C4 major 0 0.01 100")));
+    REQUIRE(api.undo_.executeCalls == 0);
+}
+
+TEST_CASE("CompactParser: inf, nan and overflowing numbers parse to finite values",
+          "[compact][hardening]") {
+    CompactParser parser;
+    auto ir = parseOrFail(parser, "NOTE C4 nan inf 99999999999\n"
+                                  "CHORD C4 major inf -inf\n"
+                                  "ARP C4 major inf 0.5 inf\n"
+                                  "CLIP nan inf");
+    REQUIRE(ir.size() == 4);
+
+    const auto& note = std::get<NoteOp>(ir[0].payload);
+    CHECK(note.beat == 0.0);
+    CHECK(note.length == 0.0);
+    CHECK(note.velocity == 2147483647);
+
+    const auto& chord = std::get<ChordOp>(ir[1].payload);
+    CHECK(chord.beat == 0.0);
+    CHECK(chord.length == 0.0);
+
+    const auto& arp = std::get<ArpOp>(ir[2].payload);
+    CHECK(arp.beat == 0.0);
+    CHECK(arp.beats == 0.0);
+
+    const auto& clip = std::get<ClipOp>(ir[3].payload);
+    CHECK(clip.bar == 0.0);
+    CHECK(clip.lengthBars == 0.0);
+}
+
+TEST_CASE("InstructionExecutor: non-finite note fields never size or fill a clip",
+          "[compact][hardening]") {
+    using magda::test::MockMagdaApi;
+
+    MockMagdaApi api;
+    api.selection_.selectedTrack = 10;
+
+    NoteOp bad;
+    bad.pitch = "C4";
+    bad.beat = std::numeric_limits<double>::infinity();
+    NoteOp good;
+    good.pitch = "E4";
+    good.beat = 0.0;
+    good.length = 2.0;
+
+    InstructionExecutor exec(api);
+    REQUIRE(exec.execute({{OpCode::Note, bad}, {OpCode::Note, good}}));
+
+    // The clip is sized by the usable note alone, and only that note is written.
+    REQUIRE(api.clips_.midiCreations.size() == 1);
+    CHECK(api.clips_.midiCreations.front().lengthBeats == Catch::Approx(2.0));
+    CHECK(api.undo_.executeCalls == 1);
+}
+
+TEST_CASE("InstructionExecutor: CLIP with a zero or non-numeric length is refused",
+          "[compact][hardening]") {
+    using magda::test::MockMagdaApi;
+
+    MockMagdaApi api;
+    api.selection_.selectedTrack = 10;
+
+    CompactParser parser;
+    InstructionExecutor exec(api);
+    REQUIRE_FALSE(exec.execute(parseOrFail(parser, "CLIP 1 four")));
+    REQUIRE(api.clips_.midiCreations.empty());
 }

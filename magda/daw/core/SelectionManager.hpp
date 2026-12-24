@@ -495,6 +495,14 @@ class SelectionManager {
     void removeClipFromSelection(ClipId clipId);
 
     /**
+     * @brief Drop every selected clip, clip anchor and note selection whose clip no longer exists
+     *
+     * ClipManager calls this after each structural change, so no deletion path
+     * (command, API, undo, project load) leaves a dead clip id selected.
+     */
+    void dropDeletedClips();
+
+    /**
      * @brief Toggle a clip's selection state (add if not selected, remove if selected)
      */
     void toggleClipSelection(ClipId clipId);

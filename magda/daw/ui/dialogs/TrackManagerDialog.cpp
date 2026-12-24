@@ -284,8 +284,19 @@ TrackManagerDialog::~TrackManagerDialog() {
     TrackManager::getInstance().removeListener(this);
 }
 
+namespace {
+juce::Component::SafePointer<TrackManagerDialog> openDialog;
+}  // namespace
+
 void TrackManagerDialog::closeButtonPressed() {
     setVisible(false);
+    if (openDialog == this)
+        openDialog = nullptr;
+    // Deleted on the next turn: the button that called this is still on the stack.
+    juce::MessageManager::callAsync(
+        [self = juce::Component::SafePointer<TrackManagerDialog>(this)] {
+            delete self.getComponent();
+        });
 }
 
 void TrackManagerDialog::tracksChanged() {
@@ -293,9 +304,10 @@ void TrackManagerDialog::tracksChanged() {
 }
 
 void TrackManagerDialog::show() {
-    auto* dialog = new TrackManagerDialog();
-    dialog->setVisible(true);
-    dialog->toFront(true);
+    if (openDialog == nullptr)
+        openDialog = new TrackManagerDialog();
+    openDialog->setVisible(true);
+    openDialog->toFront(true);
 }
 
 }  // namespace magda

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "AutomationManager.hpp"
 #include "ChainWalk.hpp"
 #include "DrumGridPads.hpp"
 #include "PadChannels.hpp"
@@ -137,6 +138,7 @@ const DeviceInfo* TrackManager::findPadDeviceDownstreamOf(const ChainNodePath& d
 }
 
 void TrackManager::setPads(const ChainNodePath& gridPath, const PadRack& pads) {
+    const AutomationFollowsChain automation(*this, gridPath.trackId);
     auto* device = getDeviceInChainByPath(gridPath);
     if (device == nullptr)
         return;
@@ -221,6 +223,7 @@ DeviceId TrackManager::addDeviceToPad(const ChainNodePath& gridPath, ChainId pad
 
 void TrackManager::removeDeviceFromPad(const ChainNodePath& gridPath, ChainId padChainId,
                                        DeviceId deviceId) {
+    const AutomationFollowsChain automation(*this, gridPath.trackId);
     auto* pad = getPadChain(gridPath, padChainId);
     if (pad == nullptr)
         return;
@@ -298,6 +301,7 @@ void TrackManager::moveDeviceInPad(const ChainNodePath& gridPath, ChainId padCha
 
 DeviceId TrackManager::setPadDevice(const ChainNodePath& gridPath, int padIndex,
                                     const DeviceInfo& device) {
+    const AutomationFollowsChain automation(*this, gridPath.trackId);
     const auto padChainId = ensurePad(gridPath, padIndex);
     if (padChainId == INVALID_CHAIN_ID)
         return INVALID_DEVICE_ID;
@@ -335,6 +339,7 @@ void TrackManager::setPadName(const ChainNodePath& gridPath, int padIndex,
 }
 
 void TrackManager::clearPad(const ChainNodePath& gridPath, int padIndex) {
+    const AutomationFollowsChain automation(*this, gridPath.trackId);
     auto* pads = getPads(gridPath);
     if (pads == nullptr)
         return;
@@ -403,6 +408,12 @@ bool TrackManager::reconcilePadChannels() {
     const juce::ScopedValueSetter<bool> guard(syncingPadChannels_, true);
     if (!pad_channels::sync(tracks_, nextTrackId_, &padChannelStash_))
         return false;
+
+    // A channel re-made from the stash has back the automation that left with it.
+    AutomationManager::getInstance().reattachLanes([this](const AutomationTarget& target) {
+        const auto* channel = target.isEditScoped() ? nullptr : getTrack(target.devicePath.trackId);
+        return channel != nullptr && channel->padLink.has_value();
+    });
 
     // A channel that went may still be selected.
     auto& selection = SelectionManager::getInstance();
@@ -549,6 +560,7 @@ bool TrackManager::setPadNoteRange(const ChainNodePath& gridPath, int padIndex, 
 }
 
 void TrackManager::removePadChain(const ChainNodePath& gridPath, ChainId padChainId) {
+    const AutomationFollowsChain automation(*this, gridPath.trackId);
     auto* pads = getPads(gridPath);
     if (pads == nullptr)
         return;

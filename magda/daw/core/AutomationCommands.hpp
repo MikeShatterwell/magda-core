@@ -4,6 +4,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -69,6 +70,7 @@ class AddAutomationPointCommand : public UndoableCommand {
     AutomationCurveType curveType_;
     bool isClip_;
     AutomationPointId addedPointId_ = INVALID_AUTOMATION_POINT_ID;
+    std::optional<AutomationPoint> undonePoint_;  // what undo removed, for redo to put back
 };
 
 /**
@@ -346,6 +348,10 @@ class ConvertAutomationLaneTypeCommand : public UndoableCommand {
     AutomationLaneInfo storedLane_;
     std::vector<AutomationClipInfo> storedClips_;
     bool captured_ = false;
+    /// The converted lane as undo found it, so a redo brings back the same clip and point ids.
+    AutomationLaneInfo convertedLane_;
+    std::vector<AutomationClipInfo> convertedClips_;
+    bool hasConverted_ = false;
 };
 
 /**
@@ -371,6 +377,7 @@ class CreateAutomationClipCommand : public UndoableCommand {
     AutomationLaneId laneId_;
     double startBeats_, lengthBeats_;
     AutomationClipId createdClipId_ = INVALID_AUTOMATION_CLIP_ID;
+    std::optional<AutomationClipInfo> undoneClip_;  // what undo removed, for redo to put back
 };
 
 /**
@@ -533,6 +540,7 @@ class DuplicateAutomationClipCommand : public UndoableCommand {
   private:
     AutomationClipId sourceClipId_;
     AutomationClipId createdClipId_ = INVALID_AUTOMATION_CLIP_ID;
+    std::optional<AutomationClipInfo> undoneClip_;  // what undo removed, for redo to put back
 };
 
 /**
@@ -609,7 +617,8 @@ class BakeModulationCommand : public UndoableCommand {
   private:
     AutomationLaneId laneId_;
     double startBeat_, endBeat_;
-    std::vector<AutomationPoint> bakedPoints_;    // id-less template points
+    std::vector<AutomationPoint> bakedPoints_;    // id-less until the first run stamps them
+    bool bakedIdsKnown_ = false;
     std::vector<AutomationPoint> removedPoints_;  // originals in range, ids preserved
     std::vector<ModLinkRef> linksToDisable_;
     std::vector<ModLinkRef> disabledLinks_;  // links actually flipped off by execute()
@@ -666,6 +675,7 @@ class BakeModulationToClipCommand : public UndoableCommand {
     std::vector<ModLinkRef> linksToDisable_;
     std::vector<ModLinkRef> disabledLinks_;  // links actually flipped off by execute()
     AutomationClipId createdClipId_ = INVALID_AUTOMATION_CLIP_ID;
+    std::optional<AutomationClipInfo> undoneClip_;  // what undo removed, for redo to put back
     bool previousLaneDisabled_ = false;
     bool capturedLaneAuthority_ = false;
     BakeAutomationLaneState previousLaneState_;
@@ -714,6 +724,8 @@ class DuplicateAutomationTimeSelectionCommand : public UndoableCommand {
     std::vector<TrackId> trackIds_;
     std::vector<AutomationLaneId> laneIds_;
     std::vector<InsertedPoint> insertedPoints_;
+    /// What undo removed, for redo to put back under the same ids.
+    std::vector<std::pair<AutomationLaneId, AutomationPoint>> undonePoints_;
 };
 
 /**

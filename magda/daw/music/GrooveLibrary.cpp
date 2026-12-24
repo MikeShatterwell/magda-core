@@ -38,9 +38,15 @@ const GrooveTemplateData* GrooveLibrary::find(const juce::String& name) const {
     return match == grooves_.end() ? nullptr : &*match;
 }
 
-bool GrooveLibrary::upsert(const GrooveTemplateData& groove) {
-    if (groove.name.isEmpty() || groove.latenessProportions.empty())
+bool GrooveLibrary::upsert(const GrooveTemplateData& asked) {
+    // Without a step per beat there is no grid, and the groove would be listed but play nothing.
+    if (asked.name.isEmpty() || asked.latenessProportions.empty() || asked.notesPerBeat < 1)
         return false;
+
+    // A lateness is -1 to 1 of a step. One that is not a number would be saved as one.
+    auto groove = asked;
+    for (auto& lateness : groove.latenessProportions)
+        lateness = std::isnan(lateness) ? 0.0f : std::clamp(lateness, -1.0f, 1.0f);
 
     if (writer_) {
         // The store persists the list, so a write it refuses is not in the library either.

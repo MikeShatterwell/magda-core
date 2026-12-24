@@ -47,8 +47,11 @@ void AddModButton::showAddMenu() {
     menu.addItem(4, "Random");
     menu.addItem(5, "Follower");
 
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [this](int result) {
-        if (!onAddMod)
+    // A chain rebuild can destroy this button while its menu is open.
+    juce::Component::SafePointer<AddModButton> safe(this);
+    const auto options = juce::PopupMenu::Options().withTargetComponent(this);
+    menu.showMenuAsync(options, [safe, this](int result) {
+        if (safe == nullptr || !onAddMod)
             return;
         if (result == 1) {
             // Standard LFO with sine wave

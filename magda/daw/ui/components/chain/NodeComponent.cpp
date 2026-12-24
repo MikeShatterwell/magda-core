@@ -256,10 +256,12 @@ NodeComponent::NodeComponent() {
             menu.addItem(2, "Bezier LFO");
             menu.addItem(3, "ADSR");
             menu.addItem(4, "Envelope Follower");
-            menu.showMenuAsync(juce::PopupMenu::Options(), [this, &modSlotButton](int result) {
-                if (result > 0) {
+            // The node, and the button with it, can go while the menu is open.
+            juce::Component::SafePointer<juce::TextButton> button(modSlotButton.get());
+            menu.showMenuAsync(juce::PopupMenu::Options(), [button](int result) {
+                if (result > 0 && button != nullptr) {
                     juce::StringArray types = {"", "LFO", "BEZ", "ADSR", "ENV"};
-                    modSlotButton->setButtonText(types[result]);
+                    button->setButtonText(types[result]);
                 }
             });
         };

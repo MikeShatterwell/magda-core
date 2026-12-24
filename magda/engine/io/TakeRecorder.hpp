@@ -84,8 +84,8 @@ struct RecordedTake {
      */
     AudioClipModel clip;
 
-    /// Samples the disk could not keep up with. Above zero is a hole in the
-    /// performance, and the boundaries between passes moved by as much.
+    /// Samples the disk could not keep up with. Above zero is that much of the
+    /// performance replaced by silence; what follows it is where it was played.
     std::int64_t samplesLost = 0;
 
     /// Pass ends the write path could not be told about, which is two loop
@@ -95,6 +95,10 @@ struct RecordedTake {
 
     /// Whether a file refused a write or could not be opened at all.
     bool failed = false;
+
+    /// Samples the take covered that no file holds: what a failed write cut
+    /// off its end. The files keep everything before the failure.
+    std::int64_t samplesUnwritten = 0;
 
     bool empty() const {
         return file == juce::File();
@@ -129,6 +133,11 @@ struct TakeRecorderSettings {
 
     /// How much the queue holds. Its channel count is the take's.
     RecordStreamSettings stream;
+
+    /// The least the queue holds, as time at the device's rate: a stall the
+    /// disk rides out at 44.1 kHz must not cost samples at 192 kHz. Zero
+    /// leaves `stream.capacitySamples` as given.
+    double queueSeconds = 4.0;
 
     /// The slot whose run this take follows, instead of the transport (#2464).
     /// Absent for an arrangement take.
@@ -225,6 +234,10 @@ class TakeRecorder final : public TakeCapture {
     /// boundary is named, so the rule above it holds everywhere.
     void openPass(const BlockInfo& block, const LoopRange& loop);
 
+    /// Where a take begun before the loop start rolls onto it, if this block
+    /// is where: the start of the one run of the loop its first file holds.
+    void noteLoopEntry(const BlockInfo& block, const LoopRange& loop);
+
     void stop();
 
     /// End the timeline window and keep the delayed input that belongs to it.
@@ -280,6 +293,11 @@ class TakeRecorder final : public TakeCapture {
     /// The first pass end asked for, or -1. What says whether any pass ever
     /// began where the loop does.
     std::int64_t firstBoundary_ = -1;
+
+    /// The take sample the loop start fell on before any wrap, or -1, and the
+    /// loop start it was.
+    std::int64_t loopEntry_ = -1;
+    double loopEntryBeat_ = 0.0;
 
     std::int64_t boundariesLost_ = 0;
 

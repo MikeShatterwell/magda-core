@@ -3,8 +3,13 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "remote_mcp.hpp"
@@ -147,19 +152,24 @@ class RemoteMcpServer {
         /// holds a pool thread for its lifetime.
         int maxStreams = 4;
 
-        /// Live legacy sessions. A modern client creates none.
-        int maxSessions = 8;
+        /// Live legacy sessions. A modern client creates none. At the cap a new
+        /// one replaces the session unused longest that holds no stream.
+        int maxSessions = 64;
 
         /// A legacy session with no request and no stream for this long is
         /// collected. Clients are told to DELETE when they are done, but a
         /// client that crashes never does.
         int sessionIdleSeconds = 300;
 
-        /// Token-bucket rate limit, per remote address.
+        /// Token-bucket rate limit, per legacy session or declared client name.
         double maxRequestsPerSecond = 50.0;
 
         /// How long a request may wait before the dispatcher abandons it.
         int defaultDeadlineMs = 10'000;
+
+        /// How much longer a handler that started in time is waited for. With the
+        /// deadline it stays under the 180 s HTTP timeout of the Python client.
+        int runningHandlerLimitMs = 150'000;
 
         /// How long a quiet stream waits before emitting an SSE comment. Keeps
         /// intermediaries and client idle timeouts from closing a subscription
@@ -231,5 +241,22 @@ class RemoteMcpServer {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+enum class McpWaitOutcome { Answered, NeverStarted, StillRunning };
+
+/**
+ * @brief Wait for a dispatched request's answer, with @p lock held.
+ *
+ * @p queueLimit bounds the wait for the handler to start; one that has set
+ * @p started by then is given @p runningLimit more, because it may still commit.
+ */
+McpWaitOutcome waitForMcpAnswer(std::condition_variable& ready, std::unique_lock<std::mutex>& lock,
+                                const std::function<bool()>& answered,
+                                const std::atomic_bool* started,
+                                std::chrono::milliseconds queueLimit,
+                                std::chrono::milliseconds runningLimit);
+
+/// What a caller is told when no answer came: whether sending the request again is safe.
+juce::String mcpUnansweredMessage(McpWaitOutcome outcome);
 
 }  // namespace magda::remote

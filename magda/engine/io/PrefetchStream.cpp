@@ -192,6 +192,9 @@ void PrefetchStream::requestSeek(std::int64_t sourceStart, const RetainedRegion*
     else
         request->sourceStart = sourceStart;
     request->generation = generation_;
+
+    awaitedStart_ = request->sourceStart;
+    awaiting_ = true;
 }
 
 void PrefetchStream::releaseCurrent() {
@@ -210,6 +213,13 @@ bool PrefetchStream::takeNextChunk() {
     Chunk* chunk = nullptr;
 
     while (filled_.pop(chunk)) {
+        // The reader runs on from each chunk it hands over. One that came back
+        // empty has stopped, and only a new seek starts it again.
+        if (chunk->generation == generation_) {
+            awaitedStart_ = chunk->startSample + chunk->numSamples;
+            awaiting_ = awaiting_ && chunk->numSamples > 0;
+        }
+
         // Read for a position that has since been abandoned, or for one the
         // callback has already gone past. Either way it is not what is being
         // asked for, and the fifo behind it might be.
@@ -366,7 +376,13 @@ int PrefetchStream::read(std::int64_t sourceStart, juce::dsp::AudioBlock<float> 
         // rather than by assignment, so a cursor inside the retained opening
         // still points the reader at the continuation rather than at the
         // material already in memory (#2704).
-        if (firstMissing < wanted)
+        //
+        // Not while the chunk the reader already owes covers the cursor: a new
+        // generation would discard that chunk as it arrived, and a read slower
+        // than a block would then never deliver one.
+        const auto owed = awaiting_ && nextSample_ >= awaitedStart_ &&
+                          nextSample_ - awaitedStart_ < chunkSamples_;
+        if (firstMissing < wanted && !owed)
             requestSeek(nextSample_, retained);
     }
 

@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "StructuralRoundTrip.hpp"
+#include "magda/daw/core/AutomationManager.hpp"
 #include "magda/daw/core/DrumGridPads.hpp"
 #include "magda/daw/core/RackInfo.hpp"
 #include "magda/daw/core/SelectionManager.hpp"
@@ -750,4 +751,257 @@ TEST_CASE("Splitting and merging multiband bands round-trips through undo",
         rack = tm.getRackByPath(rackPath);
         CHECK(rack->crossovers[0].frequencyHz < rack->crossovers[1].frequencyHz);
     }
+}
+
+TEST_CASE("Redoing a track creation puts back the track it made, for the steps after it",
+          "[structural][undo][roundtrip]") {
+    // A redo used to create again under a new TrackId, so the redo of every later
+    // step that named the track (add a device, create a clip) found nothing.
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& undo = UndoManager::getInstance();
+    const auto before = tm.createTrack("Before");
+    tm.createTrack("After");
+
+    auto create = std::make_unique<CreateTrackCommand>(TrackType::Media, "Made", before);
+    auto* created = create.get();
+    undo.executeCommand(std::move(create));
+    const auto trackId = created->getCreatedTrackId();
+    REQUIRE(tm.getTrackIndex(trackId) == 1);
+    undo.executeCommand(std::make_unique<AddDeviceByPathCommand>(
+        ChainNodePath::trackLevel(trackId), effect("Delay")));
+    REQUIRE(tm.getChainElements(trackId).size() == 1);
+    const auto after = snapshot();
+
+    REQUIRE(undo.undo());
+    REQUIRE(undo.undo());
+    REQUIRE(tm.getTrack(trackId) == nullptr);
+    REQUIRE(undo.redo());
+    REQUIRE(undo.redo());
+
+    CHECK(created->getCreatedTrackId() == trackId);
+    REQUIRE(tm.getTrack(trackId) != nullptr);
+    CHECK(tm.getTrackIndex(trackId) == 1);
+    CHECK(snapshot() == after);
+}
+
+TEST_CASE("Redoing a group track creation reproduces the track it made",
+          "[structural][undo][roundtrip]") {
+    resetState();
+    TrackManager::getInstance().createTrack("Track");
+    requireUndoRoundTrip(std::make_unique<CreateTrackCommand>(TrackType::Group, "Group"));
+}
+
+TEST_CASE("Redoing a chord track creation reproduces the track it made",
+          "[structural][undo][roundtrip]") {
+    resetState();
+    TrackManager::getInstance().createTrack("Track");
+    requireUndoRoundTrip(std::make_unique<EnsureChordTrackCommand>());
+}
+
+TEST_CASE("Redoing a track created with a device reproduces both",
+          "[structural][undo][roundtrip]") {
+    resetState();
+    TrackManager::getInstance().createTrack("Track");
+    requireUndoRoundTrip(
+        std::make_unique<CreateTrackWithDeviceCommand>("Synth", TrackType::Media, effect("Delay")));
+}
+
+TEST_CASE("Redoing a device added to a track puts back the device it made",
+          "[structural][undo][roundtrip]") {
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    const auto trackId = tm.createTrack("Track");
+    tm.addDeviceToTrack(trackId, effect("Resident"));
+    requireUndoRoundTrip(std::make_unique<AddDeviceToTrackCommand>(trackId, effect("Added")));
+}
+
+TEST_CASE("Undoing a track deletion puts back every sidechain setting it cleared",
+          "[structural][undo][roundtrip][sidechain]") {
+    // The restore named only the source and its type, so the trim, the key
+    // filter, listen, the note range and a chosen tap point came back as defaults.
+    resetState();
+    auto& tm = TrackManager::getInstance();
+
+    const auto auxId = tm.createTrack("Aux", TrackType::Aux);
+    const auto ducked = tm.createTrack("Ducked");
+    const auto compressor = tm.addDeviceToTrack(ducked, effect("Compressor"));
+    const auto path = ChainNodePath::topLevelDevice(ducked, compressor);
+
+    tm.setSidechainSource(path, auxId, SidechainConfig::Type::Audio);
+    tm.setSidechainTapPoint(path, ModTapPoint::PreFx);
+    tm.setSidechainGainDb(path, -6.0f);
+    tm.setSidechainListen(path, true);
+    tm.setSidechainHighPass(path, true, 180.0f);
+    tm.setSidechainLowPass(path, true, 2400.0f);
+    tm.setSidechainNoteRange(path, 36, 48);
+
+    UndoManager::getInstance().clearHistory();
+    requireUndoRoundTrip(std::make_unique<DeleteTrackCommand>(auxId));
+
+    const auto* device = tm.getDeviceInChainByPath(path);
+    REQUIRE(device != nullptr);
+    CHECK_FALSE(device->sidechain.isConfigured());
+}
+
+TEST_CASE("Deleting a bus reroutes what fed it, and undo routes it back",
+          "[structural][undo][roundtrip][routing]") {
+    // A track sent into the deleted one kept naming it as its output, and the
+    // sidechain sweep skipped the post-fader list and everything on a pad.
+    resetState();
+    auto& tm = TrackManager::getInstance();
+
+    const auto busId = tm.createTrack("Bus", TrackType::Aux);
+    const auto feeder = tm.createTrack("Feeder");
+    tm.setTrackAudioOutput(feeder, "track:" + juce::String(busId));
+
+    // The same id as the main-chain device beside it, which is not sidechained.
+    const auto plain = tm.addDeviceToTrack(feeder, effect("Plain"));
+    const auto postFx = tm.addDeviceToPostFx(feeder, effect("Post Compressor"));
+    REQUIRE(postFx == plain);
+    const auto postFxPath = ChainNodePath::postFxDevice(feeder, postFx);
+    tm.setSidechainSource(postFxPath, busId, SidechainConfig::Type::Audio);
+    tm.setSidechainGainDb(postFxPath, 3.0f);
+
+    const auto drums = tm.createTrack("Drums");
+    const auto gridId = tm.addDeviceToTrack(drums, drumGrid());
+    const auto gridPath = ChainNodePath::topLevelDevice(drums, gridId);
+    const auto padChainId = tm.ensurePad(gridPath, 0);
+    REQUIRE(padChainId != INVALID_CHAIN_ID);
+    const auto padFx = tm.addDeviceToPad(gridPath, padChainId, effect("Pad Compressor"));
+    REQUIRE(padFx != INVALID_DEVICE_ID);
+    const auto padFxPath = TrackManager::padChainPath(gridPath, padChainId).withDevice(padFx);
+    tm.setSidechainSource(padFxPath, busId, SidechainConfig::Type::Audio);
+
+    const auto sidechainOf = [&tm](const ChainNodePath& path) {
+        const auto* device = tm.getDeviceInChainByPath(path);
+        REQUIRE(device != nullptr);
+        return device->sidechain;
+    };
+    REQUIRE(sidechainOf(postFxPath).sourceTrackId == busId);
+    REQUIRE(sidechainOf(padFxPath).sourceTrackId == busId);
+    REQUIRE_FALSE(sidechainOf(ChainNodePath::topLevelDevice(feeder, plain)).isConfigured());
+
+    UndoManager::getInstance().clearHistory();
+    requireUndoRoundTrip(std::make_unique<DeleteTrackCommand>(busId));
+
+    // requireUndoRoundTrip() leaves the deletion redone.
+    REQUIRE(tm.getTrack(busId) == nullptr);
+    CHECK(tm.getTrack(feeder)->audioOutputDevice == "master");
+    CHECK_FALSE(sidechainOf(postFxPath).isConfigured());
+    CHECK_FALSE(sidechainOf(padFxPath).isConfigured());
+
+    REQUIRE(UndoManager::getInstance().undo());
+    CHECK(tm.getTrack(feeder)->audioOutputDevice == "track:" + juce::String(busId));
+    CHECK(sidechainOf(postFxPath).sourceTrackId == busId);
+    CHECK(sidechainOf(postFxPath).gainDb == 3.0f);
+    CHECK(sidechainOf(padFxPath).sourceTrackId == busId);
+    CHECK_FALSE(sidechainOf(ChainNodePath::topLevelDevice(feeder, plain)).isConfigured());
+}
+
+TEST_CASE("Automation leaves with a deleted track and comes back with its undo",
+          "[structural][undo][automation]") {
+    // Nothing took a lane out when its track went, so it stayed in the project
+    // and in every save, aimed at an id the next new track could be given.
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& automation = AutomationManager::getInstance();
+    auto& undo = UndoManager::getInstance();
+    automation.clearAll();
+
+    const auto kept = tm.createTrack("Kept");
+    const auto doomed = tm.createTrack("Doomed");
+    const auto deviceId = tm.addDeviceToTrack(doomed, effect("Delay"));
+
+    const auto doomedVolume =
+        automation.createLane(ControlTarget::trackVolume(doomed), AutomationLaneType::Absolute);
+    const auto keptVolume =
+        automation.createLane(ControlTarget::trackVolume(kept), AutomationLaneType::Absolute);
+    const auto doomedParam = automation.createLane(
+        ControlTarget::pluginParam(ChainNodePath::topLevelDevice(doomed, deviceId), 0),
+        AutomationLaneType::ClipBased);
+    REQUIRE(doomedVolume != INVALID_AUTOMATION_LANE_ID);
+    REQUIRE(keptVolume != INVALID_AUTOMATION_LANE_ID);
+    REQUIRE(doomedParam != INVALID_AUTOMATION_LANE_ID);
+    automation.addPoint(doomedVolume, 4.0, 0.25);
+    const auto clipId = automation.createClip(doomedParam, 0.0, 4.0);
+    REQUIRE(clipId != INVALID_AUTOMATION_CLIP_ID);
+    const auto pointCount = automation.getLane(doomedVolume)->absolutePoints.size();
+
+    const auto laneIds = [&automation] {
+        std::vector<AutomationLaneId> ids;
+        for (const auto& lane : automation.getLanes())
+            ids.push_back(lane.id);
+        return ids;
+    };
+    const auto before = laneIds();
+
+    undo.executeCommand(std::make_unique<DeleteTrackCommand>(doomed));
+    CHECK(laneIds() == std::vector<AutomationLaneId>{keptVolume});
+    CHECK(automation.getClip(clipId) == nullptr);
+
+    REQUIRE(undo.undo());
+    CHECK(laneIds() == before);
+    REQUIRE(automation.getLane(doomedVolume) != nullptr);
+    CHECK(automation.getLane(doomedVolume)->absolutePoints.size() == pointCount);
+    REQUIRE(automation.getClip(clipId) != nullptr);
+    CHECK(automation.getClip(clipId)->laneId == doomedParam);
+
+    REQUIRE(undo.redo());
+    CHECK(laneIds() == std::vector<AutomationLaneId>{keptVolume});
+
+    undo.clearHistory();
+    automation.clearAll();
+}
+
+TEST_CASE("Automation leaves with a removed device or rack and comes back with its undo",
+          "[structural][undo][automation]") {
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& automation = AutomationManager::getInstance();
+    auto& undo = UndoManager::getInstance();
+    automation.clearAll();
+
+    const auto trackId = tm.createTrack("Track");
+    const auto keptId = tm.addDeviceToTrack(trackId, effect("Kept"));
+    const auto doomedId = tm.addDeviceToTrack(trackId, effect("Doomed"));
+    const auto rackId = tm.addRackToTrack(trackId, "Rack");
+    const auto rackPath = ChainNodePath::rack(trackId, rackId);
+    const auto chainPath = rackPath.withChain(tm.addChainToRack(rackPath));
+    const auto innerId = tm.addDeviceToChainByPath(chainPath, effect("Inner"));
+    const auto doomedPath = ChainNodePath::topLevelDevice(trackId, doomedId);
+
+    const auto laneFor = [&automation](const ControlTarget& target) {
+        const auto id = automation.createLane(target, AutomationLaneType::ClipBased);
+        REQUIRE(id != INVALID_AUTOMATION_LANE_ID);
+        return id;
+    };
+    const auto keptLane =
+        laneFor(ControlTarget::pluginParam(ChainNodePath::topLevelDevice(trackId, keptId), 0));
+    const auto doomedLane = laneFor(ControlTarget::pluginParam(doomedPath, 0));
+    const auto macroLane = laneFor(ControlTarget::deviceMacro(rackPath, 0));
+    const auto innerLane = laneFor(ControlTarget::pluginParam(chainPath.withDevice(innerId), 0));
+    const auto panLane = laneFor(ControlTarget::trackPan(trackId));
+
+    const auto laneIds = [&automation] {
+        std::vector<AutomationLaneId> ids;
+        for (const auto& lane : automation.getLanes())
+            ids.push_back(lane.id);
+        return ids;
+    };
+    const auto all = laneIds();
+    REQUIRE(all.size() == 5);
+
+    undo.executeCommand(std::make_unique<RemoveDeviceByPathCommand>(doomedPath));
+    CHECK(laneIds() == std::vector<AutomationLaneId>{keptLane, macroLane, innerLane, panLane});
+    REQUIRE(undo.undo());
+    CHECK(laneIds() == all);
+
+    undo.executeCommand(std::make_unique<RemoveRackByPathCommand>(rackPath));
+    CHECK(laneIds() == std::vector<AutomationLaneId>{keptLane, doomedLane, panLane});
+    REQUIRE(undo.undo());
+    CHECK(laneIds() == all);
+
+    undo.clearHistory();
+    automation.clearAll();
 }

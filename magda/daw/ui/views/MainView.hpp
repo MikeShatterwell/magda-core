@@ -20,6 +20,7 @@
 #include "../layout/LayoutConfig.hpp"
 #include "../state/ModeContent.hpp"
 #include "../state/TimelineController.hpp"
+#include "../utils/ParkedWatcher.hpp"
 #include "ExpandedFaceplateHost.hpp"
 #include "audio/io/HardwareChannels.hpp"
 #include "core/AutomationManager.hpp"
@@ -50,6 +51,7 @@ class MainView : public juce::Component,
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    /// Runs the meter timer only while the arrangement is on screen.
     void visibilityChanged() override;
 
     // Zoom and scroll controls
@@ -400,6 +402,9 @@ class MainView : public juce::Component,
     // from the marker-lane content to its side.
     juce::Rectangle<int> markerCornerRightBorderLine;
 
+    // Last, so it is gone before anything its callback reads.
+    ParkedWatcher parked_{*this, [this] { visibilityChanged(); }};
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainView)
 };
 
@@ -611,6 +616,8 @@ class MainView::AuxHeadersPanel : public juce::Component,
 
     // Metering
     void updateMetering(AudioEngine* engine);
+    /// Drops readings queued while nothing read them, without showing them.
+    void discardMetering(AudioEngine* engine);
 
     // Get number of aux tracks
     int getAuxTrackCount() const {

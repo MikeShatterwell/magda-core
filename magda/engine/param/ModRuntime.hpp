@@ -254,6 +254,9 @@ class ModRuntime {
     /// path never allocates.
     std::vector<float> detectScratch_;
 
+    /// The block a follower detects from, with anything non-finite taken out. Sized with it.
+    std::vector<float> detectClean_;
+
     std::uint64_t fingerprint_ = 0;
     double sampleRate_ = 44100.0;
     ModTiming timing_;

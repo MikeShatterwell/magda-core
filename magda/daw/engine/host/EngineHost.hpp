@@ -6,6 +6,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -450,6 +451,12 @@ class EngineHost {
     std::unique_ptr<OfflineRenderSession> createOfflineRenderSession(
         bool resumePlaybackWhenFinished);
 
+    /// Whether any host is inside an offline render. Any thread; what an autosave asks before
+    /// it reads plugins a bounce is rendering.
+    static bool offlineRenderOpen() {
+        return offlineRendersOpen_.load(std::memory_order_acquire) > 0;
+    }
+
     MasterCaptureStartStatus startMasterCapture(const MasterCaptureRequest& request);
     MasterCaptureResult stopMasterCapture();
     RecentCaptureResult captureRecentMaster(int bars);
@@ -530,6 +537,8 @@ class EngineHost {
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+    // In the header so magda_daw reads it without linking this library.
+    static inline std::atomic<int> offlineRendersOpen_{0};
 };
 
 }  // namespace magda::daw::engine_host

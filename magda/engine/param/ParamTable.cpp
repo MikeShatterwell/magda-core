@@ -64,9 +64,80 @@ std::uint64_t paramModifierFingerprint(const std::vector<ParamModifier>& modifie
         // values publish that the runtime is never re-prepared for. The engine
         // behind an address is structural even when the address is not.
         hash.mix(static_cast<std::uint64_t>(modifier.kind));
+
+        // And the track it listens to: the executor caches who is on the far end of each
+        // modulation tap at prepare, so a new source has to re-prepare it too.
+        hash.mix(static_cast<std::uint64_t>(modifier.source));
     }
 
     return hash.value();
+}
+
+std::optional<std::span<const ParamId>> ParamTableDelta::owedSince(std::uint64_t resolved,
+                                                                   std::uint64_t table) const {
+    if (resolved == 0 || table != serial)
+        return std::nullopt;
+
+    for (const auto& entry : from)
+        if (entry.serial == resolved && entry.first >= 0 &&
+            static_cast<std::size_t>(entry.first) <= changed.size())
+            return std::span<const ParamId>{changed}.subspan(static_cast<std::size_t>(entry.first));
+
+    return std::nullopt;
+}
+
+std::shared_ptr<const ParamTableDelta> extendParamTableDelta(
+    const ParamTable& previous, std::shared_ptr<const ParamTableDelta> carried,
+    const ParamTable& next) {
+    // The same table again owes what it owed.
+    if (previous.serial == next.serial)
+        return carried != nullptr && carried->serial == next.serial ? carried : nullptr;
+
+    // The same parameter at every index, on the same side, or the kept values are another
+    // table's. A hand-built table has no serial and resolves whole.
+    const auto count = static_cast<std::size_t>(next.size());
+    if (previous.serial == 0 || next.serial == 0 ||
+        previous.layoutFingerprint != next.layoutFingerprint ||
+        static_cast<std::size_t>(previous.size()) != count || previous.paramSide != next.paramSide)
+        return nullptr;
+
+    for (const auto* table : {&previous, &next})
+        if (table->base.size() != count || table->specs.size() != count ||
+            table->driven.size() != count)
+            return nullptr;
+
+    auto delta = std::make_shared<ParamTableDelta>();
+    delta->serial = next.serial;
+
+    if (carried != nullptr && carried->serial == previous.serial) {
+        // The oldest go first, so the walk a block does over them stays short.
+        const auto drop = carried->from.size() >= ParamTableDelta::kMaxFrom
+                              ? carried->from.size() + 1 - ParamTableDelta::kMaxFrom
+                              : std::size_t{0};
+        const auto skip = drop < carried->from.size() ? carried->from[drop].first
+                                                      : static_cast<int>(carried->changed.size());
+        for (auto i = drop; i < carried->from.size(); ++i)
+            delta->from.push_back({carried->from[i].serial, carried->from[i].first - skip});
+        delta->changed.assign(carried->changed.begin() + skip, carried->changed.end());
+    }
+
+    delta->from.push_back({previous.serial, static_cast<int>(delta->changed.size())});
+
+    // A driven parameter is resolved every block anyway. An undriven one resolves to its stored
+    // value through its scale, so it is owed when either moved or when it used to be driven.
+    for (std::size_t i = 0; i < count; ++i)
+        if (next.driven[i] == 0 && (previous.driven[i] != 0 || previous.base[i] != next.base[i] ||
+                                    !(previous.specs[i] == next.specs[i])))
+            delta->changed.push_back(static_cast<ParamId>(i));
+
+    // Past the table's own size the full walk is the cheaper one, so only the newest is kept.
+    if (delta->changed.size() > count) {
+        const auto first = delta->from.back().first;
+        delta->changed.erase(delta->changed.begin(), delta->changed.begin() + first);
+        delta->from.assign(1, {previous.serial, 0});
+    }
+
+    return delta;
 }
 
 std::span<const ParamLink> ParamTable::linksFor(ParamId param) const {

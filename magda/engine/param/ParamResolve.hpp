@@ -157,18 +157,23 @@ int bakeCurve(std::span<const magda::AutomationPoint> curve, const ParamSpec& sp
  * A table whose size does not match what @p out was prepared for is refused
  * whole rather than resolved partly: the two are indexed by the same ParamId,
  * and a mismatch means they were prepared against different plans.
+ *
+ * @p delta, where there is one, is what lets a table published over the one @p out was last
+ * resolved from keep those values and resolve only what the publish moved.
  */
 void resolveParams(const ParamTable& table, ResolvedParams& out, std::span<ModContribution> links,
                    std::span<ParamSegment> segments, const BlockInfo& block,
-                   ModRuntime* mods = nullptr);
+                   ModRuntime* mods = nullptr, const ParamTableDelta* delta = nullptr);
 
 /**
  * @brief resolveParams over one side's share of the table (#1898): @p order and @p movingOrder
- *        are slices of the table's own, closed under what their steps read.
+ *        are slices of the table's own, closed under what their steps read. @p side is which,
+ *        or negative for a table resolved whole.
  */
 void resolveParamSteps(const ParamTable& table, ResolvedParams& out,
                        std::span<ModContribution> links, std::span<ParamSegment> segments,
                        const BlockInfo& block, ModRuntime* mods, std::span<const ParamStep> order,
-                       std::span<const ParamStep> movingOrder);
+                       std::span<const ParamStep> movingOrder,
+                       const ParamTableDelta* delta = nullptr, int side = -1);
 
 }  // namespace magda::engine

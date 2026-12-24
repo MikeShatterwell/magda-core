@@ -12,6 +12,8 @@ namespace magda::devices::faust {
 namespace {
 
 constexpr float kInvSqrt2 = 0.70710678118654752440f;
+// Noise sits near 2.5 dB of local crest; resolved harmonics sit well past 6.
+constexpr float kTonalCrestDb = 6.0f;
 
 inline float sanitiseSample(float x) {
     return std::isfinite(x) ? x : 0.0f;
@@ -187,18 +189,19 @@ void Deharsh::processAudio(sdk::ProcessContext& context) {
             if (!active || depth <= 1.0e-4f || maxCutDb <= 1.0e-4f)
                 return;
 
-            // 1. Compute sine-referenced log-magnitude spectrum.
-            for (int k = 0; k < kBins; ++k) {
-                const float mag = std::hypot(spec[2 * k], spec[2 * k + 1]) * kSineScale;
-                magDb_[static_cast<size_t>(k)] = 20.0f * std::log10(std::max(mag, 1.0e-6f));
-            }
-
-            // 2. O(N) prefix-sum local spectral average over [k - radius, k + radius].
+            // 1. Sine-referenced log-magnitude spectrum, with O(N) prefix sums of its dB and
+            // power for the local averages over [k - radius, k + radius].
             std::array<float, kBins + 1> prefix{};
-            prefix[0] = 0.0f;
-            for (int k = 0; k < kBins; ++k)
+            std::array<double, kBins + 1> powerPrefix{};
+            for (int k = 0; k < kBins; ++k) {
+                const float mag =
+                    std::max(std::hypot(spec[2 * k], spec[2 * k + 1]) * kSineScale, 1.0e-6f);
+                magDb_[static_cast<size_t>(k)] = 20.0f * std::log10(mag);
                 prefix[static_cast<size_t>(k + 1)] =
                     prefix[static_cast<size_t>(k)] + magDb_[static_cast<size_t>(k)];
+                powerPrefix[static_cast<size_t>(k + 1)] =
+                    powerPrefix[static_cast<size_t>(k)] + static_cast<double>(mag) * mag;
+            }
 
             auto& envDb = envGainDb_[static_cast<size_t>(envSlot)];
             float frameMaxCut = 0.0f;
@@ -220,7 +223,15 @@ void Deharsh::processAudio(sdk::ProcessContext& context) {
                 float targetCutDb = 0.0f;
                 // Ignore near-silence floor (<-60 dBFS) so noise floor never triggers notches.
                 if (bandW > 1.0e-4f && binLevel > -60.0f) {
-                    const float prominence = binLevel - localAvg;
+                    const double localPower = (powerPrefix[static_cast<size_t>(hi + 1)] -
+                                               powerPrefix[static_cast<size_t>(lo)]) /
+                                              static_cast<double>(hi - lo + 1);
+                    const float localEnergyDb =
+                        10.0f * static_cast<float>(std::log10(std::max(localPower, 1.0e-12)));
+                    // The valleys between resolved harmonics drag the dB mean down, which made
+                    // every harmonic of a clean note read as a resonance; charge that back twice.
+                    const float tonal = std::max(0.0f, localEnergyDb - localAvg - kTonalCrestDb);
+                    const float prominence = binLevel - localAvg - 2.0f * tonal;
                     const float excess = std::max(0.0f, prominence - prominenceThreshDb);
                     targetCutDb = std::min(maxCutDb, excess * depth * 1.5f) * bandW;
                 }

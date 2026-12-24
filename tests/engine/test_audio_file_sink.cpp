@@ -752,6 +752,63 @@ TEST_CASE("A block narrower than the file is refused rather than stored",
     CHECK_FALSE(sink->close());
 }
 
+TEST_CASE("A file that broke part-way is kept only where it was asked for",
+          "[engine][io][render][2447]") {
+    const RenderContext context{kSampleRate, 256, 2};
+    const AudioFileSpec spec{.format = AudioFileFormat::wav, .bitDepth = 32};
+
+    const auto stereo = material(2, 256);
+    const auto mono = material(1, 256);
+
+    SECTION("an export leaves nothing under the name") {
+        const auto directory = emptyDirectory("partial_export");
+        const auto file = directory.getChildFile("export.wav");
+
+        auto sink = AudioFileSink::create(file, spec, context);
+        REQUIRE(sink != nullptr);
+        sink->write(stereo, 256);
+        sink->write(mono, 256);
+
+        CHECK_FALSE(sink->close());
+        CHECK_FALSE(sink->placed());
+        sink.reset();
+        CHECK(directory.getNumberOfChildFiles(juce::File::findFiles) == 0);
+    }
+
+    SECTION("a take keeps what it had") {
+        const auto directory = emptyDirectory("partial_take");
+        const auto file = directory.getChildFile("take.wav");
+
+        auto sink = AudioFileSink::create(file, spec, context);
+        REQUIRE(sink != nullptr);
+        sink->keepPartialOnFailure();
+        sink->write(stereo, 256);
+        sink->write(mono, 256);
+
+        // Still a failure, and still the 256 samples that were played.
+        CHECK_FALSE(sink->close());
+        CHECK(sink->placed());
+        sink.reset();
+        requireSame(readBack(file), stereo);
+        CHECK(directory.getNumberOfChildFiles(juce::File::findFiles) == 1);
+    }
+
+    SECTION("a take that had nothing leaves nothing") {
+        const auto directory = emptyDirectory("partial_empty");
+        const auto file = directory.getChildFile("take.wav");
+
+        auto sink = AudioFileSink::create(file, spec, context);
+        REQUIRE(sink != nullptr);
+        sink->keepPartialOnFailure();
+        sink->write(mono, 256);
+
+        CHECK_FALSE(sink->close());
+        CHECK_FALSE(sink->placed());
+        sink.reset();
+        CHECK(directory.getNumberOfChildFiles(juce::File::findFiles) == 0);
+    }
+}
+
 TEST_CASE("A refused render leaves the file that was already there", "[engine][io][render][2447]") {
     const auto directory = emptyDirectory("refusals");
     const auto file = directory.getChildFile("export.wav");

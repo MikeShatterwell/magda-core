@@ -1706,7 +1706,7 @@ void SessionView::rebuildTracks() {
 
     // Widths follow the track, not the column: a deleted separator's width must
     // not pass to whichever track takes its place.
-    std::unordered_map<TrackId, int> oldWidths;
+    auto oldWidths = std::exchange(parkedColumnWidths_, {});
     for (size_t i = 0; i < visibleTrackIds_.size() && i < trackColumnWidths_.size(); ++i)
         oldWidths[visibleTrackIds_[i]] = trackColumnWidths_[i];
 
@@ -1748,13 +1748,23 @@ void SessionView::rebuildTracks() {
 
     // Start with visible top-level tracks
     auto topLevelTracks = trackManager.getVisibleTopLevelTracks(currentViewMode_);
+
+    // Parked, the view keeps no columns; visibilityChanged() builds them when it is shown.
+    columnsParked_ = parked_.isParked();
+    if (columnsParked_) {
+        topLevelTracks.clear();
+        parkedColumnWidths_ = std::move(oldWidths);
+    }
+
     for (auto trackId : topLevelTracks) {
         addTrackRecursive(trackId);
     }
 
     firstPinnedIndex_ = static_cast<int>(visibleTrackIds_.size());
-    for (const auto trackId : pinnedStripOrder(trackManager.getTracks(), currentViewMode_))
-        visibleTrackIds_.push_back(trackId);
+    if (!columnsParked_) {
+        for (const auto trackId : pinnedStripOrder(trackManager.getTracks(), currentViewMode_))
+            visibleTrackIds_.push_back(trackId);
+    }
 
     int numTracks = static_cast<int>(visibleTrackIds_.size());
     DBG("SessionView::rebuildTracks visibleTracks=" << formatTrackIds(visibleTrackIds_)
@@ -3627,15 +3637,33 @@ void SessionView::setAudioEngine(AudioEngine* engine) {
     if (audioEngine_) {
         if (auto* hardware = audioEngine_->getAudioIO())
             hardware->addListener(this);
-        startTimerHz(30);  // 30Hz meter refresh
-    } else {
-        stopTimer();
     }
+    runTimerWhileShown();
+}
+
+void SessionView::runTimerWhileShown() {
+    if (audioEngine_ == nullptr || parked_.isParked()) {
+        stopTimer();
+        return;
+    }
+    if (isTimerRunning())
+        return;
+
+    // The ring filled and notes arrived while nothing read them; neither is what plays now.
+    auto& meters = audioEngine_->meters();
+    MeterData stale;
+    for (auto& strip : trackMiniStrips_)
+        drainPeak(meters.session, strip->getTrackId(), stale);
+    for (auto& [trackId, activity] : headerMidiActivity_)
+        activity.lastCounter = meters.midiActivity.getActivityCounter(trackId);
+    startTimerHz(30);  // 30Hz meter refresh
 }
 
 void SessionView::visibilityChanged() {
-    if (isVisible() && namesAtBuild_.isStale())
+    const bool onScreen = isVisible() && !parked_.isParked();
+    if (onScreen && (columnsParked_ || namesAtBuild_.isStale()))
         rebuildTracks();
+    runTimerWhileShown();
 }
 
 void SessionView::hardwareChannelsChanged() {

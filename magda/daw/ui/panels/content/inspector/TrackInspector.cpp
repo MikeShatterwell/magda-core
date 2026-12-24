@@ -671,7 +671,10 @@ void TrackInspector::lookAndFeelChanged() {
 }
 
 void TrackInspector::midiDeviceListChanged() {
-    juce::MessageManager::callAsync([this]() { populateMidiInputOptions(); });
+    juce::MessageManager::callAsync([self = juce::Component::SafePointer<TrackInspector>(this)]() {
+        if (self != nullptr)
+            self->populateMidiInputOptions();
+    });
 }
 
 void TrackInspector::hardwareChannelsChanged() {

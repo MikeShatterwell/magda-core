@@ -340,12 +340,7 @@ struct RemoteMcpServer::Impl {
           subscriptions(hub),
           endpoint(apiService,
                    McpEndpoint::Options{"MAGDA", options.serverVersion, options.defaultDeadlineMs},
-                   hub),
-          // Full, not empty. A bucket that starts at zero refuses the very first
-          // request and only becomes usable after enough wall-clock has passed —
-          // which for a client that connects and immediately asks something is
-          // indistinguishable from the server being broken.
-          tokens(static_cast<double>(options.maxConcurrentRequests)) {}
+                   hub) {}
 
     RemoteApiService& service;
     const Options options;
@@ -371,33 +366,53 @@ struct RemoteMcpServer::Impl {
     mutable std::mutex waiterMutex;
     std::vector<std::weak_ptr<Waiter>> waiters;
 
-    /**
-     * A single token bucket rather than one per client.
-     *
-     * The listener is loopback-only, so every request arrives from 127.0.0.1 and
-     * a per-address bucket would be a global one wearing a disguise. This is
-     * therefore a bound on the endpoint as a whole, which is what it can
-     * honestly be: nothing here can tell two local processes apart, since they
-     * present the same token by design.
-     */
+    struct RateBucket {
+        double tokens = 0.0;
+        std::chrono::steady_clock::time_point lastRefill;
+    };
+
+    /// One token bucket per caller, so one client's burst does not answer 429 to the others.
+    /// Keyed by rateKey(): every request is from 127.0.0.1, so the address tells nobody apart.
     mutable std::mutex rateMutex;
-    double tokens;
-    std::chrono::steady_clock::time_point lastRefill = std::chrono::steady_clock::now();
+    std::unordered_map<std::string, RateBucket> rateBuckets;
 
     // -----------------------------------------------------------------------
     // Admission
     // -----------------------------------------------------------------------
 
-    bool admit() {
+    /// Who a request counts against: its live session, else the name it declares.
+    std::string rateKey(const httplib::Request& request, const juce::var& params) {
+        const auto header = request.get_header_value(kSessionHeader);
+        if (!header.empty()) {
+            const std::scoped_lock lock(sessionMutex);
+            if (sessions.contains(header))
+                return "session:" + header;
+        }
+        const auto& declared = params["_meta"].getDynamicObject() != nullptr
+                                   ? params["_meta"][MCP_META_CLIENT_INFO]
+                                   : params["clientInfo"];
+        return "name:" + normaliseClientName(declared["name"].toString()).toStdString();
+    }
+
+    bool admit(const std::string& key) {
         const std::scoped_lock lock(rateMutex);
         const auto now = std::chrono::steady_clock::now();
-        const auto elapsed = std::chrono::duration<double>(now - lastRefill).count();
-        lastRefill = now;
         const auto burst = static_cast<double>(options.maxConcurrentRequests);
-        tokens = std::min(burst, tokens + elapsed * options.maxRequestsPerSecond);
-        if (tokens < 1.0)
+        const auto refilled = [&](const RateBucket& bucket) {
+            const auto elapsed = std::chrono::duration<double>(now - bucket.lastRefill).count();
+            return std::min(burst, bucket.tokens + elapsed * options.maxRequestsPerSecond);
+        };
+        // A bucket that has refilled says nothing a new one would not, so the map stays small.
+        std::erase_if(rateBuckets, [&](const auto& entry) {
+            return entry.first != key && refilled(entry.second) >= burst;
+        });
+        // Created full: an empty bucket would refuse a client's very first request.
+        auto& bucket = rateBuckets.try_emplace(key, RateBucket{burst, now}).first->second;
+        bucket.tokens = refilled(bucket);
+        bucket.lastRefill = now;
+        if (bucket.tokens < 1.0)
             return false;
-        tokens -= 1.0;
+        bucket.tokens -= 1.0;
         return true;
     }
 
@@ -485,10 +500,23 @@ struct RemoteMcpServer::Impl {
             const std::scoped_lock lock(sessionMutex);
             collectIdleSessionsLocked(collected);
             if (static_cast<int>(sessions.size()) >= options.maxSessions) {
-                // Still report the sessions that were just collected, or the
-                // settings list keeps showing connections that have gone.
-                noteSessionsClosed(collected);
-                return std::nullopt;
+                // The session unused longest makes room, so leaked ones cannot lock a client out.
+                auto oldest = sessions.end();
+                for (auto it = sessions.begin(); it != sessions.end(); ++it) {
+                    const auto attached =
+                        it->second.stream != nullptr && !it->second.stream->isClosed();
+                    if (!attached &&
+                        (oldest == sessions.end() || it->second.lastSeen < oldest->second.lastSeen))
+                        oldest = it;
+                }
+                if (oldest == sessions.end()) {
+                    // Still report the sessions that were just collected, or the
+                    // settings list keeps showing connections that have gone.
+                    noteSessionsClosed(collected);
+                    return std::nullopt;
+                }
+                collected.push_back(oldest->second.id);
+                sessions.erase(oldest);
             }
 
             Session session;
@@ -1084,17 +1112,20 @@ struct RemoteMcpServer::Impl {
 
         {
             std::unique_lock<std::mutex> lock(waiter->mutex);
-            // The dispatcher enforces its own deadline, so this is only the
-            // backstop for a completion that never arrives at all — a message
-            // thread that has stopped running. Without it that would hold a pool
-            // thread for the life of the process.
-            const auto limit =
-                std::chrono::milliseconds(options.defaultDeadlineMs) + std::chrono::seconds(2);
-            if (!waiter->ready.wait_for(lock, limit, [&] { return waiter->done; })) {
+            // The dispatcher's deadline bounds queueing, not execution, so the wait for
+            // a running handler is the longer one. Both end, or a message thread that
+            // has stopped running would hold this pool thread for the life of the process.
+            const auto outcome = waitForMcpAnswer(
+                waiter->ready, lock, [&] { return waiter->done; }, call.started.get(),
+                std::chrono::milliseconds(options.defaultDeadlineMs) + std::chrono::seconds(2),
+                std::chrono::milliseconds(options.runningHandlerLimitMs));
+            if (outcome != McpWaitOutcome::Answered) {
                 unregisterWaiter(waiter);
+                auto data = makeObject();
+                setProperty(data, "handlerStarted", outcome == McpWaitOutcome::StillRunning);
                 writeJson(response, httplib::StatusCode::OK_200,
                           jsonRpcError(id, McpError{MCP_INTERNAL_ERROR,
-                                                    "The request was not answered in time"}));
+                                                    mcpUnansweredMessage(outcome), data}));
                 return;
             }
         }
@@ -1257,7 +1288,7 @@ struct RemoteMcpServer::Impl {
                                                 httplib::StatusCode::PayloadTooLarge_413}));
             return;
         }
-        if (!admit()) {
+        if (!admit(rateKey(request, parsed["params"]))) {
             auditRefusal("rate limit exceeded");
             writeJson(response, httplib::StatusCode::TooManyRequests_429,
                       jsonRpcError(id, McpError{MCP_INVALID_REQUEST,
@@ -1366,6 +1397,7 @@ struct RemoteMcpServer::Impl {
         call.clientName = resolution.clientName;
         call.scopes =
             options.clients != nullptr ? options.clients->scopesFor(call.clientName) : ScopeSet{};
+        call.started = std::make_shared<std::atomic_bool>(false);
 
         switch (routeFor(method, resolution.era)) {
             case McpRouting::Stream:
@@ -1462,6 +1494,30 @@ struct RemoteMcpServer::Impl {
                                                    : httplib::StatusCode::NotFound_404;
     }
 };
+
+McpWaitOutcome waitForMcpAnswer(std::condition_variable& ready, std::unique_lock<std::mutex>& lock,
+                                const std::function<bool()>& answered,
+                                const std::atomic_bool* started,
+                                std::chrono::milliseconds queueLimit,
+                                std::chrono::milliseconds runningLimit) {
+    if (ready.wait_for(lock, queueLimit, answered))
+        return McpWaitOutcome::Answered;
+    if (started == nullptr || !started->load(std::memory_order_acquire))
+        return McpWaitOutcome::NeverStarted;
+    return ready.wait_for(lock, runningLimit, answered) ? McpWaitOutcome::Answered
+                                                        : McpWaitOutcome::StillRunning;
+}
+
+juce::String mcpUnansweredMessage(McpWaitOutcome outcome) {
+    // Both keep the opening words: clients match on them to tell this from a refusal.
+    if (outcome == McpWaitOutcome::StillRunning)
+        return "The request was not answered in time: it is still running and its outcome is "
+               "unknown, so it may yet complete. Read the current state before sending it again, "
+               "or resend it with the same " +
+               juce::String(MAGDA_META_REQUEST_ID) + " in _meta to receive the original result";
+    return "The request was not answered in time: it did not start within its deadline and will "
+           "not run. Nothing was changed by it, so it is safe to send again";
+}
 
 // ===========================================================================
 // RemoteMcpServer

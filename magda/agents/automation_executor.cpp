@@ -20,9 +20,12 @@ namespace magda {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kMaxShapeCycles = 1024.0;
 
 /** Clamp a normalized value into [0, 1]. */
 double clampNorm(double v) {
+    if (std::isnan(v))
+        return 0.0;
     if (v < 0.0)
         return 0.0;
     if (v > 1.0)
@@ -177,7 +180,8 @@ void emitShapePoints(AutomationApi& mgr, AutomationLaneId laneId, const AutoShap
     const double center = 0.5 * (minV + maxV);
     const double amp = 0.5 * (maxV - minV);
     const double span = op.endBeat - op.startBeat;
-    const double cycles = op.cycles > 0.0 ? op.cycles : 1.0;
+    // Every cycle writes up to 16 points on the message thread, so the count is capped.
+    const double cycles = op.cycles > 0.0 ? std::min(op.cycles, kMaxShapeCycles) : 1.0;
 
     auto add = [&](double beat, double v) {
         mgr.addPoint(laneId, beat, clampNorm(v), AutomationCurveType::Linear);

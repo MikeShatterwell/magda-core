@@ -5,6 +5,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -13,6 +15,8 @@ struct lua_State;
 }
 
 namespace magda::scripting {
+
+struct LuaCallLimits;
 
 /**
  * Owns a Lua 5.4 VM. RAII: constructor opens stdlib + applies the sandbox +
@@ -61,7 +65,25 @@ class LuaRuntime {
         return L_;
     }
 
+    /** Bounds one protected call into the VM in time and memory, so a script that loops or
+     *  hoards errors out instead of hanging the message thread. Wrap each lua_pcall on state(). */
+    class ScopedCallLimits {
+      public:
+        explicit ScopedCallLimits(LuaRuntime& runtime);
+        ~ScopedCallLimits();
+
+      private:
+        LuaCallLimits* limits_;
+    };
+
+    static constexpr int kMaxCallMs = 2000;
+    static constexpr std::size_t kMaxMemoryBytes = 128u * 1024u * 1024u;
+
+    /** True once a call ran out of time. A host that calls the script repeatedly should stop. */
+    bool stopped() const noexcept;
+
   private:
+    std::unique_ptr<LuaCallLimits> limits_;  // The VM holds its address, so it lives on the heap.
     lua_State* L_ = nullptr;
     juce::String lastError_;
 };

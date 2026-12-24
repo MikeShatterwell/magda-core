@@ -212,12 +212,11 @@ class FaustPlugin : public MagdaDevice, public IFaustEditorModel {
     // aliasing inputs/outputs unless the .dsp is compiled with -inpl, so
     // we copy the incoming audio into a separate scratch before calling.
     juce::AudioBuffer<float> scratchIn_;
-    // applyToBuffer resize()s these every block. Reserving on the message
-    // thread whenever a DSP is installed means that resize can never grow
-    // capacity, and so never allocates on the audio thread.
-    void reservePointerScratch(const std::shared_ptr<FaustState>& state);
-    std::vector<float*> inPtrs_;
-    std::vector<float*> outPtrs_;
+    // Fixed: installing a wider DSP on the message thread must not move what the
+    // audio thread is reading. A patch past the bound passes dry.
+    static constexpr int kMaxDspChannels = 64;
+    std::array<float*, kMaxDspChannels> inPtrs_{};
+    std::array<float*, kMaxDspChannels> outPtrs_{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FaustPlugin)
 };

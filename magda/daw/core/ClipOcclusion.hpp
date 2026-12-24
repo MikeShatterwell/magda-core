@@ -106,4 +106,11 @@ std::vector<BeatRange> computeBothPlayRanges(const std::vector<ClipInfo>& trackC
 std::vector<BeatRange> computeShowThroughRanges(const std::vector<ClipInfo>& trackClips,
                                                 ClipId clipId);
 
+/// The same two answers for a caller that holds the lane as pointers, so it need not copy a clip
+/// to ask. @p clip is one of the lane's clips, or a preview of one.
+std::vector<BeatRange> computeBothPlayRanges(const ClipInfo& clip,
+                                             const std::vector<const ClipInfo*>& lane);
+std::vector<BeatRange> computeShowThroughRanges(const ClipInfo& clip,
+                                                const std::vector<const ClipInfo*>& lane);
+
 }  // namespace magda

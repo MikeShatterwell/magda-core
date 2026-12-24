@@ -3,6 +3,8 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
+#include <utility>
 
 #include "magda/daw/core/ClipInfo.hpp"
 #include "magda/daw/core/ClipManager.hpp"
@@ -403,6 +405,75 @@ TEST_CASE("ClipManager - addMidiNote rejects notes beyond MIDI clip extent",
     REQUIRE(clip->midiNotes.size() == 1);
     REQUIRE(clip->midiNotes[0].startBeat == Catch::Approx(3.5));
     REQUIRE(clip->midiNotes[0].lengthBeats == Catch::Approx(0.5));
+}
+
+TEST_CASE("A note that is not a number is refused, and one out of MIDI range is brought into it",
+          "[midi][clip][boundary][manager][commands]") {
+    using namespace magda;
+
+    auto& clipManager = ClipManager::getInstance();
+    clipManager.clearAllClips();
+    const ClipId clipId = clipManager.createMidiClipBeats(1, 0.0, 4.0);
+    const auto* clip = clipManager.getClip(clipId);
+    REQUIRE(clip != nullptr);
+
+    const double notANumber = std::numeric_limits<double>::quiet_NaN();
+    const double endless = std::numeric_limits<double>::infinity();
+    const auto note = [](double startBeat, double lengthBeats, int noteNumber, int velocity) {
+        MidiNote made;
+        made.startBeat = startBeat;
+        made.lengthBeats = lengthBeats;
+        made.noteNumber = noteNumber;
+        made.velocity = velocity;
+        return made;
+    };
+
+    SECTION("the clipping every add goes through") {
+        for (const auto& [start, length] :
+             {std::pair{notANumber, 1.0}, std::pair{1.0, notANumber}, std::pair{-endless, endless},
+              std::pair{1.0, endless}, std::pair{endless, 1.0}}) {
+            auto bad = note(start, length, 60, 100);
+            CHECK_FALSE(ClipOperations::clipMidiNoteToVisibleRange(*clip, bad));
+        }
+    }
+
+    SECTION("one note through the manager and through its command") {
+        CHECK_FALSE(clipManager.addMidiNote(clipId, note(notANumber, 1.0, 60, 100)));
+        AddMidiNoteCommand notPlaced(clipId, 1.0, 60, notANumber, 100);
+        notPlaced.execute();
+        CHECK(clip->midiNotes.empty());
+
+        CHECK(clipManager.addMidiNote(clipId, note(0.0, 1.0, 200, 0)));
+        AddMidiNoteCommand loud(clipId, 1.0, -5, 1.0, 900);
+        loud.execute();
+        REQUIRE(clip->midiNotes.size() == 2);
+        CHECK(clip->midiNotes[0].noteNumber == 127);
+        CHECK(clip->midiNotes[0].velocity == 1);
+        CHECK(clip->midiNotes[1].noteNumber == 0);
+        CHECK(clip->midiNotes[1].velocity == 127);
+
+        loud.undo();
+        CHECK(clip->midiNotes.size() == 1);
+    }
+
+    SECTION("several notes in one command") {
+        AddMultipleMidiNotesCommand add(clipId,
+                                        {note(0.0, 1.0, 60, 0), note(notANumber, 1.0, 61, 100),
+                                         note(1.0, 1.0, 62, 128), note(2.0, notANumber, 63, 100),
+                                         note(3.0, 1.0, 64, 64)},
+                                        "Add Notes");
+        add.execute();
+        REQUIRE(clip->midiNotes.size() == 3);
+        CHECK(clip->midiNotes[0].velocity == 1);
+        CHECK(clip->midiNotes[1].velocity == 127);
+        CHECK(clip->midiNotes[2].velocity == 64);
+        CHECK(clip->midiNotes[2].noteNumber == 64);
+
+        add.undo();
+        CHECK(clip->midiNotes.empty());
+    }
+
+    clipManager.clearAllClips();
 }
 
 TEST_CASE("MIDI note commands ignore invalid delete indices on undo", "[midi][undo][commands]") {

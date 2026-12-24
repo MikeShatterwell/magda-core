@@ -3,7 +3,72 @@
 
 #include "ascend_code_bridge.hpp"
 
+#if JUCE_WINDOWS
+    #include <windows.h>
+
+    #include <string>
+#endif
+
 namespace magda::ascend {
+
+#if JUCE_WINDOWS
+namespace {
+
+/** A hidden child in its own job, so stopping it also ends whatever the launcher started. */
+class JobProcess {
+  public:
+    ~JobProcess() {
+        if (process_ != nullptr)
+            CloseHandle(process_);
+        if (job_ != nullptr)
+            CloseHandle(job_);
+    }
+
+    bool start(const juce::String& commandLine) {
+        STARTUPINFOW startup = {};
+        startup.cb = sizeof(startup);
+        PROCESS_INFORMATION info = {};
+        std::wstring command(commandLine.toWideCharPointer());  // CreateProcessW may write to it.
+        // Suspended until it is in the job, so no grandchild can start outside it.
+        if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE,
+                            CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &startup, &info))
+            return false;
+        job_ = CreateJobObjectW(nullptr, nullptr);
+        if (job_ != nullptr && !AssignProcessToJobObject(job_, info.hProcess)) {
+            CloseHandle(job_);
+            job_ = nullptr;
+        }
+        ResumeThread(info.hThread);
+        CloseHandle(info.hThread);
+        process_ = info.hProcess;
+        return true;
+    }
+
+    bool waitForExit(int milliseconds) const {
+        return WaitForSingleObject(process_, static_cast<DWORD>(milliseconds)) != WAIT_TIMEOUT;
+    }
+
+    void kill() const {
+        if (job_ != nullptr)
+            TerminateJobObject(job_, 1);
+        else
+            TerminateProcess(process_, 1);
+        WaitForSingleObject(process_, 2000);  // Its files stay locked until it is gone.
+    }
+
+    juce::uint32 exitCode() const {
+        DWORD code = 0;
+        GetExitCodeProcess(process_, &code);
+        return code;
+    }
+
+  private:
+    HANDLE process_ = nullptr;
+    HANDLE job_ = nullptr;
+};
+
+}  // namespace
+#endif
 
 juce::String defaultCli() {
 #if JUCE_WINDOWS
@@ -98,7 +163,10 @@ Reply send(const Settings& settings, const juce::String& message,
     if (!messageFile.getFile().replaceWithText(message, false, false, "\n"))
         return {false, "Could not write the message to a temporary file.", {}};
     const auto messagePath = messageFile.getFile().getFullPathName();
-    if (!isSafePath(messagePath))
+    // The reply lands in a file: a read from a pipe could not be interrupted to stop the wait.
+    juce::TemporaryFile replyFile(".txt");
+    const auto replyPath = replyFile.getFile().getFullPathName();
+    if (!isSafePath(messagePath) || !isSafePath(replyPath))
         return {false, "The temporary folder's path cannot be passed safely.", {}};
 
     juce::String arguments;
@@ -107,37 +175,38 @@ Reply send(const Settings& settings, const juce::String& message,
                                                                    : argument.quoted())
                   << ' ';
 
-    juce::ChildProcess process;
-    bool started = false;
+    const auto command = cli.quoted() + " " + arguments + "< " + messagePath.quoted() + " > " +
+                         replyPath.quoted() + " 2>&1";
+    const Reply stopped{false, "Stopped waiting. The agent may still be working in Ascend Code.", {}};
+    juce::uint32 exitCode = 0;
 #if JUCE_WINDOWS
+    JobProcess process;
     // /s with an outer pair of quotes keeps the inner quoting intact.
-    started = process.start("cmd.exe /d /s /c \"" + cli.quoted() + " " + arguments + "< " +
-                            messagePath.quoted() + "\"");
-#else
-    started = process.start(juce::StringArray{
-        "/bin/sh", "-c", cli.quoted() + " " + arguments + "< " + messagePath.quoted()});
-#endif
-    if (!started)
+    if (!process.start("cmd.exe /d /s /c \"" + command + "\""))
         return {false, "Could not start Ascend Code's launcher.", {}};
-
-    // Drain as it runs, so a long reply cannot fill the pipe and stall the child.
-    juce::MemoryOutputStream output;
-    char buffer[4096];
+    while (!process.waitForExit(50)) {
+        if (shouldCancel && shouldCancel()) {
+            process.kill();
+            return stopped;
+        }
+    }
+    exitCode = process.exitCode();
+#else
+    juce::ChildProcess process;
+    // exec, so that kill() reaches the launcher itself and not only the shell around it.
+    if (!process.start(juce::StringArray{"/bin/sh", "-c", "exec " + command}))
+        return {false, "Could not start Ascend Code's launcher.", {}};
     while (process.isRunning()) {
         if (shouldCancel && shouldCancel()) {
             process.kill();
-            return {false, "Stopped waiting. The agent may still be working in Ascend Code.", {}};
+            return stopped;
         }
-        const int read = process.readProcessOutput(buffer, sizeof(buffer));
-        if (read > 0)
-            output.write(buffer, static_cast<size_t>(read));
-        else
-            juce::Thread::sleep(50);
+        juce::Thread::sleep(50);
     }
-    for (int read = 0; (read = process.readProcessOutput(buffer, sizeof(buffer))) > 0;)
-        output.write(buffer, static_cast<size_t>(read));
+    exitCode = process.getExitCode();
+#endif
 
-    auto reply = parseReply(output.toUTF8(), process.getExitCode());
+    auto reply = parseReply(replyFile.getFile().loadFileAsString(), exitCode);
     if (reply.threadId.isEmpty())
         reply.threadId = settings.threadId;
     return reply;

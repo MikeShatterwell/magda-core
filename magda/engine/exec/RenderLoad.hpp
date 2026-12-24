@@ -22,7 +22,7 @@ namespace magda::engine {
  * @brief Running sums of the time each track and device takes to render, read by the UI.
  *
  * Writers are the callback, its pool workers and the ahead thread; none locks. A slot is claimed
- * once per key and never freed, so a reader diffs two reads to get a window's share.
+ * once per key and kept until @ref reset, so a reader diffs two reads to get a window's share.
  */
 class RenderLoad {
   public:
@@ -45,6 +45,10 @@ class RenderLoad {
 
     static constexpr std::size_t kSlots = 2048;
 
+    /// Slots a key is looked for in before its time is dropped, so a crowded table costs a
+    /// render thread a bounded miss rather than a walk over all of it.
+    static constexpr std::size_t kMaxProbe = 32;
+
     /// Time @p op took, tallied to the thread rendering it. Any render thread.
     void addOp(const PlanOp& op, std::chrono::steady_clock::duration elapsed);
 
@@ -57,6 +61,15 @@ class RenderLoad {
 
     /// The ahead thread's time since the last take, cleared. Audio thread.
     AheadShare takeAhead();
+
+    /// Frees every slot and its sums. Only while no render thread is writing; a reader holding
+    /// an earlier read sees @ref resets move and has to drop it.
+    void reset();
+
+    /// How many times @ref reset has run.
+    std::uint64_t resets() const {
+        return resets_.load(std::memory_order_acquire);
+    }
 
     /// Audio time rendered so far, in nanoseconds.
     std::uint64_t budgetNanos() const {
@@ -102,6 +115,7 @@ class RenderLoad {
     std::atomic<std::uint64_t> budgetNanos_{0};
     std::atomic<std::uint64_t> aheadNanos_{0};
     std::atomic<double> aheadWorst_{0.0};
+    std::atomic<std::uint64_t> resets_{0};
 };
 
 }  // namespace magda::engine

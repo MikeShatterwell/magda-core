@@ -781,6 +781,9 @@ struct RequestContext {
     /// Absolute deadline. Work still queued when it passes fails with Timeout
     /// rather than executing late.
     std::optional<std::chrono::steady_clock::time_point> deadline;
+    /// Set once the request leaves the queue, so a transport that stops waiting can tell
+    /// work that will be refused as late from work that is running and may still commit.
+    std::shared_ptr<std::atomic_bool> started;
 };
 
 /**

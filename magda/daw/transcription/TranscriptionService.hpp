@@ -16,6 +16,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -55,7 +56,9 @@ class TranscriptionService {
     std::unique_ptr<juce::ThreadPool> pool_;
     std::unique_ptr<BasicPitchTranscriber> backend_;
     std::once_flag backendOnce_;
-    std::mutex backendMutex_;
+    /// What the one load attempt found, readable without waiting on it.
+    enum class BackendState { Unknown, Loaded, Missing };
+    std::atomic<BackendState> backendState_{BackendState::Unknown};
 };
 
 }  // namespace magda::transcription

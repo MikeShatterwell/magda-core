@@ -816,6 +816,135 @@ TEST_CASE("Requests are rate limited", "[remote][mcp-http][limits]") {
     REQUIRE(refused);
 }
 
+TEST_CASE("One client's burst does not rate limit another", "[remote][mcp-http][limits]") {
+    MessageThreadRelaxation relax;
+    MockMagdaApi api;
+    RemoteApiService service(api);
+
+    auto options = testOptions();
+    options.maxRequestsPerSecond = 0.01;
+    options.maxConcurrentRequests = 2;
+    RemoteMcpServer server(service, options);
+    REQUIRE(server.start());
+
+    httplib::Client client(base(server));
+
+    bool refused = false;
+    for (int i = 0; i < 10 && !refused; ++i)
+        refused = call(client, "ping").status == 429;
+    REQUIRE(refused);
+
+    // A second name, and a legacy session, each have an allowance of their own.
+    auto other = modernParams();
+    other["_meta"][MCP_META_CLIENT_INFO].getDynamicObject()->setProperty("name", "second-agent");
+    REQUIRE(post(client, modernHeaders("ping"), body(1, "ping", other)).status == 200);
+
+    const auto initialized = post(
+        client, authorised(),
+        body(1, "initialize",
+             object({{"protocolVersion", "2025-11-25"},
+                     {"clientInfo", object({{"name", "third-agent"}, {"version", "1.0"}})}})));
+    REQUIRE(initialized.status == 200);
+    httplib::Headers session = authorised();
+    session.emplace("Mcp-Session-Id", initialized.sessionId);
+    REQUIRE(post(client, session, body(2, "tools/list")).status == 200);
+
+    REQUIRE(call(client, "ping").status == 429);
+}
+
+TEST_CASE("A full session table replaces the session unused longest",
+          "[remote][mcp-http][limits]") {
+    MessageThreadRelaxation relax;
+    MockMagdaApi api;
+    RemoteApiService service(api);
+
+    auto options = testOptions();
+    options.maxSessions = 2;
+    RemoteMcpServer server(service, options);
+    REQUIRE(server.start());
+
+    httplib::Client client(base(server));
+    const auto initialize = [&client] {
+        return post(client, authorised(),
+                    body(1, "initialize", object({{"protocolVersion", "2025-11-25"}})));
+    };
+    const auto sessionHeaders = [](const Reply& initialized) {
+        httplib::Headers headers = authorised();
+        headers.emplace("Mcp-Session-Id", initialized.sessionId);
+        return headers;
+    };
+
+    const auto first = initialize();
+    const auto second = initialize();
+    REQUIRE(server.sessionCount() == 2);
+    // Using the first again leaves the second as the one unused longest.
+    REQUIRE(post(client, sessionHeaders(first), body(2, "tools/list")).status == 200);
+
+    const auto third = initialize();
+    REQUIRE(third.status == 200);
+    REQUIRE_FALSE(third.sessionId.empty());
+    REQUIRE(server.sessionCount() == 2);
+    REQUIRE(post(client, sessionHeaders(first), body(3, "tools/list")).status == 200);
+    REQUIRE(post(client, sessionHeaders(third), body(4, "tools/list")).status == 200);
+    // 404 is what tells the replaced client to initialize again.
+    REQUIRE(post(client, sessionHeaders(second), body(5, "tools/list")).status == 404);
+}
+
+TEST_CASE("A handler that started in time is waited for past the queue limit",
+          "[remote][mcp-http][m4-api-4]") {
+    using namespace std::chrono_literals;
+    struct Pending {
+        std::mutex mutex;
+        std::condition_variable ready;
+        bool done = false;
+    };
+    const auto answerAfter = [](Pending& pending, std::chrono::milliseconds delay) {
+        return std::thread([&pending, delay] {
+            std::this_thread::sleep_for(delay);
+            {
+                const std::scoped_lock lock(pending.mutex);
+                pending.done = true;
+            }
+            pending.ready.notify_one();
+        });
+    };
+    const auto wait = [](Pending& pending, const std::atomic_bool* started,
+                         std::chrono::milliseconds runningLimit) {
+        std::unique_lock<std::mutex> lock(pending.mutex);
+        return waitForMcpAnswer(
+            pending.ready, lock, [&pending] { return pending.done; }, started, 50ms, runningLimit);
+    };
+
+    SECTION("a running handler's late answer is the answer") {
+        Pending pending;
+        std::atomic_bool started{true};
+        auto handler = answerAfter(pending, 400ms);
+        CHECK(wait(pending, &started, 10s) == McpWaitOutcome::Answered);
+        handler.join();
+    }
+
+    SECTION("a request still queued at the limit is given up on") {
+        Pending pending;
+        std::atomic_bool started{false};
+        CHECK(wait(pending, &started, 10s) == McpWaitOutcome::NeverStarted);
+        CHECK(wait(pending, nullptr, 10s) == McpWaitOutcome::NeverStarted);
+    }
+
+    SECTION("a handler that never answers is reported as still running") {
+        Pending pending;
+        std::atomic_bool started{true};
+        CHECK(wait(pending, &started, 50ms) == McpWaitOutcome::StillRunning);
+    }
+
+    // The two refusals must not read alike: only one of them is safe to retry blind.
+    CHECK(mcpUnansweredMessage(McpWaitOutcome::NeverStarted).contains("safe to send again"));
+    CHECK(mcpUnansweredMessage(McpWaitOutcome::StillRunning).contains("outcome is unknown"));
+    CHECK(mcpUnansweredMessage(McpWaitOutcome::StillRunning).contains(MAGDA_META_REQUEST_ID));
+    // magda_client.py tells this reply from a refusal by these words.
+    CHECK(mcpUnansweredMessage(McpWaitOutcome::NeverStarted).contains("not answered in time"));
+    CHECK(mcpUnansweredMessage(McpWaitOutcome::StillRunning).contains("not answered in time"));
+}
+
 TEST_CASE("GET and DELETE are refused when there is no session", "[remote][mcp-http][framing]") {
     MessageThreadRelaxation relax;
     MockMagdaApi api;

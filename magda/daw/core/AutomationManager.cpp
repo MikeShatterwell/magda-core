@@ -1242,6 +1242,7 @@ void AutomationManager::notifyPointDragPreview(AutomationLaneId laneId, Automati
 void AutomationManager::clearAll() {
     lanes_.clear();
     clips_.clear();
+    detachedLanes_.clear();
     trackFolds_.clear();
     userTouchedTargets_.clear();
     touchBaselines_.clear();
@@ -1267,11 +1268,91 @@ void AutomationManager::restoreLane(AutomationLaneInfo& lane) {
     notifyLanesChanged();
 }
 
-void AutomationManager::insertLaneAt(AutomationLaneInfo& lane, size_t index) {
+bool AutomationManager::insertLaneAt(AutomationLaneInfo& lane, size_t index) {
+    // A lane made outside the history since the delete now owns the target.
+    if (getLaneForTarget(lane.target) != INVALID_AUTOMATION_LANE_ID)
+        return false;
     index = std::min(index, lanes_.size());
     lane.authorityState = automationAuthorityForPersistence(lane.authorityState);
     lanes_.insert(lanes_.begin() + static_cast<std::ptrdiff_t>(index), std::move(lane));
     notifyLanesChanged();
+    return true;
+}
+
+void AutomationManager::detachLanes(const std::function<bool(const AutomationTarget&)>& gone) {
+    bool any = false;
+    // Back to front, so each recorded index is the lane's place in the list as it stood.
+    for (size_t index = lanes_.size(); index-- > 0;) {
+        if (!gone(lanes_[index].target))
+            continue;
+
+        DetachedLane detached{std::move(lanes_[index]), index, {}};
+        const auto ofLane = [laneId = detached.lane.id](const AutomationClipInfo& clip) {
+            return clip.laneId == laneId;
+        };
+        std::ranges::copy_if(clips_, std::back_inserter(detached.clips), ofLane);
+        std::erase_if(clips_, ofLane);
+        lanes_.erase(lanes_.begin() + static_cast<std::ptrdiff_t>(index));
+        detachedLanes_.push_back(std::move(detached));
+        any = true;
+    }
+    if (any)
+        notifyLanesChanged();
+}
+
+void AutomationManager::reattachLanes(const std::function<bool(const AutomationTarget&)>& back) {
+    bool any = false;
+    // Newest first, the order undo runs in, so each lane lands on its recorded index.
+    for (size_t i = detachedLanes_.size(); i-- > 0;) {
+        if (!back(detachedLanes_[i].lane.target))
+            continue;
+
+        auto detached = std::move(detachedLanes_[i]);
+        detachedLanes_.erase(detachedLanes_.begin() + static_cast<std::ptrdiff_t>(i));
+        // A lane made for the target since it left owns it: one target has one lane.
+        if (getLaneForTarget(detached.lane.target) != INVALID_AUTOMATION_LANE_ID ||
+            getLane(detached.lane.id) != nullptr)
+            continue;
+
+        detached.lane.authorityState =
+            automationAuthorityForPersistence(detached.lane.authorityState);
+        const auto at = std::min(detached.index, lanes_.size());
+        lanes_.insert(lanes_.begin() + static_cast<std::ptrdiff_t>(at), std::move(detached.lane));
+        std::ranges::move(detached.clips, std::back_inserter(clips_));
+        any = true;
+    }
+    if (any)
+        notifyLanesChanged();
+}
+
+void AutomationManager::discardDetachedLanes() {
+    detachedLanes_.clear();
+}
+
+bool AutomationManager::restorePoint(AutomationLaneId laneId, const AutomationPoint& point) {
+    auto* lane = getLane(laneId);
+    if (!lane || !lane->isAbsolute() || point.id == INVALID_AUTOMATION_POINT_ID ||
+        std::ranges::contains(lane->absolutePoints, point.id, &AutomationPoint::id))
+        return false;
+
+    lane->absolutePoints.push_back(point);
+    sortPoints(lane->absolutePoints);
+    nextPointId_ = std::max(nextPointId_, point.id + 1);
+    notifyPointsChanged(laneId);
+    return true;
+}
+
+bool AutomationManager::restorePointInClip(AutomationClipId clipId, const AutomationPoint& point) {
+    auto* clip = getClip(clipId);
+    if (!clip || point.id == INVALID_AUTOMATION_POINT_ID ||
+        std::ranges::contains(clip->points, point.id, &AutomationPoint::id))
+        return false;
+
+    clip->points.push_back(point);
+    sortPoints(clip->points);
+    nextPointId_ = std::max(nextPointId_, point.id + 1);
+    notifyClipsChanged(clip->laneId);
+    return true;
 }
 
 void AutomationManager::restoreClip(AutomationClipInfo& clip) {

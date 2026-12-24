@@ -200,8 +200,15 @@ TEST_CASE("Adding a rack device to a track undoes as one step", "[racks][browser
     UndoManager::getInstance().executeCommand(
         std::make_unique<AddDeviceToTrackCommand>(trackId, rackDevice(kRackDeviceId)));
     REQUIRE(tm.getChainElements(trackId).size() == 2);
-    CHECK(rackIn(tm.getChainElements(trackId), 1) != nullptr);
+    REQUIRE(rackIn(tm.getChainElements(trackId), 1) != nullptr);
+    const auto rackId = rackIn(tm.getChainElements(trackId), 1)->id;
 
     REQUIRE(UndoManager::getInstance().undo());
     CHECK(tm.getChainElements(trackId).size() == 1);
+
+    // Redo puts back the rack it made, so later steps that name it still find it.
+    REQUIRE(UndoManager::getInstance().redo());
+    REQUIRE(tm.getChainElements(trackId).size() == 2);
+    REQUIRE(rackIn(tm.getChainElements(trackId), 1) != nullptr);
+    CHECK(rackIn(tm.getChainElements(trackId), 1)->id == rackId);
 }

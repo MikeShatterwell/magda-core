@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <catch2/catch_test_macros.hpp>
+#include <atomic>
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "MockMagdaApi.hpp"
 #include "RemoteTestScopes.hpp"
 #include "magda/agents/agent_tool_bridge.hpp"
+#include "magda/daw/api/remote_engine_jobs.hpp"
 #include "magda/daw/api/remote_service.hpp"
 
 using namespace magda;
@@ -474,4 +477,116 @@ TEST_CASE("LlmToolModel streams the model's text and keeps its tool calls",
     CHECK(thought == "Find the clip first.");
     REQUIRE(response.toolCalls.size() == 1);
     CHECK(response.toolCalls.front().name == "clips.analyzeSpeech");
+}
+
+// ===========================================================================
+// Waiting for a job
+// ===========================================================================
+
+namespace {
+
+/// An engine whose render starts and never finishes, so the bridge is left waiting on the job.
+class StalledRender final : public remote::EngineJobSource {
+  public:
+    remote::EngineJobStartStatus renderRange(OfflineRenderRequest,
+                                             std::shared_ptr<std::atomic_bool> cancelFlag,
+                                             ProgressCallback,
+                                             CompletionCallback onComplete) override {
+        ++renderCalls;
+        cancelled = std::move(cancelFlag);
+        completion = std::move(onComplete);
+        return remote::EngineJobStartStatus::Started;
+    }
+    remote::EngineJobStartStatus freezeTrack(TrackId, std::shared_ptr<std::atomic_bool>,
+                                             ProgressCallback, CompletionCallback,
+                                             juce::String&) override {
+        return remote::EngineJobStartStatus::Unsupported;
+    }
+    remote::EngineJobStartStatus startMasterCapture(const juce::String&, const juce::String&,
+                                                    const MasterCaptureRequest&) override {
+        return remote::EngineJobStartStatus::Unsupported;
+    }
+    MasterCaptureResult stopMasterCapture(const juce::String&) override {
+        return {false, "not active"};
+    }
+    void cancelMasterCapture(const juce::String&) override {}
+    remote::MasterCaptureSnapshot masterCaptureStatus() const override {
+        return {};
+    }
+    void shutdown() override {}
+
+    int renderCalls = 0;
+    std::shared_ptr<std::atomic_bool> cancelled;
+    CompletionCallback completion;
+};
+
+juce::var stalledRenderInput(const juce::File& output) {
+    return object({
+        {"path", output.getFullPathName()},
+        {"range", object({{"unit", "beats"}, {"start", 0.0}, {"end", 4.0}})},
+        {"format", "wav"},
+        {"sampleRate", 48000},
+        {"bitDepth", 24},
+        {"dither", "tpdf"},
+        {"normalise", false},
+        {"normaliseToDb", 0.0},
+        {"includeMasterEffects", true},
+        {"includeTrackEffects", true},
+        {"realTime", false},
+        {"tailSeconds", 0.0},
+        {"overwritePolicy", "fail"},
+    });
+}
+
+}  // namespace
+
+TEST_CASE("Stop while a job runs cancels the job and ends the wait",
+          "[agent-bridge][executor][jobs]") {
+    const MessageThreadRelaxation relaxation;
+    MockMagdaApi api;
+    remote::RemoteApiService service(api);
+    const auto engine = std::make_shared<StalledRender>();
+    service.setEngineJobSource(engine);
+    AgentSurface surface;
+    surface.toolAllowlist = {"engine.renderRange", "jobs.get", "jobs.cancel"};
+    RemoteAgentToolExecutor executor(service, surface);
+    const auto output = juce::File::createTempFile(".wav");
+
+    // Stop arrives once the render is under way and the bridge is polling its job.
+    const CancellationToken stop([&engine] { return engine->renderCalls > 0; });
+    const auto result = executor.execute(
+        requestFor("call-1", "engine.renderRange", stalledRenderInput(output)), stop);
+
+    REQUIRE(engine->renderCalls == 1);
+    CHECK_FALSE(result.success);
+    REQUIRE(result.error.has_value());
+    CHECK(result.error->code == "cancelled");
+    REQUIRE(engine->cancelled != nullptr);
+    CHECK(engine->cancelled->load());
+    output.deleteFile();
+}
+
+TEST_CASE("A job still running at the deadline is cancelled, not reported as a result",
+          "[agent-bridge][executor][jobs]") {
+    const MessageThreadRelaxation relaxation;
+    MockMagdaApi api;
+    remote::RemoteApiService service(api);
+    const auto engine = std::make_shared<StalledRender>();
+    service.setEngineJobSource(engine);
+    AgentSurface surface;
+    surface.toolAllowlist = {"engine.renderRange", "jobs.get", "jobs.cancel"};
+    RemoteAgentToolExecutor executor(service, surface);
+    const auto output = juce::File::createTempFile(".wav");
+
+    auto request = requestFor("call-1", "engine.renderRange", stalledRenderInput(output));
+    request.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+    const auto result = executor.execute(request, {});
+
+    REQUIRE(engine->renderCalls == 1);
+    CHECK_FALSE(result.success);
+    REQUIRE(result.error.has_value());
+    CHECK(result.error->code == "time_limit");
+    REQUIRE(engine->cancelled != nullptr);
+    CHECK(engine->cancelled->load());
+    output.deleteFile();
 }

@@ -82,8 +82,11 @@ void ClipTimeBendView::clipPropertyChanged(magda::ClipId clipId) {
 }
 
 void ClipTimeBendView::showGrooveMenu() {
-    TimeBendEditor::showGrooveMenu(grooveButton_,
-                                   [this](const juce::String& name) { loadGroove(name); });
+    TimeBendEditor::showGrooveMenu(
+        grooveButton_, [safe = juce::Component::SafePointer(this)](const juce::String& name) {
+            if (safe != nullptr)
+                safe->loadGroove(name);
+        });
 }
 
 void ClipTimeBendView::loadGroove(const juce::String& name) {

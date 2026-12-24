@@ -54,6 +54,8 @@ struct ParamSpec {
      * that is the granularity the cost is paid at.
      */
     bool segmentAccurate = false;
+
+    bool operator==(const ParamSpec&) const = default;
 };
 
 /** @brief The spec of the parameter @p info describes. Off the audio thread. */

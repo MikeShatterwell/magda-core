@@ -226,6 +226,14 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
     }
 
+    /// A started host opens its output on a later turn of the message loop, and until then a
+    /// pumped block is dropped: on a busy machine one fixed wait can end before that turn.
+    static void settle(const magda::daw::engine_host::EngineHost& host) {
+        settle();
+        for (auto tick = 0; tick < 400 && !host.isSettled(); ++tick)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    }
+
     static std::vector<magda::ClipInfo> clipsOn(magda::TrackId trackId) {
         auto& manager = magda::ClipManager::getInstance();
         std::vector<magda::ClipInfo> result;
@@ -263,7 +271,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setPunch(0.01, 0.05, true, true);
         expect(host.startMidiRecording(0.0));
 
@@ -304,7 +312,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setPunch(1.0, 2.0, true, true);
         expect(host.startMidiRecording(0.0));
         devices.device->pump();
@@ -340,7 +348,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setPunch(1.0, 2.0, true, true);
         expect(host.startMidiRecording(0.0));
         devices.device->pump();
@@ -373,7 +381,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setLoop(true, 0.0, 0.06);
         host.setPunch(0.0, 0.05, true, true);
         expect(host.startMidiRecording(0.0));
@@ -412,7 +420,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setLoop(true, 0.0, 0.06);
         host.setPunch(0.0, 0.06, true, true);
         expect(host.startMidiRecording(0.0));
@@ -449,7 +457,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setPunch(0.0, 0.04, true, true);
         expect(host.startMidiRecording(0.0));
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 71, (juce::uint8)100));
@@ -483,7 +491,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setPunch(0.0, 0.02, true, true);
         expect(host.startMidiRecording(0.0));
         host.stopMidiRecording();
@@ -527,7 +535,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.armSessionSlotRecording(trackId, 0);
         host.setPunch(0.02, 0.06, true, true);
         expect(host.startPunchRecording(0.0, 0.02));
@@ -571,7 +579,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setPunch(0.0, 0.06, true, false);
         expect(host.startPunchRecording(0.0, std::nullopt));
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 74, (juce::uint8)100));
@@ -608,7 +616,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.armSessionSlotRecording(trackId, 0);
         host.setPunch(0.04, 0.12, true, true);
         expect(host.startPunchRecording(0.0, 0.04));
@@ -655,7 +663,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.play();
         host.armSessionSlotRecording(trackId, 0);
         host.setPunch(0.0, 0.06, false, true);
@@ -695,7 +703,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
 
         expect(host.startMidiRecording(1.0), "eligible armed track starts recording");
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 64, (juce::uint8)100));
@@ -735,7 +743,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
 
         tracks.setTrackRecordArmed(trackId, true);
         expect(host.startMidiRecording(0.0), label + " starts before the pending publish runs");
@@ -778,7 +786,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
 
         expect(host.startMidiRecording(0.0));
         host.audition(trackId, juce::MidiMessage::noteOn(1, 72, (juce::uint8)100));
@@ -815,7 +823,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         expect(host.startMidiRecording(0.0));
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 55, (juce::uint8)100));
         devices.device->pump();
@@ -845,7 +853,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.play();
         for (int i = 0; i < 10; ++i)
             devices.device->pump();
@@ -885,7 +893,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         expect(host.startMidiRecording(0.0));
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 50, (juce::uint8)100));
         devices.device->pump();
@@ -914,7 +922,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         expect(host.startMidiRecording(0.0));
         devices.device->pump();
         devices.device->pump();
@@ -955,7 +963,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setLoop(true, 0.0, 1.0);
         expect(host.startMidiRecording(0.0));
 
@@ -1028,7 +1036,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         expect(host.startMidiRecording(0.0));
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 48, (juce::uint8)100));
         devices.device->pump();
@@ -1058,7 +1066,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         expect(host.startMidiRecording(1.0));
         expect(host.recordingPreviews().empty(), "no preview is invented before audio runs");
 
@@ -1119,7 +1127,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setLoop(true, 0.0, 1.0);
         expect(host.startMidiRecording(0.0));
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 60, (juce::uint8)100));
@@ -1168,7 +1176,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
 
         host.armSessionSlotRecording(trackId, 2);
         expect(host.isSessionSlotRecordArmed(trackId, 2));
@@ -1239,7 +1247,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setPunch(0.0, 1.0, false, true);
         host.armSessionSlotRecording(trackId, 0);
         host.beginArmedSessionSlotRecordings(1.0);
@@ -1296,7 +1304,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.armSessionSlotRecording(first, 0);
         host.armSessionSlotRecording(second, 0);
         host.beginArmedSessionSlotRecordings();
@@ -1358,7 +1366,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
 
         host.armSessionSlotRecording(trackId, 0);
         host.beginArmedSessionSlotRecordings();
@@ -1398,7 +1406,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.launchClip(clipId);
         devices.device->pump();
         host.processSessionStateEvents();
@@ -1437,7 +1445,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.play();
         devices.device->pump();
 
@@ -1471,7 +1479,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setCountInMode(1);  // one bar, four beats in 4/4
 
         expect(host.startMidiRecording(4.0), "eligible armed track starts recording");
@@ -1523,7 +1531,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.setCountInMode(4);  // one beat
 
         host.armSessionSlotRecording(trackId, 0);
@@ -1559,7 +1567,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.play();
         devices.device->pump();
         host.armSessionSlotRecording(first, 0);
@@ -1593,7 +1601,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         host.registerVirtualMidiSource("z-keyboard");
         host.registerVirtualMidiSource("a-keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.armSessionSlotRecording(trackId, 0);
         host.beginArmedSessionSlotRecordings();
         devices.device->pump();
@@ -1638,7 +1646,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.armSessionSlotRecording(trackId, 0);
         host.beginArmedSessionSlotRecordings();
         devices.device->pump();
@@ -1687,7 +1695,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.armSessionSlotRecording(trackId, 0);
         host.beginArmedSessionSlotRecordings();
         devices.device->pump();
@@ -1725,7 +1733,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.play();
         devices.device->pump();
         host.armSessionSlotRecording(trackId, 0);
@@ -1768,7 +1776,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         magda::daw::engine_host::EngineHost host;
         host.registerVirtualMidiSource("keyboard");
         host.start(devices);
-        settle();
+        settle(host);
         host.armSessionSlotRecording(trackId, 0);
         host.beginArmedSessionSlotRecordings();
         devices.device->pump();

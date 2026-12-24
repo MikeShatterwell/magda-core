@@ -612,8 +612,11 @@ class SettingsWindow::Panel : public juce::Component, private juce::Timer {
         std::ranges::stable_partition(
             buffered, [](auto* s) { return s->getId() != SettingsSectionId::Paths; });
 
+        // An untouched section holds what it loaded, which may no longer be current.
+        std::erase_if(buffered, [](auto* s) { return s->countChanges() == 0; });
+
         for (auto* section : buffered)
-            section->writeTo(config);
+            section->writeEditsTo(config);
         config.save();
         for (auto* section : buffered)
             section->commit(*before);

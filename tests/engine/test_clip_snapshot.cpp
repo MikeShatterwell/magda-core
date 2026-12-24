@@ -3,7 +3,10 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -232,6 +235,85 @@ TEST_CASE("Fades arrive resolved, and a crossfade is two of them", "[engine][cli
     const std::vector<ClipInfo> lane{left, right};
     CHECK(magda::effectiveFadesIn(lane, 2, 120.0).fadeInSeconds ==
           Approx(audioClip(snapshot, 2)->fadeInSeconds));
+}
+
+// The compiler asks about every clip on a lane, so it asks LaneFades, which is built once.
+TEST_CASE("A lane's fades asked together are the fades asked one clip at a time",
+          "[engine][clip]") {
+    const auto audio = [](magda::ClipId id, double startBeat, double lengthBeats, bool playsBoth) {
+        auto clip = makeAudioClip(id, startBeat, lengthBeats);
+        clip.autoCrossfade = true;
+        clip.overlapPlaysBoth = playsBoth;
+        return clip;
+    };
+
+    // A bed with a chain along it, an exact double, a swallowed clip and MIDI. Then two equal
+    // tails into one clip, two equal arrivals over one end, a clip far off and a start that is
+    // not a number.
+    std::vector<ClipInfo> lane{
+        audio(1, 0.0, 64.0, false),   audio(2, 0.0, 8.0, true),      audio(3, 6.0, 8.0, false),
+        audio(4, 6.0, 8.0, true),     audio(5, 13.0, 2.0, true),     makeMidiClip(9, 20.0, 8.0),
+        audio(10, 25.5, 0.25, true),  audio(6, 200.0, 4.0, false),   audio(7, 201.0, 3.0, false),
+        audio(8, 202.0, 6.0, true),   audio(13, 210.0, 4.0, true),   audio(14, 212.0, 4.0, false),
+        audio(15, 212.0, 6.0, false), audio(11, 300.0, 4.0, true),   audio(12, 30.0, 4.0, true)};
+    lane[4].autoCrossfade = false;
+    lane.back().placement.startBeat = std::numeric_limits<double>::quiet_NaN();
+
+    const auto clipWithId = [&lane](magda::ClipId id) -> const ClipInfo& {
+        return *std::ranges::find(lane, id, &ClipInfo::id);
+    };
+    const auto sameCrossfade = [](const std::optional<magda::CrossfadeInfo>& a,
+                                  const std::optional<magda::CrossfadeInfo>& b) {
+        if (!a || !b)
+            return a.has_value() == b.has_value();
+        return a->leftClipId == b->leftClipId && a->rightClipId == b->rightClipId &&
+               a->startBeat == b->startBeat && a->endBeat == b->endBeat;
+    };
+
+    for (const bool reversed : {false, true}) {
+        if (reversed)
+            std::ranges::reverse(lane);
+        const magda::LaneFades together(lane);
+
+        for (const auto& clip : lane) {
+            INFO("clip " << clip.id << (reversed ? ", lane reversed" : ""));
+            const auto one = magda::effectiveFadesIn(lane, clip.id, 120.0);
+            const auto all = together.of(clip, 120.0);
+            CHECK(all.fadeInSeconds == one.fadeInSeconds);
+            CHECK(all.fadeOutSeconds == one.fadeOutSeconds);
+            CHECK(sameCrossfade(all.xfIn, one.xfIn));
+            CHECK(sameCrossfade(all.xfOut, one.xfOut));
+        }
+
+        // The swallowed clip finds the bed, which starts five clips before it.
+        const auto swallowed = together.of(clipWithId(10), 120.0);
+        REQUIRE(swallowed.xfIn.has_value());
+        CHECK(swallowed.xfIn->leftClipId == 1);
+
+        // Between equal neighbours the first on the lane wins, as it does one clip at a time.
+        const auto twoTails = together.of(clipWithId(8), 120.0);
+        REQUIRE(twoTails.xfIn.has_value());
+        CHECK(twoTails.xfIn->leftClipId == (reversed ? 7 : 6));
+        const auto twoArrivals = together.of(clipWithId(13), 120.0);
+        REQUIRE(twoArrivals.xfOut.has_value());
+        CHECK(twoArrivals.xfOut->rightClipId == (reversed ? 15 : 14));
+    }
+
+    // And the snapshot plays those fades. The clip with no start is left out of the compile.
+    std::erase_if(lane, [](const ClipInfo& clip) { return clip.id == 12; });
+    const auto snapshot = compile(lane, makeTempoMap());
+    int played = 0;
+    for (const auto& clip : lane) {
+        const auto* compiled = audioClip(snapshot, clip.id);
+        if (compiled == nullptr)
+            continue;
+        INFO("clip " << clip.id);
+        const auto one = magda::effectiveFadesIn(lane, clip.id, 120.0);
+        CHECK(compiled->fadeInSeconds == Approx(one.fadeInSeconds));
+        CHECK(compiled->fadeOutSeconds == Approx(one.fadeOutSeconds));
+        ++played;
+    }
+    CHECK(played >= 6);
 }
 
 TEST_CASE("Both halves of a crossfade agree across a tempo change", "[engine][clip]") {
@@ -736,6 +818,31 @@ TEST_CASE("A session slot's cycle is its loop region, not its placement",
     REQUIRE(nonLoopingSlot != nullptr);
     CHECK(nonLoopingSlot->lengthBeats > 0.0);
     CHECK_FALSE(nonLoopingSlot->loopBeats.has_value());
+}
+
+TEST_CASE("A session slot whose cycle is too short to repeat is not published as looping",
+          "[engine][clip][session]") {
+    // A cycle the launcher cannot count wraps of (kMinLoopBeats) is one it must not be handed.
+    auto clip = makeMidiClip(1, 0.0, 4.0);
+    clip.view = ClipView::Session;
+    clip.sceneIndex = 0;
+    clip.midiNotes.push_back(magda::MidiNote{60, 100, 0.0, 1.0, 0, {}});
+    clip.loopEnabled = true;
+    clip.loopLengthBeats = 1.0e-15;
+
+    const auto snapshot = compileSession({clip}, makeTempoMap());
+    for (const auto& track : snapshot.tracks)
+        for (const auto& slot : track.session)
+            CHECK_FALSE(slot.loopBeats.has_value());
+
+    // The same clip with a real loop still is.
+    clip.loopLengthBeats = 2.0;
+    const auto looping = compileSession({clip}, makeTempoMap());
+    REQUIRE(looping.tracks.size() == 1);
+    const auto* slot = looping.tracks.front().slot(0);
+    REQUIRE(slot != nullptr);
+    REQUIRE(slot->loopBeats.has_value());
+    CHECK(*slot->loopBeats == Catch::Approx(2.0));
 }
 
 TEST_CASE("A session slot is compiled at the origin, whatever its placement says",

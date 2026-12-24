@@ -366,6 +366,7 @@ void SplitClipCommand::restoreState(const ClipInfo& state) {
 }
 
 void SplitClipCommand::performAction() {
+    const ClipManager::ScopedIdReplay replay(createdIds_);
     rightClipId_ = ClipManager::getInstance().splitClipAtBeat(clipId_, splitBeat_, tempo_);
 }
 
@@ -417,9 +418,11 @@ MoveClipCommand::MoveClipCommand(ClipId clipId, BeatPosition newStartBeat, doubl
 void MoveClipCommand::execute() {
     auto& clipManager = ClipManager::getInstance();
 
-    // Snapshot all arrangement clips before the move
     if (!executed_) {
-        arrangementSnapshot_ = clipManager.getArrangementClips();
+        const auto* clip = clipManager.getClip(clipId_);
+        if (clip == nullptr)
+            return;
+        clipBefore_ = *clip;
     }
 
     clipManager.moveClipBeats(clipId_, newStartBeat_, tempo_);
@@ -431,20 +434,10 @@ void MoveClipCommand::undo() {
         return;
 
     auto& clipManager = ClipManager::getInstance();
-    // One clipsChanged for the whole snapshot restore, not one per deleted/restored clip.
+    // One clipsChanged for the delete and the restore together.
     ClipManager::BatchScope batch;
-
-    // Delete all current arrangement clips
-    auto currentClips = clipManager.getArrangementClips();
-    for (const auto& clip : currentClips) {
-        clipManager.deleteClip(clip.id);
-    }
-
-    // Restore from snapshot
-    for (const auto& clip : arrangementSnapshot_) {
-        clipManager.restoreClip(clip);
-    }
-
+    clipManager.deleteClip(clipId_);
+    clipManager.restoreClip(clipBefore_);
     clipManager.forceNotifyClipsChanged();
 }
 
@@ -539,7 +532,7 @@ void MoveClipToTrackCommand::execute() {
     auto& clipManager = ClipManager::getInstance();
 
     if (!executed_) {
-        arrangementSnapshot_ = clipManager.getArrangementClips();
+        clipBefore_ = *clipManager.getClip(clipId_);
     }
 
     clipManager.moveClipToTrack(clipId_, newTrackId_);
@@ -552,16 +545,8 @@ void MoveClipToTrackCommand::undo() {
 
     auto& clipManager = ClipManager::getInstance();
     ClipManager::BatchScope batch;
-
-    auto currentClips = clipManager.getArrangementClips();
-    for (const auto& clip : currentClips) {
-        clipManager.deleteClip(clip.id);
-    }
-
-    for (const auto& clip : arrangementSnapshot_) {
-        clipManager.restoreClip(clip);
-    }
-
+    clipManager.deleteClip(clipId_);
+    clipManager.restoreClip(clipBefore_);
     clipManager.forceNotifyClipsChanged();
 }
 
@@ -609,6 +594,10 @@ void ResizeClipCommand::mergeWith(const UndoableCommand* other) {
 // ============================================================================
 
 DeleteClipCommand::DeleteClipCommand(ClipId clipId) : clipId_(clipId) {}
+
+bool DeleteClipCommand::canExecute() const {
+    return ClipManager::getInstance().getClip(clipId_) != nullptr;
+}
 
 ClipInfo DeleteClipCommand::captureState() {
     auto* clip = ClipManager::getInstance().getClip(clipId_);
@@ -662,10 +651,7 @@ void CreateClipCommand::execute() {
         return;
 
     auto& clipManager = ClipManager::getInstance();
-
-    if (!executed_) {
-        arrangementSnapshot_ = clipManager.getArrangementClips();
-    }
+    const ClipManager::ScopedIdReplay replay(createdIds_);
 
     if (type_ == ClipType::Audio) {
         createdClipId_ = clipManager.createAudioClipBeats(trackId_, startBeat_, lengthBeats_,
@@ -687,18 +673,9 @@ void CreateClipCommand::undo() {
     auto& clipManager = ClipManager::getInstance();
     ClipManager::BatchScope batch;
 
-    // The arrangement snapshot does not hold Session clips.
-    if (view_ == ClipView::Session && createdClipId_ != INVALID_CLIP_ID)
+    // Creating places one clip and cuts nothing under it, so it is all there is to take out.
+    if (createdClipId_ != INVALID_CLIP_ID)
         clipManager.deleteClip(createdClipId_);
-
-    auto currentClips = clipManager.getArrangementClips();
-    for (const auto& clip : currentClips) {
-        clipManager.deleteClip(clip.id);
-    }
-
-    for (const auto& clip : arrangementSnapshot_) {
-        clipManager.restoreClip(clip);
-    }
 
     createdClipId_ = INVALID_CLIP_ID;
     clipManager.forceNotifyClipsChanged();
@@ -751,6 +728,7 @@ void DuplicateClipCommand::execute() {
         return;
 
     auto& clipManager = ClipManager::getInstance();
+    const ClipManager::ScopedIdReplay replay(createdIds_);
 
     if (asGhost_) {
         const auto* source = clipManager.getClip(sourceClipId_);
@@ -936,7 +914,7 @@ PasteClipCommand::PasteClipCommand(BeatPosition pasteBeat, TrackId targetTrackId
       tempo_(tempo) {}
 
 bool PasteClipCommand::canExecute() const {
-    return ClipManager::getInstance().hasClipsInClipboard();
+    return executed_ || ClipManager::getInstance().hasClipsInClipboard();
 }
 
 void PasteClipCommand::execute() {
@@ -945,14 +923,19 @@ void PasteClipCommand::execute() {
 
     auto& clipManager = ClipManager::getInstance();
 
-    if (!executed_) {
-        arrangementSnapshot_ = clipManager.getArrangementClips();
-        sessionSnapshot_ = clipManager.getSessionClips();
-        // Decided once, so a redo lands where the first paste did.
-        if (findFreeSpace_ && targetView_ == ClipView::Arrangement)
-            pasteBeat_ = clipManager.findFreeArrangementOffset(
-                clipManager.getClipboardArrangementSpans(targetTrackId_), requestedBeat_);
+    if (executed_) {
+        ClipManager::BatchScope batch;
+        for (const auto& clip : undonePaste_) {
+            clipManager.restoreClip(clip);
+            pastedClipIds_.push_back(clip.id);
+        }
+        undonePaste_.clear();
+        return;
     }
+
+    if (findFreeSpace_ && targetView_ == ClipView::Arrangement)
+        pasteBeat_ = clipManager.findFreeArrangementOffset(
+            clipManager.getClipboardArrangementSpans(targetTrackId_), requestedBeat_);
 
     pastedClipIds_ = clipManager.pasteFromClipboardBeats(pasteBeat_, targetTrackId_, targetView_,
                                                          targetSceneIndex_);
@@ -974,22 +957,13 @@ void PasteClipCommand::undo() {
     auto& clipManager = ClipManager::getInstance();
     ClipManager::BatchScope batch;
 
-    // Restore arrangement clips
-    auto currentArrangement = clipManager.getArrangementClips();
-    for (const auto& clip : currentArrangement) {
-        clipManager.deleteClip(clip.id);
-    }
-    for (const auto& clip : arrangementSnapshot_) {
-        clipManager.restoreClip(clip);
-    }
-
-    // Restore session clips
-    auto currentSession = clipManager.getSessionClips();
-    for (const auto& clip : currentSession) {
-        clipManager.deleteClip(clip.id);
-    }
-    for (const auto& clip : sessionSnapshot_) {
-        clipManager.restoreClip(clip);
+    // A paste only adds clips, so taking them out is the whole undo.
+    undonePaste_.clear();
+    for (const auto id : pastedClipIds_) {
+        if (const auto* clip = clipManager.getClip(id)) {
+            undonePaste_.push_back(*clip);
+            clipManager.deleteClip(id);
+        }
     }
 
     pastedClipIds_.clear();
@@ -1063,6 +1037,7 @@ void ReplaceWithRenderedClipCommand::execute() {
     if (originals_.empty() || !rendered_.existsAsFile())
         return;
     ClipManager::BatchScope batch;
+    const ClipManager::ScopedIdReplay replay(createdIds_);
     std::ranges::sort(originals_, {},
                       [](const ClipInfo& clip) { return clip.placement.startBeat; });
 
@@ -1542,6 +1517,8 @@ void RenderClipCommand::execute() {
 
     clipManager.deleteClip(clipId_);
 
+    // Opened after the render: its modal loop can run other edits that allocate ids.
+    const ClipManager::ScopedIdReplay replay(createdIds_);
     newClipId_ =
         clipManager.createAudioClip(trackId, startTime, length, renderedFile_.getFullPathName());
 
@@ -1703,6 +1680,10 @@ void RenderTimeSelectionCommand::execute() {
         double newLength = endTime_ - startTime_;
         juce::Colour colour = trackState.originalClips[0].colour;
 
+        // One record per track, opened after its render: the modal loop can
+        // run other edits that allocate ids.
+        createdIds_.resize(trackIds_.size());
+        const ClipManager::ScopedIdReplay replay(createdIds_[static_cast<size_t>(trackIndex_ - 1)]);
         trackState.newClipId = clipManager.createAudioClip(
             trackId, startTime_, newLength, trackState.renderedFile.getFullPathName());
 
@@ -1809,6 +1790,36 @@ bool trimLoopedClip(ClipManager& clipManager, const ClipInfo& clip, double selSt
 
     return true;
 }
+
+/// The arrangement clips an edit added: those live now whose id is not in @p idsBefore (sorted).
+std::vector<ClipId> arrangementClipsAddedSince(const ClipManager& clipManager,
+                                               const std::vector<ClipId>& idsBefore) {
+    std::vector<ClipId> added;
+    std::ranges::set_difference(clipManager.getArrangementClipIds(), idsBefore,
+                                std::back_inserter(added));
+    return added;
+}
+
+/// Undo of a time-range edit: take out the pieces it made and put back the clips it changed.
+/// Every other clip stays as it is now, so the step holds no copy of the rest of the arrangement.
+void restoreTouchedClips(const std::vector<ClipInfo>& touchedBefore,
+                         const std::vector<ClipId>& madeClipIds) {
+    auto& clipManager = ClipManager::getInstance();
+    {
+        ClipManager::BatchScope batch;
+        for (const auto clipId : madeClipIds)
+            clipManager.deleteClip(clipId);
+        for (const auto& clip : touchedBefore) {
+            clipManager.deleteClip(clip.id);
+            clipManager.restoreClip(clip);
+        }
+        clipManager.forceNotifyClipsChanged();
+    }
+    // A clip that kept its id keeps its engine mapping, and clipsChanged carries topology
+    // only, so each restored placement has to be pushed to the engine as a property change.
+    clipManager.forceNotifyMultipleClipPropertiesChanged(
+        touchedBefore | std::views::transform(&ClipInfo::id) | toStd<std::vector<ClipId>>());
+}
 }  // namespace
 
 // ============================================================================
@@ -1823,8 +1834,8 @@ DeleteTimeSelectionCommand::DeleteTimeSelectionCommand(double startTime, double 
 void DeleteTimeSelectionCommand::execute() {
     auto& clipManager = ClipManager::getInstance();
 
-    // Snapshot all arrangement clips for reliable undo
-    snapshot_ = clipManager.getArrangementClips();
+    touchedBefore_.clear();
+    madeClipIds_.clear();
 
     double duration = endTime_ - startTime_;
     if (duration <= 0.0)
@@ -1845,17 +1856,24 @@ void DeleteTimeSelectionCommand::execute() {
     // update the UI but leave the engine clip playing its original length.
     std::vector<ClipId> clipsToResync;
 
-    auto allClips = clipManager.getArrangementClips();
-    for (const auto& clip : allClips) {
-        if (!isAffectedTrack(clip.trackId))
+    // Id order: the clip map is unordered, and a redo has to split the same clips
+    // in the same order for each new piece to get the id it had before.
+    const ClipManager::ScopedIdReplay replay(createdIds_);
+    const auto idsBefore = clipManager.getArrangementClipIds();
+    for (const auto clipId : idsBefore) {
+        const ClipInfo* live = clipManager.getClip(clipId);
+        if (live == nullptr || !isAffectedTrack(live->trackId))
             continue;
 
-        const double clipStart = clip.getTimelineStart(bpm);
-        const double clipEnd = clip.getTimelineEnd(bpm);
+        const double clipStart = live->getTimelineStart(bpm);
+        const double clipEnd = live->getTimelineEnd(bpm);
 
         // No overlap
         if (clipStart >= endTime_ || clipEnd <= startTime_)
             continue;
+
+        // Every clip that reaches here is edited; this copy is what undo puts back.
+        const ClipInfo& clip = touchedBefore_.emplace_back(*live);
 
         // Looped clips: just adjust boundaries, don't split/delete notes
         if (trimLoopedClip(clipManager, clip, startTime_, endTime_, false, duration, clipsToDelete,
@@ -1902,6 +1920,7 @@ void DeleteTimeSelectionCommand::execute() {
 
     // No ripple shift — clips after selection stay where they are
 
+    madeClipIds_ = arrangementClipsAddedSince(clipManager, idsBefore);
     clipManager.forceNotifyClipsChanged();
     clipManager.forceNotifyMultipleClipPropertiesChanged(clipsToResync);
     executed_ = true;
@@ -1911,26 +1930,7 @@ void DeleteTimeSelectionCommand::undo() {
     if (!executed_)
         return;
 
-    auto& clipManager = ClipManager::getInstance();
-
-    {
-        ClipManager::BatchScope batch;
-        auto currentClips = clipManager.getArrangementClips();
-        for (const auto& clip : currentClips) {
-            clipManager.deleteClip(clip.id);
-        }
-
-        for (const auto& clip : snapshot_) {
-            clipManager.restoreClip(clip);
-        }
-
-        clipManager.forceNotifyClipsChanged();
-    }
-    // Re-trimmed/kept clips keep their engine mapping, so forceNotifyClipsChanged
-    // (topology only) won't restore their length/position. Push every restored
-    // clip's placement back to the engine; unchanged clips are cheap no-ops.
-    clipManager.forceNotifyMultipleClipPropertiesChanged(
-        snapshot_ | std::views::transform(&ClipInfo::id) | toStd<std::vector<ClipId>>());
+    restoreTouchedClips(touchedBefore_, madeClipIds_);
     executed_ = false;
 }
 
@@ -1945,8 +1945,8 @@ InsertTimeCommand::InsertTimeCommand(double insertBeat, double durationBeats,
 void InsertTimeCommand::execute() {
     auto& clipManager = ClipManager::getInstance();
 
-    // Snapshot all arrangement clips for reliable undo
-    snapshot_ = clipManager.getArrangementClips();
+    touchedBefore_.clear();
+    madeClipIds_.clear();
 
     if (durationBeats_ <= 0.0)
         return;
@@ -1966,18 +1966,24 @@ void InsertTimeCommand::execute() {
     // notification or the engine keeps their original placement.
     std::vector<ClipId> clipsToResync;
 
-    // Work on a copy of the clip list since we split/shift live clips as we go.
-    auto allClips = clipManager.getArrangementClips();
-    for (const auto& clip : allClips) {
-        if (!isAffectedTrack(clip.trackId))
+    // Walk the ids the arrangement had, in id order, since we split/shift live clips as
+    // we go and a redo has to make the same pieces in the same order to reuse their ids.
+    const ClipManager::ScopedIdReplay replay(createdIds_);
+    const auto idsBefore = clipManager.getArrangementClipIds();
+    for (const auto clipId : idsBefore) {
+        const ClipInfo* live = clipManager.getClip(clipId);
+        if (live == nullptr || !isAffectedTrack(live->trackId))
             continue;
 
-        const double clipStartBeat = clip.placement.startBeat;
-        const double clipEndBeat = clip.placement.endBeat();
+        const double clipStartBeat = live->placement.startBeat;
+        const double clipEndBeat = live->placement.endBeat();
 
         // Entirely before the insert point: untouched.
         if (clipEndBeat <= insertBeat_ + epsilon)
             continue;
+
+        // Every clip that reaches here is edited; this copy is what undo puts back.
+        const ClipInfo& clip = touchedBefore_.emplace_back(*live);
 
         if (clipStartBeat >= insertBeat_ - epsilon) {
             // Entirely at/after the insert point: shift right by durationBeats.
@@ -2017,6 +2023,7 @@ void InsertTimeCommand::execute() {
         }
     }
 
+    madeClipIds_ = arrangementClipsAddedSince(clipManager, idsBefore);
     clipManager.forceNotifyClipsChanged();
     clipManager.forceNotifyMultipleClipPropertiesChanged(clipsToResync);
     executed_ = true;
@@ -2026,27 +2033,7 @@ void InsertTimeCommand::undo() {
     if (!executed_)
         return;
 
-    auto& clipManager = ClipManager::getInstance();
-
-    {
-        ClipManager::BatchScope batch;
-        // Delete all current arrangement clips
-        auto currentClips = clipManager.getArrangementClips();
-        for (const auto& clip : currentClips) {
-            clipManager.deleteClip(clip.id);
-        }
-
-        // Restore from snapshot
-        for (const auto& clip : snapshot_) {
-            clipManager.restoreClip(clip);
-        }
-
-        clipManager.forceNotifyClipsChanged();
-    }
-    // Push every restored placement back to the engine so shifted/split clips
-    // return to their pre-insert positions; unchanged clips are cheap no-ops.
-    clipManager.forceNotifyMultipleClipPropertiesChanged(
-        snapshot_ | std::views::transform(&ClipInfo::id) | toStd<std::vector<ClipId>>());
+    restoreTouchedClips(touchedBefore_, madeClipIds_);
     executed_ = false;
 }
 
@@ -2061,8 +2048,7 @@ SplitClipsAtBeatCommand::SplitClipsAtBeatCommand(double splitBeat,
 void SplitClipsAtBeatCommand::execute() {
     auto& clipManager = ClipManager::getInstance();
 
-    // Snapshot all arrangement clips for reliable undo
-    snapshot_ = clipManager.getArrangementClips();
+    touchedBefore_.clear();
     createdClipIds_.clear();
 
     const double bpm = resolveTimelineBpm(tempo_);
@@ -2075,15 +2061,20 @@ void SplitClipsAtBeatCommand::execute() {
     };
 
     // Collect the clips to split first: splitClipAtBeat adds a new clip, so we
-    // must not iterate the live list while mutating it.
+    // must not iterate the live list while mutating it. Id order, so a redo makes
+    // the right halves in the same order and each gets the id it had before.
     std::vector<ClipId> clipsToSplit;
-    for (const auto& clip : clipManager.getArrangementClips()) {
-        if (!isAffectedTrack(clip.trackId))
+    const ClipManager::ScopedIdReplay replay(createdIds_);
+    for (const auto clipId : clipManager.getArrangementClipIds()) {
+        const ClipInfo* clip = clipManager.getClip(clipId);
+        if (clip == nullptr || !isAffectedTrack(clip->trackId))
             continue;
         // Only clips that strictly straddle the beat need a cut.
-        if (clip.placement.startBeat < splitBeat_ - epsilon &&
-            clip.placement.endBeat() > splitBeat_ + epsilon)
-            clipsToSplit.push_back(clip.id);
+        if (clip->placement.startBeat < splitBeat_ - epsilon &&
+            clip->placement.endBeat() > splitBeat_ + epsilon) {
+            clipsToSplit.push_back(clipId);
+            touchedBefore_.push_back(*clip);
+        }
     }
 
     for (auto clipId : clipsToSplit) {
@@ -2099,27 +2090,7 @@ void SplitClipsAtBeatCommand::undo() {
     if (!executed_)
         return;
 
-    auto& clipManager = ClipManager::getInstance();
-
-    {
-        ClipManager::BatchScope batch;
-        // Delete all current arrangement clips
-        auto currentClips = clipManager.getArrangementClips();
-        for (const auto& clip : currentClips) {
-            clipManager.deleteClip(clip.id);
-        }
-
-        // Restore from snapshot
-        for (const auto& clip : snapshot_) {
-            clipManager.restoreClip(clip);
-        }
-
-        clipManager.forceNotifyClipsChanged();
-    }
-    // Re-merged clips keep their engine mapping, so push every restored
-    // placement back to the engine; unchanged clips are cheap no-ops.
-    clipManager.forceNotifyMultipleClipPropertiesChanged(
-        snapshot_ | std::views::transform(&ClipInfo::id) | toStd<std::vector<ClipId>>());
+    restoreTouchedClips(touchedBefore_, createdClipIds_);
     createdClipIds_.clear();
     executed_ = false;
 }
@@ -2136,7 +2107,8 @@ RippleDeleteRangeCommand::RippleDeleteRangeCommand(double startBeat, double endB
 void RippleDeleteRangeCommand::execute() {
     auto& clipManager = ClipManager::getInstance();
 
-    snapshot_ = clipManager.getArrangementClips();
+    touchedBefore_.clear();
+    madeClipIds_.clear();
 
     const double duration = endBeat_ - startBeat_;
     if (duration <= 0.0)
@@ -2153,17 +2125,27 @@ void RippleDeleteRangeCommand::execute() {
     std::vector<ClipId> clipsToDelete;
     std::vector<ClipId> clipsToResync;
 
-    auto allClips = clipManager.getArrangementClips();
-    for (const auto& clip : allClips) {
-        if (!isAffectedTrack(clip.trackId))
+    // Id order, so a redo makes the same pieces in the same order and reuses their ids.
+    const ClipManager::ScopedIdReplay replay(createdIds_);
+    const auto idsBefore = clipManager.getArrangementClipIds();
+    for (const auto clipId : idsBefore) {
+        const ClipInfo* live = clipManager.getClip(clipId);
+        if (live == nullptr || !isAffectedTrack(live->trackId))
             continue;
 
-        const double clipStart = clip.placement.startBeat;
-        const double clipEnd = clip.placement.endBeat();
+        const double clipStart = live->placement.startBeat;
+        const double clipEnd = live->placement.endBeat();
 
-        // Entirely before the range: untouched. Entirely after: handled by the
-        // ripple pass below.
-        if (clipEnd <= startBeat_ + eps || clipStart >= endBeat_ - eps)
+        // Entirely before the range: untouched.
+        const bool afterRange = clipStart >= endBeat_ - eps;
+        if (clipEnd <= startBeat_ + eps && !afterRange)
+            continue;
+
+        // Every clip that reaches here is edited; this copy is what undo puts back.
+        const ClipInfo& clip = touchedBefore_.emplace_back(*live);
+
+        // Entirely after: handled by the ripple pass below.
+        if (clipEnd <= startBeat_ + eps || afterRange)
             continue;
 
         const bool spansStart = clipStart < startBeat_ - eps;
@@ -2243,17 +2225,19 @@ void RippleDeleteRangeCommand::execute() {
         clipManager.deleteClip(clipId);
 
     // Ripple pass: shift clips at/after the range end left to close the gap.
-    for (auto& clip : clipManager.getArrangementClips()) {
-        if (!isAffectedTrack(clip.trackId))
+    const auto idsAfterCut = clipManager.getArrangementClipIds();
+    for (const auto clipId : idsAfterCut) {
+        auto* live = clipManager.getClip(clipId);
+        if (live == nullptr || !isAffectedTrack(live->trackId))
             continue;
-        auto* live = clipManager.getClip(clip.id);
-        if (live && live->placement.startBeat >= endBeat_ - eps) {
+        if (live->placement.startBeat >= endBeat_ - eps) {
             ClipOperations::setBeatPlacement(*live, live->placement.startBeat - duration,
                                              live->placement.lengthBeats, bpm);
-            clipsToResync.push_back(clip.id);
+            clipsToResync.push_back(clipId);
         }
     }
 
+    std::ranges::set_difference(idsAfterCut, idsBefore, std::back_inserter(madeClipIds_));
     clipManager.forceNotifyClipsChanged();
     clipManager.forceNotifyMultipleClipPropertiesChanged(clipsToResync);
     executed_ = true;
@@ -2263,23 +2247,7 @@ void RippleDeleteRangeCommand::undo() {
     if (!executed_)
         return;
 
-    auto& clipManager = ClipManager::getInstance();
-
-    {
-        ClipManager::BatchScope batch;
-        auto currentClips = clipManager.getArrangementClips();
-        for (const auto& clip : currentClips) {
-            clipManager.deleteClip(clip.id);
-        }
-
-        for (const auto& clip : snapshot_) {
-            clipManager.restoreClip(clip);
-        }
-
-        clipManager.forceNotifyClipsChanged();
-    }
-    clipManager.forceNotifyMultipleClipPropertiesChanged(
-        snapshot_ | std::views::transform(&ClipInfo::id) | toStd<std::vector<ClipId>>());
+    restoreTouchedClips(touchedBefore_, madeClipIds_);
     executed_ = false;
 }
 
@@ -2429,6 +2397,7 @@ void BounceInPlaceCommand::execute() {
 
     // Replace only the selected portion. The helper retains source material on
     // either side of a partial bounce and keeps its undo bookkeeping local.
+    const ClipManager::ScopedIdReplay replay(createdIds_);
     if (!replacement_.replace(clipManager, clipId_, bounceRange, renderedFile_.getFullPathName(),
                               projectBPM)) {
         renderedFile_.deleteFile();
@@ -2467,6 +2436,11 @@ void BounceInPlaceCommand::undo() {
 // ============================================================================
 // BounceToNewTrackCommand
 // ============================================================================
+
+struct BounceToNewTrackCommand::UndoneTrack {
+    TrackInfo track;
+    TrackRestorePosition position;
+};
 
 BounceToNewTrackCommand::BounceToNewTrackCommand(ClipId clipId, AudioEngine* engine,
                                                  BounceRange range)
@@ -2591,15 +2565,25 @@ void BounceToNewTrackCommand::execute() {
     auto& trackManager = TrackManager::getInstance();
     juce::String trackName =
         sourceClipName.isNotEmpty() ? sourceClipName + " (bounced)" : "Bounced";
-    newTrackId_ = trackManager.createTrack(trackName, TrackType::Media);
+    if (undoneTrack_) {
+        // Redo: later history steps name the bounced track by id, so bring that one back.
+        trackManager.restoreTrack(undoneTrack_->track, undoneTrack_->position);
+        if (trackManager.getTrack(undoneTrack_->track.id) != nullptr)
+            newTrackId_ = undoneTrack_->track.id;
+        undoneTrack_.reset();
+    }
+    if (newTrackId_ == INVALID_TRACK_ID) {
+        newTrackId_ = trackManager.createTrack(trackName, TrackType::Media);
 
-    // Move new track to position after source track
-    int sourceIndex = trackManager.getTrackIndex(sourceTrackId);
-    if (sourceIndex >= 0) {
-        trackManager.moveTrack(newTrackId_, sourceIndex + 1);
+        // Move new track to position after source track
+        int sourceIndex = trackManager.getTrackIndex(sourceTrackId);
+        if (sourceIndex >= 0) {
+            trackManager.moveTrack(newTrackId_, sourceIndex + 1);
+        }
     }
 
     // Create audio clip on new track
+    const ClipManager::ScopedIdReplay replay(createdIds_);
     newClipId_ = clipManager.createAudioClipBeats(
         newTrackId_, bounceRange.startBeats, bounceRange.lengthBeats(),
         renderedFile_.getFullPathName(), ClipView::Arrangement);
@@ -2628,7 +2612,11 @@ void BounceToNewTrackCommand::undo() {
 
     // Delete the new track
     if (newTrackId_ != INVALID_TRACK_ID) {
-        TrackManager::getInstance().deleteTrack(newTrackId_);
+        auto& trackManager = TrackManager::getInstance();
+        if (const auto* track = trackManager.getTrack(newTrackId_))
+            undoneTrack_ = std::make_shared<UndoneTrack>(
+                UndoneTrack{*track, trackManager.restorePositionOf(newTrackId_)});
+        trackManager.deleteTrack(newTrackId_);
         newTrackId_ = INVALID_TRACK_ID;
     }
 
@@ -2762,9 +2750,6 @@ void FlattenClipStackCommand::execute() {
         return;
     const TrackId trackId = anchor->trackId;
 
-    if (!executed_)
-        arrangementSnapshot_ = clipManager.getArrangementClips();
-
     std::vector<ClipInfo> lane;
     for (ClipId id : clipManager.getClipsOnTrack(trackId, ClipView::Arrangement)) {
         if (const auto* clip = clipManager.getClip(id))
@@ -2783,6 +2768,7 @@ void FlattenClipStackCommand::execute() {
             return a.stackOrder < b.stackOrder;
         return a.id < b.id;
     });
+    stackSnapshot_ = members;
 
     double mergedStart = std::numeric_limits<double>::max();
     double mergedEnd = std::numeric_limits<double>::lowest();
@@ -2900,11 +2886,10 @@ void FlattenClipStackCommand::undo() {
     auto& clipManager = ClipManager::getInstance();
     ClipManager::BatchScope batch;
 
-    auto currentClips = clipManager.getArrangementClips();
-    for (const auto& clip : currentClips) {
-        clipManager.deleteClip(clip.id);
-    }
-    for (const auto& clip : arrangementSnapshot_) {
+    // Only the stack changed: the anchor was rewritten and the rest deleted.
+    if (clipManager.getClip(anchorId_) != nullptr)
+        clipManager.deleteClip(anchorId_);
+    for (const auto& clip : stackSnapshot_) {
         clipManager.restoreClip(clip);
     }
 
@@ -2918,41 +2903,48 @@ void FlattenClipStackCommand::undo() {
 
 RecordSessionToArrangementCommand::RecordSessionToArrangementCommand(
     const std::vector<ClipInfo>& preRecordSnapshot)
-    : preRecordSnapshot_(preRecordSnapshot) {}
+    : RecordSessionToArrangementCommand(preRecordSnapshot | std::views::transform(&ClipInfo::id) |
+                                        toStd<std::vector<ClipId>>()) {}
+
+RecordSessionToArrangementCommand::RecordSessionToArrangementCommand(
+    std::vector<ClipId> preRecordClipIds)
+    : preRecordClipIds_(std::move(preRecordClipIds)) {
+    std::ranges::sort(preRecordClipIds_);
+}
 
 void RecordSessionToArrangementCommand::execute() {
     auto& clipManager = ClipManager::getInstance();
 
     if (!snapshotCaptured_) {
         // First execution: the arrangement already contains the recorded clips.
-        // Just capture the current state for redo.
-        postRecordSnapshot_ = clipManager.getArrangementClips();
+        // They are the ones it did not hold before the pass.
+        recordedClipIds_ = arrangementClipsAddedSince(clipManager, preRecordClipIds_);
+        preRecordClipIds_ = {};
         snapshotCaptured_ = true;
     } else {
-        // Redo: restore post-recording state
+        // Redo: put back the recorded clips the undo took out, under their own ids.
         ClipManager::BatchScope batch;
-        auto currentClips = clipManager.getArrangementClips();
-        for (const auto& clip : currentClips) {
-            clipManager.deleteClip(clip.id);
-        }
-        for (const auto& clip : postRecordSnapshot_) {
+        for (const auto& clip : undoneClips_)
             clipManager.restoreClip(clip);
-        }
+        undoneClips_.clear();
         clipManager.forceNotifyClipsChanged();
     }
 }
 
 void RecordSessionToArrangementCommand::undo() {
+    if (!snapshotCaptured_)
+        return;
+
     auto& clipManager = ClipManager::getInstance();
     ClipManager::BatchScope batch;
 
-    // Restore arrangement to pre-recording state
-    auto currentClips = clipManager.getArrangementClips();
-    for (const auto& clip : currentClips) {
-        clipManager.deleteClip(clip.id);
-    }
-    for (const auto& clip : preRecordSnapshot_) {
-        clipManager.restoreClip(clip);
+    // A recording pass only adds clips, so taking them out is the whole undo.
+    undoneClips_.clear();
+    for (const auto clipId : recordedClipIds_) {
+        if (const auto* clip = clipManager.getClip(clipId)) {
+            undoneClips_.push_back(*clip);
+            clipManager.deleteClip(clipId);
+        }
     }
     clipManager.forceNotifyClipsChanged();
 }

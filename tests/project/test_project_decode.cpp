@@ -117,7 +117,8 @@ TEST_CASE("Every issue is collected, the first one reported", "[serialization][d
     EditedProject project([](juce::var& json) {
         auto& track = objectAt((*json["tracks"].getArray())[0]);
         track.setProperty("muted", "yes");
-        track.setProperty("volume", juce::var());
+        // Absent, not null: null is how JUCE wrote a NaN, and that loads as the default.
+        track.removeProperty("volume");
     });
     CHECK_FALSE(project.load());
     CHECK(ProjectSerializer::getLastError() == "tracks[0].volume: missing (and 1 more)");

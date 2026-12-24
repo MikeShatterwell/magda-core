@@ -123,7 +123,8 @@ class ChainPanel : public NodeComponent, private juce::Timer {
     static constexpr int APPEND_ZONE_WIDTH = 40;  // The add slot
 
     // Drag-to-reorder state
-    NodeComponent* draggedElement_ = nullptr;
+    // Safe: a chain rebuild can destroy the node while it is being dragged.
+    juce::Component::SafePointer<NodeComponent> draggedElement_;
     int dragOriginalIndex_ = -1;
     int dragInsertIndex_ = -1;
     juce::Image dragGhostImage_;
@@ -140,6 +141,8 @@ class ChainPanel : public NodeComponent, private juce::Timer {
 
     // Timer callback for detecting stale drop state
     void timerCallback() override;
+
+    int debugSettingsListenerId_ = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ChainPanel)
 };

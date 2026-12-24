@@ -136,10 +136,16 @@ ToolResult RemoteAgentToolExecutor::execute(const ToolExecutionRequest& request,
         remote::Response response;
     };
     std::optional<ToolResult> abandoned;
+    // afterStop is for the jobs.cancel that follows Stop or the deadline: neither may drop it,
+    // so it gets a short deadline of its own and stays queued if this stops waiting for it.
     const auto run = [&](const juce::String& method, const juce::var& arguments,
-                         const juce::String& requestId) -> std::optional<remote::Response> {
+                         const juce::String& requestId,
+                         bool afterStop = false) -> std::optional<remote::Response> {
         auto pending = std::make_shared<Pending>();
         context.requestId = requestId;
+        const auto ownDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        if (afterStop)
+            context.deadline = ownDeadline;
         // The UI may be holding this gesture behind Pause. If the runtime
         // leaves, Resume must not apply a write from the abandoned run.
         auto abandonedWrite = std::make_shared<std::atomic_bool>(false);
@@ -149,6 +155,11 @@ ToolResult RemoteAgentToolExecutor::execute(const ToolExecutionRequest& request,
         }, abandonedWrite);
         constexpr int pollMs = 50;
         while (!pending->done.wait(pollMs)) {
+            if (afterStop) {
+                if (std::chrono::steady_clock::now() >= ownDeadline)
+                    return std::nullopt;
+                continue;
+            }
             if (cancellation.isCancellationRequested()) {
                 abandonedWrite->store(true);
                 abandoned = failure("cancelled", "Run cancelled while the operation was in flight");
@@ -186,17 +197,32 @@ ToolResult RemoteAgentToolExecutor::execute(const ToolExecutionRequest& request,
             request.onJobProgress(static_cast<double>(response.result["progress"]),
                                   response.result["stage"].toString());
     };
+    const auto cancelJob = [&](ToolResult why) {
+        run("jobs.cancel", jobArguments, runNamespace_ + "/" + request.call.id + "/cancel", true);
+        return why;
+    };
     for (int poll = 1; isPending(response); ++poll) {
         reportJob();
         juce::Thread::sleep(kJobPollMs);
+        // A poll is normally answered inside run's first wait, which never reaches its checks.
+        if (cancellation.isCancellationRequested())
+            return cancelJob(failure("cancelled", "Run cancelled while the job was running"));
+        const auto timeLimit = [&] {
+            return cancelJob(failure("time_limit", "Job did not finish before the deadline"));
+        };
+        if (std::chrono::steady_clock::now() >= request.deadline)
+            return timeLimit();
         auto polled = run("jobs.get", jobArguments,
                           runNamespace_ + "/" + request.call.id + "/poll" + juce::String(poll));
-        if (!polled) {
-            run("jobs.cancel", jobArguments, runNamespace_ + "/" + request.call.id + "/cancel");
-            return *abandoned;
-        }
-        if (!polled->ok)
+        if (!polled)
+            return cancelJob(*abandoned);
+        // The service refuses a poll that reaches it after the deadline; the job is still running.
+        if (!polled->ok && polled->error.code == remote::ErrorCode::Timeout)
+            return timeLimit();
+        if (!polled->ok) {
+            response = std::move(*polled);  // Reported below as the failure it is.
             break;
+        }
         response.result = std::move(polled->result);
     }
     if (response.ok && jobId.startsWith("job_"))

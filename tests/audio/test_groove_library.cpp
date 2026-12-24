@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <catch2/catch_test_macros.hpp>
+#include <limits>
+#include <vector>
 
 #include "music/GrooveLibrary.hpp"
 
@@ -81,6 +83,38 @@ TEST_CASE("A groove with nothing to apply is refused", "[groove-library][2757]")
     CHECK_FALSE(library.upsert({.name = "", .latenessProportions = {0.0f, 0.5f}}));
     CHECK_FALSE(library.upsert({.name = "Empty", .latenessProportions = {}}));
     CHECK(library.names().isEmpty());
+}
+
+TEST_CASE("A groove that cannot play is not taken as it is", "[groove-library]") {
+    const EmptyLibrary guard;
+    auto& library = GrooveLibrary::getInstance();
+
+    // No step per beat is no grid: the groove would be listed and play nothing.
+    for (const int stepsPerBeat : {0, -4}) {
+        CHECK_FALSE(library.upsert({.name = "No grid",
+                                    .notesPerBeat = stepsPerBeat,
+                                    .latenessProportions = {0.0f, 0.5f}}));
+    }
+    CHECK(library.names().isEmpty());
+
+    // Lateness reaches the store, and the library, as numbers within a step.
+    std::vector<float> written;
+    library.setStore([] { return std::vector<GrooveTemplateData>{}; },
+                     [&written](const GrooveTemplateData& groove) {
+                         written = groove.latenessProportions;
+                         return true;
+                     });
+    const std::vector<float> asked{std::numeric_limits<float>::quiet_NaN(), 3.0f,
+                                   -std::numeric_limits<float>::infinity(), 0.25f};
+    const std::vector<float> kept{0.0f, 1.0f, -1.0f, 0.25f};
+    CHECK(library.upsert({.name = "Wild", .latenessProportions = asked}));
+    CHECK(written == kept);
+
+    library.forgetStore();
+    CHECK(library.upsert({.name = "Wild", .latenessProportions = asked}));
+    REQUIRE(library.find("Wild") != nullptr);
+    CHECK(library.find("Wild")->latenessProportions == kept);
+    CHECK(library.bend("Wild", 4.0).has_value());
 }
 
 TEST_CASE("A write the store refuses does not enter the library", "[groove-library][2757]") {

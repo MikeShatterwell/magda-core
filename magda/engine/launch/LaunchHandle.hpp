@@ -346,7 +346,7 @@ class LaunchHandle {
      * business and happens without the handle knowing. Conflating them is
      * right whenever the two lengths agree and wrong whenever they do not.
      *
-     * Absent cancels looping.
+     * Absent cancels looping, and so does a length that is not one (isLoopLength).
      */
     void setLooping(std::optional<double> beats);
 

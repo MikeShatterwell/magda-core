@@ -34,6 +34,10 @@ class CreateTrackCommand : public UndoableCommand {
     juce::String name_;
     TrackId afterTrackId_ = INVALID_TRACK_ID;
     TrackId createdTrackId_ = INVALID_TRACK_ID;
+    /// What the first run made, id and position included, for a redo to put back.
+    TrackInfo materialisedTrack_;
+    TrackRestorePosition materialisedPosition_;
+    bool hasMaterialisedTrack_ = false;
     bool executed_ = false;
 };
 
@@ -99,6 +103,9 @@ class EnsureChordTrackCommand : public UndoableCommand {
 
   private:
     TrackId chordTrackId_ = INVALID_TRACK_ID;
+    TrackInfo materialisedTrack_;
+    TrackRestorePosition materialisedPosition_;
+    bool hasMaterialisedTrack_ = false;
     bool created_ = false;
 };
 
@@ -268,6 +275,11 @@ class AddDeviceToTrackCommand : public UndoableCommand {
     DeviceId createdDeviceId_ = INVALID_DEVICE_ID;
     /// Set instead of createdDeviceId_ when device_ is a rack device.
     RackId createdRackId_ = INVALID_RACK_ID;
+    /// What the first run made and where it landed, for a redo to put back.
+    DeviceInfo materialisedDevice_;
+    RackInfo materialisedRack_;
+    int insertIndex_ = -1;
+    bool hasMaterialised_ = false;
     bool executed_ = false;
 };
 
@@ -462,6 +474,10 @@ class CreateTrackWithDeviceCommand : public UndoableCommand {
     DeviceInfo device_;
     TrackId createdTrackId_ = INVALID_TRACK_ID;
     DeviceId createdDeviceId_ = INVALID_DEVICE_ID;
+    /// The track with its device as the first run made them, for a redo to put back.
+    TrackInfo materialisedTrack_;
+    TrackRestorePosition materialisedPosition_;
+    bool hasMaterialisedTrack_ = false;
     bool executed_ = false;
 };
 

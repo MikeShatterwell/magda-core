@@ -717,7 +717,7 @@ void ClipMidiSource::render(const BlockInfo& block, juce::MidiBuffer& out) {
 
     if (live == nullptr) {
         endAll(out, EventSample{0});
-        lastSnapshot_ = nullptr;
+        sawSnapshot(nullptr);
         return;
     }
 
@@ -752,7 +752,7 @@ void ClipMidiSource::render(const BlockInfo& block, juce::MidiBuffer& out) {
     // what was sounding still has to end. The graph keeps running either way.
     if (!block.playing || track == nullptr || block.numSamples <= 0) {
         endAll(out, EventSample{0});
-        lastSnapshot_ = live;
+        sawSnapshot(live);
         return;
     }
 
@@ -761,7 +761,9 @@ void ClipMidiSource::render(const BlockInfo& block, juce::MidiBuffer& out) {
 
     // A swap that moved or deleted what was sounding. Everything the new
     // snapshot agrees should be sounding here is left alone; the rest is
-    // ended. Costs one pointer comparison on every block that is not a swap.
+    // ended. Costs two comparisons on every block that is not a swap: the
+    // serial as well, since a later snapshot can be allocated where one the
+    // block never saw was freed.
     //
     // Agreement is about the owner as well as the pitch. A bare
     // (channel, note) mask would call it settled when one clip is deleted
@@ -769,13 +771,13 @@ void ClipMidiSource::render(const BlockInfo& block, juce::MidiBuffer& out) {
     // registered to the clip that is gone: a continuous block chases
     // nothing, so the new clip's own note-off is later rejected for coming
     // from the wrong owner and the note hangs until the transport stops.
-    const auto swapped = live != lastSnapshot_;
+    const auto swapped = live != lastSnapshot_ || live->serial != lastSerial_;
 
     if (section_ == Section::Session) {
         if (!renderSession(out, block, *track, swapped))
             endAll(out, EventSample{0});  // no handles published yet: nothing can be playing
 
-        lastSnapshot_ = live;
+        sawSnapshot(live);
         return;
     }
 
@@ -818,7 +820,7 @@ void ClipMidiSource::render(const BlockInfo& block, juce::MidiBuffer& out) {
         if (lost)
             endAll(out, EventSample{0});
 
-        lastSnapshot_ = live;
+        sawSnapshot(live);
         return;
     }
 
@@ -842,7 +844,7 @@ void ClipMidiSource::render(const BlockInfo& block, juce::MidiBuffer& out) {
     if (lost)
         endAll(out, EventSample{std::min(until, block.numSamples - 1)});
 
-    lastSnapshot_ = live;
+    sawSnapshot(live);
 }
 
 }  // namespace magda::engine

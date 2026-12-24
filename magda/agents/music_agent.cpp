@@ -6,6 +6,7 @@
 #include "../daw/core/Config.hpp"
 #include "llm_client_factory.hpp"
 #include "llm_presets.hpp"
+#include "music_helpers.hpp"
 
 namespace magda {
 
@@ -117,6 +118,15 @@ CRITICAL: Always start with DESCRIPTION. Then only DSL operations. No other text
 
 namespace {
 
+// Model-written numbers: "inf", "nan" and 1e999 read as 0, and an over-long integer clamps.
+double number(const juce::String& s) {
+    return music::finiteOrZero(s.getDoubleValue());
+}
+
+int integer(const juce::String& s) {
+    return music::parseIntClamped(s.toRawUTF8());
+}
+
 /** Extract key=value pairs from a parameter string like "root=C4, quality=major, beat=0". */
 juce::StringPairArray parseParams(const juce::String& paramStr) {
     juce::StringPairArray params;
@@ -162,14 +172,14 @@ std::vector<Instruction> MusicAgent::parseDSL(const juce::String& text,
             ChordOp op;
             op.root = params.getValue("root", "C4");
             op.quality = params.getValue("quality", "major");
-            op.beat = params.getValue("beat", "0").getDoubleValue();
-            op.length = params.getValue("length", "1").getDoubleValue();
+            op.beat = number(params.getValue("beat", "0"));
+            op.length = number(params.getValue("length", "1"));
             auto vel = params.getValue("velocity", "");
             if (vel.isNotEmpty())
-                op.velocity = vel.getIntValue();
+                op.velocity = integer(vel);
             auto inv = params.getValue("inversion", "");
             if (inv.isNotEmpty())
-                op.inversion = inv.getIntValue();
+                op.inversion = integer(inv);
 
             instructions.push_back({OpCode::Chord, std::move(op)});
             continue;
@@ -183,14 +193,14 @@ std::vector<Instruction> MusicAgent::parseDSL(const juce::String& text,
             ArpOp op;
             op.root = params.getValue("root", "C4");
             op.quality = params.getValue("quality", "major");
-            op.beat = params.getValue("beat", "0").getDoubleValue();
-            op.step = params.getValue("step", "0.5").getDoubleValue();
+            op.beat = number(params.getValue("beat", "0"));
+            op.step = number(params.getValue("step", "0.5"));
             auto beats = params.getValue("beats", "");
             if (beats.isNotEmpty())
-                op.beats = beats.getDoubleValue();
+                op.beats = number(beats);
             auto inv = params.getValue("inversion", "");
             if (inv.isNotEmpty())
-                op.inversion = inv.getIntValue();
+                op.inversion = integer(inv);
             op.pattern = params.getValue("pattern", "");
 
             instructions.push_back({OpCode::Arp, std::move(op)});
@@ -204,11 +214,11 @@ std::vector<Instruction> MusicAgent::parseDSL(const juce::String& text,
 
             NoteOp op;
             op.pitch = params.getValue("pitch", "C4");
-            op.beat = params.getValue("beat", "0").getDoubleValue();
-            op.length = params.getValue("length", "1").getDoubleValue();
+            op.beat = number(params.getValue("beat", "0"));
+            op.length = number(params.getValue("length", "1"));
             auto vel = params.getValue("velocity", "");
             if (vel.isNotEmpty())
-                op.velocity = vel.getIntValue();
+                op.velocity = integer(vel);
 
             instructions.push_back({OpCode::Note, std::move(op)});
             continue;

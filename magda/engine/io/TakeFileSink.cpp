@@ -83,6 +83,8 @@ bool TakeFileSink::writeToPass(juce::dsp::AudioBlock<const float> audio, int num
             failed_ = true;
             return false;
         }
+
+        pass_->keepPartialOnFailure();
     }
 
     pass_->write(audio, numSamples);
@@ -101,15 +103,15 @@ void TakeFileSink::closePass() {
 
     const auto samples = pass_->samplesWritten();
     const auto stored = pass_->close();
+    const auto placed = pass_->placed();
 
     pass_.reset();
 
-    if (!stored) {
+    if (!stored)
         failed_ = true;
-        return;
-    }
 
-    if (samples > 0)
+    // A pass that broke part-way is still what was played up to there.
+    if (placed && samples > 0)
         passes_.push_back(
             {passFile_, samples,
              context_.sampleRate > 0.0 ? static_cast<double>(samples) / context_.sampleRate : 0.0});
@@ -117,6 +119,63 @@ void TakeFileSink::closePass() {
 
 void TakeFileSink::finish() {
     closePass();
+}
+
+bool TakeFileSink::cutLeadIn(std::int64_t firstSample) {
+    // A lossy pass would be encoded a second time to move its start.
+    if (passes_.empty() || isLossy(spec_.format))
+        return false;
+
+    auto& pass = passes_.front();
+    if (firstSample <= 0 || firstSample >= pass.samples)
+        return false;
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+
+    const std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(pass.file));
+    const auto channels = juce::jmax(1, context_.numChannels);
+
+    if (reader == nullptr || reader->lengthInSamples != pass.samples ||
+        static_cast<int>(reader->numChannels) != channels)
+        return false;
+
+    // Undithered: the samples are already on the file's grid, and at
+    // 2^(bits-1) to a code (io/PcmQuantiser.cpp) they come back as they went.
+    auto spec = spec_;
+    spec.dither = DitherMode::none;
+
+    const auto file = nextFile();
+    auto kept = AudioFileSink::create(file, spec, context_);
+    if (kept == nullptr)
+        return false;
+
+    constexpr auto kCopySamples = 1 << 15;
+    juce::AudioBuffer<float> block(channels, kCopySamples);
+
+    auto copied = true;
+    for (auto at = firstSample; copied && at < pass.samples;) {
+        const auto left = pass.samples - at;
+        const auto count = static_cast<int>(std::min<std::int64_t>(kCopySamples, left));
+
+        copied = reader->read(block.getArrayOfWritePointers(), channels, at, count);
+        kept->write(block, count);
+        at += count;
+    }
+
+    if (!copied || !kept->close()) {
+        // Only a copy this call put there itself, which nothing points at yet.
+        kept->close();
+        if (kept->placed())
+            file.deleteFile();
+
+        return false;
+    }
+
+    const auto samples = pass.samples - firstSample;
+    pass = {file, samples,
+            context_.sampleRate > 0.0 ? static_cast<double>(samples) / context_.sampleRate : 0.0};
+    return true;
 }
 
 juce::File TakeFileSink::nextFile() {

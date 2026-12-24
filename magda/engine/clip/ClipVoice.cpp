@@ -176,10 +176,11 @@ bool ClipVoice::renderThroughCells(const AudioClipPlayback& clip, const AudioEve
         // The rate of what is fed, which is heard a latency later than this cell.
         const auto step = (readEnd.heard - read.heard) / kCellSamples;
 
-        // The ceiling every buffer downstream was sized against. Auto tempo alone
-        // can ask past it, and such a cell reads short and seeks after.
-        const auto wanted = static_cast<int>(
-            std::clamp<std::int64_t>(readTo - readFrom, 0, maxReadingSamples(maxBlockSamples_)));
+        // The ceiling every buffer downstream was sized against, and a cell's rather than
+        // the block's (#2078). Auto tempo alone can ask past it, and such a cell reads
+        // short and seeks after.
+        const auto wanted =
+            static_cast<int>(std::clamp<std::int64_t>(readTo - readFrom, 0, stretchPushSamples()));
 
         if (needsPrime) {
             // At the cell's own boundary rather than at the block's, so what

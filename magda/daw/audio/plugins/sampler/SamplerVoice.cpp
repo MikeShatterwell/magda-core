@@ -271,7 +271,7 @@ void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int s
     float gains[kFilterChunk];
     // Behind the first frame is silence rather than trimmed material, and a note that falls
     // part way into its sample starts there.
-    const int firstFrame = juce::jmax(0, static_cast<int>(noteStartFrame));
+    int firstFrame = juce::jmax(0, static_cast<int>(noteStartFrame));
 
     bool ended = false;
     for (int done = 0; done < numSamples && !ended;) {
@@ -295,6 +295,10 @@ void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int s
                 double loopLen = loopEndSample - loopStartSample;
                 sourceSamplePosition =
                     loopStartSample + std::fmod(sourceSamplePosition - loopStartSample, loopLen);
+                // Only the first pass starts at the note's frame: below it the loop is material,
+                // or a note started inside or past the loop is silent on every pass.
+                noteStartFrame = 0.0;
+                firstFrame = 0;
             }
 
             // Stop at sample end (if set) or end of file — skip when looping

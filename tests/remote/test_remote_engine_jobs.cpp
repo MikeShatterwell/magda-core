@@ -86,10 +86,12 @@ class MockEngineJobs final : public EngineJobSource {
         lastRender.destination.replaceWithText("rendered audio");
         if (onProgress)
             onProgress(0.5);
-        if (deferRender)
+        if (deferRender) {
+            pendingProgress = std::move(onProgress);
             pendingRender = std::move(onComplete);
-        else if (onComplete)
+        } else if (onComplete) {
             onComplete(renderResult);
+        }
         return renderStart;
     }
 
@@ -158,6 +160,7 @@ class MockEngineJobs final : public EngineJobSource {
     EngineJobResult renderResult{EngineJobResultStatus::Succeeded};
     bool deferRender = false;
     CompletionCallback pendingRender;
+    ProgressCallback pendingProgress;
     OfflineRenderRequest lastRender;
     std::shared_ptr<std::atomic_bool> renderCancelled;
     int renderCalls = 0;
@@ -431,13 +434,17 @@ TEST_CASE("Render-range validates authority, range, overwrite, and failure clean
     CHECK(output.loadFileAsString() == "keep me");
     output.deleteFile();
 
-    fixture.engineJobs->renderResult = {EngineJobResultStatus::Failed};
+    fixture.engineJobs->renderResult = {EngineJobResultStatus::Failed,
+                                        "Plugin Kontakt did not load"};
     const auto failedOutput = destination(".wav");
     const auto failed =
         run(fixture.service, "engine.renderRange", renderInput(Fixture::path(failedOutput)));
     REQUIRE(failed.ok);
     CHECK(failed.result["state"].toString() == "failed");
     CHECK(failed.result["error"]["code"].toString() == "internal_error");
+    // The engine's reason reaches the caller, not only the fixed text (m4-api-11).
+    CHECK(failed.result["error"]["message"].toString() ==
+          "offline render failed: Plugin Kontakt did not load");
     CHECK(failed.result["artifacts"].size() == 0);
     CHECK_FALSE(failedOutput.existsAsFile());
 
@@ -479,6 +486,38 @@ TEST_CASE("A changed project invalidates a late render and removes its artifact"
     CHECK(terminal.result["state"].toString() == "failed");
     CHECK(terminal.result["error"]["code"].toString() == "conflict");
     CHECK(terminal.result["artifacts"].size() == 0);
+    CHECK_FALSE(output.existsAsFile());
+}
+
+TEST_CASE("A changed project stops a running render at its next progress report",
+          "[remote][engine-jobs][m4-api-15]") {
+    Fixture fixture;
+    fixture.engineJobs->deferRender = true;
+    const auto output = destination(".wav");
+    const auto accepted =
+        run(fixture.service, "engine.renderRange", renderInput(Fixture::path(output)));
+    REQUIRE(accepted.ok);
+    const auto jobId = accepted.result["id"].toString();
+    REQUIRE(fixture.engineJobs->pendingProgress != nullptr);
+    REQUIRE(fixture.engineJobs->renderCancelled != nullptr);
+
+    fixture.engineJobs->pendingProgress(0.6);
+    CHECK_FALSE(fixture.engineJobs->renderCancelled->load());
+
+    fixture.service.noteModelChanged(Topic::Tracks);
+    fixture.engineJobs->pendingProgress(0.7);
+    CHECK(fixture.engineJobs->renderCancelled->load());
+
+    // The engine stops as cancelled; the caller is told why.
+    auto finish = std::exchange(fixture.engineJobs->pendingRender, nullptr);
+    REQUIRE(finish != nullptr);
+    finish({EngineJobResultStatus::Cancelled});
+    finish = nullptr;
+    fixture.engineJobs->pendingProgress = nullptr;
+    const auto terminal = run(fixture.service, "jobs.get", object({{"jobId", jobId}}));
+    REQUIRE(terminal.ok);
+    CHECK(terminal.result["state"].toString() == "failed");
+    CHECK(terminal.result["error"]["code"].toString() == "conflict");
     CHECK_FALSE(output.existsAsFile());
 }
 

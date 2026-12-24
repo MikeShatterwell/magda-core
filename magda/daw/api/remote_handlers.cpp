@@ -922,6 +922,12 @@ Error engineStartError(EngineJobStartStatus status) {
     return {ErrorCode::InternalError, "the engine file operation could not start", {}};
 }
 
+/// A fixed failure message with the engine's own reason, so a bad path reads apart from a
+/// broken plugin.
+juce::String withReason(const juce::String& message, const juce::String& reason) {
+    return reason.trim().isEmpty() ? message : message + ": " + reason.trim();
+}
+
 bool destinationMatches(OfflineRenderFormat format, const juce::File& destination) {
     return destination.hasFileExtension(formatName(format));
 }
@@ -1047,25 +1053,42 @@ HandlerResult engineRenderRange(MagdaApi& api, const juce::var& input,
     auto content = context.contentRevisionOwner;
     const auto acceptedContent = context.contentRevision;
     const auto owner = context.clientId;
+    auto contentChanged = std::make_shared<std::atomic_bool>(false);
     const auto started = context.engineJobs->renderRange(
         std::move(request), cancelled,
-        [jobs, jobId](double progress) {
+        [jobs, jobId, content, acceptedContent, contentChanged, cancelled](double progress) {
+            // Stopped at the first edit: the finished file would be refused anyway.
+            if (content && content->load(std::memory_order_acquire) != acceptedContent) {
+                contentChanged->store(true, std::memory_order_release);
+                cancelled->store(true, std::memory_order_release);
+            }
             if (jobs)
                 jobs->reportProgress(jobId, std::clamp(progress, 0.0, 1.0));
         },
-        [jobs, revision, content, acceptedContent, temporary, jobId, owner, format,
+        [jobs, revision, content, acceptedContent, contentChanged, temporary, jobId, owner, format,
          overwriteExisting](EngineJobResult result) {
             if (!jobs)
                 return;
             const auto currentRevision =
                 revision ? revision->load(std::memory_order_acquire) : INITIAL_REVISION;
+            if (contentChanged->load(std::memory_order_acquire)) {
+                jobs->fail(jobId,
+                           {ErrorCode::Conflict,
+                            "project content changed while the render was running",
+                            {}},
+                           currentRevision);
+                return;
+            }
             if (result.status == EngineJobResultStatus::Cancelled) {
                 jobs->fail(jobId, {ErrorCode::Cancelled, "render was cancelled", {}},
                            currentRevision);
                 return;
             }
             if (result.status != EngineJobResultStatus::Succeeded) {
-                jobs->fail(jobId, {ErrorCode::InternalError, "offline render failed", {}},
+                jobs->fail(jobId,
+                           {ErrorCode::InternalError,
+                            withReason("offline render failed", result.error),
+                            {}},
                            currentRevision);
                 return;
             }
@@ -1160,8 +1183,9 @@ HandlerResult tracksFreeze(MagdaApi& api, const juce::var& input, const RequestC
                     jobId,
                     {result.status == EngineJobResultStatus::Cancelled ? ErrorCode::Cancelled
                                                                        : ErrorCode::InternalError,
-                     result.status == EngineJobResultStatus::Cancelled ? "freeze was cancelled"
-                                                                       : "freeze render failed",
+                     result.status == EngineJobResultStatus::Cancelled
+                         ? juce::String("freeze was cancelled")
+                         : withReason("freeze render failed", result.error),
                      {}},
                     currentRevision);
             }
@@ -1400,6 +1424,49 @@ static Error projectFileError(ProjectFileOperationStatus status,
     return {ErrorCode::InternalError, "project file operation failed", {}, details};
 }
 
+/// What the request asked the loader to tolerate, kept for the refusal message.
+struct ProjectOpenPolicies {
+    bool allowMissingMedia = false;
+    bool allowUnavailableDevices = false;
+    bool autosaveFails = true;
+};
+
+/// Names the policy field that blocked an open, so the caller need not try each in turn.
+static Error projectOpenError(const ProjectFileOperationResult& result,
+                              const ProjectOpenPolicies& policies) {
+    auto error = projectFileError(result.status, result);
+    if (result.status != ProjectFileOperationStatus::Conflict)
+        return error;
+    juce::StringArray reasons;
+    juce::Array<juce::var> blockedBy;
+    if (result.missingMediaCount > 0 && !policies.allowMissingMedia) {
+        reasons.add(juce::String(result.missingMediaCount) +
+                    " media file(s) are missing; pass missingMediaPolicy \"allow\" to open "
+                    "without them");
+        blockedBy.add("missingMediaPolicy");
+    }
+    if (result.unavailableDeviceCount > 0 && !policies.allowUnavailableDevices) {
+        reasons.add(juce::String(result.unavailableDeviceCount) +
+                    " device(s) are not available here; pass unavailableDevicePolicy \"allow\" "
+                    "to open without them");
+        blockedBy.add("unavailableDevicePolicy");
+    }
+    // The loader reports its remaining refusals alike, so each possible one is named.
+    if (reasons.isEmpty()) {
+        if (policies.autosaveFails) {
+            reasons.add("an autosave of this project may exist while autosavePolicy is \"fail\" "
+                        "(pass \"recover\" or \"ignore\")");
+            blockedBy.add("autosavePolicy");
+        }
+        reasons.add("the open session may have unsaved changes (dirtyPolicy \"discard\" drops "
+                    "them) or was edited while the file loaded (send the request again)");
+        blockedBy.add("dirtyPolicy");
+    }
+    error.message += ": " + reasons.joinIntoString("; ");
+    error.details.getDynamicObject()->setProperty("blockedBy", blockedBy);
+    return error;
+}
+
 HandlerResult projectOpen(MagdaApi& api, const juce::var& input, const RequestContext& context) {
     if (context.jobs == nullptr)
         return HandlerResult::fail(ErrorCode::InternalError, "project job service is unavailable");
@@ -1441,11 +1508,14 @@ HandlerResult projectOpen(MagdaApi& api, const juce::var& input, const RequestCo
     for (const auto& device : api.devices().getCatalog())
         options.availableDeviceCatalogIds.push_back(device.catalogId);
     options.cancelled = cancelled;
+    const ProjectOpenPolicies policies{options.allowMissingMedia, options.allowUnavailableDevices,
+                                       options.autosavePolicy == ProjectOpenAutosavePolicy::Fail};
 
     auto jobs = context.jobsOwner;
     auto revision = context.revisionOwner;
     project.openProjectAsync(
-        *source, std::move(options), [jobs, revision, jobId](ProjectFileOperationResult result) {
+        *source, std::move(options),
+        [jobs, revision, jobId, policies](ProjectFileOperationResult result) {
             if (!jobs)
                 return;
             const auto currentRevision =
@@ -1453,7 +1523,7 @@ HandlerResult projectOpen(MagdaApi& api, const juce::var& input, const RequestCo
             if (result.status == ProjectFileOperationStatus::Succeeded) {
                 jobs->complete(jobId, projectFileJobResult(result), currentRevision);
             } else {
-                jobs->fail(jobId, projectFileError(result.status, result), currentRevision);
+                jobs->fail(jobId, projectOpenError(result, policies), currentRevision);
             }
         });
 
@@ -1509,10 +1579,15 @@ HandlerResult projectSaveAs(MagdaApi& api, const juce::var& input, const Request
                 return;
             const auto currentRevision =
                 revision ? revision->load(std::memory_order_acquire) : INITIAL_REVISION;
-            if (result.status == ProjectFileOperationStatus::Succeeded)
+            if (result.status == ProjectFileOperationStatus::Succeeded) {
                 jobs->complete(jobId, projectFileJobResult(result), currentRevision);
-            else
-                jobs->fail(jobId, projectFileError(result.status, result), currentRevision);
+                return;
+            }
+            auto failure = projectFileError(result.status, result);
+            if (result.status == ProjectFileOperationStatus::Conflict)
+                failure.message += ": the destination now exists; pass overwritePolicy "
+                                   "\"replace\" to overwrite it";
+            jobs->fail(jobId, std::move(failure), currentRevision);
         });
 
     const auto job = context.jobs->get(jobId, context.clientId, context.scopes, error);
@@ -1524,7 +1599,9 @@ HandlerResult projectSave(MagdaApi& api, const juce::var&, const RequestContext&
         return HandlerResult::fail(ErrorCode::Conflict,
                                    "project has no save target; use Save As in MAGDA first");
     if (!api.project().saveProject())
-        return HandlerResult::fail(ErrorCode::InternalError, "project save failed");
+        return HandlerResult::fail(
+            ErrorCode::InternalError,
+            withReason("project save failed", api.project().lastSaveError()));
     return HandlerResult::unchanged(projectStatus(api.project()));
 }
 
@@ -5417,7 +5494,9 @@ HandlerResult joinByRender(MagdaApi& api, const std::vector<ClipId>& ids,
             if (result.status == EngineJobResultStatus::Cancelled)
                 return refuse({ErrorCode::Cancelled, "join was cancelled", {}});
             if (result.status != EngineJobResultStatus::Succeeded)
-                return refuse({ErrorCode::InternalError, "join render failed", {}});
+                return refuse({ErrorCode::InternalError,
+                               withReason("join render failed", result.error),
+                               {}});
             Error lookup;
             const auto job = jobs->get(jobId, owner, allScopes(), lookup);
             if (!job ||

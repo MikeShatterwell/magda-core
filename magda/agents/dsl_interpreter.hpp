@@ -261,8 +261,11 @@ class Interpreter {
     double barsToTime(double bar) const;
     double barsToBeats(double bars) const;
 
+    static constexpr int kMaxFunctionDepth = 16;
+
     MagdaApi& api_;
     InterpreterContext ctx_;
+    int functionDepth_ = 0;
 };
 
 /** @brief True if @p text contains at least one DSL statement head (track( / filter( /

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <ranges>
 
@@ -16,6 +17,7 @@
 #include "exec/EngineSession.hpp"
 #include "exec/PlanValues.hpp"
 #include "io/PrefetchThread.hpp"
+#include "magda/daw/api/live_edits.hpp"
 #include "magda/daw/audio/AudioThumbnailManager.hpp"
 #include "magda/daw/audio/DeviceMeters.hpp"
 #include "magda/daw/audio/MidiBridge.hpp"
@@ -221,9 +223,28 @@ class EngineHostPublishTest final : public juce::UnitTest {
         magda::test::runWithCleanJuceState(
             [this] { testTheMeterStoreIsEmptiedAtAProjectBoundary(); });
         magda::test::runWithCleanJuceState([this] { testMacroAndLaneEditsAskForAPublish(); });
+        magda::test::runWithCleanJuceState([this] { testEngineWritebackIsNotAPlayerEdit(); });
     }
 
   private:
+    void testEngineWritebackIsNotAPlayerEdit() {
+        beginTest("What the engine writes back for a finished load does not protect its track");
+
+        using magda::remote::LiveEdits;
+        LiveEdits live;
+        live.showUntil = LiveEdits::Clock::now() + std::chrono::seconds(30);
+        expect(live.visible(), "The strip is up, as it is for 30 s after a devices.add");
+        {
+            const juce::ScopedValueSetter<bool> engineWrite(LiveEdits::engineWriteback, true);
+            live.touched(7);
+        }
+        expect(live.accept({7}), "The agent can still edit the track it added a plugin to");
+        expect(!LiveEdits::engineWriteback, "The flag ends with the write");
+
+        live.touched(7);
+        expect(!live.accept({7}), "The player's own edit still protects it");
+    }
+
     void testLanesSplitBySection() {
         beginTest("Clip lanes split the model's two sections apart");
 

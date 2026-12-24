@@ -28,6 +28,9 @@ class LiveEdits {
     enum class Mode { running, paused, stopped, conflict };
 
     static inline thread_local LiveEdits* active = nullptr;
+    // True while the engine writes back what a plugin reported (a finished load, a read
+    // state): the notification is not the player editing, even when an agent's edit caused it.
+    static inline thread_local bool engineWriteback = false;
     Mode mode = Mode::running;
     std::optional<int> highlight;
     std::set<int> targetTracks, targetClips;
@@ -105,7 +108,7 @@ class LiveEdits {
     }
 
     void touched(int track) {
-        if (!applying && visible())
+        if (!applying && !engineWriteback && visible())
             protectedTracks.insert(track);
     }
 

@@ -735,6 +735,11 @@ class EngineSession {
     /// object its retirement.
     RuntimeStateIds lastModelIds_;
 
+    /// The parameter table last published and the delta that led to it, which the next values
+    /// publish extends (ParamTableDelta). Publishing thread.
+    std::shared_ptr<const ParamTable> publishedParams_;
+    std::shared_ptr<const ParamTableDelta> publishedDelta_;
+
     /// This thread's own handle on the rendering epoch. Held because the
     /// next publish prepares against it: the differ needs the plan it was
     /// built for, and whatever survives is shared with it rather than

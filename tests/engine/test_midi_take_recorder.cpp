@@ -666,6 +666,127 @@ TEST_CASE("A first pass that did not start on the loop is a lead-in, not a take"
             CHECK(note.noteNumber != 60);
 }
 
+TEST_CASE("A take that rolled into the loop keeps its first run through it as a pass",
+          "[engine][io][record][midi][2462]") {
+    constexpr int kLoopSamples = kBeatSamples * 4;
+
+    // A beat of run-up, then the loop: a note in the run-up, one on the loop's
+    // second beat the first time through, one on its third the second time.
+    const std::vector<Played> played{
+        noteOn(500, 60),
+        noteOff(1000, 60),
+        noteOn(kBeatSamples * 2, 62),
+        noteOff((kBeatSamples * 2) + 500, 62),
+        noteOn(kBeatSamples + kLoopSamples + (kBeatSamples * 2), 64),
+        noteOff(kBeatSamples + kLoopSamples + (kBeatSamples * 2) + 500, 64),
+    };
+
+    SECTION("cut where the loop starts") {
+        Rig rig(takeOf());
+        rig.loop(1.0, 5.0);
+        rig.schedule(played);
+        rig.play(0.0);
+        rig.run(kBeatSamples + (kLoopSamples * 2));
+
+        const auto take = rig.finish();
+        REQUIRE(take.clip.takes.size() == 2);
+        CHECK(take.clip.currentTakeIndex == 1);
+        CHECK(take.startBeat == Catch::Approx(1.0));
+        CHECK(take.lengthBeats == Catch::Approx(4.0));
+
+        REQUIRE(take.clip.takes[0].notes.size() == 1);
+        CHECK(take.clip.takes[0].notes[0].noteNumber == 62);
+        CHECK(take.clip.takes[0].notes[0].startBeat == Catch::Approx(1.0));
+
+        REQUIRE(take.clip.takes[1].notes.size() == 1);
+        CHECK(take.clip.takes[1].notes[0].noteNumber == 64);
+        CHECK(take.clip.takes[1].notes[0].startBeat == Catch::Approx(2.0));
+    }
+
+    SECTION("and it plays when the stop cut the second pass short") {
+        Rig rig(takeOf());
+        rig.loop(1.0, 5.0);
+        rig.schedule(played);
+        rig.play(0.0);
+        rig.run(kBeatSamples + kLoopSamples + kBeatSamples);
+
+        const auto take = rig.finish();
+        REQUIRE(take.clip.takes.size() == 2);
+        CHECK(take.clip.currentTakeIndex == 0);
+
+        REQUIRE(take.active.notes.size() == 1);
+        CHECK(take.active.notes[0].noteNumber == 62);
+        CHECK(take.active.notes[0].startBeat == Catch::Approx(1.0));
+    }
+
+    SECTION("but a take that never wrapped is one clip from where it began") {
+        Rig rig(takeOf());
+        rig.loop(1.0, 5.0);
+        rig.schedule(played);
+        rig.play(0.0);
+        rig.run(kBeatSamples * 3);
+
+        const auto take = rig.finish();
+        CHECK(take.clip.takes.empty());
+        CHECK(take.startBeat == Catch::Approx(0.0));
+        CHECK(take.lengthBeats == Catch::Approx(3.0));
+
+        REQUIRE(take.active.notes.size() == 2);
+        CHECK(take.active.notes[0].noteNumber == 60);
+        CHECK(take.active.notes[0].startBeat == Catch::Approx(0.125));
+        CHECK(take.active.notes[1].startBeat == Catch::Approx(2.0));
+    }
+}
+
+TEST_CASE("A note in a later loop pass is read at the tempo it was played at",
+          "[engine][io][record][midi][2462]") {
+    SECTION("with a slower tempo after the loop") {
+        // The loop is two seconds at 120; a second into its second pass is
+        // beat 2 again, not a beat of the 60 the timeline has past its end.
+        constexpr int kLoopSamples = kBeatSamples * 4;
+
+        Rig rig(takeOf(),
+                TempoMap({{0.0, 120.0, 0.0f}, {4.0, 120.0, 0.0f}, {4.0, 60.0, 0.0f}},
+                         {{0.0, 4, 4}}));
+        rig.loop(0.0, 4.0);
+        rig.schedule({noteOn(kLoopSamples + 8000, 64), noteOff(kLoopSamples + 10000, 64)});
+        rig.play();
+        rig.run(kLoopSamples * 2);
+
+        const auto take = rig.finish();
+        REQUIRE(take.clip.takes.size() == 2);
+        REQUIRE(take.clip.takes[1].notes.size() == 1);
+        CHECK(take.clip.takes[1].notes[0].startBeat == Catch::Approx(2.0));
+        CHECK(take.clip.takes[1].notes[0].lengthBeats == Catch::Approx(0.5));
+    }
+
+    SECTION("with a tempo change inside the loop") {
+        // Two beats at 120 and two at 60: three seconds a pass.
+        constexpr int kLoopSamples = 24000;
+
+        Rig rig(takeOf(), halvedAtBeatTwo());
+        rig.loop(0.0, 4.0);
+        rig.schedule({
+            noteOn(kLoopSamples + kBeatSamples, 64),
+            noteOff(kLoopSamples + kBeatSamples + 2000, 64),
+            noteOn(kLoopSamples + 16000, 67),
+            noteOff(kLoopSamples + 20000, 67),
+        });
+        rig.play();
+        rig.run(kLoopSamples * 2);
+
+        const auto take = rig.finish();
+        REQUIRE(take.clip.takes.size() == 2);
+        REQUIRE(take.clip.takes[1].notes.size() == 2);
+        CHECK(take.clip.takes[1].notes[0].startBeat == Catch::Approx(1.0));
+        CHECK(take.clip.takes[1].notes[0].lengthBeats == Catch::Approx(0.5));
+
+        // A second into the half-speed stretch, and half a second long.
+        CHECK(take.clip.takes[1].notes[1].startBeat == Catch::Approx(3.0));
+        CHECK(take.clip.takes[1].notes[1].lengthBeats == Catch::Approx(0.5));
+    }
+}
+
 TEST_CASE("A take starts where the count-in ends", "[engine][io][record][midi][2462]") {
     Rig rig(takeOf());
     rig.schedule({noteOn(kBeatSamples, 60), noteOff(kBeatSamples + 500, 60),

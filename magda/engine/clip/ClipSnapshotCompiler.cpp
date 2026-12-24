@@ -118,6 +118,7 @@ ClipSnapshot compileClipSnapshot(const std::vector<ClipLane>& lanes,
         }
 
         const auto audibleSpans = computeAudibleSpans(arrangement);
+        const LaneFades laneFades(arrangement);
 
         for (const auto& clip : arrangement) {
             const auto label = clipLabel(lane.trackId, clip.id);
@@ -148,7 +149,10 @@ ClipSnapshot compileClipSnapshot(const std::vector<ClipLane>& lanes,
                 midi.fold.clipStartBeat = clip.placement.startBeat;
                 midi.fold.trimOffsetBeats = std::max(0.0, clip.midiTrimOffset);
                 midi.fold.offsetBeats = clip.midiOffset;
-                midi.fold.loopEnabled = clip.loopEnabled && clip.loopLengthBeats > 0.0;
+                midi.fold.loopEnabled = clip.loopEnabled && isLoopLength(clip.loopLengthBeats);
+                if (clip.loopEnabled && clip.loopLengthBeats > 0.0 && !midi.fold.loopEnabled)
+                    snapshot.diagnostics.push_back(
+                        label + "has a loop too short to repeat, it plays without looping");
                 midi.fold.loopStartBeats = clip.loopStartBeats;
                 midi.fold.loopLengthBeats = clip.loopLengthBeats;
 
@@ -194,7 +198,7 @@ ClipSnapshot compileClipSnapshot(const std::vector<ClipLane>& lanes,
 
             // The rule is the model's, the seconds are this map's. Which edge a
             // crossfade covers, and over which beats, comes from
-            // effectiveFadesIn; how long those beats last is then asked of the
+            // LaneFades; how long those beats last is then asked of the
             // tempo map, like every other span here, rather than of one bpm
             // reading. Two clips that start under different tempos would
             // otherwise be told different lengths for the one overlap they
@@ -203,8 +207,7 @@ ClipSnapshot compileClipSnapshot(const std::vector<ClipLane>& lanes,
             // The clamp is the model's too, applied to the exact seconds: a
             // clip too short for both its fades scales them to fit rather than
             // playing fades that outrun it.
-            const auto fades =
-                effectiveFadesIn(arrangement, clip.id, tempoMap.bpmAt(clip.placement.startBeat));
+            const auto fades = laneFades.of(clip, tempoMap.bpmAt(clip.placement.startBeat));
             const auto& primary = audioEventRef(clip);
 
             const auto crossfadeSeconds = [&tempoMap](const CrossfadeInfo& overlap) {
@@ -455,8 +458,11 @@ ClipSnapshot compileClipSnapshot(const std::vector<ClipLane>& lanes,
                                                   ? lane.captureRevisions.at(clip.id)
                                                   : 0};
             slot.lengthBeats = clip.sessionCycleBeats(tempoMap.bpmAt(0.0));
-            if (clip.loopEnabled)
+            if (clip.loopEnabled && isLoopLength(slot.lengthBeats))
                 slot.loopBeats = slot.lengthBeats;
+            else if (clip.loopEnabled && slot.lengthBeats > 0.0)
+                snapshot.diagnostics.push_back(
+                    label + "has a cycle too short to repeat, its slot plays once");
             slot.follow = compileFollow(clip);
             slot.audio = std::move(compiled.tracks.front().audio);
             slot.midi = std::move(compiled.tracks.front().midi);

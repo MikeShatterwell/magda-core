@@ -187,6 +187,7 @@ class CountingStretcher final : public magda::engine::ClipStretcher {
     void process(juce::dsp::AudioBlock<const float> input, double, double,
                  juce::dsp::AudioBlock<float> output) override {
         ++processes;
+        longestInput = std::max(longestInput, input.getNumSamples());
 
         for (std::size_t channel = 0; channel < output.getNumChannels(); ++channel)
             for (std::size_t sample = 0; sample < output.getNumSamples(); ++sample)
@@ -198,6 +199,7 @@ class CountingStretcher final : public magda::engine::ClipStretcher {
     int primes = 0;
     int resets = 0;
     int processes = 0;
+    std::size_t longestInput = 0;
 
     /// What @ref prime answers, so a voice can be asked what it does about a
     /// prime the reader came up short on.
@@ -882,6 +884,32 @@ TEST_CASE("A speed ramp changes the speed rather than the gain", "[engine][clip]
     REQUIRE(rig.at(kBlockSize - 1) == approx(1.0, 1e-3));
 }
 
+TEST_CASE("The slow end of a long speed ramp has no holes in it", "[engine][clip][stretch]") {
+    // A ramp this long has cells near its zero-speed end that cross no whole source sample.
+    // It opens half its length into the file, which this rig's stream has read before the
+    // clip starts only inside its first 65536 samples: it never takes up a cue.
+    Rig rig;
+    rig.lane.audio.push_back(clipOver(1, blocks(100, 800), 0));
+
+    auto& clip = rig.lane.audio.front();
+    clip.fadeInSeconds = 2.5;
+    clip.fadeInBeats = clip.fadeInSeconds * kBeatsPerSecond;
+    clip.fadeInBehaviour = 1;
+
+    rig.give(1, 1, std::make_unique<ConstantReader>());
+    rig.publish();
+    rig.rollTo(100);
+
+    for (auto block = 0; block < 6; ++block) {
+        auto lowest = 1.0f;
+        for (auto sample = 0; sample < kBlockSize; ++sample)
+            lowest = std::min(lowest, rig.at(sample));
+        CAPTURE(block);
+        CHECK(lowest == approx(1.0, 1e-3));
+        rig.advance();
+    }
+}
+
 TEST_CASE("A speed ramp reads the file at a rate that climbs to unity", "[engine][clip][stretch]") {
     Rig rig;
     rig.lane.audio.push_back(clipOver(1, blocks(100, 400), 0));
@@ -960,6 +988,34 @@ TEST_CASE("A voice primes the stretcher it is handed, and the one that replaces 
     // And a jump primes whatever is in place, as before.
     render(second, 200, false);
     CHECK(second.primes == 2);
+}
+
+TEST_CASE("A cell past the rate ceiling is handed a cell's reading, not the block's",
+          "[engine][clip][stretch]") {
+    magda::engine::ClipVoice voice;
+    voice.prepare(context());
+
+    // Twenty-four times the file's own tempo, which only auto tempo can ask for.
+    auto clip = clipOver(1, blocks(0, 400), 0);
+    auto& event = clip.events.front();
+    event.autoTempo = true;
+    event.interpBpm = 5.0;
+
+    PrefetchStream stream(std::make_unique<CountingReader>(), context(), {8192, 8});
+
+    juce::AudioBuffer<float> scratch(2, magda::engine::stretchScratchSamples(kBlockSize));
+    juce::AudioBuffer<float> out(2, kBlockSize);
+    scratch.clear();
+    out.clear();
+
+    CountingStretcher stretcher;
+    for (auto block = 10; block < 14; ++block)
+        voice.render(clip, event, blockFrom(blockTime(block), block > 10), stream, &stretcher, 0,
+                     juce::dsp::AudioBlock<float>(scratch), juce::dsp::AudioBlock<float>(out));
+
+    CHECK(stretcher.processes > 0);
+    CHECK(stretcher.longestInput > static_cast<std::size_t>(magda::engine::kStretchCellSamples));
+    CHECK(stretcher.longestInput <= static_cast<std::size_t>(magda::engine::stretchPushSamples()));
 }
 
 TEST_CASE("An auto tempo ratio past what a stretcher will run at stays inside its buffers",

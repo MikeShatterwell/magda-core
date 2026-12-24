@@ -97,6 +97,28 @@ class TempProject {
     juce::File file_;
 };
 
+// Calls back into the manager from execute(), the way a render command's modal
+// progress window can when it pumps the message loop and the user presses Ctrl+Z.
+class ReentrantCommand : public magda::UndoableCommand {
+  public:
+    ReentrantCommand(bool& undoRan, bool& redoRan) : undoRan_(undoRan), redoRan_(redoRan) {}
+
+    void execute() override {
+        undoRan_ = magda::UndoManager::getInstance().undo();
+        redoRan_ = magda::UndoManager::getInstance().redo();
+    }
+
+    void undo() override {}
+
+    juce::String getDescription() const override {
+        return "Reentrant";
+    }
+
+  private:
+    bool& undoRan_;
+    bool& redoRan_;
+};
+
 // Tests establish a known-clean checkpoint through the same save path used by
 // the application. This also hands the shared singleton back clean so later
 // project-boundary tests cannot raise a modal unsaved-changes prompt.
@@ -301,4 +323,116 @@ TEST_CASE("A background save keeps edits made during the write unsaved", "[proje
     }
 
     saveToCleanState(file);
+}
+
+TEST_CASE("Edits of one value merge only within one gesture", "[project][undo]") {
+    auto& undoManager = magda::UndoManager::getInstance();
+    TempProject tempProject;
+    saveToCleanState(tempProject.file());
+    undoManager.clearHistory();
+
+    std::uint32_t nowMs = 1000;
+    undoManager.setMergeClockForTests([&nowMs] { return nowMs; });
+    const juce::ScopeGuard restoreClock{[&undoManager] { undoManager.setMergeClockForTests({}); }};
+    const auto window = magda::UndoManager::kMergeWindowMs;
+
+    int value = 0;
+    const auto setValue = [&undoManager, &value](int newValue) {
+        undoManager.executeCommand(std::make_unique<MergeableValueCommand>(value, newValue));
+    };
+
+    SECTION("a continuous drag is one undo step, however long it lasts") {
+        setValue(1);
+        for (int step = 2; step <= 5; ++step) {
+            nowMs += window;
+            setValue(step);
+        }
+        REQUIRE(value == 5);
+
+        REQUIRE(undoManager.undo());
+        CHECK(value == 0);
+        CHECK_FALSE(undoManager.canUndo());
+    }
+
+    SECTION("a second drag after a pause is its own undo step") {
+        setValue(1);
+        nowMs += 100;
+        setValue(2);
+        nowMs += window + 1;
+        setValue(3);
+        nowMs += 100;
+        setValue(4);
+
+        REQUIRE(undoManager.undo());
+        CHECK(value == 2);
+        REQUIRE(undoManager.undo());
+        CHECK(value == 0);
+        CHECK_FALSE(undoManager.canUndo());
+    }
+
+    SECTION("the millisecond counter wrapping does not split a drag") {
+        nowMs = 0xFFFFFFF0u;
+        setValue(1);
+        nowMs += 0x20u;
+        setValue(2);
+
+        REQUIRE(undoManager.undo());
+        CHECK(value == 0);
+        CHECK_FALSE(undoManager.canUndo());
+    }
+
+    saveToCleanState(tempProject.file());
+    undoManager.clearHistory();
+}
+
+TEST_CASE("Undo and redo wait for the command in progress", "[project][undo]") {
+    auto& undoManager = magda::UndoManager::getInstance();
+    TempProject tempProject;
+    saveToCleanState(tempProject.file());
+    undoManager.clearHistory();
+
+    // One step to undo and one to redo, so either call would have something to do.
+    int first = 0;
+    int second = 0;
+    undoManager.executeCommand(std::make_unique<MergeableValueCommand>(first, 1));
+    undoManager.executeCommand(std::make_unique<MergeableValueCommand>(second, 1));
+    REQUIRE(undoManager.undo());
+    REQUIRE(first == 1);
+    REQUIRE(second == 0);
+    REQUIRE(undoManager.canUndo());
+    REQUIRE(undoManager.canRedo());
+
+    SECTION("from inside a command's execute") {
+        bool undoRan = true;
+        bool redoRan = true;
+        undoManager.executeCommand(std::make_unique<ReentrantCommand>(undoRan, redoRan));
+        CHECK_FALSE(undoRan);
+        CHECK_FALSE(redoRan);
+        CHECK(first == 1);
+        CHECK(second == 0);
+    }
+
+    SECTION("while a compound operation is open") {
+        undoManager.beginCompoundOperation("Compound");
+        undoManager.executeCommand(std::make_unique<NoOpCommand>());
+        CHECK_FALSE(undoManager.undo());
+        CHECK_FALSE(undoManager.redo());
+        CHECK(first == 1);
+        CHECK(second == 0);
+        undoManager.endCompoundOperation();
+
+        // The compound is the newest step; the one before it is still there.
+        REQUIRE(undoManager.undo());
+        REQUIRE(undoManager.undo());
+        CHECK(first == 0);
+    }
+
+    SECTION("and work again after a command throws") {
+        REQUIRE_THROWS(undoManager.executeCommand(std::make_unique<ThrowingCommand>()));
+        REQUIRE(undoManager.undo());
+        CHECK(first == 0);
+    }
+
+    saveToCleanState(tempProject.file());
+    undoManager.clearHistory();
 }

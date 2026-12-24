@@ -488,3 +488,40 @@ TEST_CASE("AutomationExecutor: values are clamped into [0, 1]", "[automation][ex
         REQUIRE(p.value <= Approx(1.0));
     }
 }
+
+TEST_CASE("AutomationExecutor: a huge cycle count writes a bounded number of points",
+          "[automation][executor][shape][hardening]") {
+    resetState();
+    auto trackId = makeTrack("T");
+    SelectionManager::getInstance().selectTrack(trackId);
+
+    AutomationParser parser;
+    MagdaApiLive api;
+    AutomationExecutor exec(api);
+    REQUIRE(exec.execute(parseOrFail(parser, "AUTO square start=0 end=8 cycles=50000 target=pan")));
+
+    auto lanes = AutomationManager::getInstance().getLanesForTrack(trackId);
+    REQUIRE(lanes.size() == 1);
+    auto* lane = AutomationManager::getInstance().getLane(lanes[0]);
+    REQUIRE(lane != nullptr);
+    // The point a new lane starts with, 1024 cycles at two points each, and the closing anchor.
+    REQUIRE(lane->absolutePoints.size() == 2050);
+}
+
+TEST_CASE("AutomationParser: inf, nan and overflowing numbers parse to finite values",
+          "[automation][parser][hardening]") {
+    AutomationParser p;
+    auto ir = parseOrFail(p, "AUTO sin start=0 end=8 min=nan max=inf cycles=inf target=volume\n"
+                             "AUTO freeform points=(nan,inf)(2,0.5) target=volume");
+    REQUIRE(ir.size() == 2);
+
+    const auto& shape = std::get<AutoShapeOp>(ir[0].payload);
+    CHECK(shape.minV == 0.0);
+    CHECK(shape.maxV == 0.0);
+    CHECK(shape.cycles == 0.0);
+
+    const auto& freeform = std::get<AutoFreeformOp>(ir[1].payload);
+    REQUIRE(freeform.points.size() == 2);
+    CHECK(freeform.points[0].beat == 0.0);
+    CHECK(freeform.points[0].value == 0.0);
+}

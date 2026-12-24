@@ -458,6 +458,7 @@ DeviceId TrackManager::addDeviceToChainByPath(const ChainNodePath& chainPath,
 
 void TrackManager::removeDeviceFromChain(TrackId trackId, RackId rackId, ChainId chainId,
                                          DeviceId deviceId) {
+    const AutomationFollowsChain automation(*this, trackId);
     if (auto* chain = getChain(trackId, rackId, chainId)) {
         auto& elements = chain->elements;
         auto it = std::find_if(elements.begin(), elements.end(), [deviceId](const ChainElement& e) {
@@ -989,6 +990,7 @@ std::vector<ChainElement> TrackManager::copyChainElements(
 
 bool TrackManager::insertFlatSectionDeviceByPath(const ChainNodePath& devicePath, DeviceInfo device,
                                                  int index) {
+    const AutomationFollowsChain automation(*this, devicePath.trackId);
     auto* track = getTrack(devicePath.trackId);
     if (track == nullptr || device.id == INVALID_DEVICE_ID)
         return false;
@@ -1064,6 +1066,7 @@ RackId TrackManager::addRackDevice(const ChainNodePath& chainPath, const DeviceI
 bool TrackManager::insertChainElementsByPath(const ChainNodePath& destinationChainPath,
                                              std::vector<ChainElement> elements, int insertIndex,
                                              bool reassignIds) {
+    const AutomationFollowsChain automation(*this, destinationChainPath.trackId);
     auto* destinationElements = getElementContainerForChainPath(*this, destinationChainPath);
     if (destinationElements == nullptr || elements.empty())
         return false;
@@ -1220,6 +1223,7 @@ int TrackManager::getChainElementIndex(const ChainNodePath& elementPath) {
 }
 
 void TrackManager::removeDeviceFromChainByPath(const ChainNodePath& devicePath) {
+    const AutomationFollowsChain automation(*this, devicePath.trackId);
     auto removeFromFlatSection = [&](std::vector<PostFxChainElement>& elements) {
         DeviceId id = devicePath.getDeviceId();
         auto it = std::find_if(elements.begin(), elements.end(),
@@ -2582,6 +2586,8 @@ void TrackManager::removeRackFromChainByPath(const ChainNodePath& rackPath) {
         chainPath.steps.push_back(rackPath.steps[i]);
     }
 
+    const AutomationFollowsChain automation(*this, rackPath.trackId);
+
     // Get the parent chain using path-based lookup
     if (auto* chain = getChainFromPath(*this, chainPath)) {
         auto& elements = chain->elements;
@@ -2642,14 +2648,38 @@ void TrackManager::editSidechain(DeviceId targetDevice,
     }
 }
 
+void TrackManager::editSidechain(const ChainNodePath& ownerPath,
+                                 const std::function<void(SidechainConfig&)>& edit) {
+    auto* device = getDeviceInChainByPath(ownerPath);
+    if (device == nullptr)
+        return;
+    edit(device->sidechain);
+    notifyDevicePropertyChanged(ownerPath);
+    notifyDeviceModifiersChanged(ownerPath.trackId);
+}
+
+namespace {
+
+void writeSidechainSource(SidechainConfig& sidechain, TrackId sourceTrack,
+                          SidechainConfig::Type type) {
+    if (!sidechain.isConfigured())
+        sidechain.tapPoint = ModTapPoint::PostFx;
+    sidechain.type = type;
+    sidechain.sourceTrackId = sourceTrack;
+    sidechain.enabled = true;
+}
+
+void writeSidechainNoteRange(SidechainConfig& sidechain, int lowNote, int highNote) {
+    sidechain.noteLow = std::clamp(std::min(lowNote, highNote), 0, 127);
+    sidechain.noteHigh = std::clamp(std::max(lowNote, highNote), 0, 127);
+}
+
+}  // namespace
+
 void TrackManager::setSidechainSource(DeviceId targetDevice, TrackId sourceTrack,
                                       SidechainConfig::Type type) {
     editSidechain(targetDevice, [&](SidechainConfig& sidechain) {
-        if (!sidechain.isConfigured())
-            sidechain.tapPoint = ModTapPoint::PostFx;
-        sidechain.type = type;
-        sidechain.sourceTrackId = sourceTrack;
-        sidechain.enabled = true;
+        writeSidechainSource(sidechain, sourceTrack, type);
     });
 }
 
@@ -2681,8 +2711,7 @@ void TrackManager::setSidechainLowPass(DeviceId targetDevice, bool enabled, floa
 
 void TrackManager::setSidechainNoteRange(DeviceId targetDevice, int lowNote, int highNote) {
     editSidechain(targetDevice, [&](SidechainConfig& sidechain) {
-        sidechain.noteLow = std::clamp(std::min(lowNote, highNote), 0, 127);
-        sidechain.noteHigh = std::clamp(std::max(lowNote, highNote), 0, 127);
+        writeSidechainNoteRange(sidechain, lowNote, highNote);
     });
 }
 
@@ -2690,6 +2719,52 @@ void TrackManager::clearSidechain(DeviceId targetDevice) {
     // The whole source, the fields that shape it included: a slot that is not
     // keyed off anything is not still trimming and monitoring a key.
     editSidechain(targetDevice, [](SidechainConfig& sidechain) { sidechain = {}; });
+}
+
+void TrackManager::setSidechainSource(const ChainNodePath& devicePath, TrackId sourceTrack,
+                                      SidechainConfig::Type type) {
+    editSidechain(devicePath, [&](SidechainConfig& sidechain) {
+        writeSidechainSource(sidechain, sourceTrack, type);
+    });
+}
+
+void TrackManager::setSidechainTapPoint(const ChainNodePath& devicePath, ModTapPoint tapPoint) {
+    editSidechain(devicePath, [&](SidechainConfig& sidechain) { sidechain.tapPoint = tapPoint; });
+}
+
+void TrackManager::setSidechainGainDb(const ChainNodePath& devicePath, float gainDb) {
+    editSidechain(devicePath, [&](SidechainConfig& sidechain) { sidechain.gainDb = gainDb; });
+}
+
+void TrackManager::setSidechainListen(const ChainNodePath& devicePath, bool listen) {
+    editSidechain(devicePath, [&](SidechainConfig& sidechain) { sidechain.listen = listen; });
+}
+
+void TrackManager::setSidechainHighPass(const ChainNodePath& devicePath, bool enabled,
+                                        float cutoffHz) {
+    editSidechain(devicePath, [&](SidechainConfig& sidechain) {
+        sidechain.highPassEnabled = enabled;
+        sidechain.highPassHz = cutoffHz;
+    });
+}
+
+void TrackManager::setSidechainLowPass(const ChainNodePath& devicePath, bool enabled,
+                                       float cutoffHz) {
+    editSidechain(devicePath, [&](SidechainConfig& sidechain) {
+        sidechain.lowPassEnabled = enabled;
+        sidechain.lowPassHz = cutoffHz;
+    });
+}
+
+void TrackManager::setSidechainNoteRange(const ChainNodePath& devicePath, int lowNote,
+                                         int highNote) {
+    editSidechain(devicePath, [&](SidechainConfig& sidechain) {
+        writeSidechainNoteRange(sidechain, lowNote, highNote);
+    });
+}
+
+void TrackManager::clearSidechain(const ChainNodePath& devicePath) {
+    editSidechain(devicePath, [](SidechainConfig& sidechain) { sidechain = {}; });
 }
 
 void TrackManager::setRackSidechainSource(const ChainNodePath& rackPath, TrackId sourceTrack,

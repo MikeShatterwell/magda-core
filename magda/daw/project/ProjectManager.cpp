@@ -54,6 +54,9 @@ static const LegacyMediaSubdir kLegacyMediaSubdirs[] = {
 // Written into the media root when a fold actually moves something, so a later
 // load can tell where a file went instead of guessing from its name (#2170).
 static const char* const kMediaMovesFile = ".magda-media-moves.json";
+// Left in a temp media folder some files could not be moved out of, naming the media folder
+// of the project that still plays them, so the stale sweep spares it.
+static const char* const kMediaKeptForFile = ".magda-kept-for";
 static const char* const kTempRootDir = "MAGDA";
 static const char* const kTempPrefix = "UnsavedProject_";
 static constexpr int kStaleTempDays = 7;
@@ -566,8 +569,16 @@ bool ProjectManager::saveProjectAs(const juce::File& file, MediaTransfer transfe
     auto targetMediaDir = actualFile.getParentDirectory().getChildFile(mediaDirName);
     ensureMediaSubdirectories(targetMediaDir);
 
-    if (oldMediaDir != juce::File() && oldMediaDir != targetMediaDir && oldMediaDir.isDirectory()) {
-        migrateMediaFiles(oldMediaDir, targetMediaDir, transfer);
+    // Files an earlier save of this project could not move are tried again first.
+    if (unmovedMediaGeneration_ == projectGeneration_ && unmovedMediaDir_ != targetMediaDir &&
+        unmovedMediaDir_.isDirectory() &&
+        migrateMediaFiles(unmovedMediaDir_, targetMediaDir, MediaTransfer::Move) == 0)
+        unmovedMediaDir_ = juce::File();
+
+    if (oldMediaDir != juce::File() && oldMediaDir != targetMediaDir && oldMediaDir.isDirectory() &&
+        migrateMediaFiles(oldMediaDir, targetMediaDir, transfer) > 0) {
+        unmovedMediaDir_ = oldMediaDir;
+        unmovedMediaGeneration_ = projectGeneration_;
     }
 
     if (requiresV1ProjectCopy() &&
@@ -659,7 +670,8 @@ void ProjectManager::saveProjectInBackground(
     // Only a plain re-save is moved off the thread: media migration and v1 copies stay synchronous.
     if (!isProjectOpen_ || requiresV1ProjectCopy() || file.getFullPathName().isEmpty() ||
         !file.getParentDirectory().isDirectory() || saveTargetFor(file) != file ||
-        mediaDirectory_ != mediaDir) {
+        mediaDirectory_ != mediaDir ||
+        (unmovedMediaGeneration_ == projectGeneration_ && unmovedMediaDir_ != juce::File())) {
         const bool saved = saveProject();
         if (onDone)
             onDone(saved, saved ? juce::String() : lastError_);
@@ -1618,10 +1630,10 @@ void ProjectManager::ensureMediaSubdirectories(const juce::File& mediaRoot) {
     }
 }
 
-void ProjectManager::migrateMediaFiles(const juce::File& oldDir, const juce::File& newDir,
-                                       MediaTransfer transfer) {
+int ProjectManager::migrateMediaFiles(const juce::File& oldDir, const juce::File& newDir,
+                                      MediaTransfer transfer) {
     if (!oldDir.isDirectory() || oldDir == newDir)
-        return;
+        return 0;
 
     // Uniquify rather than skip: the .mgd is written from the relinked model at
     // the end of this same save, so a file that lands under a new name is
@@ -1643,11 +1655,26 @@ void ProjectManager::migrateMediaFiles(const juce::File& oldDir, const juce::Fil
         return it == moves.end() ? juce::String() : it->second;
     });
 
-    // Remove old temp directory if it's empty or under the temp root. A copy
-    // leaves everything it read where it was.
-    if (transfer == MediaTransfer::Move && isManagedTempMediaDirectory(oldDir)) {
+    // A copy leaves everything it read where it was.
+    if (transfer != MediaTransfer::Move || !isManagedTempMediaDirectory(oldDir))
+        return 0;
+
+    // A file that failed to move is still the one the project plays: it and its folder stay.
+    const auto marker = oldDir.getChildFile(kMediaKeptForFile);
+    int left = 0;
+    for (const auto* subdir : kMediaSubdirs)
+        left += oldDir.getChildFile(subdir).findChildFiles(juce::File::findFiles, true).size();
+    for (const auto& legacy : kLegacyMediaSubdirs)
+        left += oldDir.getChildFile(legacy.from).findChildFiles(juce::File::findFiles, true).size();
+    if (left == 0) {
         oldDir.deleteRecursively();
+        return 0;
     }
+    marker.replaceWithText(newDir.getFullPathName());
+    juce::Logger::writeToLog("[save] " + juce::String(left) +
+                             " media file(s) could not be moved to " + newDir.getFullPathName() +
+                             " and stay in " + oldDir.getFullPathName());
+    return left;
 }
 
 void ProjectManager::foldLegacyMediaDirectories(const juce::File& mediaRoot) {
@@ -1727,6 +1754,10 @@ void ProjectManager::cleanupStaleTempDirectories(const juce::File& protectedDire
             if (protectedDirectory != juce::File() && dir == protectedDirectory)
                 continue;
             if (retainedMedia.contains(dir.getFullPathName()))
+                continue;
+            // Files a save could not move out, while the project they belong to still exists.
+            if (const auto keptFor = dir.getChildFile(kMediaKeptForFile).loadFileAsString().trim();
+                juce::File::isAbsolutePath(keptFor) && juce::File(keptFor).isDirectory())
                 continue;
             if (dir.getLastModificationTime() < cutoff)
                 dir.deleteRecursively();

@@ -159,6 +159,9 @@ class DrumGridClipContent : public MidiEditorContent, private juce::Timer {
     int selectedRowNote_ = -1;
     static std::set<int> collapsedGroups_;
     void refreshPadRowNames();
+    /// Each pad's kit role, hidden rows included; headers and row order follow from them.
+    std::vector<juce::String> kitRoles() const;
+    std::vector<juce::String> builtRoles_;
     void findDrumGrid();
     /// The pad device on the edited clip's track, or null.
     const magda::DeviceInfo* padDevice() const;

@@ -13,6 +13,8 @@
 
 #include "devices/faust/CompiledEffect.hpp"
 #include "devices/faust/CompiledOversampler.hpp"
+#include "devices/faust/effects/Deharsh.hpp"
+#include "devices/faust/effects/MultibandDistortion.hpp"
 #include "faust/dsp/dsp.h"
 #include "faust/gui/UI.h"
 #include "faust/gui/meta.h"
@@ -455,4 +457,136 @@ TEST_CASE("The oversampling factor is the host's state, and absent is Off",
     twiceAtMost.setOversamplingFactor(4);
     CHECK(twiceAtMost.oversamplingFactor() == 2);
     device.setHost(nullptr);
+}
+
+namespace {
+
+/// White noise in +-@p peak that is the same on every platform.
+std::vector<float> lcgNoise(int length, float peak) {
+    std::vector<float> noise(static_cast<size_t>(length));
+    std::uint32_t state = 1;
+    for (auto& sample : noise) {
+        state = state * 1664525u + 1013904223u;
+        sample = (static_cast<float>(state >> 8) / 8388608.0f - 1.0f) * peak;
+    }
+    return noise;
+}
+
+/// A sawtooth of harmonics under 20 kHz, so nothing in it is an alias.
+std::vector<float> sawtooth(double hz, int length) {
+    std::vector<float> saw(static_cast<size_t>(length));
+    for (int i = 0; i < length; ++i) {
+        double sum = 0.0;
+        for (int harmonic = 1; harmonic * hz < 20000.0; ++harmonic)
+            sum += std::sin(2.0 * std::numbers::pi * harmonic * hz * i / kSampleRate) / harmonic;
+        saw[static_cast<size_t>(i)] = static_cast<float>(0.25 * sum);
+    }
+    return saw;
+}
+
+/// An RBJ peaking filter over @p samples: the resonance a suppressor is for.
+std::vector<float> resonate(const std::vector<float>& samples, double hz, double gainDb, double q) {
+    const double a = std::pow(10.0, gainDb / 40.0);
+    const double w = 2.0 * std::numbers::pi * hz / kSampleRate;
+    const double alpha = std::sin(w) / (2.0 * q);
+    const double b0 = 1.0 + alpha * a, b1 = -2.0 * std::cos(w), b2 = 1.0 - alpha * a;
+    const double a0 = 1.0 + alpha / a, a2 = 1.0 - alpha / a;
+
+    std::vector<float> out(samples.size());
+    double x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0;
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const double x = samples[i];
+        const double y = (b0 * x + b1 * x1 + b2 * x2 - b1 * y1 - a2 * y2) / a0;
+        x2 = x1;
+        x1 = x;
+        y2 = y1;
+        y1 = y;
+        out[i] = static_cast<float>(y);
+    }
+    return out;
+}
+
+/// Power in DFT bins [@p first, @p last] of the last @p length samples, in dB.
+double bandDb(const std::vector<float>& samples, int first, int last, int length) {
+    double power = 0.0;
+    for (int bin = first; bin <= last; ++bin) {
+        const double level = binLevel(samples, bin, length);
+        power += level * level;
+    }
+    return 10.0 * std::log10(std::max(power, 1.0e-24));
+}
+
+/// How often the second half of @p samples jumps, per second.
+double stepsPerSecond(const std::vector<float>& samples, double sampleRate) {
+    const auto from = samples.size() / 2;
+    int steps = 0;
+    for (auto i = from + 1; i < samples.size(); ++i)
+        steps += std::abs(samples[i] - samples[i - 1]) > 1.0e-3f ? 1 : 0;
+    return steps * sampleRate / static_cast<double>(samples.size() - from - 1);
+}
+
+}  // namespace
+
+TEST_CASE("The resonance suppressor leaves the harmonics of a clean note alone",
+          "[deharsh][dsp]") {
+    // Ten-hertz bins over the last tenth of a second, so each harmonic sits on one.
+    constexpr int kWindow = 4800;
+    for (const int hz : {440, 880}) {
+        faust::Deharsh device;
+        prepare(device);
+        const Signal input{sawtooth(hz, static_cast<int>(kSampleRate))};
+        const auto output = render(device, input);
+
+        // Measured against the dB mean of its neighbours every harmonic stood 20 dB proud, and
+        // each one inside the 0.8 to 12 kHz band lost about 12 dB at the default settings.
+        for (const int harmonic : {5, 10}) {
+            const int bin = harmonic * hz / 10;
+            INFO(hz << " Hz, harmonic " << harmonic);
+            CHECK(dB(binLevel(output.front(), bin, kWindow)) >
+                  dB(binLevel(input.front(), bin, kWindow)) - 1.0);
+        }
+        CHECK(device.getPeakReductionDb() < 1.0f);
+    }
+}
+
+TEST_CASE("The resonance suppressor still cuts a resonance standing out of noise",
+          "[deharsh][dsp]") {
+    // Two-hertz bins over the last half second.
+    constexpr int kWindow = 24000;
+    const Signal input{resonate(lcgNoise(2 * static_cast<int>(kSampleRate), 0.3f), 3200.0, 18.0,
+                                20.0)};
+    faust::Deharsh device;
+    prepare(device);
+    const auto output = render(device, input);
+
+    // 3160 to 3240 Hz around the peak, and 6000 to 6100 Hz where nothing stands out.
+    CHECK(bandDb(output.front(), 1580, 1620, kWindow) <
+          bandDb(input.front(), 1580, 1620, kWindow) - 3.0);
+    CHECK(bandDb(output.front(), 3000, 3050, kWindow) >
+          bandDb(input.front(), 3000, 3050, kWindow) - 1.0);
+}
+
+TEST_CASE("Bitcrush holds for the same time at every sample rate", "[multiband-distortion][dsp]") {
+    using Distortion = faust::MultibandDistortion;
+    const auto crushRate = [](double sampleRate) {
+        Distortion device;
+        prepare(device, sampleRate);
+        // Every band crushing at full drive, so the output only moves when a hold ends.
+        for (int band = 0; band < Distortion::kBandCount; ++band) {
+            device.setParameterValue(Distortion::bandSlot(band, Distortion::kBandModeOffset), 1.0f);
+            device.setParameterValue(Distortion::bandSlot(band, Distortion::kBandDriveOffset),
+                                     1.0f);
+        }
+        const Signal input{lcgNoise(static_cast<int>(sampleRate), 0.3f)};
+        return stepsPerSecond(render(device, input).front(), sampleRate);
+    };
+
+    // Full drive holds 15 samples at 48 kHz, 3200 holds a second; counted in samples at
+    // 96 kHz that came out an octave up.
+    const auto at48k = crushRate(48000.0);
+    const auto at96k = crushRate(96000.0);
+    CHECK(at48k > 2500.0);
+    CHECK(at48k < 3300.0);
+    CHECK(at96k > at48k * 0.8);
+    CHECK(at96k < at48k * 1.25);
 }

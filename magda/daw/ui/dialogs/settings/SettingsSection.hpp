@@ -56,6 +56,13 @@ class SettingsSection {
     virtual void writeTo(Config& config) {
         juce::ignoreUnused(config);
     }
+    /**
+     * @brief writeTo() @p config, then put back every value the user left alone.
+     *
+     * The window is non-modal, so a control nobody touched can hold a value that has
+     * since changed elsewhere; writing it would revert that change.
+     */
+    void writeEditsTo(Config& config);
     /** @brief Act on the saved edits (reload a language, rescale the UI...). */
     virtual void commit(const Config& before) {
         juce::ignoreUnused(before);
@@ -87,6 +94,9 @@ class SettingsSection {
 
     /** @brief Leaf values that differ between two Config::toVar() trees. */
     static int countDifferences(const juce::var& a, const juce::var& b);
+    /** @brief @p after, with each leaf that @p base and @p edited agree on taken from @p before. */
+    static juce::var keepUnedited(const juce::var& after, const juce::var& before,
+                                  const juce::var& base, const juce::var& edited);
 
   private:
     SettingsSectionId id_;

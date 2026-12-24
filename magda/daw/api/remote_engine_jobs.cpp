@@ -42,7 +42,8 @@ class RenderWork final : public std::enable_shared_from_this<RenderWork> {
             const EngineJobResult result{cancelled || rendered.error.equalsIgnoreCase("cancelled")
                                              ? EngineJobResultStatus::Cancelled
                                          : rendered.success ? EngineJobResultStatus::Succeeded
-                                                            : EngineJobResultStatus::Failed};
+                                                            : EngineJobResultStatus::Failed,
+                                         rendered.error};
             {
                 const std::scoped_lock lock(self->mutex_);
                 self->result_ = result;

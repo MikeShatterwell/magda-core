@@ -59,6 +59,20 @@ constexpr float kWetLevelCeiling = 0.999f;
 /// The slots in front of a plugin's own: dry, then wet.
 constexpr int kWrapperParameterCount = 2;
 
+/// Kontakt names its automation slots after the preset call returns, with no event; a
+/// library can take about 25 s to load, so its names are re-read for this long after one.
+constexpr double kLateNamingWindowMs = 60000.0;
+
+/// Past that window a describe re-reads Kontakt at most this often: a patch loaded in its
+/// own browser can rename slots with no event, and a batch of writes describes twice each.
+constexpr double kLateNamingRecheckMs = 5000.0;
+
+/// How long a render block waits for a state read or write to let go of the plugin.
+constexpr int kRenderWaitMs = 10000;
+
+/// How long a capture waits for a render's own block to carry a queued edit.
+constexpr int kRenderFenceWaitMs = 200;
+
 /// The model's description of the parameter at plan slot @p index, or none.
 /// Both buckets, since the wrapper pair shares the plugin's index space.
 std::optional<magda::ParameterInfo> modelParameterAt(const magda::DeviceInfo& device, int index) {
@@ -638,6 +652,12 @@ bool EngineExternalDevice::editsFenced() const {
 }
 
 bool EngineExternalDevice::fenceParameterEdits() {
+    // Lent to a render, its next block carries the edit: a block run here would advance
+    // the plugin by one the bounce never asked for. Past the wait the render is idle.
+    if (offlineRender_.load(std::memory_order_acquire) && isRendered())
+        for (int waited = 0; waited < kRenderFenceWaitMs && !editsFenced(); ++waited)
+            juce::Thread::sleep(1);
+
     const juce::ScopedLock lock(instance_->getCallbackLock());
     if (applyParameterEdits())
         edits_->wakeHost();
@@ -813,7 +833,10 @@ void EngineExternalDevice::writeParameters(const magda::engine::DeviceParams& pa
 
         // Recorded whatever the entry resolved to: a lane playing over a slot
         // is what makes the plugin's own report of it unwanted (#2633).
-        edits_->driven[at].store(params.drivenAt(entry), std::memory_order_relaxed);
+        // Stored only when it moves: an idle table would dirty a line the message thread reads.
+        if (const auto driven = params.drivenAt(entry);
+            edits_->driven[at].load(std::memory_order_relaxed) != driven)
+            edits_->driven[at].store(driven, std::memory_order_relaxed);
 
         const auto& mapping = parameters_[at];
         const auto values = params.valuesAt(entry);
@@ -1089,12 +1112,36 @@ void EngineExternalDevice::process(magda::engine::DeviceBlock& block) {
     // mid-transaction passes through, its releases kept for the next block.
     // Parameter writes are inside the gate so a capture's chunk and parameter
     // values agree.
+    if (offlineRender_.load(std::memory_order_acquire) && !renderWaitSpent_) {
+        // A render has no deadline, so it waits: a state read mid-bounce would
+        // otherwise take this plugin's blocks, note-ons included, out of the file.
+        auto& lock = instance_->getCallbackLock();
+        for (int waited = 0; waited < kRenderWaitMs; ++waited) {
+            lock.enter();
+            if (!instance_->isSuspended()) {
+                processHeld(block);
+                lock.exit();
+                return;
+            }
+
+            lock.exit();
+            juce::Thread::sleep(1);
+        }
+
+        renderWaitSpent_ = true;
+    }
+
     const juce::ScopedTryLock guard(instance_->getCallbackLock());
     if (!guard.isLocked() || instance_->isSuspended()) {
         holdReleases(block);
         return;
     }
 
+    renderWaitSpent_ = false;
+    processHeld(block);
+}
+
+void EngineExternalDevice::processHeld(magda::engine::DeviceBlock& block) {
     // One-off edits before the table, so a slot both carry ends on the table's value.
     const auto editsApplied = applyParameterEdits();
     writeParameters(block.params);
@@ -1280,10 +1327,19 @@ void EngineExternalDevice::reportEveryParameter() {
 
 magda::HostParameters EngineExternalDevice::describeParameters() const {
     const auto stale = catalogStale_.exchange(false, std::memory_order_acq_rel);
-    // Kontakt can finish naming slots after the preset call returns. Re-read
-    // JUCE's view even without a second program event. The format can still
-    // cache values, so this does not prove that a write changed the audio.
-    if (stale || !catalog_.has_value() || instance_->getName().startsWithIgnoreCase("Kontakt")) {
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (stale || !catalog_.has_value())
+        catalogSettlesAtMs_ = now + kLateNamingWindowMs;
+
+    // Kontakt can finish naming slots after the preset call returns, with no second
+    // event: re-read on every call while a patch can be settling, then at a slow pace.
+    // The format can still cache values, so this does not prove a write changed the audio.
+    const bool settling =
+        (now < catalogSettlesAtMs_ || now - catalogReadAtMs_ > kLateNamingRecheckMs) &&
+        instance_->getName().startsWithIgnoreCase("Kontakt");
+    if (stale || !catalog_.has_value() || settling) {
+        catalogReadAtMs_ = now;
+
         // Over the slots writes go through, not a fresh hostParameterOrder():
         // a plugin re-flagging what is automatable would shift every slot after it.
         std::vector<juce::AudioProcessorParameter*> order;

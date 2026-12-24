@@ -567,7 +567,8 @@ void ProjectSerializer::read(const ser::ObjectReader& raw, ClipInfo& outClip, do
     in.optional("midiTrimOffset", outClip.midiTrimOffset);
     if (outClip.isMidi()) {
         in.optional("loopStartBeats", outClip.loopStartBeats);
-        in.optional("loopLengthBeats", outClip.loopLengthBeats);
+        if (in.optional("loopLengthBeats", outClip.loopLengthBeats))
+            outClip.loopLengthBeats = ser::loadedLoopLength(outClip.loopLengthBeats);
         if (const auto midi = in.optionalObject("midi"))
             readMidiContent(*midi, outClip.midi());
     }

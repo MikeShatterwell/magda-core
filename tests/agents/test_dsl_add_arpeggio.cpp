@@ -749,3 +749,131 @@ TEST_CASE("add_arpeggio - new=true creates separate track", "[dsl][arpeggio][tra
     auto notes2 = getNotesByBeat(clip2);
     REQUIRE(notes2[0].first == 57);  // A3
 }
+
+// ============================================================================
+// Model-written numbers (m4-api-1, m4-api-2)
+// ============================================================================
+
+TEST_CASE("dsl - random() with a non-numeric argument is an error, not an exception",
+          "[dsl][hardening]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    bool result = true;
+    REQUIRE_NOTHROW(result = interp.execute("track(name=\"Test\", type=\"midi\")"
+                                            ".clip.new(bar=random(min, max), length_bars=4)"));
+    REQUIRE_FALSE(result);
+    REQUIRE(juce::String(interp.getError()).contains("random() arguments must be numbers"));
+
+    REQUIRE_NOTHROW(result = interp.execute("track(name=\"Test\", type=\"midi\")"
+                                            ".clip.new(bar=random(\"1e999\", 4), length_bars=4)"));
+    REQUIRE_FALSE(result);
+}
+
+TEST_CASE("dsl - random() with an out-of-int-range bound still returns a value",
+          "[dsl][hardening]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    REQUIRE(interp.execute("track(name=\"Test\", type=\"midi\")"
+                           ".clip.new(bar=1, length_bars=4)"
+                           ".notes.add(pitch=C4, beat=0, length=1,"
+                           " velocity=random(\"99999999999\", \"99999999999\"))"));
+    const auto* clip = getFirstClip(TrackManager::getInstance().getTracks()[0].id);
+    REQUIRE(clip != nullptr);
+    REQUIRE(clip->midiNotes.size() == 1);
+    REQUIRE(clip->midiNotes[0].velocity == 127);
+}
+
+TEST_CASE("dsl - deeply nested function calls are refused", "[dsl][hardening]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    std::string nested = "1";
+    for (int i = 0; i < 64; ++i)
+        nested = "random(" + nested + ", 2)";
+    const std::string code = "track(name=\"Test\", type=\"midi\").clip.new(bar=" + nested +
+                             ", length_bars=4)";
+    REQUIRE_FALSE(interp.execute(code.c_str()));
+    REQUIRE(juce::String(interp.getError()).contains("nested too deeply"));
+}
+
+TEST_CASE("dsl - a non-finite clip length is rejected", "[dsl][hardening]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    REQUIRE_FALSE(interp.execute("track(name=\"Test\", type=\"midi\")"
+                                 ".clip.new(bar=1, length_bars=\"nan\")"));
+    REQUIRE_FALSE(interp.execute("track(name=\"Test\", type=\"midi\")"
+                                 ".clip.new(bar=1, length_bars=\"1e999\")"));
+    for (const auto& track : TrackManager::getInstance().getTracks())
+        REQUIRE(ClipManager::getInstance().getClipsOnTrack(track.id).empty());
+}
+
+TEST_CASE("add_arpeggio - a fill of more than the note cap is rejected whole",
+          "[dsl][arpeggio][error][hardening]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    REQUIRE(interp.execute("track(name=\"Test\", type=\"midi\").clip.new(bar=1, length_bars=64)"));
+    // 100 beats at 0.01 is 10000 notes.
+    REQUIRE_FALSE(interp.execute(
+        "track(name=\"Test\").notes.add_arpeggio(root=C4, quality=major, beat=0, step=0.01,"
+        " beats=100)"));
+    REQUIRE(juce::String(interp.getError()).contains("more than 4096 notes"));
+
+    const auto* clip = getFirstClip(TrackManager::getInstance().getTracks()[0].id);
+    REQUIRE(clip != nullptr);
+    REQUIRE(clip->midiNotes.empty());
+}
+
+TEST_CASE("add_arpeggio - non-finite step and beats are rejected", "[dsl][arpeggio][error]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    REQUIRE(interp.execute("track(name=\"Test\", type=\"midi\").clip.new(bar=1, length_bars=4)"));
+    REQUIRE_FALSE(interp.execute(
+        "track(name=\"Test\").notes.add_arpeggio(root=C4, quality=major, beat=0, step=\"nan\","
+        " beats=4)"));
+    REQUIRE_FALSE(interp.execute(
+        "track(name=\"Test\").notes.add_arpeggio(root=C4, quality=major, beat=0, step=0.5,"
+        " beats=\"inf\")"));
+}
+
+TEST_CASE("dsl - transpose by more digits than an int holds pins to the MIDI range",
+          "[dsl][hardening]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    REQUIRE(interp.execute("track(name=\"Test\", type=\"midi\")"
+                           ".clip.new(bar=1, length_bars=4)"
+                           ".notes.add(pitch=C4, beat=0, length=1)"
+                           ".notes.transpose(semitones=99999999999)"));
+    const auto* clip = getFirstClip(TrackManager::getInstance().getTracks()[0].id);
+    REQUIRE(clip != nullptr);
+    REQUIRE(clip->midiNotes.size() == 1);
+    REQUIRE(clip->midiNotes[0].noteNumber == 127);
+}
+
+TEST_CASE("dsl - quantize to a zero grid is rejected", "[dsl][hardening]") {
+    resetState();
+    magda::MagdaApiLive api;
+    dsl::Interpreter interp(api);
+
+    REQUIRE(interp.execute("track(name=\"Test\", type=\"midi\")"
+                           ".clip.new(bar=1, length_bars=4)"
+                           ".notes.add(pitch=C4, beat=0.3, length=1)"));
+    REQUIRE_FALSE(interp.execute("track(name=\"Test\").notes.quantize(grid=0)"));
+
+    const auto* clip = getFirstClip(TrackManager::getInstance().getTracks()[0].id);
+    REQUIRE(clip != nullptr);
+    REQUIRE(clip->midiNotes.size() == 1);
+    REQUIRE(clip->midiNotes[0].startBeat == Catch::Approx(0.3));
+}

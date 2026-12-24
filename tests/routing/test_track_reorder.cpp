@@ -123,6 +123,100 @@ TEST_CASE("GroupTracksCommand / UngroupTrackCommand round-trip", "[tracks][group
     UndoManager::getInstance().clearHistory();
 }
 
+TEST_CASE("Redoing a group makes it under the id the first run gave it", "[tracks][group][undo]") {
+    // A redo grouped again under a new id, so the redo of every later step that
+    // named the group (a device on it, a fader move) found nothing.
+    ReorderFixture fx;
+    auto& undo = UndoManager::getInstance();
+    undo.clearHistory();
+    auto a = fx.tm().createTrack("A", TrackType::Media);
+    auto b = fx.tm().createTrack("B", TrackType::Media);
+
+    undo.executeCommand(std::make_unique<GroupTracksCommand>(std::vector<TrackId>{a, b}, "G"));
+    const auto group = fx.tm().getTrack(a)->parentId;
+    REQUIRE(group != INVALID_TRACK_ID);
+
+    REQUIRE(undo.undo());
+    REQUIRE(fx.tm().getTrack(group) == nullptr);
+    REQUIRE(undo.redo());
+
+    REQUIRE(fx.tm().getTrack(group) != nullptr);
+    CHECK(fx.tm().getTrack(group)->childIds == std::vector<TrackId>{a, b});
+    CHECK(fx.tm().getTrack(a)->parentId == group);
+
+    // The counter stays above the reused id.
+    const auto next = fx.tm().createTrack("C", TrackType::Media);
+    CHECK(next > group);
+    undo.clearHistory();
+}
+
+TEST_CASE("Undoing an ungroup puts the same group back", "[tracks][group][undo]") {
+    // Undo grouped the children again: a new id, no devices, default mix and
+    // colour, and nothing at all when the group had held a single track.
+    ReorderFixture fx;
+    auto& undo = UndoManager::getInstance();
+    undo.clearHistory();
+    auto a = fx.tm().createTrack("A", TrackType::Media);
+    auto b = fx.tm().createTrack("B", TrackType::Media);
+    auto c = fx.tm().createTrack("C", TrackType::Media);
+
+    const auto group = fx.tm().groupTracks({a, b}, "G");
+    REQUIRE(group != INVALID_TRACK_ID);
+    const auto intoGroup = "track:" + juce::String(group);
+    fx.tm().setTrackVolume(group, 0.5f);
+    fx.tm().setTrackColour(group, juce::Colours::orange);
+    DeviceInfo busEffect;
+    busEffect.name = "Bus Effect";
+    busEffect.pluginId = "delay";
+    busEffect.format = PluginFormat::Internal;
+    const auto deviceId = fx.tm().addDeviceToTrack(group, busEffect);
+    REQUIRE(deviceId != INVALID_DEVICE_ID);
+    fx.tm().setTrackAudioOutput(c, intoGroup);
+
+    SECTION("with its id, mix, colour, devices and what was routed into it") {
+        const auto topLevel = fx.tm().getTopLevelTracks();
+
+        undo.executeCommand(std::make_unique<UngroupTrackCommand>(group));
+        REQUIRE(fx.tm().getTrack(group) == nullptr);
+        CHECK(fx.tm().getTrack(a)->parentId == INVALID_TRACK_ID);
+        CHECK(fx.tm().getTrack(c)->audioOutputDevice == "master");
+
+        REQUIRE(undo.undo());
+        const auto* restored = fx.tm().getTrack(group);
+        REQUIRE(restored != nullptr);
+        CHECK(restored->name == "G");
+        CHECK(restored->childIds == std::vector<TrackId>{a, b});
+        CHECK(restored->volume == 0.5f);
+        CHECK(restored->colour == juce::Colours::orange);
+        REQUIRE(fx.tm().getChainElements(group).size() == 1);
+        CHECK(getDevice(fx.tm().getChainElements(group).front()).id == deviceId);
+        CHECK(fx.tm().getTrack(a)->parentId == group);
+        CHECK(fx.tm().getTrack(b)->parentId == group);
+        CHECK(fx.tm().getTrack(a)->audioOutputDevice == intoGroup);
+        CHECK(fx.tm().getTrack(c)->audioOutputDevice == intoGroup);
+        CHECK(fx.tm().getTopLevelTracks() == topLevel);
+
+        REQUIRE(undo.redo());
+        CHECK(fx.tm().getTrack(group) == nullptr);
+        CHECK(fx.tm().getTopLevelTracks() == std::vector<TrackId>{a, b, c});
+    }
+
+    SECTION("when it held a single track") {
+        fx.tm().removeTrackFromGroup(b);
+        REQUIRE(fx.tm().getTrack(group)->childIds == std::vector<TrackId>{a});
+
+        undo.executeCommand(std::make_unique<UngroupTrackCommand>(group));
+        REQUIRE(fx.tm().getTrack(group) == nullptr);
+
+        REQUIRE(undo.undo());
+        REQUIRE(fx.tm().getTrack(group) != nullptr);
+        CHECK(fx.tm().getTrack(group)->childIds == std::vector<TrackId>{a});
+        CHECK(fx.tm().getTrack(a)->parentId == group);
+        CHECK(fx.tm().getTrack(b)->parentId == INVALID_TRACK_ID);
+    }
+    undo.clearHistory();
+}
+
 TEST_CASE("getTrackSiblingPosition is 1-based among siblings", "[tracks][reorder]") {
     ReorderFixture fx;
     auto a = fx.tm().createTrack("A", TrackType::Media);

@@ -270,8 +270,15 @@ class ClipMidiSource final : public EngineMidiSource {
     int activeCount_ = 0;
 
     /// The snapshot the last block ran against, by identity. What a swap is
-    /// detected by, and the only thing that makes the reconcile run.
+    /// detected by, and the only thing that makes the reconcile run. The serial
+    /// with the address, which the allocator hands to a later snapshot.
     const ClipSnapshot* lastSnapshot_ = nullptr;
+    std::uint64_t lastSerial_ = 0;
+
+    void sawSnapshot(const ClipSnapshot* snapshot) {
+        lastSnapshot_ = snapshot;
+        lastSerial_ = snapshot != nullptr ? snapshot->serial : 0;
+    }
 
     int bytesUsed_ = 0;
 

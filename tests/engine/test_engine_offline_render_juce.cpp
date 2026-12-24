@@ -254,11 +254,31 @@ class EngineOfflineRenderTest final : public juce::UnitTest {
         magda::test::runWithCleanJuceState([this] { testNormalisedOpusRender(); });
         magda::test::runWithCleanJuceState([this] { testBorrowedDeviceStartsClean(); });
         magda::test::runWithCleanJuceState([this] { testDeclaredTail(); });
+        magda::test::runWithCleanJuceState([this] { testCancelledRenderLeavesTheDestination(); });
         magda::test::runWithCleanJuceState([this] { testFreezeRendersUpToTheFader(); });
         magda::test::runWithCleanJuceState([this] { testStemsRenderEachTrackAlone(); });
+        magda::test::runWithCleanJuceState([this] { testOpenRenderIsVisibleToAutosave(); });
     }
 
   private:
+    void testOpenRenderIsVisibleToAutosave() {
+        beginTest("An open offline render is what an autosave sees before it reads plugins");
+
+        expect(!host::EngineHost::offlineRenderOpen(), "Nothing renders to begin with");
+        {
+            host::EngineHost engineHost;
+            auto outer = engineHost.createOfflineRenderSession(false);
+            expect(host::EngineHost::offlineRenderOpen(), "A session opens it");
+            {
+                auto inner = engineHost.createOfflineRenderSession(false);
+                expect(host::EngineHost::offlineRenderOpen());
+            }
+            expect(host::EngineHost::offlineRenderOpen(), "A nested session leaves it open");
+            outer.reset();
+            expect(!host::EngineHost::offlineRenderOpen(), "The last session closes it");
+        }
+    }
+
     void testMetadataUsesRenderTempoAndRange() {
         beginTest("Metadata follows the render tempo and excludes lead-in and tail");
 
@@ -537,6 +557,38 @@ class EngineOfflineRenderTest final : public juce::UnitTest {
         expectEquals(readBack(file).getNumSamples(),
                      kRangeSamples + static_cast<int>(kSampleRate / 4),
                      "The file is the range and the device's tail");
+    }
+
+    void testCancelledRenderLeavesTheDestination() {
+        beginTest("A cancelled render leaves what was at its destination, and nothing beside it");
+
+        trackPlaying(writeSource("cancelled_source", sine(0.5f, 441.0)));
+
+        const auto folder = scratchDirectory().getChildFile("cancelled");
+        folder.deleteRecursively();
+        folder.createDirectory();
+        const auto file = folder.getChildFile("bounce.wav");
+        file.replaceWithText("yesterday's render");
+
+        for (const auto normalise : {false, true}) {
+            auto request = requestFor(file, 32, magda::OfflineRenderDither::None);
+            request.shouldNormalise = normalise;
+
+            host::EngineHost engineHost;
+            auto session = engineHost.createOfflineRenderSession(false);
+            auto task = session->createTask(request);
+            expect(task != nullptr, "The render has a task");
+            if (task == nullptr)
+                return;
+
+            auto asked = 0;
+            const auto result = task->run([&asked] { return ++asked > 2; }, {});
+            expect(!result.success, "The cancelled render says so");
+            expectEquals(file.loadFileAsString(), juce::String("yesterday's render"),
+                         "The file that was there is untouched");
+            expectEquals(folder.getNumberOfChildFiles(juce::File::findFiles), 1,
+                         "No partial file is left beside it");
+        }
     }
 
     void testFreezeRendersUpToTheFader() {

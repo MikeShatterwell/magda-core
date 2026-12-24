@@ -311,6 +311,12 @@ class PrefetchStream {
     bool retainedActive_ = false;
     std::int64_t retainedEnd_ = 0;
 
+    /// Where the chunk the reader owes next begins, once a seek has been asked
+    /// for. An underrun inside that chunk waits for it: asking again would
+    /// make the one being read stale on arrival.
+    std::int64_t awaitedStart_ = 0;
+    bool awaiting_ = false;
+
     /// Whether anything could have played out of this stream since the last
     /// cue check. What separates a stream waiting to be given somewhere to go
     /// from one already on its way somewhere, which is not the same question as

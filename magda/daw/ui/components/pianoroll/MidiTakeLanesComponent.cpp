@@ -239,12 +239,18 @@ void MidiTakeLanesComponent::mouseDown(const juce::MouseEvent& e) {
         if (lane >= 0)
             menu.addItem(2, "Delete Take " + juce::String(lane + 1), laneCount() > 1);
         menu.addItem(1, "Clear comp", comping);
-        menu.showMenuAsync(juce::PopupMenu::Options(), [this, lane](int r) {
-            if (r == 1 && onCompClear)
-                onCompClear();
-            else if (r == 2 && lane >= 0 && onDeleteTake)
-                onDeleteTake(lane);
-        });
+        menu.showMenuAsync(juce::PopupMenu::Options(),
+                           [safe = juce::Component::SafePointer(this), this, lane,
+                            clipId = clipId_, lanes = laneCount()](int r) {
+                               if (safe == nullptr)
+                                   return;
+                               if (r == 1 && onCompClear)
+                                   onCompClear();
+                               // Only while the lanes are still the ones the menu numbered.
+                               else if (r == 2 && lane >= 0 && clipId_ == clipId &&
+                                        laneCount() == lanes && onDeleteTake)
+                                   onDeleteTake(lane);
+                           });
         return;
     }
     swipeLane_ = laneAtY(e.y);

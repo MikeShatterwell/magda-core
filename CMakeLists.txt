@@ -216,6 +216,9 @@ add_subdirectory(third_party/magda-sdk)
 add_subdirectory(magda/devices)
 
 # LLM API client module (juce_core only)
+# Its HTTP calls could not be interrupted before a reply's first byte, so Stop had to wait them out.
+magda_apply_submodule_patch(${CMAKE_CURRENT_SOURCE_DIR}/third_party/juce-llm
+                            ${CMAKE_CURRENT_SOURCE_DIR}/patches/juce-llm-cancel-http.patch)
 juce_add_module(${CMAKE_CURRENT_SOURCE_DIR}/third_party/juce-llm/juce_llm)
 
 # llama.cpp — embedded local inference. OFF builds a stub whose model loads fail,

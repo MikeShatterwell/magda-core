@@ -550,3 +550,28 @@ TEST_CASE("LuaController unloadScript stops dispatching", "[lua_controller]") {
 
     script.deleteFile();
 }
+
+TEST_CASE("LuaController stops calling a script whose callback never returns",
+          "[lua_controller][limits]") {
+    auto script = writeTempScript(R"(
+        function on_tick(dt)
+          magda.tracks.set_volume(1, 0.5)
+          while true do end
+        end
+    )",
+                                  "lua_controller_endless_tick.lua");
+    MockMagdaApi mock;
+    LuaController controller(mock);
+    REQUIRE(controller.loadScript(script));
+
+    controller.tickForTest(0.02);
+    const auto callsAfterFirst = mock.tracks_.volumeWrites.size();
+    CHECK(callsAfterFirst == 1);
+
+    // A second tick must not run the callback again: it would hold the UI for another 2 s.
+    const auto started = juce::Time::getMillisecondCounter();
+    controller.tickForTest(0.02);
+    CHECK(juce::Time::getMillisecondCounter() - started < 500);
+    CHECK(mock.tracks_.volumeWrites.size() == callsAfterFirst);
+    script.deleteFile();
+}

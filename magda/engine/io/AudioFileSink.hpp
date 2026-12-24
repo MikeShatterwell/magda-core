@@ -129,13 +129,25 @@ class AudioFileSink final : public OfflineRenderSink {
      *
      * Idempotent, and the destructor calls it. False means the render did not
      * reach the disk whole -- a block refused, or a finish that ran out of
-     * space -- and in that case the destination is left exactly as it was.
+     * space -- and in that case the destination is left exactly as it was,
+     * unless keepPartialOnFailure() asked otherwise.
      *
      * A render that was cancelled is not a render that failed: what the sink
      * was handed is written, and a short bounce is the caller's to keep or
      * delete, which is what the render's own contract already says.
      */
     bool close();
+
+    /// For a take, which cannot be played again: a failure still puts what was
+    /// written at the destination. close() reports the failure all the same.
+    void keepPartialOnFailure() {
+        keepsPartial_ = true;
+    }
+
+    /// Whether close() put this sink's file at the destination.
+    bool placed() const {
+        return placed_;
+    }
 
     /// Samples per channel handed to the writer.
     std::int64_t samplesWritten() const {
@@ -192,6 +204,8 @@ class AudioFileSink final : public OfflineRenderSink {
     std::int64_t samplesWritten_ = 0;
     bool failed_ = false;
     bool closed_ = false;
+    bool keepsPartial_ = false;
+    bool placed_ = false;
 };
 
 }  // namespace magda::engine

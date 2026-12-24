@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <limits>
 #include <ranges>
 
 #include "ClipOcclusion.hpp"
@@ -37,6 +39,15 @@ std::vector<const ClipInfo*> laneView(const std::vector<ClipInfo>& clips) {
 
 auto clipWithId(ClipId clipId) {
     return [clipId](const ClipInfo& clip) { return clip.id == clipId; };
+}
+
+// Wider than every tolerance the edge tests use, so the index never hides a neighbour from them.
+constexpr double kReachMarginBeats = 2.0 * kBeatTol;
+
+// The edge tests turn down everything else, and a beat that is not a number cannot be sorted.
+bool canCrossfade(const ClipInfo& clip) {
+    return clip.view == ClipView::Arrangement && clip.isAudio() &&
+           std::isfinite(clip.placement.startBeat) && std::isfinite(clip.placement.endBeat());
 }
 
 }  // namespace
@@ -166,6 +177,41 @@ EffectiveFades effectiveFadesOf(const ClipInfo& clip, const std::vector<const Cl
 EffectiveFades effectiveFadesIn(const std::vector<ClipInfo>& lane, ClipId clipId, double bpm) {
     const auto found = std::ranges::find_if(lane, clipWithId(clipId));
     return found == lane.end() ? EffectiveFades{} : effectiveFadesOf(*found, laneView(lane), bpm);
+}
+
+LaneFades::LaneFades(const std::vector<ClipInfo>& lane)
+    : byStart_(lane | std::views::filter(canCrossfade) | std::views::transform(addressOf) |
+               toStd<std::vector<const ClipInfo*>>()) {
+    std::ranges::stable_sort(byStart_, {}, startBeatOf);
+
+    reach_.reserve(byStart_.size());
+    double reach = -std::numeric_limits<double>::infinity();
+    for (const ClipInfo* clip : byStart_) {
+        reach = std::max(reach, endBeatOf(clip));
+        reach_.push_back(reach);
+    }
+}
+
+EffectiveFades LaneFades::of(const ClipInfo& clip, double bpm) const {
+    const double startB = clip.placement.startBeat;
+    const double endB = clip.placement.endBeat();
+    const double from = std::min(startB, endB) - kReachMarginBeats;
+    const double to = std::max(startB, endB) + kReachMarginBeats;
+
+    // Back from the last clip that starts before this one ends, until nothing earlier reaches it.
+    const auto startsBeforeEnd = [to](const ClipInfo* other) { return startBeatOf(other) < to; };
+    auto index = static_cast<size_t>(std::ranges::partition_point(byStart_, startsBeforeEnd) -
+                                     byStart_.begin());
+    std::vector<const ClipInfo*> reaching;
+    while (index > 0 && reach_[index - 1] > from) {
+        --index;
+        if (endBeatOf(byStart_[index]) > from)
+            reaching.push_back(byStart_[index]);
+    }
+
+    // Address order is lane order, which is what decides between two equal neighbours.
+    std::ranges::sort(reaching, std::less<>{});
+    return effectiveFadesOf(clip, reaching, bpm);
 }
 
 }  // namespace magda

@@ -187,6 +187,7 @@ bool LuaController::loadScript(const juce::File& file) {
     }
 
     rt_ = std::move(rt);
+    scriptLoaded_ = true;
     currentScriptName_ = file.getFileName();
     lastError_ = {};
 
@@ -222,6 +223,7 @@ void LuaController::unloadScript() {
         // dropping the runtime. Errors are logged but don't block teardown.
         callOptionalNullary("on_unload");
     }
+    scriptLoaded_ = false;
     rt_.reset();
     currentScriptName_ = {};
     lastError_ = {};
@@ -249,6 +251,9 @@ juce::String LuaController::lastError() const {
 
 void LuaController::onRawMidi(const juce::String& deviceId, const juce::String& deviceName,
                               const juce::MidiMessage& msg) {
+    // With nothing to run, a busy controller would only flood the message queue.
+    if (!scriptLoaded_.load(std::memory_order_relaxed))
+        return;
     if (dawInputPort_.isNotEmpty() && !magda::midi::matches(dawInputPort_, deviceId, deviceName))
         return;
 
@@ -276,8 +281,16 @@ void LuaController::tickForTest(double dt) {
     callOnTick(dt);
 }
 
+bool LuaController::scriptCallable() {
+    // A script stopped for running too long would freeze the UI again on every tick and event.
+    if (rt_ != nullptr && !rt_->stopped())
+        return true;
+    scriptLoaded_ = false;
+    return false;
+}
+
 void LuaController::callOptionalNullary(const char* name) {
-    if (rt_ == nullptr)
+    if (!scriptCallable())
         return;
     lua_State* L = rt_->state();
     if (L == nullptr)
@@ -294,6 +307,7 @@ void LuaController::callOptionalNullary(const char* name) {
     int msgHandlerIdx = fnIdx;
     lua_insert(L, msgHandlerIdx);  // stack: [..., msghandler, fn]
 
+    const LuaRuntime::ScopedCallLimits limits(*rt_);
     int rc = lua_pcall(L, /*nargs*/ 0, /*nresults*/ 0, msgHandlerIdx);
     lua_remove(L, msgHandlerIdx);
 
@@ -309,7 +323,7 @@ void LuaController::callOptionalNullary(const char* name) {
 }
 
 void LuaController::callOnTick(double dt) {
-    if (rt_ == nullptr)
+    if (!scriptCallable())
         return;
     lua_State* L = rt_->state();
     if (L == nullptr)
@@ -327,6 +341,7 @@ void LuaController::callOnTick(double dt) {
     lua_insert(L, msgHandlerIdx);  // stack: [..., msghandler, fn]
     lua_pushnumber(L, dt);
 
+    const LuaRuntime::ScopedCallLimits limits(*rt_);
     int rc = lua_pcall(L, /*nargs*/ 1, /*nresults*/ 0, msgHandlerIdx);
     lua_remove(L, msgHandlerIdx);
 
@@ -342,7 +357,7 @@ void LuaController::callOnTick(double dt) {
 }
 
 void LuaController::dispatchToLua(const juce::String& deviceName, const juce::MidiMessage& msg) {
-    if (rt_ == nullptr)
+    if (!scriptCallable())
         return;
 
     lua_State* L = rt_->state();
@@ -365,6 +380,7 @@ void LuaController::dispatchToLua(const juce::String& deviceName, const juce::Mi
     lua_insert(L, msgHandlerIdx);
     // Stack now: [..., msghandler, on_midi, event]
 
+    const LuaRuntime::ScopedCallLimits limits(*rt_);
     int rc = lua_pcall(L, /*nargs*/ 1, /*nresults*/ 0, msgHandlerIdx);
     lua_remove(L, msgHandlerIdx);  // drop the message handler
 

@@ -21,6 +21,7 @@
 #include "../common/SvgButton.hpp"
 #include "../mixer/InputTypeSelector.hpp"
 #include "../mixer/RoutingSelector.hpp"
+#include "HiddenRebuildGate.hpp"
 #include "TrackControlsLayout.hpp"
 #include "TrackControlsPolicy.hpp"
 #include "audio/MidiBridge.hpp"
@@ -299,6 +300,16 @@ class TrackHeadersPanel : public juce::Component,
     double verticalZoom = 1.0;  // Track height multiplier
     ViewMode currentViewMode_ = ViewMode::Arrange;
     TrackNamesSnapshot namesAtBuild_;
+    void rebuildTrackHeaders();
+    void parkedChanged(bool parked);
+    // Headers stay as built while the old UI is parked behind Ruin; index readers flush first.
+    mutable HiddenRebuildGate headerRebuildGate_{*this,
+                                                 [this] {
+                                                     rebuildTrackHeaders();
+                                                     if (onLayoutChanged)
+                                                         onLayoutChanged();
+                                                 },
+                                                 [this](bool parked) { parkedChanged(parked); }};
     MixerLookAndFeel sliderLookAndFeel_;  // Custom look and feel for sliders
     AudioEngine* audioEngine_ = nullptr;  // Reference to audio engine for metering
 

@@ -3,6 +3,10 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <juce_events/juce_events.h>
+
+#include <atomic>
+#include <thread>
 
 #include "magda/agents/generic_sound_design_agent.hpp"
 #include "magda/daw/core/ParameterUtils.hpp"
@@ -115,4 +119,24 @@ TEST_CASE("Sound design retains legacy internal vector slots", "[sound-design][p
     REQUIRE(snapshot.size() == 1);
     CHECK(snapshot[0].described.paramIndex == 1);
     CHECK(snapshot[0].promptName == "Release");
+}
+
+TEST_CASE("Sound design: a message-thread hop that was given up on never runs later",
+          "[sound_design][hardening]") {
+    const juce::ScopedJuceInitialiser_GUI messageThread;
+    std::atomic<bool> stop{true};
+    std::atomic<bool> ran{false};
+    std::atomic<bool> finished{true};
+
+    // This thread is the message thread and is not dispatching, so the hop stays queued.
+    std::thread worker([&] {
+        finished = magda::sound_design_detail::runOnMessageThreadBlocking(stop, [&ran] {
+            ran = true;
+        });
+    });
+    worker.join();
+    CHECK_FALSE(finished.load());
+
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+    CHECK_FALSE(ran.load());
 }

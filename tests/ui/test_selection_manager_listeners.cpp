@@ -6,6 +6,7 @@
 #include "../../magda/daw/core/ClipManager.hpp"
 #include "../../magda/daw/core/SelectionManager.hpp"
 #include "../../magda/daw/core/TrackManager.hpp"
+#include "../../magda/daw/ui/debug/DebugSettings.hpp"
 
 using namespace magda;
 
@@ -179,6 +180,94 @@ TEST_CASE("SelectionManager - track and clip multi-selections are mutually exclu
     tm.clearAllTracks();
 }
 
+TEST_CASE("SelectionManager - a deleted clip leaves the selection, whatever deleted it",
+          "[selection][clips]") {
+    auto& cm = ClipManager::getInstance();
+    auto& tm = TrackManager::getInstance();
+    auto& sm = SelectionManager::getInstance();
+
+    cm.clearAllClips();
+    tm.clearAllTracks();
+    sm.clearSelection();
+
+    const TrackId track = tm.createTrack("Clips", TrackType::Media);
+    const ClipId clipA = cm.createMidiClip(track, 0.0, 2.0, ClipView::Arrangement);
+    const ClipId clipB = cm.createMidiClip(track, 2.0, 2.0, ClipView::Arrangement);
+    const ClipId clipC = cm.createMidiClip(track, 4.0, 2.0, ClipView::Arrangement);
+
+    // ClipManager::deleteClip is what a command, the API, an undo and an agent all end in.
+    SECTION("one of several") {
+        sm.selectClips({clipA, clipB, clipC});
+        cm.deleteClip(clipB);
+        CHECK(sm.getSelectionType() == SelectionType::MultiClip);
+        CHECK(sm.getSelectedClips() == std::unordered_set<ClipId>{clipA, clipC});
+    }
+
+    SECTION("down to one") {
+        sm.selectClips({clipA, clipB});
+        cm.deleteClip(clipB);
+        CHECK(sm.getSelectionType() == SelectionType::Clip);
+        CHECK(sm.getSelectedClip() == clipA);
+        CHECK(sm.getSelectedClips() == std::unordered_set<ClipId>{clipA});
+    }
+
+    SECTION("the only one") {
+        sm.selectClip(clipA);
+        cm.deleteClip(clipA);
+        CHECK(sm.getSelectionType() == SelectionType::None);
+        CHECK(sm.getSelectedClip() == INVALID_CLIP_ID);
+        CHECK(sm.getSelectedClips().empty());
+        CHECK(sm.getAnchorClip() == INVALID_CLIP_ID);
+    }
+
+    SECTION("the anchor of a range") {
+        sm.selectClip(clipA);
+        sm.addClipToSelection(clipB);
+        sm.addClipToSelection(clipC);
+        REQUIRE(sm.getAnchorClip() == clipA);
+        cm.deleteClip(clipA);
+        CHECK(sm.getAnchorClip() == INVALID_CLIP_ID);
+        CHECK(sm.getSelectedClips() == std::unordered_set<ClipId>{clipB, clipC});
+    }
+
+    SECTION("the notes selected in it") {
+        sm.selectNote(clipA, 0);
+        cm.deleteClip(clipA);
+        CHECK(sm.getSelectionType() == SelectionType::None);
+        CHECK(sm.getNoteSelection().clipId == INVALID_CLIP_ID);
+    }
+
+    SECTION("every clip, when the project is cleared") {
+        sm.selectClips({clipA, clipB});
+        cm.clearAllClips();
+        CHECK(sm.getSelectionType() == SelectionType::None);
+        CHECK(sm.getSelectedClips().empty());
+    }
+
+    SECTION("a clip taken out and put back in one batch stays selected") {
+        sm.selectClips({clipA, clipB});
+        {
+            // What a move undo does.
+            ClipManager::BatchScope batch;
+            const ClipInfo before = *cm.getClip(clipA);
+            cm.deleteClip(clipA);
+            cm.restoreClip(before);
+        }
+        CHECK(sm.getSelectedClips() == std::unordered_set<ClipId>{clipA, clipB});
+    }
+
+    SECTION("a track selection is left alone") {
+        sm.selectTrack(track);
+        cm.deleteClip(clipA);
+        CHECK(sm.getSelectionType() == SelectionType::Track);
+        CHECK(sm.getSelectedTrack() == track);
+    }
+
+    sm.clearSelection();
+    cm.clearAllClips();
+    tm.clearAllTracks();
+}
+
 TEST_CASE("SelectionManager - listener added during notify does not crash",
           "[selection][listeners]") {
     auto& sm = SelectionManager::getInstance();
@@ -238,4 +327,27 @@ TEST_CASE("SelectionManager - add+remove during notify cancels the deferred add"
     REQUIRE(transient.callCount == 0);
 
     sm.removeListener(&outer);
+}
+
+TEST_CASE("DebugSettings - a removed listener is not called again", "[debug][listeners]") {
+    auto& settings = daw::ui::DebugSettings::getInstance();
+    const int width = settings.getDeviceSlotWidth();
+
+    int keptCalls = 0;
+    int victimCalls = 0;
+    daw::ui::DebugSettings::ListenerId victim = 0;
+    const auto kept = settings.addListener([&keptCalls] { ++keptCalls; });
+    const auto remover = settings.addListener([&] { settings.removeListener(victim); });
+    victim = settings.addListener([&victimCalls] { ++victimCalls; });
+
+    // What a chain panel does when it dies: its lambda holds a pointer to it.
+    settings.setDeviceSlotWidth(width);
+    CHECK(keptCalls == 1);
+    CHECK(victimCalls == 0);
+
+    settings.removeListener(kept);
+    settings.setDeviceSlotWidth(width);
+    CHECK(keptCalls == 1);
+
+    settings.removeListener(remover);
 }

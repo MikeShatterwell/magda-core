@@ -281,6 +281,7 @@ class RemoteApiService {
 
     static juce::String idempotencyKey(const RequestContext& context);
     std::optional<Response> cachedResponse(const juce::String& key) const;
+    bool revisionIsStale(Revision expected) const;
     void cacheResponse(const juce::String& key, const Response& response);
 
     MagdaApi& api_;
@@ -294,6 +295,9 @@ class RemoteApiService {
     std::shared_ptr<std::atomic<Revision>> contentRevision_ =
         std::make_shared<std::atomic<Revision>>(INITIAL_REVISION);
     std::atomic<Revision> signalPathRevision_{INITIAL_REVISION};
+    /// The revision of the last change that was more than a selection change. A command
+    /// that expects this revision or a later one has seen everything it could overwrite.
+    std::atomic<Revision> contentChangedAt_{INITIAL_REVISION};
     std::atomic<bool> shutdown_{false};
     std::atomic<bool> projectReplacementInProgress_{false};
 

@@ -449,6 +449,38 @@ TEST_CASE("A loop too short for a block says so rather than stopping quietly", "
     CHECK(realistic.loopRetriggerOverflows() == 0);
 }
 
+TEST_CASE("A loop length below the beat's own resolution is no loop, and the block returns",
+          "[launch]") {
+    // 5e-15 beats is under half the spacing of doubles at beat 100, so adding it to a wrap that
+    // rounded to just under the block start moved nothing and the search never ended.
+    LaunchHandle handle;
+    handle.play({});
+    handle.setLooping(5.0e-15);
+    CHECK_FALSE(handle.loopBeats().has_value());
+
+    handle.advance(block(4.3, 4.325));
+    for (auto k = 0; k < 400; ++k)
+        handle.advance(block(100.0 + (k * 0.025), 100.0 + ((k + 1) * 0.025)));
+
+    CHECK(handle.playState() == LaunchHandle::PlayState::playing);
+    CHECK(handle.loopRetriggerOverflows() == 0);
+
+    SECTION("and neither is one that is not a number") {
+        handle.setLooping(1.0);
+        handle.setLooping(std::nan(""));
+        CHECK_FALSE(handle.loopBeats().has_value());
+        handle.setLooping(HUGE_VAL);
+        CHECK_FALSE(handle.loopBeats().has_value());
+    }
+
+    SECTION("while the shortest length that is one still loops") {
+        handle.setLooping(kMinLoopBeats);
+        CHECK(handle.loopBeats() == kMinLoopBeats);
+        handle.advance(block(110.0, 110.025));
+        CHECK(handle.loopRetriggerOverflows() == 1);
+    }
+}
+
 TEST_CASE("A wrap landing on a block's first sample is not skipped twice", "[launch]") {
     // The half-open boundary, from the loop's side. The block ending at the
     // wrap does not contain it, so the block starting there has to, and a

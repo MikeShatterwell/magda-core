@@ -307,9 +307,21 @@ void StemSeparationService::splitClipIntoStems(ClipId sourceClipId, Engine engin
         groupId = groupPtr->getCreatedGroupId();
     }
 
+    // Track and clip ids restart per project, so a job that outlives its project
+    // must not touch whatever now holds the same ids.
+    const auto projectGeneration = ProjectManager::getInstance().getProjectGeneration();
+    auto projectChanged = [projectGeneration]() {
+        return ProjectManager::getInstance().getProjectGeneration() != projectGeneration;
+    };
+
     // On any later failure the pre-created tracks must not linger.
-    auto failAndCleanup = [stemTrackIds, groupId, report](const juce::String& error) {
-        juce::MessageManager::callAsync([stemTrackIds, groupId, report, error]() {
+    auto failAndCleanup = [stemTrackIds, groupId, report,
+                           projectChanged](const juce::String& error) {
+        juce::MessageManager::callAsync([stemTrackIds, groupId, report, projectChanged, error]() {
+            if (projectChanged()) {
+                report(INVALID_TRACK_ID, "The project changed before the split finished");
+                return;
+            }
             magda::CompoundOperationScope scope("Remove Stem Tracks");
             auto& undo = magda::UndoManager::getInstance();
             for (const TrackId trackId : stemTrackIds) {
@@ -326,7 +338,7 @@ void StemSeparationService::splitClipIntoStems(ClipId sourceClipId, Engine engin
     pool_->addJob([this, sourceClipId, engine, filePath, baseName, sourceTrackId, startBeat,
                    sceneIndex, bpm, metadata, rendersRoot, stemTrackIds, groupId,
                    report = std::move(report), failAndCleanup = std::move(failAndCleanup),
-                   enqueueGeneration = cancelGeneration_.load()]() {
+                   projectChanged, enqueueGeneration = cancelGeneration_.load()]() {
         // Cancelled iff cancelAll() ran after this job was enqueued.
         auto cancelled = [this, enqueueGeneration]() {
             return cancelGeneration_.load() != enqueueGeneration;
@@ -395,7 +407,13 @@ void StemSeparationService::splitClipIntoStems(ClipId sourceClipId, Engine engin
 
             juce::MessageManager::callAsync(
                 [sourceClipId, sourceTrackId, startBeat, sceneIndex, bpm, stemTrackIds, groupId,
-                 stemFiles = std::move(stemFiles), report, failAndCleanup]() mutable {
+                 stemFiles = std::move(stemFiles), report, failAndCleanup,
+                 projectChanged]() mutable {
+                    if (projectChanged()) {
+                        failAndCleanup({});
+                        return;
+                    }
+
                     // The source clip may have been deleted while we were separating;
                     // its placement is gone with it, so bail rather than guess.
                     if (magda::ClipManager::getInstance().getClip(sourceClipId) == nullptr) {

@@ -126,6 +126,26 @@ DrawOrder clipDrawOrder(const ClipInfo& clip) {
     return {clip.stackOrder, clip.placement.startBeat, clip.id};
 }
 
+// The selection keeps the ids of clips an API call or an undo has since deleted,
+// and deleting one of those records an undo step that restores a blank clip.
+void dropMissingClips(auto& clipIds) {
+    std::erase_if(clipIds,
+                  [](ClipId id) { return ClipManager::getInstance().getClip(id) == nullptr; });
+}
+
+/// The fields ClipOcclusion reads and nothing else: a full copy drags the clip's
+/// notes, CC and takes along on every clip edit.
+ClipInfo occlusionShell(const ClipInfo& clip) {
+    ClipInfo shell;
+    shell.id = clip.id;
+    shell.trackId = clip.trackId;
+    shell.placement = clip.placement;
+    shell.enabled = clip.enabled;
+    shell.overlapPlaysBoth = clip.overlapPlaysBoth;
+    shell.stackOrder = clip.stackOrder;
+    return shell;
+}
+
 }  // namespace
 
 TrackContentPanel::TrackContentPanel() {
@@ -1358,7 +1378,8 @@ void TrackContentPanel::mouseDown(const juce::MouseEvent& event) {
                 clipIds.push_back(clipId);
             }
 
-            juce::MessageManager::callAsync([clipIds = std::move(clipIds)]() {
+            juce::MessageManager::callAsync([clipIds = std::move(clipIds)]() mutable {
+                dropMissingClips(clipIds);
                 if (clipIds.size() > 1)
                     UndoManager::getInstance().beginCompoundOperation("Delete Clips");
 
@@ -2710,6 +2731,11 @@ void TrackContentPanel::trackDevicesChanged(TrackId trackId) {
 
 void TrackContentPanel::clipPropertyChanged(ClipId clipId) {
     groupExtentCacheDirty_ = true;
+    // Parked: nothing draws, so the relayout is left to the rebuild on show.
+    if (clipRebuildGate_.pending() || clipRebuildGate_.isParked()) {
+        rebuildClipComponents();
+        return;
+    }
     // Find the clip component and update its position/size
     for (auto& clipComp : clipComponents_) {
         if (clipComp->getClipId() == clipId) {
@@ -2765,21 +2791,46 @@ void TrackContentPanel::clipSelectionChanged(ClipId clipId) {
 // Clip Management
 // ============================================================================
 
+void TrackContentPanel::cancelClipDrags() {
+    const auto isDragging = [](const auto& comp) { return comp->isCurrentlyDragging(); };
+    bool cancelled = false;
+    // Found afresh each time: restoring a clip notifies, and a listener may rebuild this list.
+    for (auto it = std::ranges::find_if(clipComponents_, isDragging); it != clipComponents_.end();
+         it = std::ranges::find_if(clipComponents_, isDragging))
+        cancelled = (*it)->cancelDrag() || cancelled;
+    if (!cancelled)
+        return;
+    cancelMultiClipDrag();
+    clearAllClipGhosts();
+    endClipDragTargets();
+}
+
 void TrackContentPanel::rebuildClipComponents() {
+    cancelClipDrags();
+    if (clipRebuildGate_.defer()) {
+        clipComponents_.clear();
+        return;
+    }
+    rebuildClipComponentsNow();
+}
+
+void TrackContentPanel::rebuildClipComponentsNow() {
     // Remove all existing clip components
     clipComponents_.clear();
 
     // Arrangement clips only, added bottom to top so child z-order is the draw order.
-    auto clips = ClipManager::getInstance().getArrangementClips();
-    std::ranges::sort(clips, {}, clipDrawOrder);
+    // Pointers, not copies: a ClipInfo carries its notes, CC and takes.
+    auto& clipManager = ClipManager::getInstance();
+    std::vector<const ClipInfo*> clips;
+    for (const TrackId trackId : visibleTrackIds_)
+        for (const ClipId clipId : clipManager.getClipsOnTrack(trackId, ClipView::Arrangement))
+            if (const auto* clip = clipManager.getClip(clipId))
+                clips.push_back(clip);
+    std::ranges::sort(clips, {}, [](const ClipInfo* clip) { return clipDrawOrder(*clip); });
 
     // Create a component for each clip that belongs to a visible track
-    for (const auto& clip : clips) {
-        // Check if clip's track is visible
-        auto it = std::ranges::find(visibleTrackIds_, clip.trackId);
-        if (it == visibleTrackIds_.end()) {
-            continue;  // Track not visible
-        }
+    for (const ClipInfo* clipPtr : clips) {
+        const ClipInfo& clip = *clipPtr;
 
         auto clipComp = std::make_unique<ClipComponent>(clip.id, this);
 
@@ -2956,7 +3007,7 @@ void TrackContentPanel::updateClipComponentPositions(bool refreshOverlaps) {
     if (refreshOverlaps) {
         for (auto& clipComp : clipComponents_) {
             if (const auto* clip = ClipManager::getInstance().getClip(clipComp->getClipId()))
-                laneClips[clip->trackId].push_back(*clip);
+                laneClips[clip->trackId].push_back(occlusionShell(*clip));
         }
     }
 
@@ -3193,6 +3244,8 @@ bool TrackContentPanel::keyStateChanged(bool isKeyDown) {
 }
 
 bool TrackContentPanel::keyPressed(const juce::KeyPress& key) {
+    // Select All reads the clip components, so a key forwarded while parked needs them built.
+    clipRebuildGate_.flush();
     if (paintSource_ != INVALID_CLIP_ID && key == juce::KeyPress::escapeKey) {
         // Consume the rest of the drag without committing or starting a selection.
         paintTarget_ = INVALID_TRACK_ID;
@@ -3282,6 +3335,7 @@ bool TrackContentPanel::keyPressed(const juce::KeyPress& key) {
         if (!selectedClips.empty()) {
             // Copy to vector since we're modifying during iteration
             std::vector<ClipId> clipsToDelete(selectedClips.begin(), selectedClips.end());
+            dropMissingClips(clipsToDelete);
 
             // Use compound operation to group all deletes into single undo step
             if (clipsToDelete.size() > 1) {

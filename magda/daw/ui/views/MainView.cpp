@@ -1016,8 +1016,19 @@ void MainView::viewModeChanged(ViewMode mode, const AudioEngineProfile& /*profil
 }
 
 void MainView::visibilityChanged() {
+    if (parked_.isParked()) {
+        stopTimer();
+        return;
+    }
+
     if (isVisible() && trackHeadersPanel != nullptr)
         trackHeadersPanel->rebuildIfRenamed();
+
+    if (isTimerRunning())
+        return;
+    if (auxHeadersPanel)
+        auxHeadersPanel->discardMetering(audioEngine_);
+    startTimerHz(60);
 }
 
 void MainView::updateModeContent() {
@@ -3383,6 +3394,15 @@ void MainView::AuxHeadersPanel::updateMetering(AudioEngine* engine) {
         if (drainPeak(meteringBuffer, row->trackId, data))
             row->peakMeter->setLevels(data.peakL, data.peakR);
     }
+}
+
+void MainView::AuxHeadersPanel::discardMetering(AudioEngine* engine) {
+    if (!engine)
+        return;
+
+    MeterData stale;
+    for (auto& row : auxRows_)
+        drainPeak(engine->meters().arrangement, row->trackId, stale);
 }
 
 // ===== AuxContentPanel Implementation =====

@@ -50,6 +50,7 @@ using magda::engine::RecordedTake;
 using magda::engine::RenderContext;
 using magda::engine::SlotKey;
 using magda::engine::SlotRunTarget;
+using magda::engine::TakeFileSink;
 using magda::engine::TakeRecorder;
 using magda::engine::TakeRecorderSettings;
 using magda::engine::TempoMap;
@@ -291,6 +292,20 @@ TakeRecorderSettings slotTake(SlotLaunch& launch, int latencySamples = 0) {
     auto settings = floatTake({0, 1}, latencySamples);
     settings.slot = launch.target();
     return settings;
+}
+
+/// A take whose queue holds 1024 samples and no more, so a case can fill it.
+TakeRecorderSettings smallQueueTake(int latencySamples = 0) {
+    auto settings = floatTake({0, 1}, latencySamples);
+    settings.stream.capacitySamples = 1024;
+    settings.queueSeconds = 0.0;
+    return settings;
+}
+
+/// The record thread catching up.
+void drainQueue(Rig& rig) {
+    while (rig.recorder().stream().drain()) {
+    }
 }
 
 }  // namespace
@@ -665,18 +680,365 @@ TEST_CASE("A mono input is recorded mono", "[engine][io][record][2461]") {
 }
 
 TEST_CASE("An overrun reaches the finished take", "[engine][io][record][2461]") {
-    auto settings = floatTake({0, 1});
-    settings.stream.capacitySamples = 1024;
-
     // Nothing drains until the take is closed, so a queue this small is a disk
     // that stopped writing: what it could not hold is lost.
-    Rig rig(emptyDirectory("overrun"), std::move(settings));
+    Rig rig(emptyDirectory("overrun"), smallQueueTake());
     rig.play();
     rig.run(4000);
 
     const auto take = rig.recorder().finish();
-    CHECK(take.samplesLost > 0);
-    CHECK(readBack(take.file).getNumSamples() == 1024);
+    CHECK(take.samplesLost == 4000 - 1024);
+    CHECK_FALSE(take.failed);
+
+    // Lost, not removed: the take is as long as it was played, and silent
+    // where the samples were.
+    const auto stored = readBack(take.file);
+    REQUIRE(stored.getNumSamples() == 4000);
+    CHECK(arrivalAt(stored, 1023) == 1023);
+    for (auto at = 1024; at < 4000; ++at) {
+        INFO("sample " << at);
+        REQUIRE(stored.getSample(0, at) == 0.0f);
+    }
+
+    CHECK(take.lengthBeats == Catch::Approx(1.0));
+}
+
+TEST_CASE("What follows an overrun stays where it was played", "[engine][io][record][2461]") {
+    SECTION("in the middle of a take") {
+        Rig rig(emptyDirectory("overrun_middle"), smallQueueTake());
+        rig.play();
+        rig.run(1024);
+        rig.run(512);
+        drainQueue(rig);
+        rig.run(1024);
+
+        const auto take = rig.recorder().finish();
+        CHECK(take.samplesLost == 512);
+
+        const auto stored = readBack(take.file);
+        REQUIRE(stored.getNumSamples() == 2560);
+        CHECK(arrivalAt(stored, 1023) == 1023);
+        CHECK(stored.getSample(0, 1024) == 0.0f);
+        CHECK(stored.getSample(1, 1535) == 0.0f);
+
+        // The sample a shorter file would hold at 1024.
+        CHECK(arrivalAt(stored, 1536) == 1536);
+        CHECK(arrivalAt(stored, 2559) == 2559);
+    }
+
+    SECTION("twice") {
+        Rig rig(emptyDirectory("overrun_twice"), smallQueueTake());
+        rig.play();
+
+        for (auto round = 0; round < 2; ++round) {
+            rig.run(1024);
+            rig.run(256);
+            drainQueue(rig);
+        }
+
+        rig.run(512);
+
+        const auto take = rig.recorder().finish();
+        CHECK(take.samplesLost == 512);
+
+        const auto stored = readBack(take.file);
+        REQUIRE(stored.getNumSamples() == 3072);
+        CHECK(stored.getSample(0, 1024) == 0.0f);
+        CHECK(arrivalAt(stored, 1280) == 1280);
+        CHECK(stored.getSample(0, 2304) == 0.0f);
+        CHECK(arrivalAt(stored, 2560) == 2560);
+        CHECK(arrivalAt(stored, 3071) == 3071);
+    }
+
+    SECTION("at the very start") {
+        // The head padding of a negative adjustment is more than the queue
+        // holds, so the first thing the take offers is the first thing lost.
+        Rig rig(emptyDirectory("overrun_start"), smallQueueTake(-2048));
+        rig.play();
+        rig.run(256);
+
+        const auto take = rig.recorder().finish();
+        CHECK(take.samplesLost == 2048);
+
+        const auto stored = readBack(take.file);
+        REQUIRE(stored.getNumSamples() == 2048 + 256);
+        CHECK(stored.getSample(0, 2047) == 0.0f);
+        CHECK(stored.getSample(0, 2048) == material(0, 0));
+    }
+
+    SECTION("across a loop wrap") {
+        constexpr int kLoopSamples = 2 * kBeatSamples;
+
+        Rig rig(emptyDirectory("overrun_wrap"), smallQueueTake());
+        rig.loop(0.0, 2.0);
+        rig.play();
+
+        const auto drained = [&](int numSamples) {
+            for (auto left = numSamples; left > 0; left -= std::min(512, left)) {
+                rig.run(std::min(512, left));
+                drainQueue(rig);
+            }
+        };
+
+        // The queue fills 320 samples short of the wrap and the 640 after
+        // that are lost: half of them the first pass's, half the second's.
+        drained(6656);
+        rig.run(1024);
+        rig.run(640);
+        drainQueue(rig);
+        drained((2 * kLoopSamples) + 2000 - 8320);
+
+        const auto take = rig.recorder().finish();
+        CHECK(take.samplesLost == 640);
+        REQUIRE(take.clip.takes.size() == 3);
+
+        const auto first = readBack(juce::File(take.clip.takes[0].filePath));
+        REQUIRE(first.getNumSamples() == kLoopSamples);
+        CHECK(arrivalAt(first, 7679) == 7679);
+        CHECK(first.getSample(0, 7680) == 0.0f);
+        CHECK(first.getSample(0, kLoopSamples - 1) == 0.0f);
+
+        // The second pass still begins on the wrap, and what was played 320
+        // samples into it is 320 samples into its file.
+        const auto second = readBack(juce::File(take.clip.takes[1].filePath));
+        REQUIRE(second.getNumSamples() == kLoopSamples);
+        CHECK(second.getSample(0, 0) == 0.0f);
+        CHECK(second.getSample(0, 319) == 0.0f);
+        CHECK(arrivalAt(second, 320) == kLoopSamples + 320);
+        CHECK(arrivalAt(second, kLoopSamples - 1) == (2 * kLoopSamples) - 1);
+
+        const auto third = readBack(juce::File(take.clip.takes[2].filePath));
+        REQUIRE(third.getNumSamples() == 2000);
+        CHECK(arrivalAt(third, 0) == 2 * kLoopSamples);
+    }
+}
+
+TEST_CASE("A take's queue is as long in time at any rate", "[engine][io][record][2461]") {
+    LiveInputFeed feed;
+    feed.prepare(2, kBlockSize);
+    magda::engine::RecordTap tap{magda::engine::RecordMaterial::audio, {}};
+
+    const auto capacityAt = [&](double sampleRate, TakeRecorderSettings settings) {
+        settings.directory = emptyDirectory("queue_rate");
+        TakeRecorder recorder(feed, RenderContext{sampleRate, kBlockSize, 2}, tap,
+                              std::move(settings));
+        return recorder.stream().capacitySamples();
+    };
+
+    CHECK(capacityAt(44100.0, floatTake({0, 1})) >= 4 * 44100);
+    CHECK(capacityAt(192000.0, floatTake({0, 1})) >= 4 * 192000);
+
+    // Asked for by size alone, it is that size.
+    CHECK(capacityAt(192000.0, smallQueueTake()) == 1024);
+}
+
+TEST_CASE("A pass that breaks part-way keeps what reached it", "[engine][io][record][2461]") {
+    magda::engine::AudioFileSpec spec;
+    spec.bitDepth = 32;
+
+    juce::AudioBuffer<float> good(2, 256);
+    for (auto channel = 0; channel < 2; ++channel)
+        for (auto at = 0; at < 256; ++at)
+            good.setSample(channel, at, material(at, channel));
+
+    // One channel for a two-channel file, which is a write the file refuses.
+    juce::AudioBuffer<float> narrow(1, 64);
+    narrow.clear();
+
+    const auto write = [](TakeFileSink& sink, const juce::AudioBuffer<float>& block, int count) {
+        return sink.writeAudio(juce::dsp::AudioBlock<const float>(block), count);
+    };
+
+    SECTION("after samples it accepted") {
+        const auto directory = emptyDirectory("broken_pass");
+        TakeFileSink sink(directory, "take", spec, RenderContext{kSampleRate, kBlockSize, 2});
+
+        REQUIRE(write(sink, good, 256));
+        CHECK_FALSE(write(sink, narrow, 64));
+        sink.finish();
+
+        CHECK(sink.failed());
+        REQUIRE(sink.passes().size() == 1);
+        CHECK(sink.passes()[0].samples == 256);
+
+        const auto stored = readBack(sink.passes()[0].file);
+        REQUIRE(stored.getNumSamples() == 256);
+        for (auto at = 0; at < 256; ++at) {
+            INFO("sample " << at);
+            REQUIRE(stored.getSample(1, at) == material(at, 1));
+        }
+
+        // The take's file and nothing beside it.
+        CHECK(directory.getNumberOfChildFiles(juce::File::findFiles) == 1);
+    }
+
+    SECTION("on its first write") {
+        const auto directory = emptyDirectory("broken_first_write");
+        TakeFileSink sink(directory, "take", spec, RenderContext{kSampleRate, kBlockSize, 2});
+
+        CHECK_FALSE(write(sink, narrow, 64));
+        sink.finish();
+
+        // Nothing was recorded, so nothing is left behind to look like a take.
+        CHECK(sink.failed());
+        CHECK(sink.passes().empty());
+        CHECK(directory.getNumberOfChildFiles(juce::File::findFiles) == 0);
+    }
+
+    SECTION("in a later loop pass") {
+        const auto directory = emptyDirectory("broken_later_pass");
+        TakeFileSink sink(directory, "take", spec, RenderContext{kSampleRate, kBlockSize, 2});
+
+        REQUIRE(sink.markPassEnd(256));
+        REQUIRE(write(sink, good, 256));
+        REQUIRE(write(sink, good, 128));
+        CHECK_FALSE(write(sink, narrow, 64));
+        sink.finish();
+
+        CHECK(sink.failed());
+        REQUIRE(sink.passes().size() == 2);
+        CHECK(readBack(sink.passes()[0].file).getNumSamples() == 256);
+
+        const auto partial = readBack(sink.passes()[1].file);
+        REQUIRE(partial.getNumSamples() == 128);
+        CHECK(partial.getSample(0, 127) == material(127, 0));
+    }
+}
+
+TEST_CASE("A take whose file will not open says how much it could not keep",
+          "[engine][io][record][2461]") {
+    // A file where the recordings directory should be.
+    const auto blocked = scratch().getChildFile("not_a_directory");
+    blocked.deleteRecursively();
+    REQUIRE(blocked.replaceWithText("in the way"));
+
+    Rig rig(blocked, floatTake({0, 1}));
+    rig.play();
+    rig.run(256);
+
+    const auto take = rig.recorder().finish();
+    CHECK(take.empty());
+    CHECK(take.failed);
+    CHECK(take.samplesUnwritten == 256);
+    CHECK(blocked.loadFileAsString() == "in the way");
+}
+
+TEST_CASE("A take that rolled into the loop keeps its first run through it",
+          "[engine][io][record][2461]") {
+    constexpr int kLoopSamples = 2 * kBeatSamples;
+
+    SECTION("as the first pass, cut where the loop starts") {
+        const auto directory = emptyDirectory("loop_entry");
+
+        Rig rig(directory, floatTake({0, 1}));
+        rig.loop(1.0, 3.0);
+        rig.play(0.0);
+        rig.run(kBeatSamples + (2 * kLoopSamples) + 2000);
+
+        const auto take = rig.recorder().finish();
+        REQUIRE(take.clip.takes.size() == 3);
+        CHECK(take.startBeat == Catch::Approx(1.0));
+        CHECK(take.lengthBeats == Catch::Approx(2.0));
+        CHECK(take.clip.currentTakeIndex == 1);
+
+        const auto first = readBack(juce::File(take.clip.takes[0].filePath));
+        REQUIRE(first.getNumSamples() == kLoopSamples);
+        CHECK(arrivalAt(first, 0) == kBeatSamples);
+        CHECK(arrivalAt(first, kLoopSamples - 1) == kBeatSamples + kLoopSamples - 1);
+        CHECK(take.clip.takes[0].durationSeconds == Catch::Approx(1.0));
+
+        const auto second = readBack(juce::File(take.clip.takes[1].filePath));
+        REQUIRE(second.getNumSamples() == kLoopSamples);
+        CHECK(arrivalAt(second, 0) == kBeatSamples + kLoopSamples);
+
+        // The three takes, and the file as it was recorded with the beat
+        // before the loop still on it.
+        CHECK(directory.getNumberOfChildFiles(juce::File::findFiles) == 4);
+        CHECK(readBack(directory.getChildFile("take_1.wav")).getNumSamples() ==
+              kBeatSamples + kLoopSamples);
+    }
+
+    SECTION("and it plays when the stop cut the second pass short") {
+        Rig rig(emptyDirectory("loop_entry_stop"), floatTake({0, 1}));
+        rig.loop(1.0, 3.0);
+        rig.play(0.0);
+        rig.run(kBeatSamples + kLoopSamples + kBeatSamples);
+
+        const auto take = rig.recorder().finish();
+        REQUIRE(take.clip.takes.size() == 2);
+        CHECK(take.clip.currentTakeIndex == 0);
+        CHECK(take.file.getFullPathName() == take.clip.takes[0].filePath);
+
+        const auto played = readBack(take.file);
+        REQUIRE(played.getNumSamples() == kLoopSamples);
+        CHECK(arrivalAt(played, 0) == kBeatSamples);
+    }
+
+    SECTION("with an input latency, where the file is the timeline") {
+        constexpr int kLatency = 128;
+
+        Rig rig(emptyDirectory("loop_entry_latency"), floatTake({0, 1}, kLatency));
+        rig.loop(1.0, 3.0);
+        rig.play(0.0);
+        rig.run(kBeatSamples + (2 * kLoopSamples));
+        REQUIRE(rig.recorder().requestPostRoll());
+        rig.run(kLatency);
+
+        const auto take = rig.recorder().finish();
+        REQUIRE(take.clip.takes.size() == 2);
+
+        const auto first = readBack(juce::File(take.clip.takes[0].filePath));
+        REQUIRE(first.getNumSamples() == kLoopSamples);
+        CHECK(arrivalAt(first, 0) == kBeatSamples + kLatency);
+    }
+
+    SECTION("holding the codes the recorded file does") {
+        // A fixed-point take, dithered once when it was recorded: the cut is
+        // the same samples and not a second rounding of them.
+        const auto directory = emptyDirectory("loop_entry_codes");
+
+        TakeRecorderSettings settings;
+        settings.channels = {0, 1};
+
+        Rig rig(directory, std::move(settings));
+        rig.loop(1.0, 3.0);
+        rig.play(0.0);
+        rig.run(kBeatSamples + kLoopSamples + kBeatSamples);
+
+        const auto take = rig.recorder().finish();
+        REQUIRE(take.clip.takes.size() == 2);
+
+        const auto recorded = readBack(directory.getChildFile("take_1.wav"));
+        const auto cut = readBack(juce::File(take.clip.takes[0].filePath));
+        REQUIRE(recorded.getNumSamples() == kBeatSamples + kLoopSamples);
+        REQUIRE(cut.getNumSamples() == kLoopSamples);
+
+        for (auto channel = 0; channel < 2; ++channel)
+            for (auto at = 0; at < kLoopSamples; ++at) {
+                INFO("channel " << channel << " sample " << at);
+                REQUIRE(cut.getSample(channel, at) ==
+                        recorded.getSample(channel, kBeatSamples + at));
+            }
+    }
+
+    SECTION("but a take that never wrapped is one clip from where it began") {
+        const auto directory = emptyDirectory("loop_entry_no_wrap");
+
+        Rig rig(directory, floatTake({0, 1}));
+        rig.loop(1.0, 3.0);
+        rig.play(0.0);
+        rig.run(2 * kBeatSamples);
+
+        const auto take = rig.recorder().finish();
+        CHECK(take.clip.takes.empty());
+        CHECK(take.startBeat == Catch::Approx(0.0));
+        CHECK(take.lengthBeats == Catch::Approx(2.0));
+
+        const auto stored = readBack(take.file);
+        REQUIRE(stored.getNumSamples() == 2 * kBeatSamples);
+        CHECK(firstArrival(stored) == 0);
+        CHECK(directory.getNumberOfChildFiles(juce::File::findFiles) == 1);
+    }
 }
 
 TEST_CASE("A slot take begins on the sample its launch fired on", "[engine][io][record][2464]") {

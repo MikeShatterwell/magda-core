@@ -400,3 +400,56 @@ execute_process(
 if(opus_vbr_result EQUAL 0)
     message(FATAL_ERROR "magda-cli render accepted a VBR level for Opus")
 endif()
+
+# A dump always says what the project needed that this machine lacks.
+string(FIND "${reload_stdout}" "\"loadProblems\"" load_problems_pos)
+string(FIND "${reload_stdout}" "\"missingMedia\": []" no_missing_media_pos)
+if(load_problems_pos EQUAL -1 OR no_missing_media_pos EQUAL -1)
+    message(FATAL_ERROR "dump --json did not report loadProblems; see ${json_file}")
+endif()
+
+# An id that names nothing fails by name; none of these used to return an error.
+foreach(unknown_case "delete-track;999;unknown track 999" "delete-clip;999;unknown clip 999"
+                     "add-midi-clip;999;unknown track 999")
+    list(GET unknown_case 0 unknown_command)
+    list(GET unknown_case 1 unknown_id)
+    list(GET unknown_case 2 unknown_text)
+    set(unknown_args ${unknown_command} ${unknown_id})
+    if(unknown_command STREQUAL "add-midi-clip")
+        list(APPEND unknown_args 0 4)
+    endif()
+    execute_process(
+        COMMAND "${MAGDA_CLI}" exec "${mutated_file}" ${unknown_args}
+                --out "${MAGDA_CLI_WORK_DIR}/headless_fixture_unknown_id.mgd"
+        RESULT_VARIABLE unknown_id_result
+        OUTPUT_VARIABLE unknown_id_stdout
+        ERROR_VARIABLE unknown_id_stderr
+    )
+    string(FIND "${unknown_id_stderr}" "${unknown_text}" unknown_text_pos)
+    if(unknown_id_result EQUAL 0 OR unknown_text_pos EQUAL -1)
+        message(FATAL_ERROR
+            "${unknown_command} ${unknown_id} was not refused by name: ${unknown_id_stderr}")
+    endif()
+endforeach()
+
+# A stem already on disk is named before the mix is rendered, and the mix is left unwritten.
+set(stems_wav "${MAGDA_CLI_WORK_DIR}/stems/mix.wav")
+file(MAKE_DIRECTORY "${MAGDA_CLI_WORK_DIR}/stems")
+file(WRITE "${MAGDA_CLI_WORK_DIR}/stems/mix-track-1.wav" "taken")
+execute_process(
+    COMMAND "${MAGDA_CLI}" render "${mutated_file}" --wav "${stems_wav}" --instrument-stems
+            --from 0 --to 1bar
+    RESULT_VARIABLE stems_result
+    OUTPUT_VARIABLE stems_stdout
+    ERROR_VARIABLE stems_stderr
+)
+string(FIND "${stems_stderr}" "mix-track-1.wav" stems_named_pos)
+if(stems_result EQUAL 0 OR stems_named_pos EQUAL -1 OR EXISTS "${stems_wav}")
+    message(FATAL_ERROR "render over an existing stem was not refused by name: ${stems_stderr}")
+endif()
+
+# A render leaves its output and nothing else: no temporary file stays beside it.
+file(GLOB render_leftovers "${MAGDA_CLI_WORK_DIR}/render_temp*")
+if(render_leftovers)
+    message(FATAL_ERROR "render left temporary files behind: ${render_leftovers}")
+endif()

@@ -56,10 +56,11 @@ juce::String install(const download::RangedDownload::Result& result) {
         return "The speech model could not be downloaded.";
 
     const auto part = partFile();
-    if (part.getSize() != SpeechTranscriber::kModelBytes) {
+    if (!SpeechTranscriber::isModel(part)) {
         part.deleteFile();
         stateFile().deleteFile();
-        return "The speech model download was damaged. Try again.";
+        return "The speech model download does not match the expected file, so it was not "
+               "installed. Try again.";
     }
     if (!part.moveFileTo(SpeechTranscriber::modelFile()))
         return "The speech model could not be saved.";

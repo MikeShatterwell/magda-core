@@ -518,7 +518,15 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
         cancel_ = shouldCancel;
         progress_ = onProgress;
 
-        const auto result = runtime_->request.shouldNormalise ? renderNormalised() : renderDirect();
+        // A sink puts what it holds at its file when it is destroyed, so a cancelled or
+        // refused render would leave a short file under the final name: staged beside it.
+        const auto& destination = runtime_->request.destination;
+        const juce::TemporaryFile staged(destination);
+        target_ = staged.getFile();
+
+        auto result = runtime_->request.shouldNormalise ? renderNormalised() : renderDirect();
+        if (result.success && !staged.overwriteTargetFileWithTemporary())
+            result = {false, "Could not write " + destination.getFullPathName()};
         if (result.success && progress_)
             progress_(1.0f);
 
@@ -588,8 +596,7 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
             metadata.tempo.reset();
             metadata.beats.reset();
         }
-        return engine::AudioFileSink::create(runtime_->request.destination,
-                                             fileSpecFor(request, std::move(metadata)),
+        return engine::AudioFileSink::create(target_, fileSpecFor(request, std::move(metadata)),
                                              runtime_->context);
     }
 
@@ -659,6 +666,7 @@ class EngineOfflineRenderTask final : public OfflineRenderTask {
 
     std::unique_ptr<OfflineRuntime> runtime_;
     juce::String failure_;
+    juce::File target_;
     std::function<bool()> cancel_;
     std::function<void(float)> progress_;
 };

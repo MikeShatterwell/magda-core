@@ -272,6 +272,10 @@ std::shared_ptr<FaustPlugin::FaustState> FaustPlugin::compileAndRebind(const juc
                 juce::String(scratchIn_.getNumChannels()) +
                 "; reload the device or project to activate this patch");
     }
+    if (state->dspIn > kMaxDspChannels || state->dspOut > kMaxDspChannels)
+        lastDiagnostics_.insert(lastDiagnostics_.begin(),
+                                "DSP has more than " + juce::String(kMaxDspChannels) +
+                                    " inputs or outputs, so it passes audio through unprocessed");
     initialiseUnsetPoolValues(state->activeBindings, previousSlots);
 
     DBG("[FaustPlugin] compileAndRebind: pool active="
@@ -318,7 +322,6 @@ FaustPlugin::FaustPlugin() {
     // Derived, not restored: the source is the only thing that has to persist.
     viewName_ = readCustomViewName(dspSource_);
 
-    reservePointerScratch(compiled);
     std::atomic_store(&active_, compiled);
 
     retireTimer_.startTimer(100);
@@ -364,7 +367,6 @@ bool FaustPlugin::loadDspSource(const juce::String& name, const juce::String& so
         return false;
 
     auto previous = std::atomic_load(&active_);
-    reservePointerScratch(compiled);
     std::atomic_store(&active_, compiled);
     activeDspMatchesSource_ = true;
 
@@ -444,13 +446,6 @@ void FaustPlugin::reset() {
     }
 }
 
-void FaustPlugin::reservePointerScratch(const std::shared_ptr<FaustState>& state) {
-    if (!state)
-        return;
-    inPtrs_.reserve(static_cast<size_t>(std::max(0, state->dspIn)));
-    outPtrs_.reserve(static_cast<size_t>(std::max(0, state->dspOut)));
-}
-
 void FaustPlugin::process(DeviceProcessContext& context) {
     if (context.numSamples() <= 0)
         return;
@@ -505,8 +500,8 @@ void FaustPlugin::process(DeviceProcessContext& context) {
     if (scratchIn_.getNumSamples() < n || scratchIn_.getNumChannels() < active->dspIn)
         return;
 
-    inPtrs_.resize(static_cast<size_t>(active->dspIn));
-    outPtrs_.resize(static_cast<size_t>(active->dspOut));
+    if (active->dspIn > kMaxDspChannels || active->dspOut > kMaxDspChannels)
+        return;
 
     // The declared key occupies the dsp inputs after the device's own, which is
     // where the source that declared it reads the key from (#2329). A source

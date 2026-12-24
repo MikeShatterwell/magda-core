@@ -44,6 +44,10 @@ bool ProjectApiLive::saveProject() {
     return ProjectManager::getInstance().saveProject();
 }
 
+juce::String ProjectApiLive::lastSaveError() const {
+    return ProjectManager::getInstance().getLastError();
+}
+
 void ProjectApiLive::saveProjectInBackground(std::function<void(bool, const juce::String&)> done) {
     ProjectManager::getInstance().saveProjectInBackground(std::move(done));
 }
@@ -91,8 +95,12 @@ ProjectFileOperationStatus mapStatus(ProjectManager::ControlledLoadStatus status
     return ProjectFileOperationStatus::Failed;
 }
 
+juce::String deviceLabel(const DeviceInfo& device) {
+    return device.name.isEmpty() ? device.pluginId : device.name + " (" + device.pluginId + ")";
+}
+
 void inspectElements(const std::vector<ChainElement>& elements,
-                     const std::vector<juce::String>& available, int& unavailable) {
+                     const std::vector<juce::String>& available, juce::StringArray& unavailable) {
     for (const auto& element : elements) {
         if (isRack(element)) {
             for (const auto& chain : getRack(element).chains)
@@ -105,7 +113,7 @@ void inspectElements(const std::vector<ChainElement>& elements,
         const bool insert = daw::audio::internalPluginHasTag(device.pluginId, "external-insert");
         if (device.pluginId.isNotEmpty() && !insert &&
             !std::ranges::contains(available, device.pluginId))
-            ++unavailable;
+            unavailable.add(deviceLabel(device));
         if (device.pads)
             for (const auto& pad : device.pads->chains)
                 inspectElements(pad.elements, available, unavailable);
@@ -114,6 +122,14 @@ void inspectElements(const std::vector<ChainElement>& elements,
 
 ProjectManager::LoadInspection inspectLoad(
     const StagedProjectData& staged, const std::vector<juce::String>& availableDeviceCatalogIds) {
+    const auto problems = inspectProjectLoad(staged, availableDeviceCatalogIds);
+    return {problems.missingMedia.size(), problems.unavailableDevices.size()};
+}
+
+}  // namespace
+
+ProjectLoadProblems inspectProjectLoad(const StagedProjectData& staged,
+                                       const std::vector<juce::String>& availableDeviceCatalogIds) {
     std::set<juce::String> missing;
     const auto inspectPath = [&missing](const juce::String& path) {
         if (path.isEmpty())
@@ -131,23 +147,24 @@ ProjectManager::LoadInspection inspectLoad(
             for (const auto& take : clip.audio().takes)
                 inspectPath(take.filePath);
 
-    int unavailable = 0;
+    ProjectLoadProblems problems;
+    for (const auto& path : missing)
+        problems.missingMedia.add(path);
     const auto inspectTrack = [&](const TrackInfo& track) {
-        inspectElements(track.chain.fxChainElements, availableDeviceCatalogIds, unavailable);
+        inspectElements(track.chain.fxChainElements, availableDeviceCatalogIds,
+                        problems.unavailableDevices);
         for (const auto& device : track.chain.postFxChainElements)
             if (device.device.pluginId.isNotEmpty() &&
                 !std::ranges::contains(availableDeviceCatalogIds, device.device.pluginId))
-                ++unavailable;
+                problems.unavailableDevices.add(deviceLabel(device.device));
     };
     for (const auto& track : staged.tracks)
         inspectTrack(track);
     if (staged.masterTrack)
         inspectTrack(*staged.masterTrack);
 
-    return {static_cast<int>(missing.size()), unavailable};
+    return problems;
 }
-
-}  // namespace
 
 void ProjectApiLive::openProjectAsync(const juce::File& source, ProjectOpenOptions options,
                                       ProjectFileOperationCallback onComplete) {

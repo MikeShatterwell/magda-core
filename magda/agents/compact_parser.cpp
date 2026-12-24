@@ -4,6 +4,7 @@
 #include "compact_parser.hpp"
 
 #include "../daw/audio/plugins/DrumGridRoles.hpp"
+#include "music_helpers.hpp"
 
 namespace magda {
 
@@ -85,6 +86,17 @@ bool parseGridLine(const juce::String& line, std::vector<Instruction>& out,
 }
 }  // namespace
 
+namespace {
+// Model-written numbers: "inf", "nan" and 1e999 read as 0, and an over-long integer clamps.
+double number(const juce::String& s) {
+    return music::finiteOrZero(s.getDoubleValue());
+}
+
+int integer(const juce::String& s) {
+    return music::parseIntClamped(s.toRawUTF8());
+}
+}  // namespace
+
 bool CompactParser::isInteger(const juce::String& s) {
     if (s.isEmpty())
         return false;
@@ -98,7 +110,7 @@ bool CompactParser::isInteger(const juce::String& s) {
 TrackRef CompactParser::parseRef(const juce::String& token) {
     TrackRef ref;
     if (isInteger(token))
-        ref.id = token.getIntValue();
+        ref.id = integer(token);
     else
         ref.name = token;
     return ref;
@@ -169,7 +181,7 @@ std::vector<Instruction> CompactParser::parse(const juce::String& compact) {
             if (parts.size() < 2) {
                 payload.target.implicit = true;
             } else if (isInteger(parts[1])) {
-                payload.target.id = parts[1].getIntValue();
+                payload.target.id = integer(parts[1]);
             } else {
                 payload.target.name = parts.joinIntoString(" ", 1);
             }
@@ -179,7 +191,7 @@ std::vector<Instruction> CompactParser::parse(const juce::String& compact) {
             if (parts.size() < 2) {
                 payload.target.implicit = true;
             } else if (isInteger(parts[1])) {
-                payload.target.id = parts[1].getIntValue();
+                payload.target.id = integer(parts[1]);
             } else {
                 payload.target.name = parts.joinIntoString(" ", 1);
             }
@@ -218,16 +230,16 @@ std::vector<Instruction> CompactParser::parse(const juce::String& compact) {
             if (isInteger(parts[1]) && parts.size() >= 4) {
                 // Numeric first arg → explicit track: CLIP <ref> <bar> <len> [name...]
                 payload.target = parseRef(parts[1]);
-                payload.bar = parts[2].getDoubleValue();
-                payload.lengthBars = parts[3].getDoubleValue();
+                payload.bar = number(parts[2]);
+                payload.lengthBars = number(parts[3]);
                 if (parts.size() > 4) {
                     payload.name = parts.joinIntoString(" ", 4);
                 }
             } else {
                 // Implicit track: CLIP <bar> <len> [name...]
                 payload.target.implicit = true;
-                payload.bar = parts[1].getDoubleValue();
-                payload.lengthBars = parts[2].getDoubleValue();
+                payload.bar = number(parts[1]);
+                payload.lengthBars = number(parts[2]);
                 if (parts.size() > 3) {
                     payload.name = parts.joinIntoString(" ", 3);
                 }
@@ -290,10 +302,10 @@ std::vector<Instruction> CompactParser::parse(const juce::String& compact) {
             ArpOp payload;
             payload.root = parts[1];
             payload.quality = parts[2];
-            payload.beat = parts[3].getDoubleValue();
-            payload.step = parts[4].getDoubleValue();
+            payload.beat = number(parts[3]);
+            payload.step = number(parts[4]);
             if (parts.size() > 5)
-                payload.beats = parts[5].getDoubleValue();
+                payload.beats = number(parts[5]);
             instructions.push_back({OpCode::Arp, payload});
         } else if (op == "CHORD") {
             if (parts.size() < 5) {
@@ -303,10 +315,10 @@ std::vector<Instruction> CompactParser::parse(const juce::String& compact) {
             ChordOp payload;
             payload.root = parts[1];
             payload.quality = parts[2];
-            payload.beat = parts[3].getDoubleValue();
-            payload.length = parts[4].getDoubleValue();
+            payload.beat = number(parts[3]);
+            payload.length = number(parts[4]);
             if (parts.size() > 5)
-                payload.velocity = parts[5].getIntValue();
+                payload.velocity = integer(parts[5]);
             instructions.push_back({OpCode::Chord, payload});
         } else if (op == "NOTE") {
             if (parts.size() < 4) {
@@ -315,10 +327,10 @@ std::vector<Instruction> CompactParser::parse(const juce::String& compact) {
             }
             NoteOp payload;
             payload.pitch = parts[1];
-            payload.beat = parts[2].getDoubleValue();
-            payload.length = parts[3].getDoubleValue();
+            payload.beat = number(parts[2]);
+            payload.length = number(parts[3]);
             if (parts.size() > 4)
-                payload.velocity = parts[4].getIntValue();
+                payload.velocity = integer(parts[4]);
             instructions.push_back({OpCode::Note, payload});
         } else {
             lastError_ = "Unknown instruction: " + op;

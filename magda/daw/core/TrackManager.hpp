@@ -202,6 +202,7 @@ struct ExternalTrackRouting {
         juce::String audioInputDevice;
         juce::String midiInputDevice;
         juce::String midiOutputDevice;
+        juce::String audioOutputDevice;
     };
 
     /// One device or rack that was sidechained to a deleted track.
@@ -317,8 +318,13 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
     bool hasChordTrack() const {
         return getChordTrackId() != INVALID_TRACK_ID;
     }
-    TrackId groupTracks(const std::vector<TrackId>& trackIds, const juce::String& name = "Group");
+    /// @p reuseGroupId, when free, is the id the group is made under: a redo
+    /// has to give back the group the history steps after it name.
+    TrackId groupTracks(const std::vector<TrackId>& trackIds, const juce::String& name = "Group",
+                        TrackId reuseGroupId = INVALID_TRACK_ID);
     std::vector<TrackId> ungroupTrack(TrackId groupId);
+    /// Undo of ungroupTrack(): @p group back whole, around the children it names.
+    void restoreGroupTrack(const TrackInfo& group, TrackRestorePosition position);
     void deleteTrack(TrackId trackId);
     /**
      * Duplicate a track. When `includeDevices` is false, the new track is
@@ -958,6 +964,18 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
     void setSidechainNoteRange(DeviceId targetDevice, int lowNote, int highNote);
     void clearSidechain(DeviceId targetDevice);
 
+    // The same edits by path. A post-FX or pad device is only reachable this
+    // way, and a bare id can name a different device in another section.
+    void setSidechainSource(const ChainNodePath& devicePath, TrackId sourceTrack,
+                            SidechainConfig::Type type);
+    void setSidechainTapPoint(const ChainNodePath& devicePath, ModTapPoint tapPoint);
+    void setSidechainGainDb(const ChainNodePath& devicePath, float gainDb);
+    void setSidechainListen(const ChainNodePath& devicePath, bool listen);
+    void setSidechainHighPass(const ChainNodePath& devicePath, bool enabled, float cutoffHz);
+    void setSidechainLowPass(const ChainNodePath& devicePath, bool enabled, float cutoffHz);
+    void setSidechainNoteRange(const ChainNodePath& devicePath, int lowNote, int highNote);
+    void clearSidechain(const ChainNodePath& devicePath);
+
     /** Replace one device or rack sidechain by its unambiguous hierarchy path. */
     bool setSidechainConfigByPath(const ChainNodePath& ownerPath, const SidechainConfig& sidechain);
 
@@ -1418,6 +1436,24 @@ class TrackManager : public daw::audio::DeviceIdAllocator, public daw::audio::De
     /// Find @p targetDevice anywhere in any track, change its sidechain source,
     /// then notify. The one walk every sidechain edit shares (#2329).
     void editSidechain(DeviceId targetDevice, const std::function<void(SidechainConfig&)>& edit);
+    /// The same edit by path, which can name a post-FX or pad device and cannot name two.
+    void editSidechain(const ChainNodePath& ownerPath,
+                       const std::function<void(SidechainConfig&)>& edit);
+
+    // Held across a change to a track's chain: a lane leaves with the device or
+    // rack it automates, and comes back when an undo puts that back.
+    class AutomationFollowsChain {
+      public:
+        AutomationFollowsChain(const TrackManager& tracks, TrackId trackId);
+        ~AutomationFollowsChain();
+        AutomationFollowsChain(const AutomationFollowsChain&) = delete;
+        AutomationFollowsChain& operator=(const AutomationFollowsChain&) = delete;
+
+      private:
+        const TrackManager& manager_;
+        TrackId trackId_;
+        std::set<std::pair<int, int>> before_;
+    };
 
     // Mutable resolver — used only by the unified setters in
     // TrackManagerModulation.cpp. Kept private so external callers can't

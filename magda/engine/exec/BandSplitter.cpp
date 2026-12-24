@@ -131,7 +131,9 @@ void BandSplitter::process(std::span<const float* const> input, std::span<float*
     for (int c = 0; c < channels; ++c) {
         const auto ch = static_cast<std::size_t>(c);
         float* rest = rest_.data();
-        std::copy_n(input[ch], count, rest);
+        // A non-finite sample would stay in the registers, which outlive every plan swap.
+        std::transform(input[ch], input[ch] + count, rest,
+                       [](float sample) { return std::isfinite(sample) ? sample : 0.0f; });
 
         for (int k = 0; k < splits; ++k) {
             const auto& stage = stages_[static_cast<std::size_t>(k)];

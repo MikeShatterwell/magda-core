@@ -5,6 +5,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -369,5 +371,41 @@ std::uint64_t paramLayoutFingerprint(const std::vector<ParamKey>& keys);
  * tell the table it meets is not it.
  */
 std::uint64_t paramModifierFingerprint(const std::vector<ParamModifier>& modifiers);
+
+/**
+ * @brief What a block still owes when its values were resolved from an earlier table.
+ *
+ * A knob turn publishes a whole table that differs from the last in one stored value. Values
+ * resolved from any table in @ref from stay good for the table stamped @ref serial once the
+ * parameters in @ref changed from that entry on are resolved again.
+ */
+struct ParamTableDelta {
+    /// How many earlier tables are remembered, which bounds the block's search of them.
+    static constexpr std::size_t kMaxFrom = 32;
+
+    struct From {
+        std::uint64_t serial = 0;  ///< the earlier table
+        int first = 0;             ///< where in @ref changed what it owes begins
+    };
+
+    std::uint64_t serial = 0;
+    std::vector<From> from;
+    std::vector<ParamId> changed;
+
+    /// Audio thread: what values last resolved from @p resolved owe for @p table, or nothing
+    /// when this does not connect the two and the table has to be resolved whole.
+    std::optional<std::span<const ParamId>> owedSince(std::uint64_t resolved,
+                                                      std::uint64_t table) const;
+};
+
+/**
+ * @brief The delta for @p next, published after @p previous, continuing @p carried.
+ *
+ * Off the audio thread. Null when the two tables do not put the same parameters at the same
+ * indices on the same sides, which is when nothing kept would be right.
+ */
+std::shared_ptr<const ParamTableDelta> extendParamTableDelta(
+    const ParamTable& previous, std::shared_ptr<const ParamTableDelta> carried,
+    const ParamTable& next);
 
 }  // namespace magda::engine

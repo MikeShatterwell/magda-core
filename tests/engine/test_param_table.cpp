@@ -369,6 +369,158 @@ TEST_CASE("A table resolved again re-resolves only what moves", "[engine][param]
     CHECK(values[stored].value() == approx(60.0f));
 }
 
+TEST_CASE("A knob move resolves what it moved and keeps the rest", "[engine][param][table]") {
+    // Three stored parameters and one a macro drives, so the table has both kinds.
+    const auto tableWith = [](float first, float second, float macro) {
+        auto track = makeTrack(1);
+        auto device = makeDevice(7, 4);
+        device.parameters[0].currentValue = first;
+        device.parameters[1].currentValue = second;
+        device.parameters[2].currentValue = 70.0f;
+        track.chain.fxChainElements.push_back(makeDeviceElement(device));
+        track.macros[0].value = macro;
+        track.macros[0].links.push_back(MacroLink{
+            ControlTarget::pluginParam(ChainNodePath::topLevelDevice(1, 7), 3), 0.5f, false});
+        return tableFor({track});
+    };
+
+    using magda::engine::extendParamTableDelta;
+    using magda::engine::ParamTableDelta;
+
+    const auto first = tableWith(10.0f, 20.0f, 0.0f);
+    const auto p0 = first.find(deviceParam(1, 7, 0));
+    const auto p1 = first.find(deviceParam(1, 7, 1));
+    REQUIRE(p0 != INVALID_PARAM_ID);
+    REQUIRE(p1 != INVALID_PARAM_ID);
+
+    ResolvedParams values;
+    values.prepare(first.size());
+    std::vector<ModContribution> links(
+        static_cast<std::size_t>(std::max(first.maxLinksPerParam, 1)));
+    std::vector<magda::engine::ParamSegment> segments(
+        static_cast<std::size_t>(values.segmentCapacity()));
+    resolveParams(first, values, links, segments, blockAt(0.0));
+    REQUIRE(values.resolvedSerial() == first.serial);
+
+    const auto sameAsWhole = [&](const ParamTable& table) {
+        const auto whole = resolved(table);
+        for (int param = 0; param < table.size(); ++param) {
+            INFO("param " << param);
+            REQUIRE(values[param].empty() == whole[param].empty());
+            if (!whole[param].empty())
+                CHECK(values[param].value() == approx(whole[param].value()));
+        }
+    };
+
+    // One knob: the delta names that parameter and nothing else.
+    const auto second = tableWith(40.0f, 20.0f, 0.0f);
+    const auto toSecond = extendParamTableDelta(first, nullptr, second);
+    REQUIRE(toSecond != nullptr);
+    CHECK(toSecond->changed == std::vector<magda::engine::ParamId>{p0});
+    REQUIRE(toSecond->owedSince(first.serial, second.serial).has_value());
+    CHECK_FALSE(toSecond->owedSince(first.serial, first.serial).has_value());
+    CHECK_FALSE(toSecond->owedSince(0, second.serial).has_value());
+
+    resolveParams(second, values, links, segments, blockAt(0.0), nullptr, toSecond.get());
+    CHECK(values.resolvedSerial() == second.serial);
+    CHECK(values[p0].value() == approx(40.0f));
+    sameAsWhole(second);
+
+    SECTION("only what the delta names is resolved again") {
+        // A delta that leaves the second knob out leaves it where it was, which is what says
+        // the block did not walk the table.
+        const auto third = tableWith(40.0f, 90.0f, 0.0f);
+        ParamTableDelta partial;
+        partial.serial = third.serial;
+        partial.from.push_back({second.serial, 0});
+        resolveParams(third, values, links, segments, blockAt(0.0), nullptr, &partial);
+        CHECK(values[p1].value() == approx(20.0f));
+
+        // Nothing connects that table to the next, so it resolves whole.
+        const auto fourth = tableWith(40.0f, 95.0f, 0.0f);
+        resolveParams(fourth, values, links, segments, blockAt(0.0), nullptr, &partial);
+        sameAsWhole(fourth);
+    }
+
+    SECTION("publishes the block never saw are owed together") {
+        // Two publishes between blocks: the values are still the second table's.
+        const auto third = tableWith(40.0f, 90.0f, 0.0f);
+        const auto toThird = extendParamTableDelta(second, toSecond, third);
+        const auto fourth = tableWith(15.0f, 90.0f, 1.0f);
+        const auto toFourth = extendParamTableDelta(third, toThird, fourth);
+        REQUIRE(toFourth != nullptr);
+        REQUIRE(toFourth->from.size() == 3);
+
+        resolveParams(fourth, values, links, segments, blockAt(0.0), nullptr, toFourth.get());
+        sameAsWhole(fourth);
+        CHECK(values[p1].value() == approx(90.0f));
+    }
+
+    SECTION("a table of another layout carries nothing") {
+        auto track = makeTrack(1);
+        track.chain.fxChainElements.push_back(makeDeviceElement(makeDevice(7, 2)));
+        const auto other = tableFor({track});
+        CHECK(extendParamTableDelta(second, toSecond, other) == nullptr);
+    }
+
+    SECTION("the remembered tables are bounded") {
+        auto previous = second;
+        auto delta = toSecond;
+        for (int step = 0; step < 100; ++step) {
+            auto next = tableWith(40.0f, static_cast<float>(step), 0.0f);
+            delta = extendParamTableDelta(previous, delta, next);
+            REQUIRE(delta != nullptr);
+            previous = std::move(next);
+        }
+        // This table is smaller than the bound, so its own size is what cuts the chain short.
+        CHECK(delta->from.size() <= ParamTableDelta::kMaxFrom);
+        CHECK(delta->changed.size() <= static_cast<std::size_t>(previous.size()));
+
+        // Too far back for the delta to say, so the block resolves whole and is still right.
+        resolveParams(previous, values, links, segments, blockAt(0.0), nullptr, delta.get());
+        sameAsWhole(previous);
+    }
+
+    SECTION("and by their count in a table wider than it") {
+        const auto wide = [](float value) {
+            auto track = makeTrack(1);
+            auto device = makeDevice(7, 64);
+            device.parameters[1].currentValue = value;
+            track.chain.fxChainElements.push_back(makeDeviceElement(device));
+            return tableFor({track});
+        };
+
+        auto previous = wide(-1.0f);
+        REQUIRE(static_cast<std::size_t>(previous.size()) > ParamTableDelta::kMaxFrom);
+
+        ResolvedParams wideValues;
+        wideValues.prepare(previous.size());
+        std::vector<ModContribution> wideLinks(
+            static_cast<std::size_t>(std::max(previous.maxLinksPerParam, 1)));
+        std::vector<magda::engine::ParamSegment> wideSegments(
+            static_cast<std::size_t>(wideValues.segmentCapacity()));
+        resolveParams(previous, wideValues, wideLinks, wideSegments, blockAt(0.0));
+
+        std::shared_ptr<const ParamTableDelta> delta;
+        for (int step = 0; step < 100; ++step) {
+            auto next = wide(static_cast<float>(step));
+            delta = extendParamTableDelta(previous, delta, next);
+            REQUIRE(delta != nullptr);
+            previous = std::move(next);
+        }
+        CHECK(delta->from.size() == ParamTableDelta::kMaxFrom);
+        CHECK(delta->changed.size() == ParamTableDelta::kMaxFrom);
+
+        // The values are from before the oldest table it remembers, so the block resolves whole.
+        const auto moved = previous.find(deviceParam(1, 7, 1));
+        REQUIRE(moved != INVALID_PARAM_ID);
+        resolveParams(previous, wideValues, wideLinks, wideSegments, blockAt(0.0), nullptr,
+                      delta.get());
+        CHECK(wideValues.resolvedSerial() == previous.serial);
+        CHECK(wideValues[moved].value() == approx(99.0f));
+    }
+}
+
 TEST_CASE("One device id in two sections is two parameters", "[engine][param][table]") {
     // The collision #2089 found in the plan, asked of the table: the FX and
     // post-FX sections allocate device ids independently, so the section is
@@ -763,6 +915,51 @@ TEST_CASE("A published table reaches the device that reads it", "[engine][param]
     // that reads 0 to 100, resolved on the audio thread out of a table that
     // travelled with the values.
     CHECK(device->firstValue == approx(50.0f));
+}
+
+TEST_CASE("A knob dragged through values publishes reaches the device each block",
+          "[engine][param][table]") {
+    auto track = makeTrack(1);
+    track.chain.fxChainElements.push_back(makeDeviceElement(makeDevice(7, 2)));
+
+    std::vector<TrackInfo> tracks{track};
+    const auto master = makeMaster();
+    const auto plan =
+        std::make_shared<const magda::engine::RenderPlan>(compileRenderPlan(tracks, master));
+
+    const auto valuesAt = [&](float knob) {
+        magda::getDevice(tracks[0].chain.fxChainElements[0]).parameters[0].currentValue = knob;
+        magda::engine::PlanValues values;
+        magda::engine::resolvePlanValues(*plan, tracks, master, values);
+        return values;
+    };
+
+    RecordingFactory factory;
+    magda::engine::EngineSession session(factory);
+    const magda::engine::RenderContext context{44100.0, 64, 2};
+    REQUIRE(session
+                .publish(plan, context, magda::engine::collectRuntimeStateIds(tracks, master),
+                         valuesAt(10.0f))
+                .published);
+
+    juce::AudioBuffer<float> output(2, 64);
+    session.process(64, output);
+
+    auto* device = factory.devices[magda::engine::DeviceKey{ChainSegment::Fx, 7}];
+    REQUIRE(device != nullptr);
+    REQUIRE(device->firstValue == approx(10.0f));
+
+    // One publish a block, then several between two blocks, then the same value again.
+    for (const auto knob : {20.0f, 35.0f, 35.0f, 5.0f}) {
+        REQUIRE(session.publishValues(valuesAt(knob)).published);
+        session.process(64, output);
+        CHECK(device->firstValue == approx(knob));
+    }
+
+    for (const auto knob : {50.0f, 60.0f, 70.0f})
+        REQUIRE(session.publishValues(valuesAt(knob)).published);
+    session.process(64, output);
+    CHECK(device->firstValue == approx(70.0f));
 }
 
 TEST_CASE("A refused table renders empty rather than stale", "[engine][param][table]") {

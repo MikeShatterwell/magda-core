@@ -52,6 +52,12 @@ constexpr const char* kNineInputDsp = R"FAUST(
 process(a, b, c, d, e, f, g, h, i) = a, b;
 )FAUST";
 
+/// One input at half level on 65 outputs: one more than the device keeps channel pointers for.
+constexpr const char* kManyOutputDsp = R"FAUST(
+// stdfaust.lib
+process = _ <: par(i, 65, *(0.5));
+)FAUST";
+
 /// Four inputs and no declaration: extra inputs are not a key on their own.
 constexpr const char* kUndeclaredWideDsp = R"FAUST(
 // stdfaust.lib
@@ -144,6 +150,26 @@ TEST_CASE("A runtime patch wider than scratch capacity fails safely", "[faust][s
     auto& context = contextBlock.context;
     faust.process(context);
     CHECK(buffer.getSample(0, 0) == Approx(before.getSample(0, 0)).margin(0.0001f));
+}
+
+TEST_CASE("A runtime patch past the fixed channel-pointer bound passes dry",
+          "[faust][sidechain]") {
+    audio::FaustPlugin faust;
+    prepare(faust);
+
+    // Installed while prepared: the pointer arrays the audio thread reads must not be regrown.
+    load(faust, "Many outputs test", kManyOutputDsp);
+    CHECK(faust.properties().outputChannelCount == 65);
+    const auto& diagnostics = faust.getLastRebindDiagnostics();
+    REQUIRE_FALSE(diagnostics.empty());
+    CHECK(diagnostics.front().containsIgnoreCase("unprocessed"));
+
+    juce::AudioBuffer<float> buffer(2, kBlockSize);
+    for (int channel = 0; channel < 2; ++channel)
+        std::fill_n(buffer.getWritePointer(channel), kBlockSize, 0.5f);
+    magda::test::DeviceTestBlock contextBlock(buffer, kBlockSize);
+    faust.process(contextBlock.context);
+    CHECK(buffer.getSample(0, 0) == Approx(0.5f).margin(0.0001f));
 }
 
 TEST_CASE("A stereo patch swap removes the key and the model's routed source",

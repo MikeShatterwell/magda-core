@@ -432,8 +432,8 @@ void ControllerProfilesPage::onAddClicked() {
     }
 
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&addButton_),
-                       [this, profiles](int result) {
-                           if (result <= 0)
+                       [this, safe = juce::Component::SafePointer(this), profiles](int result) {
+                           if (result <= 0 || safe == nullptr)
                                return;
                            auto idx = static_cast<size_t>(result - 1);
                            if (idx >= profiles.size())
@@ -498,8 +498,9 @@ void ControllerProfilesPage::onRowPortRequested(int row) {
 
     juce::PopupMenu menu;
     addMidiDeviceMenuItems(menu, liveInputs_, current.inputPort);
-    menu.showMenuAsync(juce::PopupMenu::Options(), [this, row](int result) {
-        if (result <= 0)
+    const auto safe = juce::Component::SafePointer(this);
+    menu.showMenuAsync(juce::PopupMenu::Options(), [this, safe, row](int result) {
+        if (result <= 0 || safe == nullptr)
             return;
         auto controllers = controllers_;
         if (row < 0 || row >= static_cast<int>(controllers.size()))
@@ -577,7 +578,8 @@ void ControllerProfilesPage::onRowRemoveRequested(int row) {
     const auto name = c.name;
     const auto profileId = c.profileId;
 
-    menu.showMenuAsync(juce::PopupMenu::Options(), [this, id, name, profileId](int result) {
+    const auto safe = juce::Component::SafePointer(this);
+    menu.showMenuAsync(juce::PopupMenu::Options(), [this, safe, id, name, profileId](int result) {
         if (result == 2) {
             auto file =
                 ControllerProfileRegistry::getInstance().findSourceFileForProfileId(profileId);
@@ -585,7 +587,7 @@ void ControllerProfilesPage::onRowRemoveRequested(int row) {
                 file.revealToUser();
             return;
         }
-        if (result != 1)
+        if (result != 1 || safe == nullptr)
             return;
 
         juce::String title = tr("controllers.remove_confirm_title");
@@ -594,8 +596,8 @@ void ControllerProfilesPage::onRowRemoveRequested(int row) {
 
         juce::AlertWindow::showOkCancelBox(
             juce::AlertWindow::QuestionIcon, title, msg, tr("dialogs.ok"), tr("dialogs.cancel"),
-            nullptr, juce::ModalCallbackFunction::create([this, id](int result2) {
-                if (result2 != 1)
+            nullptr, juce::ModalCallbackFunction::create([this, safe, id](int result2) {
+                if (result2 != 1 || safe == nullptr)
                     return;
                 BindingRegistry::getInstance().removeAllForController(BindingScope::Global, id);
                 ControllerRegistry::getInstance().remove(id);
@@ -726,8 +728,9 @@ class LuaScriptsPage : public juce::Component {
 
         juce::PopupMenu menu;
         addMidiDeviceMenuItems(menu, liveOutputs_, ports.midiOutputPort);
-        menu.showMenuAsync(juce::PopupMenu::Options(), [this, scriptName](int result) {
-            if (result <= 0)
+        const auto safe = juce::Component::SafePointer(this);
+        menu.showMenuAsync(juce::PopupMenu::Options(), [this, safe, scriptName](int result) {
+            if (result <= 0 || safe == nullptr)
                 return;
             auto ports = scripting_app::luaScriptPorts(scriptName);
             if (result == 1) {
@@ -752,8 +755,9 @@ class LuaScriptsPage : public juce::Component {
 
         juce::PopupMenu menu;
         addMidiDeviceMenuItems(menu, liveInputs_, ports.dawInputPort);
-        menu.showMenuAsync(juce::PopupMenu::Options(), [this, scriptName](int result) {
-            if (result <= 0)
+        const auto safe = juce::Component::SafePointer(this);
+        menu.showMenuAsync(juce::PopupMenu::Options(), [this, safe, scriptName](int result) {
+            if (result <= 0 || safe == nullptr)
                 return;
             auto ports = scripting_app::luaScriptPorts(scriptName);
             if (result == 1) {

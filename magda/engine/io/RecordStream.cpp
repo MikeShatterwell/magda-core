@@ -21,8 +21,11 @@ RecordStream::RecordStream(RecordSink& sink, const RecordStreamSettings& setting
       capacity_(roundedCapacity(settings.capacitySamples, 1024)),
       mask_(static_cast<std::uint64_t>(capacity_) - 1),
       chunkSamples_(std::max(1, settings.chunkSamples)) {
-    if (settings.numChannels > 0)
+    if (settings.numChannels > 0) {
         audio_.setSize(settings.numChannels, capacity_);
+        silence_.setSize(settings.numChannels, chunkSamples_);
+        silence_.clear();
+    }
 
     midi_.resize(static_cast<std::size_t>(roundedCapacity(settings.midiCapacityEvents, 64)));
     midiMask_ = midi_.size() - 1;
@@ -37,10 +40,17 @@ bool RecordStream::writeAudio(juce::dsp::AudioBlock<const float> audio, int numS
     const auto read = audioRead_.load(std::memory_order_acquire);
     const auto free = static_cast<std::uint64_t>(capacity_) - (write - read);
 
-    if (free < static_cast<std::uint64_t>(numSamples)) {
+    const auto owed = owed_.load(std::memory_order_relaxed);
+
+    // A block kept while silence is still owed ahead of it would land early.
+    if (free < static_cast<std::uint64_t>(numSamples) || (owed > 0 && !publishGap(write, owed))) {
         samplesLost_.fetch_add(numSamples, std::memory_order_relaxed);
+        owed_.store(owed + numSamples, std::memory_order_relaxed);
         return false;
     }
+
+    if (owed > 0)
+        owed_.store(0, std::memory_order_relaxed);
 
     const auto offset = static_cast<int>(write & mask_);
     const auto first = std::min(numSamples, capacity_ - offset);
@@ -106,6 +116,29 @@ int RecordStream::contiguousAudioToDrain(std::uint64_t read, std::uint64_t avail
     return std::min(static_cast<int>(wanted), capacity_ - offset);
 }
 
+bool RecordStream::publishGap(std::uint64_t at, std::int64_t length) {
+    const auto write = gapWrite_.load(std::memory_order_relaxed);
+    if (write - gapRead_.load(std::memory_order_acquire) == kGapCapacity)
+        return false;
+
+    gaps_[static_cast<std::size_t>(write % kGapCapacity)] = {at, length};
+    gapWrite_.store(write + 1, std::memory_order_release);
+    return true;
+}
+
+void RecordStream::writeSilence(std::int64_t numSamples) {
+    const auto silence = juce::dsp::AudioBlock<const float>(std::as_const(silence_));
+
+    while (numSamples > 0 && !failed_.load(std::memory_order_relaxed)) {
+        const auto take = static_cast<int>(std::min<std::int64_t>(numSamples, chunkSamples_));
+
+        if (!sink_.writeAudio(silence.getSubBlock(0, static_cast<std::size_t>(take)), take))
+            failed_.store(true, std::memory_order_relaxed);
+
+        numSamples -= take;
+    }
+}
+
 bool RecordStream::drain() {
     auto worked = false;
 
@@ -113,7 +146,26 @@ bool RecordStream::drain() {
         const auto read = audioRead_.load(std::memory_order_relaxed);
         const auto write = audioWrite_.load(std::memory_order_acquire);
 
-        if (const auto available = write - read; available > 0) {
+        const auto gapRead = gapRead_.load(std::memory_order_relaxed);
+        const auto gapWrite = gapWrite_.load(std::memory_order_acquire);
+        const auto slot = static_cast<std::size_t>(gapRead % kGapCapacity);
+        const auto* gap = gapRead != gapWrite ? &gaps_[slot] : nullptr;
+
+        if (gap != nullptr && gap->at == read) {
+            const auto take = std::min<std::int64_t>(gap->length - gapDone_, chunkSamples_);
+            writeSilence(take);
+            gapDone_ += take;
+
+            if (gapDone_ >= gap->length) {
+                gapDone_ = 0;
+                gapRead_.store(gapRead + 1, std::memory_order_release);
+            }
+
+            worked = true;
+        } else if (auto available = write - read; available > 0) {
+            if (gap != nullptr)
+                available = std::min(available, gap->at - read);
+
             const auto take = contiguousAudioToDrain(read, available);
             const auto offset = static_cast<std::size_t>(read & mask_);
             // as_const, and not for tidiness: the AudioBlock constructor taking a
@@ -151,6 +203,10 @@ bool RecordStream::drain() {
 void RecordStream::finish() {
     while (drain()) {
     }
+
+    // What the take ended owing: without it the file stops short of the
+    // timeline the take covered, and a pass end past it is never reached.
+    writeSilence(owed_.exchange(0, std::memory_order_relaxed));
 
     sink_.finish();
 }

@@ -339,6 +339,9 @@ class EngineExternalDevice final : public magda::engine::EngineDevice {
     /** @brief Sizes the MIDI buffers for the input bound, off the audio thread. */
     void reserveMidi();
 
+    /** @brief The block through the plugin, with the callback lock held and nothing suspended. */
+    void processHeld(magda::engine::DeviceBlock& block);
+
     /** @brief Keeps a skipped block's releases and pedal for the next block the plugin runs. */
     void holdReleases(const magda::engine::DeviceBlock& block);
 
@@ -464,6 +467,10 @@ class EngineExternalDevice final : public magda::engine::EngineDevice {
     /// Set from any thread when the plugin reports its parameter info changed.
     mutable std::atomic<bool> catalogStale_{false};
 
+    /// Until when a late namer (Kontakt) is read again on every describe, and when it last was.
+    mutable double catalogSettlesAtMs_ = 0.0;
+    mutable double catalogReadAtMs_ = 0.0;
+
     std::shared_ptr<PluginEdits> edits_;
     std::unique_ptr<PluginListener> listener_;
 
@@ -535,7 +542,11 @@ class EngineExternalDevice final : public magda::engine::EngineDevice {
 
     /// What the executor reserved on the output port (#2341, #2345).
     int midiOutputBoundBytes_ = magda::engine::kMaxMidiBytesPerPort;
-    bool offlineRender_ = false;
+    /// Read by the render thread in process(); the live callback is detached while it is set.
+    std::atomic<bool> offlineRender_{false};
+
+    /// A render block already waited its limit on a stuck transaction. Whoever runs process().
+    bool renderWaitSpent_ = false;
     bool prepared_ = false;
 };
 

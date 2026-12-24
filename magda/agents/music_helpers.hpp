@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
+#include <cmath>
 #include <cstdlib>
 #include <map>
 #include <ranges>
@@ -17,6 +19,30 @@
  * @brief Shared music helpers used by both the DSL interpreter and compact executor.
  */
 namespace magda::music {
+
+/** Most notes one arpeggio may write: a tiny step over a long fill is otherwise unbounded. */
+inline constexpr size_t kMaxArpeggioNotes = 4096;
+
+/** atoi with a defined result when a model writes more digits than an int holds. */
+inline int parseIntClamped(const char* text) {
+    return static_cast<int>(
+        std::clamp<long long>(std::strtoll(text, nullptr, 10), INT_MIN, INT_MAX));
+}
+
+/** Model text such as "nan", "inf" or 1e999 must not reach the project as a beat or a level. */
+inline double finiteOrZero(double value) {
+    return std::isfinite(value) ? value : 0.0;
+}
+
+/** Whole-string parse; false for anything that is not one finite number. */
+inline bool parseFiniteNumber(const std::string& text, double& out) {
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (text.empty() || end == text.c_str() || *end != '\0' || !std::isfinite(value))
+        return false;
+    out = value;
+    return true;
+}
 
 /** Parse note name (e.g. "C4", "C#4", "Bb3") or MIDI number to MIDI note number. Returns -1 on
  * error. */
@@ -29,7 +55,7 @@ inline int parseNoteName(const std::string& name) {
     const size_t start = (name[0] == '-') ? 1 : 0;
     const bool allDigits = std::ranges::all_of(name | std::views::drop(start), isDigit);
     if (allDigits && !name.empty())
-        return std::atoi(name.c_str());
+        return parseIntClamped(name.c_str());
 
     // Parse note letter
     static const int noteOffsets[] = {
@@ -66,6 +92,8 @@ inline int parseNoteName(const std::string& name) {
     int octave = 0;
     while (pos < name.size() && std::isdigit(static_cast<unsigned char>(name[pos]))) {
         octave = octave * 10 + (name[pos] - '0');
+        if (octave > 99)
+            return -1;
         pos++;
     }
     if (negative)

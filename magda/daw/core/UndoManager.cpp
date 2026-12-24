@@ -9,6 +9,23 @@
 #include "../project/ProjectManager.hpp"
 
 namespace magda {
+namespace {
+
+struct ScopedInFlight {
+    explicit ScopedInFlight(int& count) : count_(count) {
+        ++count_;
+    }
+    ~ScopedInFlight() {
+        --count_;
+    }
+    ScopedInFlight(const ScopedInFlight&) = delete;
+    ScopedInFlight& operator=(const ScopedInFlight&) = delete;
+
+  private:
+    int& count_;
+};
+
+}  // namespace
 
 // ============================================================================
 // UndoManager Implementation
@@ -30,6 +47,7 @@ bool UndoManager::executeCommand(std::unique_ptr<UndoableCommand> command) {
     const auto beforeStateId = currentStateId_;
     {
         ProjectManager::UndoableMutationScope mutationScope;
+        const ScopedInFlight inFlight(commandsInFlight_);
         command->execute();
     }
     if (!command->didMutate())
@@ -43,16 +61,23 @@ bool UndoManager::executeCommand(std::unique_ptr<UndoableCommand> command) {
         return true;
     }
 
+    // A pause longer than the window ends the gesture, so two separate drags
+    // of one control stay two undo steps. Unsigned subtraction survives wrap.
+    const std::uint32_t now =
+        mergeClock_ ? mergeClock_() : juce::Time::getMillisecondCounter();
+
     // Check if we can merge with the previous command
     // Do not merge across the saved checkpoint: doing so would make the exact
     // on-disk state unreachable by undo.
-    if (!undoStack_.empty() && beforeStateId != savedStateId_ && !checkpoints_.contains(beforeStateId) &&
+    if (!undoStack_.empty() && now - undoStack_.back().editedMs <= kMergeWindowMs &&
+        beforeStateId != savedStateId_ && !checkpoints_.contains(beforeStateId) &&
         undoStack_.back().command->canMergeWith(command.get())) {
         undoStack_.back().command->mergeWith(command.get());
         undoStack_.back().afterStateId = currentStateId_;
+        undoStack_.back().editedMs = now;
     } else {
         // Add to undo stack
-        undoStack_.push_back({std::move(command), beforeStateId, currentStateId_});
+        undoStack_.push_back({std::move(command), beforeStateId, currentStateId_, now});
         trimUndoStack();
     }
 
@@ -108,7 +133,9 @@ void UndoManager::nameCheckpoint(juce::String name) {
 }
 
 bool UndoManager::undo() {
-    if (undoStack_.empty()) {
+    // Mid-command or mid-compound the stack top is not the newest change, so
+    // undoing it would take an older step out from under the open one.
+    if (undoStack_.empty() || compoundDepth_ > 0 || commandsInFlight_ > 0) {
         return false;
     }
 
@@ -120,6 +147,7 @@ bool UndoManager::undo() {
 
     {
         ProjectManager::UndoableMutationScope mutationScope;
+        const ScopedInFlight inFlight(commandsInFlight_);
         entry.command->undo();
     }
     currentStateId_ = entry.beforeStateId;
@@ -134,7 +162,7 @@ bool UndoManager::undo() {
 }
 
 bool UndoManager::redo() {
-    if (redoStack_.empty()) {
+    if (redoStack_.empty() || compoundDepth_ > 0 || commandsInFlight_ > 0) {
         return false;
     }
 
@@ -146,6 +174,7 @@ bool UndoManager::redo() {
 
     {
         ProjectManager::UndoableMutationScope mutationScope;
+        const ScopedInFlight inFlight(commandsInFlight_);
         entry.command->execute();
     }
     currentStateId_ = entry.afterStateId;
@@ -233,6 +262,7 @@ void UndoManager::rollbackCompoundOperation() {
         return;
     {
         ProjectManager::UndoableMutationScope mutationScope;
+        const ScopedInFlight inFlight(commandsInFlight_);
         for (auto& command : std::views::reverse(compoundCommands_))
             command->undo();
     }

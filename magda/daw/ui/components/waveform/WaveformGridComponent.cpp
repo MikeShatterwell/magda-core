@@ -2071,10 +2071,12 @@ void WaveformGridComponent::showContextMenu(const juce::MouseEvent& event) {
     menu.addItem(3, "Show Pre-Marker Audio", true, showPreLoop_);
     menu.addItem(4, "Show Post-Marker Audio", true, showPostLoop_);
 
-    int markerIndex = -1;
+    // Held by value, not by index: the markers can change while the menu is open.
+    std::optional<magda::WarpMarker> marker;
     if (warpMode_) {
-        markerIndex = findMarkerAtPixel(event.x);
-        if (markerIndex >= 0) {
+        const int markerIndex = findMarkerAtPixel(event.x);
+        if (markerIndex >= 0 && markerIndex < static_cast<int>(warpMarkers_.size())) {
+            marker = warpMarkers_[static_cast<size_t>(markerIndex)];
             menu.addSeparator();
             menu.addItem(5, "Remove Warp Marker");
         }
@@ -2091,7 +2093,9 @@ void WaveformGridComponent::showContextMenu(const juce::MouseEvent& event) {
     menu.addItem(9, "Slice at Grid to Drum Grid", canSliceAtGrid);
 
     int deleteLane = -1;
+    size_t takeCount = 0;
     if (const auto* clip = getClip(); clip && clip->isAudio() && clip->audio().takes.size() > 1) {
+        takeCount = clip->audio().takes.size();
         menu.addSeparator();
         menu.addItem(11, clip->takesExpanded ? "Collapse Takes" : "Expand Takes");
         if (clip->audio().compActive)
@@ -2104,7 +2108,11 @@ void WaveformGridComponent::showContextMenu(const juce::MouseEvent& event) {
         }
     }
 
-    menu.showMenuAsync(juce::PopupMenu::Options(), [this, markerIndex, deleteLane](int result) {
+    menu.showMenuAsync(juce::PopupMenu::Options(), [safe = juce::Component::SafePointer(this),
+                                                    this, clipId = editingClipId_, marker,
+                                                    deleteLane, takeCount](int result) {
+        if (safe == nullptr)
+            return;
         if (result == 2) {
             if (timeRuler_)
                 timeRuler_->setBarOrigin(0.0);
@@ -2115,8 +2123,10 @@ void WaveformGridComponent::showContextMenu(const juce::MouseEvent& event) {
         } else if (result == 4) {
             showPostLoop_ = !showPostLoop_;
             repaint();
-        } else if (result == 5 && markerIndex >= 0 && onWarpMarkerRemove) {
-            onWarpMarkerRemove(markerIndex);
+        } else if (result == 5 && marker && onWarpMarkerRemove) {
+            const auto found = std::ranges::find(warpMarkers_, *marker);
+            if (editingClipId_ == clipId && found != warpMarkers_.end())
+                onWarpMarkerRemove(static_cast<int>(found - warpMarkers_.begin()));
         } else if (result == 6 && onSliceAtWarpMarkers) {
             onSliceAtWarpMarkers();
         } else if (result == 7 && onSliceAtGrid) {
@@ -2128,7 +2138,11 @@ void WaveformGridComponent::showContextMenu(const juce::MouseEvent& event) {
         } else if (result == 10 && onCompClear) {
             onCompClear();
         } else if (result == 12 && deleteLane >= 0 && onTakeDelete) {
-            onTakeDelete(deleteLane);
+            // Only while the lanes are still the ones the menu numbered.
+            const auto* clip = getClip();
+            if (editingClipId_ == clipId && clip != nullptr && clip->isAudio() &&
+                clip->audio().takes.size() == takeCount)
+                onTakeDelete(deleteLane);
         } else if (result == 11) {
             if (auto* clip = magda::ClipManager::getInstance().getClip(editingClipId_);
                 clip && clip->isAudio()) {

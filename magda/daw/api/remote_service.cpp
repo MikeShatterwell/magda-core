@@ -327,6 +327,8 @@ void RemoteApiService::dispatch(const juce::String& operationName, const juce::v
     const bool fromWorker = !juce::MessageManager::existsAndIsCurrentThread();
     auto job = [state, operation, input, context, abandoned, fromWorker, onComplete = std::move(onComplete)](
                    std::optional<Error> refusal = {}) mutable {
+        if (context.started)
+            context.started->store(true, std::memory_order_release);
         Response response;
         {
             // The shared state, never a bare `this`, is what makes this safe.
@@ -413,7 +415,7 @@ bool RemoteApiService::deferLiveSave(const std::shared_ptr<ExecutionState>& stat
     }
     // Replays and refusals use the same path as synchronous project.save.
     if ((key.isNotEmpty() && cachedResponse(key)) || deadlinePassed(context) ||
-        (context.expectedRevision && *context.expectedRevision != currentRevision()) ||
+        (context.expectedRevision && revisionIsStale(*context.expectedRevision)) ||
         !api_.project().hasSaveTarget())
         return false;
     if (key.isNotEmpty())
@@ -518,7 +520,7 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
     // Commands only. A read is safe at any revision, so a client that carries its
     // cursor on every request would otherwise get Conflict on `project.get`
     // after any intervening edit — precisely when it most needs to re-read.
-    if (isCommand && context.expectedRevision && *context.expectedRevision != revision) {
+    if (isCommand && context.expectedRevision && revisionIsStale(*context.expectedRevision)) {
         return Response::failure(
             ErrorCode::Conflict,
             "expected revision " +
@@ -600,8 +602,10 @@ Response RemoteApiService::executeFull(const OperationDescriptor& operation, con
         const auto topics = topicsFor(operation.name, input);
         if (affectsSignalPath(topics))
             signalPathRevision_.store(revision, std::memory_order_release);
-        if (!selectionOnly(topics))
+        if (!selectionOnly(topics)) {
             contentRevision_->fetch_add(1, std::memory_order_acq_rel);
+            contentChangedAt_.store(revision, std::memory_order_release);
+        }
         for (const auto topic : topics)
             changes_.markChanged(topic, revision);
     }
@@ -636,6 +640,13 @@ bool RemoteApiService::isExecutingOnThisThread() const {
 
 Revision RemoteApiService::currentRevision() const {
     return revision_->load(std::memory_order_acquire);
+}
+
+bool RemoteApiService::revisionIsStale(Revision expected) const {
+    // A click moves the revision so subscribers hear of it, but changes nothing a write
+    // could overwrite; refusing on it would fail every edit made while the user clicks.
+    return expected > currentRevision() ||
+           expected < contentChangedAt_.load(std::memory_order_acquire);
 }
 
 void RemoteApiService::shutdown() {
@@ -697,6 +708,7 @@ void RemoteApiService::projectReplaced() {
     // reading is sampled, not invalidated.
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
     contentRevision_->fetch_add(1, std::memory_order_acq_rel);
+    contentChangedAt_.store(revision, std::memory_order_release);
     signalPathRevision_.store(revision, std::memory_order_release);
     changes_.discardPending();
     for (std::size_t index = 0; index < TOPIC_COUNT; ++index) {
@@ -746,8 +758,10 @@ void RemoteApiService::noteModelChanged(std::initializer_list<Topic> topics) {
     const auto revision = revision_->fetch_add(1, std::memory_order_acq_rel) + 1;
     if (affectsSignalPath(topics))
         signalPathRevision_.store(revision, std::memory_order_release);
-    if (!selectionOnly(topics))
+    if (!selectionOnly(topics)) {
         contentRevision_->fetch_add(1, std::memory_order_acq_rel);
+        contentChangedAt_.store(revision, std::memory_order_release);
+    }
     for (const auto topic : topics)
         changes_.markChanged(topic, revision);
 }

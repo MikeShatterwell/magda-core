@@ -55,6 +55,9 @@ class SpeechTranscriber {
     /// modelFile()'s size, for a download offer.
     static constexpr juce::int64 kModelBytes = 190098681;
 
+    /** @brief Whether @p file holds exactly the bytes modelUrl() serves, by size and SHA-256. */
+    static bool isModel(const juce::File& file);
+
     /**
      * @brief Transcribe kSampleRate mono @p samples, loading the model on first use.
      *

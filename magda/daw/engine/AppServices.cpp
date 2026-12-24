@@ -18,6 +18,7 @@
 #include "../ui/state/TimelineController.hpp"
 #include "../ui/state/TimelineEvents.hpp"
 #include "PluginService.hpp"
+#include "host/EngineHost.hpp"
 
 namespace magda::app_services {
 
@@ -93,6 +94,10 @@ void hookProjectState() {
     };
 
     ProjectManager::getInstance().isTransportRunning = []() {
+        // A bounce stops the playhead but waits on every plugin read, so an autosave during
+        // one keeps the states it already has.
+        if (daw::engine_host::EngineHost::offlineRenderOpen())
+            return true;
         if (auto* tc = TimelineController::getCurrent()) {
             const auto& playhead = tc->getState().playhead;
             return playhead.isPlaying || playhead.isRecording;

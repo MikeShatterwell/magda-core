@@ -1822,10 +1822,12 @@ bool DeviceCustomUIManager::createDrumGridUI(const magda::DeviceInfo& device,
         auto capturedInternals =
             std::make_shared<std::vector<PluginBrowserInfo>>(std::move(menuInternals));
 
-        menu.showMenuAsync(juce::PopupMenu::Options(), [this, padIndex, addToPad, loadSampleToPad,
+        // The grid dies with this manager, so it stands in for it in the check below.
+        juce::Component::SafePointer<DrumGridUI> grid(drumGridUI_.get());
+        menu.showMenuAsync(juce::PopupMenu::Options(), [grid, padIndex, addToPad, loadSampleToPad,
                                                         capturedPlugins,
                                                         capturedInternals](int result) {
-            if (result == 0 || !drumGridUI_)
+            if (result == 0 || grid == nullptr)
                 return;
 
             if (result >= 1 && result <= static_cast<int>(capturedInternals->size())) {

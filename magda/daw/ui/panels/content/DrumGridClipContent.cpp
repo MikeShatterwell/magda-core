@@ -3176,8 +3176,21 @@ int roleOrder(const juce::String& role) {
 
 std::set<int> DrumGridClipContent::collapsedGroups_;
 
+std::vector<juce::String> DrumGridClipContent::kitRoles() const {
+    std::vector<juce::String> roles;
+    const auto inst = primaryInstanceForClip(editingClipId_);
+    if (!inst.valid())
+        return roles;
+    for (int i = 0; i < numPads_; ++i) {
+        const auto* kitRow = findKitRow(inst.device->kitRows, baseNote_ + i);
+        roles.push_back(kitRow != nullptr ? kitRow->role : juce::String());
+    }
+    return roles;
+}
+
 void DrumGridClipContent::buildPadRows() {
     padRows_.clear();
+    builtRoles_ = kitRoles();
 
     auto inst = primaryInstanceForClip(editingClipId_);
 
@@ -3278,6 +3291,16 @@ void DrumGridClipContent::selectRow(int noteNumber) {
 }
 
 void DrumGridClipContent::refreshPadRowNames() {
+    // A kit can change under an open clip (an agent, a template). Roles decide the headers
+    // and the row order, and the pad device the row count, so those rebuild the rows.
+    if (magda::ClipManager::getInstance().getClip(editingClipId_) != nullptr &&
+        ((padDevice() != nullptr) != hasPadDevice_ || kitRoles() != builtRoles_)) {
+        findDrumGrid();
+        onFoldMapChanged();
+        updateGridSize();
+        return;
+    }
+
     auto inst = primaryInstanceForClip(editingClipId_);
     bool changed = false;
     for (auto& row : padRows_) {

@@ -169,54 +169,80 @@ std::unordered_map<ClipId, AudibleSpan> computeAudibleSpans(
     return spans;
 }
 
-std::vector<BeatRange> computeBothPlayRanges(const std::vector<ClipInfo>& trackClips,
-                                             ClipId clipId) {
-    const ClipInfo* clip = findClip(trackClips, clipId);
-    if (clip == nullptr)
-        return {};
+namespace {
 
-    const double start = clip->placement.startBeat;
-    const double end = start + clip->placement.lengthBeats;
+const ClipInfo& clipAt(const ClipInfo* clip) {
+    return *clip;
+}
+
+// One body for a lane held by value and one held as pointers; `lane` yields const ClipInfo&.
+template <std::ranges::input_range Lane>
+std::vector<BeatRange> bothPlayRanges(const ClipInfo& clip, Lane&& lane) {
+    const double start = clip.placement.startBeat;
+    const double end = start + clip.placement.lengthBeats;
     if (!(end > start))
         return {};
 
     // Above and below alike: both clips of a pair that sounds together mark it
     // (#2003).
     const auto soundsWithClip = [&](const ClipInfo& other) {
-        return other.id != clipId && overlapPlaysThrough(*clip, other);
+        return other.id != clip.id && overlapPlaysThrough(clip, other);
     };
     const auto clampedToClip = [&](const ClipInfo& other) {
         return overlapRange(other, start, end);
     };
 
-    return mergeRanges(trackClips | std::views::filter(soundsWithClip) |
+    return mergeRanges(lane | std::views::filter(soundsWithClip) |
                        std::views::transform(clampedToClip) | std::views::filter(isNonEmptyRange) |
                        toStd<std::vector<BeatRange>>());
 }
 
-std::vector<BeatRange> computeShowThroughRanges(const std::vector<ClipInfo>& trackClips,
-                                                ClipId clipId) {
-    const ClipInfo* clip = findClip(trackClips, clipId);
-    if (clip == nullptr || !clip->enabled)
+template <std::ranges::input_range Lane>
+std::vector<BeatRange> showThroughRanges(const ClipInfo& clip, Lane&& lane) {
+    if (!clip.enabled)
         return {};
 
-    const double start = clip->placement.startBeat;
-    const double end = start + clip->placement.lengthBeats;
+    const double start = clip.placement.startBeat;
+    const double end = start + clip.placement.lengthBeats;
     if (!(end > start))
         return {};
 
     const auto showsThroughClip = [&](const ClipInfo& other) {
         // A cover has nothing left to show: it silences what is under it.
-        return other.id != clipId && clipSitsBelow(other, *clip) &&
-               overlapPlaysThrough(*clip, other);
+        return other.id != clip.id && clipSitsBelow(other, clip) &&
+               overlapPlaysThrough(clip, other);
     };
     const auto clampedToClip = [&](const ClipInfo& other) {
         return overlapRange(other, start, end);
     };
 
-    return mergeRanges(trackClips | std::views::filter(showsThroughClip) |
+    return mergeRanges(lane | std::views::filter(showsThroughClip) |
                        std::views::transform(clampedToClip) | std::views::filter(isNonEmptyRange) |
                        toStd<std::vector<BeatRange>>());
+}
+
+}  // namespace
+
+std::vector<BeatRange> computeBothPlayRanges(const std::vector<ClipInfo>& trackClips,
+                                             ClipId clipId) {
+    const ClipInfo* clip = findClip(trackClips, clipId);
+    return clip == nullptr ? std::vector<BeatRange>{} : bothPlayRanges(*clip, trackClips);
+}
+
+std::vector<BeatRange> computeBothPlayRanges(const ClipInfo& clip,
+                                             const std::vector<const ClipInfo*>& lane) {
+    return bothPlayRanges(clip, lane | std::views::transform(clipAt));
+}
+
+std::vector<BeatRange> computeShowThroughRanges(const std::vector<ClipInfo>& trackClips,
+                                                ClipId clipId) {
+    const ClipInfo* clip = findClip(trackClips, clipId);
+    return clip == nullptr ? std::vector<BeatRange>{} : showThroughRanges(*clip, trackClips);
+}
+
+std::vector<BeatRange> computeShowThroughRanges(const ClipInfo& clip,
+                                                const std::vector<const ClipInfo*>& lane) {
+    return showThroughRanges(clip, lane | std::views::transform(clipAt));
 }
 
 }  // namespace magda

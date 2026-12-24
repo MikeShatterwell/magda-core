@@ -17,6 +17,7 @@
 
 #include "../../core/ParameterUtils.hpp"
 #include "../../core/TempoUtils.hpp"
+#include "SerializationHelpers.hpp"
 #include "version.hpp"
 
 namespace magda {
@@ -938,7 +939,7 @@ ClipInfo clipFromXml(const juce::XmlElement& clipElement, TrackId trackId, ClipI
     const bool hasLoop = source.hasAttribute("loopStart") && source.hasAttribute("loopEnd");
     const double loopStart = source.getDoubleAttribute("loopStart", 0.0);
     const double loopLength =
-        juce::jmax(0.0, source.getDoubleAttribute("loopEnd", 0.0) - loopStart);
+        ser::loadedLoopLength(source.getDoubleAttribute("loopEnd", 0.0) - loopStart);
 
     if (auto* notesElement = content.holder->getChildByName("Notes")) {
         clip.setMidiContent();
@@ -959,7 +960,7 @@ ClipInfo clipFromXml(const juce::XmlElement& clipElement, TrackId trackId, ClipI
         if (hasLoop) {
             clip.loopEnabled = true;
             clip.loopStartBeats = toBeats(loopStart, contentInSeconds);
-            clip.loopLengthBeats = toBeats(loopLength, contentInSeconds);
+            clip.loopLengthBeats = ser::loadedLoopLength(toBeats(loopLength, contentInSeconds));
         }
         return clip;
     }

@@ -51,7 +51,7 @@ void RenderLoad::addOp(const PlanOp& op, std::chrono::steady_clock::duration ela
 
     // Fibonacci hashing spreads the track ids, which sit in the key's high word.
     const auto start = static_cast<std::size_t>((key * 11400714819323198485ULL) >> 53);
-    for (std::size_t probe = 0; probe < kSlots; ++probe) {
+    for (std::size_t probe = 0; probe < kMaxProbe; ++probe) {
         auto& slot = slots_[(start + probe) % kSlots];
         auto held = slot.key.load(std::memory_order_acquire);
         if (held == 0 && slot.key.compare_exchange_strong(held, key, std::memory_order_acq_rel))
@@ -60,6 +60,16 @@ void RenderLoad::addOp(const PlanOp& op, std::chrono::steady_clock::duration ela
             continue;
         slot.nanos[static_cast<std::size_t>(thread)].fetch_add(ns, std::memory_order_relaxed);
         return;
+    }
+}
+
+void RenderLoad::reset() {
+    // Counted first, so a reader that sees a freed slot also sees that its last read is void.
+    resets_.fetch_add(1, std::memory_order_acq_rel);
+    for (auto& slot : slots_) {
+        slot.key.store(0, std::memory_order_release);
+        for (auto& nanos : slot.nanos)
+            nanos.store(0, std::memory_order_relaxed);
     }
 }
 

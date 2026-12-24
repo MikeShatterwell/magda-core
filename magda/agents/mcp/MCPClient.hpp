@@ -17,6 +17,13 @@ class MCPClient {
     MCPClient(const MCPClient&) = delete;
     MCPClient& operator=(const MCPClient&) = delete;
 
+    /// False where start() is not implemented yet, so a caller can say why nothing ran.
+#if JUCE_WINDOWS
+    static constexpr bool canStartServers = false;
+#else
+    static constexpr bool canStartServers = true;
+#endif
+
     bool start();
     void stop();
     bool isRunning() const;

@@ -12,11 +12,49 @@ extern "C" {
 }
 
 #include <cstddef>
+#include <cstdlib>
 #include <utility>
 
 namespace magda::scripting {
 
+struct LuaCallLimits {
+    std::size_t used = 0;
+    int depth = 0;  // Protected calls in progress; the limits apply only inside one.
+    juce::uint32 startedMs = 0;
+    bool stopped = false;
+};
+
 namespace {
+
+// Refusing memory outside a protected call would reach Lua's panic handler, which aborts.
+void* limitedAlloc(void* userData, void* block, size_t oldSize, size_t newSize) {
+    auto& limits = *static_cast<LuaCallLimits*>(userData);
+    const size_t before = block != nullptr ? oldSize : 0;
+    if (newSize == 0) {
+        std::free(block);
+        limits.used -= before;
+        return nullptr;
+    }
+    if (limits.depth > 0 && newSize > before &&
+        limits.used - before + newSize > LuaRuntime::kMaxMemoryBytes)
+        return nullptr;
+    void* resized = std::realloc(block, newSize);
+    if (resized != nullptr)
+        limits.used = limits.used - before + newSize;
+    return resized;
+}
+
+void timeLimitHook(lua_State* L, lua_Debug*) {
+    void* userData = nullptr;
+    lua_getallocf(L, &userData);
+    auto& limits = *static_cast<LuaCallLimits*>(userData);
+    if (limits.depth == 0 ||
+        juce::Time::getMillisecondCounter() - limits.startedMs <=
+            static_cast<juce::uint32>(LuaRuntime::kMaxCallMs))
+        return;
+    limits.stopped = true;
+    luaL_error(L, "the script ran for more than %d ms and was stopped", LuaRuntime::kMaxCallMs);
+}
 
 // Replacement for Lua's default print(): forwards to juce::Logger.
 // Mirrors the formatting of the stock implementation in lbaselib.c — coerces
@@ -70,7 +108,8 @@ bool runChunk(lua_State* L, juce::String& errorOut) {
 
 }  // namespace
 
-LuaRuntime::LuaRuntime() : L_(luaL_newstate()) {
+LuaRuntime::LuaRuntime()
+    : limits_(std::make_unique<LuaCallLimits>()), L_(lua_newstate(limitedAlloc, limits_.get())) {
     if (L_ == nullptr) {
         // Out of memory at startup — extremely unlikely. Leave L_ null;
         // every subsequent call short-circuits via the null check.
@@ -78,6 +117,8 @@ LuaRuntime::LuaRuntime() : L_(luaL_newstate()) {
         return;
     }
 
+    // Counted in VM instructions; the sandbox blocks debug, so a script cannot remove it.
+    lua_sethook(L_, timeLimitHook, LUA_MASKCOUNT, 10000);
     luaL_openlibs(L_);
     applySandbox(L_);
 
@@ -92,12 +133,30 @@ LuaRuntime::~LuaRuntime() {
 }
 
 LuaRuntime::LuaRuntime(LuaRuntime&& other) noexcept
-    : L_(std::exchange(other.L_, nullptr)), lastError_(std::move(other.lastError_)) {}
+    : limits_(std::move(other.limits_)),
+      L_(std::exchange(other.L_, nullptr)),
+      lastError_(std::move(other.lastError_)) {}
+
+LuaRuntime::ScopedCallLimits::ScopedCallLimits(LuaRuntime& runtime)
+    : limits_(runtime.limits_.get()) {
+    if (limits_ != nullptr && limits_->depth++ == 0)
+        limits_->startedMs = juce::Time::getMillisecondCounter();
+}
+
+LuaRuntime::ScopedCallLimits::~ScopedCallLimits() {
+    if (limits_ != nullptr)
+        --limits_->depth;
+}
+
+bool LuaRuntime::stopped() const noexcept {
+    return limits_ != nullptr && limits_->stopped;
+}
 
 LuaRuntime& LuaRuntime::operator=(LuaRuntime&& other) noexcept {
     if (this != &other) {
         if (L_ != nullptr)
             lua_close(L_);
+        limits_ = std::move(other.limits_);
         L_ = std::exchange(other.L_, nullptr);
         lastError_ = std::move(other.lastError_);
     }
@@ -113,7 +172,8 @@ bool LuaRuntime::eval(const juce::String& chunk, const juce::String& chunkName) 
     const auto* nameUtf8 = chunkName.toRawUTF8();
     auto chunkLen = static_cast<std::size_t>(chunk.getNumBytesAsUTF8());
 
-    int rc = luaL_loadbuffer(L_, chunkUtf8, chunkLen, nameUtf8);
+    // "t": text only. Lua does not verify precompiled chunks, and a crafted one can crash the VM.
+    int rc = luaL_loadbufferx(L_, chunkUtf8, chunkLen, nameUtf8, "t");
     if (rc != LUA_OK) {
         size_t len = 0;
         const char* msg = lua_tolstring(L_, -1, &len);
@@ -123,6 +183,7 @@ bool LuaRuntime::eval(const juce::String& chunk, const juce::String& chunkName) 
         return false;
     }
 
+    const ScopedCallLimits limits(*this);
     return runChunk(L_, lastError_);
 }
 
@@ -146,7 +207,7 @@ std::optional<long long> LuaRuntime::evalToInt(const juce::String& chunk) {
 
     const auto* src = wrapped.toRawUTF8();
     auto srcLen = static_cast<std::size_t>(wrapped.getNumBytesAsUTF8());
-    if (luaL_loadbuffer(L_, src, srcLen, "=eval") != LUA_OK) {
+    if (luaL_loadbufferx(L_, src, srcLen, "=eval", "t") != LUA_OK) {
         size_t len = 0;
         const char* msg = lua_tolstring(L_, -1, &len);
         lastError_ = msg ? juce::String::fromUTF8(msg, static_cast<int>(len))
@@ -158,6 +219,7 @@ std::optional<long long> LuaRuntime::evalToInt(const juce::String& chunk) {
     int base = lua_gettop(L_);
     lua_pushcfunction(L_, errorMessageHandler);
     lua_insert(L_, base);
+    const ScopedCallLimits limits(*this);
     int rc = lua_pcall(L_, 0, 1, base);
     lua_remove(L_, base);
     if (rc != LUA_OK) {
@@ -188,7 +250,7 @@ std::optional<juce::String> LuaRuntime::evalToString(const juce::String& chunk) 
 
     const auto* src = wrapped.toRawUTF8();
     auto srcLen = static_cast<std::size_t>(wrapped.getNumBytesAsUTF8());
-    if (luaL_loadbuffer(L_, src, srcLen, "=eval") != LUA_OK) {
+    if (luaL_loadbufferx(L_, src, srcLen, "=eval", "t") != LUA_OK) {
         size_t len = 0;
         const char* msg = lua_tolstring(L_, -1, &len);
         lastError_ = msg ? juce::String::fromUTF8(msg, static_cast<int>(len))
@@ -200,6 +262,7 @@ std::optional<juce::String> LuaRuntime::evalToString(const juce::String& chunk) 
     int base = lua_gettop(L_);
     lua_pushcfunction(L_, errorMessageHandler);
     lua_insert(L_, base);
+    const ScopedCallLimits limits(*this);
     int rc = lua_pcall(L_, 0, 1, base);
     lua_remove(L_, base);
     if (rc != LUA_OK) {

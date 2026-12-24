@@ -1,0 +1,183 @@
+diff --git a/juce_llm/llm/LLMClient.cpp b/juce_llm/llm/LLMClient.cpp
+index 992101c..1f1710a 100644
+--- a/juce_llm/llm/LLMClient.cpp
++++ b/juce_llm/llm/LLMClient.cpp
+@@ -1,5 +1,88 @@
+ namespace llm {
+ 
++//==============================================================================
++// MAGDA: requests can be abandoned from outside (see ScopedCancellation).
++namespace {
++thread_local const std::function<bool()>* cancellationCheck = nullptr;
++
++bool cancellationRequested() {
++    return cancellationCheck != nullptr && (*cancellationCheck)();
++}
++
++/** A connection that a watcher closes once the requesting thread's check says stop. JUCE's
++    createInputStream keeps the stream to itself until the response headers have arrived. */
++class WatchedStream final : public juce::InputStream {
++  public:
++    WatchedStream(const juce::URL& url, const juce::String& headers, int timeoutMs)
++        : stream_(url, false), check_(cancellationCheck) {
++        stream_.withExtraHeaders(headers);
++        if (timeoutMs > 0)
++            stream_.withConnectionTimeout(timeoutMs);
++        if (check_ != nullptr)
++            watcher_ = std::thread([this] {
++                while (!finished_.wait(50)) {
++                    if ((*check_)()) {
++                        stream_.cancel();
++                        return;
++                    }
++                }
++            });
++    }
++
++    ~WatchedStream() override {
++        finished_.signal();
++        if (watcher_.joinable())
++            watcher_.join();
++    }
++
++    bool connect(int& statusCode) {
++        const bool connected = stream_.connect(nullptr);
++        statusCode = stream_.getStatusCode();
++        return connected && !stream_.isError();
++    }
++
++    juce::int64 getTotalLength() override {
++        return stream_.getTotalLength();
++    }
++    bool isExhausted() override {
++        return stream_.isExhausted();
++    }
++    int read(void* destBuffer, int maxBytesToRead) override {
++        return stream_.read(destBuffer, maxBytesToRead);
++    }
++    juce::int64 getPosition() override {
++        return stream_.getPosition();
++    }
++    bool setPosition(juce::int64 newPosition) override {
++        return stream_.setPosition(newPosition);
++    }
++
++  private:
++    juce::WebInputStream stream_;
++    const std::function<bool()>* check_;
++    juce::WaitableEvent finished_;
++    std::thread watcher_;
++};
++
++std::unique_ptr<juce::InputStream> openStream(const juce::URL& url, const juce::String& headers,
++                                              int timeoutMs, int& statusCode) {
++    auto stream = std::make_unique<WatchedStream>(url, headers, timeoutMs);
++    if (!stream->connect(statusCode))
++        return nullptr;
++    return stream;
++}
++}  // namespace
++
++ScopedCancellation::ScopedCancellation(std::function<bool()> check)
++    : check_(std::move(check)), previous_(cancellationCheck) {
++    if (check_)
++        cancellationCheck = &check_;
++}
++
++ScopedCancellation::~ScopedCancellation() {
++    cancellationCheck = previous_;
++}
++
+ Response LLMClient::sendRequest(const Request& request) const {
+     Response response;
+     auto startTime = juce::Time::getMillisecondCounterHiRes();
+@@ -18,23 +101,23 @@ Response LLMClient::sendRequest(const Request& request) const {
+         headerString += key + ": " + headers[key] + "\r\n";
+ 
+     int statusCode = 0;
+-    auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+-                       .withExtraHeaders(headerString)
+-                       .withStatusCode(&statusCode)
+-                       .withConnectionTimeoutMs(
+-                           config_.connectionTimeoutMs > 0 ? config_.connectionTimeoutMs : 0);
+-
+-    auto stream = url.createInputStream(options);
++    auto stream = openStream(url, headerString, config_.connectionTimeoutMs, statusCode);
+ 
+     response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
+ 
+     if (stream == nullptr) {
+-        response.error = "Failed to connect to " + getEndpointUrl();
++        response.error = cancellationRequested() ? juce::String("Cancelled")
++                                                 : "Failed to connect to " + getEndpointUrl();
+         return response;
+     }
+ 
+     auto responseText = stream->readEntireStreamAsString();
+ 
++    if (cancellationRequested()) {
++        response.error = "Cancelled";
++        return response;
++    }
++
+     if (statusCode < 200 || statusCode >= 300) {
+         response.error = "HTTP " + juce::String(statusCode) + ": " + responseText.substring(0, 500);
+         return response;
+@@ -108,16 +191,11 @@ Response LLMClient::sendStreamingRequestDetailed(const Request& request,
+         headerString += key + ": " + headers[key] + "\r\n";
+ 
+     int statusCode = 0;
+-    auto options = juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+-                       .withExtraHeaders(headerString)
+-                       .withStatusCode(&statusCode)
+-                       .withConnectionTimeoutMs(
+-                           config_.connectionTimeoutMs > 0 ? config_.connectionTimeoutMs : 0);
+-
+-    auto stream = url.createInputStream(options);
++    auto stream = openStream(url, headerString, config_.connectionTimeoutMs, statusCode);
+ 
+     if (stream == nullptr) {
+-        response.error = "Failed to connect to " + getEndpointUrl();
++        response.error = cancellationRequested() ? juce::String("Cancelled")
++                                                 : "Failed to connect to " + getEndpointUrl();
+         response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
+         return response;
+     }
+@@ -168,7 +246,7 @@ Response LLMClient::sendStreamingRequestDetailed(const Request& request,
+     response = accumulator.finish();
+     response.wallSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
+ 
+-    if (cancelled) {
++    if (cancelled || cancellationRequested()) {
+         response.error = "Cancelled";
+         response.success = false;
+     }
+diff --git a/juce_llm/llm/LLMClient.h b/juce_llm/llm/LLMClient.h
+index f482596..6f75333 100644
+--- a/juce_llm/llm/LLMClient.h
++++ b/juce_llm/llm/LLMClient.h
+@@ -2,6 +2,24 @@
+ 
+ namespace llm {
+ 
++//==============================================================================
++/** MAGDA: while one of these is alive, a request made on this thread is abandoned once `check`
++    returns true. Its connection is closed, so a blocked connect or read returns and the request
++    fails with "Cancelled". `check` is polled from another thread.
++*/
++class ScopedCancellation {
++  public:
++    explicit ScopedCancellation(std::function<bool()> check);
++    ~ScopedCancellation();
++
++    ScopedCancellation(const ScopedCancellation&) = delete;
++    ScopedCancellation& operator=(const ScopedCancellation&) = delete;
++
++  private:
++    std::function<bool()> check_;
++    const std::function<bool()>* previous_;
++};
++
+ //==============================================================================
+ /** Abstract base class for LLM provider clients.
+     Each provider implements payload building, URL/header generation, and response parsing.

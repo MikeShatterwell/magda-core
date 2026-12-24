@@ -4,6 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <vector>
 
+#include "magda/daw/core/TrackManager.hpp"
+#include "magda/daw/ui/components/pianoroll/MenuNotes.hpp"
 #include "magda/daw/ui/components/pianoroll/PianoRollKeyboard.hpp"
 
 namespace {
@@ -71,4 +73,37 @@ TEST_CASE("A drag on the piano roll keys plays the keys it crosses", "[ui][piano
 
     CHECK(zooms == 0);
     CHECK(scrolls == 0);
+}
+
+TEST_CASE("A piano roll menu finds its notes again after the clip changed under it",
+          "[ui][pianoroll][menu]") {
+    auto& clips = magda::ClipManager::getInstance();
+    auto& tracks = magda::TrackManager::getInstance();
+    clips.clearAllClips();
+    tracks.clearAllTracks();
+    const auto track = tracks.createTrack("Keys", magda::TrackType::Media);
+    const auto clip = clips.createMidiClipBeats(track, 0, 4);
+    for (int i = 0; i < 3; ++i) {
+        magda::MidiNote note;
+        note.noteNumber = 60 + i;
+        note.startBeat = i;
+        REQUIRE(clips.addMidiNote(clip, note));
+    }
+
+    // Opened on the last two notes.
+    const magda::MenuNotes menu(clip, {1, 2});
+
+    // An agent deletes the first note while the menu is open, so every row moves up.
+    clips.removeMidiNote(clip, 0);
+    CHECK(menu.currentIndices() == std::vector<size_t>{0, 1});
+
+    // One of the menu's own notes goes: the other is still found, and nothing else.
+    clips.removeMidiNote(clip, 0);
+    CHECK(menu.currentIndices() == std::vector<size_t>{0});
+
+    clips.deleteClip(clip);
+    CHECK(menu.currentIndices().empty());
+
+    clips.clearAllClips();
+    tracks.clearAllTracks();
 }

@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -64,6 +65,19 @@ class CaptureHistory final : public RecordDrain {
 
     /// As CaptureRing::read, from the file for frames that have left the ring.
     bool read(std::int64_t firstFrame, std::int64_t frames, juce::AudioBuffer<float>& out) const;
+
+    /// What became of a range read a piece at a time.
+    enum class Pieces : std::uint8_t {
+        whole,    ///< every frame was handed over
+        gone,     ///< a piece had left the history before it was read
+        stopped,  ///< the taker returned false
+    };
+
+    /// The same range handed to @p take in order, at most kDrainFrames a piece:
+    /// a keep of half an hour is gigabytes held whole, and more frames than a
+    /// buffer can count at four hours. What @p take already has stays taken.
+    Pieces readInPieces(std::int64_t firstFrame, std::int64_t frames,
+                        const std::function<bool(const juce::AudioBuffer<float>&)>& take) const;
 
     /// As CaptureRing::peaks, from the file's peaks for frames that have left the ring.
     std::vector<float> peaks(std::int64_t first, std::int64_t end, int slices) const;

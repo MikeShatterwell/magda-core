@@ -41,6 +41,15 @@ namespace magda::engine {
  */
 inline constexpr double kSampleEpsilon = 1.0e-2;
 
+/// The shortest loop the engine repeats, in beats. Under it a pass is smaller than the spacing
+/// of the beats it is counted in, and a walk over passes on the audio thread has no end.
+inline constexpr double kMinLoopBeats = 1.0e-6;
+
+/// Whether @p beats is a loop length the engine repeats: finite and at least @ref kMinLoopBeats.
+inline bool isLoopLength(double beats) {
+    return beats >= kMinLoopBeats && std::isfinite(beats);
+}
+
 /// A stretch of beats, half open.
 struct BeatRange {
     double start = 0.0;

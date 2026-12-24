@@ -6,6 +6,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
 
+#include <atomic>
 #include <memory>
 
 #include "magda/daw/audio/MidiBridge.hpp"
@@ -91,6 +92,9 @@ class LuaController : public RawMidiListener {
      *  Errors are logged. */
     void callOptionalNullary(const char* name);
 
+    /** False with no script, or with one that was stopped for running too long. */
+    bool scriptCallable();
+
     /** Call on_tick(dt) if defined. */
     void callOnTick(double dt);
 
@@ -99,6 +103,7 @@ class LuaController : public RawMidiListener {
     MagdaApi& api_;
     MidiBridge* bridge_ = nullptr;  // non-owning; nullptr until attach() is called
     std::unique_ptr<LuaRuntime> rt_;
+    std::atomic<bool> scriptLoaded_{false};  // Read on the MIDI thread, where rt_ cannot be.
     juce::String currentScriptName_;
     juce::String dawInputPort_;
     juce::String lastError_;

@@ -9,6 +9,18 @@
 
 namespace magda {
 
+struct StagedProjectData;
+
+/// What a staged project needs that this machine lacks: each media path once, each device use.
+struct ProjectLoadProblems {
+    juce::StringArray missingMedia;
+    juce::StringArray unavailableDevices;
+};
+
+/** The check project.open applies, exposed so the headless CLI refuses on the same grounds. */
+ProjectLoadProblems inspectProjectLoad(const StagedProjectData& staged,
+                                       const std::vector<juce::String>& availableDeviceCatalogIds);
+
 /// Forwards every ProjectApi call to ProjectManager::getInstance().
 class ProjectApiLive : public ProjectApi {
   public:
@@ -19,6 +31,7 @@ class ProjectApiLive : public ProjectApi {
     juce::String getCurrentProjectPath() const override;
     juce::File saveTargetFor(const juce::File& requested) const override;
     bool saveProject() override;
+    juce::String lastSaveError() const override;
     void saveProjectInBackground(std::function<void(bool, const juce::String&)> done) override;
     bool newProject(bool discardUnsavedChanges) override;
     bool closeProject(bool discardUnsavedChanges) override;

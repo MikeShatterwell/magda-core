@@ -536,11 +536,21 @@ TEST_CASE("BakeModulationToClipCommand bakes into a front-priority clip",
     REQUIRE(fx.lane().clipIds.front() == bakedClipId);
     REQUIRE(mgr.getValueAtBeat(fx.laneId, 4.0) == Approx(0.25));
 
+    const auto bakedPointId = bakedClip->points.front().id;
+
     // Undo removes the clip and restores the ramp's playback.
     cmd.undo();
     REQUIRE(mgr.getClip(bakedClipId) == nullptr);
     REQUIRE(fx.lane().clipIds == std::vector<AutomationClipId>{existingId});
     REQUIRE(mgr.getValueAtBeat(fx.laneId, 4.0) == Approx(0.5));
+
+    // Redo puts the same clip and points back, in front again.
+    cmd.execute();
+    REQUIRE(cmd.getCreatedClipId() == bakedClipId);
+    REQUIRE(mgr.getClip(bakedClipId) != nullptr);
+    CHECK(mgr.getClip(bakedClipId)->points.front().id == bakedPointId);
+    CHECK(fx.lane().clipIds.front() == bakedClipId);
+    CHECK(mgr.getValueAtBeat(fx.laneId, 4.0) == Approx(0.25));
 }
 
 TEST_CASE("BakeModulationToClipCommand loops one baked cycle across the range",
@@ -686,4 +696,117 @@ TEST_CASE_METHOD(ClipLaneFixture, "Parameter menu preserves an existing absolute
     command.undo();
     REQUIRE(lane().isAbsolute());
     CHECK(lane().absolutePoints.back().id == pointId);
+}
+
+TEST_CASE("Automation clip create and duplicate redo keep the clip ids",
+          "[automation][cliplane][undo]") {
+    ClipLaneFixture fx;
+    auto& mgr = AutomationManager::getInstance();
+    auto& undoMgr = UndoManager::getInstance();
+    undoMgr.clearHistory();
+
+    auto create = std::make_unique<CreateAutomationClipCommand>(fx.laneId, 4.0, 4.0);
+    auto* createPtr = create.get();
+    undoMgr.executeCommand(std::move(create));
+    const auto clipId = createPtr->getCreatedClipId();
+    REQUIRE(mgr.getClip(clipId) != nullptr);
+    const auto pointId = mgr.getClip(clipId)->points.front().id;
+
+    auto dup = std::make_unique<DuplicateAutomationClipCommand>(clipId);
+    auto* dupPtr = dup.get();
+    undoMgr.executeCommand(std::move(dup));
+    const auto dupId = dupPtr->getCreatedClipId();
+    REQUIRE(mgr.getClip(dupId) != nullptr);
+
+    // Two later steps that know the clips only by id.
+    undoMgr.executeCommand(std::make_unique<MoveAutomationClipCommand>(dupId, 20.0));
+    undoMgr.executeCommand(std::make_unique<RenameAutomationClipCommand>(clipId, "Swell"));
+
+    for (int i = 0; i < 4; ++i)
+        REQUIRE(undoMgr.undo());
+    REQUIRE(fx.lane().clipIds.empty());
+    for (int i = 0; i < 4; ++i)
+        REQUIRE(undoMgr.redo());
+
+    REQUIRE(fx.lane().clipIds.size() == 2);
+    REQUIRE(mgr.getClip(clipId) != nullptr);
+    CHECK(mgr.getClip(clipId)->name == "Swell");
+    CHECK(mgr.getClip(clipId)->points.front().id == pointId);
+    REQUIRE(mgr.getClip(dupId) != nullptr);
+    CHECK(mgr.getClip(dupId)->startBeats == Approx(20.0));
+    undoMgr.clearHistory();
+}
+
+TEST_CASE("ConvertAutomationLaneTypeCommand - redo keeps the clip and point ids",
+          "[automation][cliplane][undo]") {
+    AutomationManager::getInstance().clearAll();
+    TrackManager::getInstance().clearAllTracks();
+    auto& mgr = AutomationManager::getInstance();
+    auto& undoMgr = UndoManager::getInstance();
+    undoMgr.clearHistory();
+    auto trackId = TrackManager::getInstance().createTrack("T", TrackType::Media);
+    auto laneId =
+        mgr.getOrCreateLane(ControlTarget::trackVolume(trackId), AutomationLaneType::Absolute);
+    mgr.clearLanePoints(laneId);
+    mgr.addPoint(laneId, 0.0, 0.1);
+    mgr.addPoint(laneId, 4.0, 0.7);
+
+    undoMgr.executeCommand(std::make_unique<ConvertAutomationLaneTypeCommand>(laneId));
+    REQUIRE(mgr.getLane(laneId)->clipIds.size() == 1);
+    const auto clipId = mgr.getLane(laneId)->clipIds.front();
+    const auto pointId = mgr.getClip(clipId)->points.front().id;
+    undoMgr.executeCommand(std::make_unique<RenameAutomationClipCommand>(clipId, "Swell"));
+
+    REQUIRE(undoMgr.undo());
+    REQUIRE(undoMgr.undo());
+    REQUIRE(mgr.getLane(laneId)->isAbsolute());
+    REQUIRE(undoMgr.redo());
+    REQUIRE(undoMgr.redo());
+
+    REQUIRE(mgr.getLane(laneId)->clipIds == std::vector<AutomationClipId>{clipId});
+    REQUIRE(mgr.getClip(clipId) != nullptr);
+    CHECK(mgr.getClip(clipId)->name == "Swell");
+    CHECK(mgr.getClip(clipId)->points.front().id == pointId);
+    undoMgr.clearHistory();
+}
+
+TEST_CASE("SetAutomationLanePointsCommand - redo keeps the point ids",
+          "[automation][undo]") {
+    AutomationManager::getInstance().clearAll();
+    TrackManager::getInstance().clearAllTracks();
+    auto& mgr = AutomationManager::getInstance();
+    auto& undoMgr = UndoManager::getInstance();
+    undoMgr.clearHistory();
+    const auto none = INVALID_AUTOMATION_CLIP_ID;
+    auto trackId = TrackManager::getInstance().createTrack("T", TrackType::Media);
+    auto laneId =
+        mgr.getOrCreateLane(ControlTarget::trackVolume(trackId), AutomationLaneType::Absolute);
+    mgr.clearLanePoints(laneId);
+    mgr.addPoint(laneId, 1.0, 0.5);
+
+    AutomationPoint first;
+    first.beatPosition = 0.0;
+    first.value = 0.25;
+    AutomationPoint second;
+    second.beatPosition = 4.0;
+    second.value = 0.5;
+    undoMgr.executeCommand(std::make_unique<SetAutomationLanePointsCommand>(
+        laneId, std::vector<AutomationPoint>{first, second}));
+    const auto& points = mgr.getLane(laneId)->absolutePoints;
+    REQUIRE(points.size() == 2);
+    const auto secondId = points[1].id;
+    undoMgr.executeCommand(
+        std::make_unique<MoveAutomationPointCommand>(laneId, none, secondId, 8.0, 0.75));
+
+    REQUIRE(undoMgr.undo());
+    REQUIRE(undoMgr.undo());
+    REQUIRE(points.size() == 1);
+    REQUIRE(undoMgr.redo());
+    REQUIRE(undoMgr.redo());
+
+    REQUIRE(points.size() == 2);
+    CHECK(points[1].id == secondId);
+    CHECK(points[1].beatPosition == Approx(8.0));
+    CHECK(points[1].value == Approx(0.75));
+    undoMgr.clearHistory();
 }

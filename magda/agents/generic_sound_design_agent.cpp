@@ -8,6 +8,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <unordered_set>
 #include <vector>
 
@@ -31,11 +32,15 @@ namespace {
 // ---------------------------------------------------------------------------
 
 using sound_design_detail::ParameterSnapshot;
+using sound_design_detail::runOnMessageThreadBlocking;
+
+}  // namespace
 
 // Runs `fn` on the message thread and blocks until it finishes, polling in
 // short slices so a cancel returns promptly. Returns false if cancelled or the
 // hop timed out. Live device state must only be touched on the message thread.
-bool runOnMessageThreadBlocking(std::atomic<bool>& stop, std::function<void()> fn) {
+bool sound_design_detail::runOnMessageThreadBlocking(std::atomic<bool>& stop,
+                                                     std::function<void()> fn) {
     auto& mm = *juce::MessageManager::getInstance();
     if (mm.isThisTheMessageThread()) {
         fn();
@@ -44,13 +49,29 @@ bool runOnMessageThreadBlocking(std::atomic<bool>& stop, std::function<void()> f
     struct State {
         juce::WaitableEvent done;
         std::function<void()> fn;
+        std::mutex lock;
+        bool abandoned = false;
+        bool ran = false;
     };
     auto state = std::make_shared<State>();
     state->fn = std::move(fn);
     mm.callAsync([state]() {
-        state->fn();
+        {
+            const std::scoped_lock guard(state->lock);
+            if (!state->abandoned) {
+                state->fn();
+                state->ran = true;
+            }
+        }
         state->done.signal();
     });
+
+    // fn refers to the caller's stack frame, so it must never start once this has returned.
+    const auto giveUp = [&state] {
+        const std::scoped_lock guard(state->lock);
+        state->abandoned = true;
+        return state->ran;
+    };
 
     constexpr int sliceMs = 50;
     constexpr int maxMs = 5000;
@@ -58,10 +79,12 @@ bool runOnMessageThreadBlocking(std::atomic<bool>& stop, std::function<void()> f
         if (state->done.wait(sliceMs))
             return true;
         if (stop.load())
-            return false;
+            return giveUp();
     }
-    return false;
+    return giveUp();
 }
+
+namespace {
 
 // Trim trailing zeros so "5.000" reads as "5" and "0.250" as "0.25".
 juce::String tidyNumber(float v) {

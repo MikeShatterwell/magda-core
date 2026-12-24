@@ -334,10 +334,28 @@ TEST_CASE("DuplicateAutomationTimeSelectionCommand duplicates visible absolute l
     REQUIRE(mgr.getLane(hiddenLaneId)->absolutePoints.size() == 2);
     REQUIRE(mgr.getLane(otherTrackLaneId)->absolutePoints.size() == 2);
 
+    const auto duplicatedFirstId = duplicatedFirst->id;
+    const auto duplicatedEndId = duplicatedEnd->id;
+
     cmd.undo();
     REQUIRE(mgr.getLane(volumeLaneId)->absolutePoints.size() == 4);
     REQUIRE(findPointAt(mgr.getLane(volumeLaneId), 5.0) == nullptr);
     REQUIRE(findPointAt(mgr.getLane(volumeLaneId), 7.0) == nullptr);
+
+    // Redo puts the same copies back, so a later step on one of them still finds it.
+    cmd.execute();
+    REQUIRE(cmd.hasDuplicatedPoints());
+    REQUIRE(mgr.getLane(volumeLaneId)->absolutePoints.size() == 7);
+    auto* redoneFirst = findPointAt(mgr.getLane(volumeLaneId), 5.0);
+    REQUIRE(redoneFirst != nullptr);
+    CHECK(redoneFirst->id == duplicatedFirstId);
+    CHECK(redoneFirst->tension == Catch::Approx(1.25));
+    auto* redoneEnd = findPointAt(mgr.getLane(volumeLaneId), 7.0);
+    REQUIRE(redoneEnd != nullptr);
+    CHECK(redoneEnd->id == duplicatedEndId);
+
+    cmd.undo();
+    REQUIRE(mgr.getLane(volumeLaneId)->absolutePoints.size() == 4);
 }
 
 TEST_CASE("InsertTimeAutomationCommand shifts points at/after the insert beat right",

@@ -281,6 +281,8 @@ class McpEndpoint {
         juce::String idempotencyScope;
         // HTTP finishes the duplicate text projection on its waiting worker.
         bool deferToolText = false;
+        /// Passed on as `RequestContext::started`.
+        std::shared_ptr<std::atomic_bool> started;
     };
 
     using Completion = std::function<void(McpReply)>;

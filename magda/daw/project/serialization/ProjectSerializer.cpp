@@ -6,6 +6,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <set>
@@ -14,6 +15,7 @@
 #include "../../audio/plugins/DeviceStateHydration.hpp"
 #include "../../core/AddressedParameters.hpp"
 #include "../../core/AutomationManager.hpp"
+#include "../../core/ChainWalk.hpp"
 #include "../../core/ClipManager.hpp"
 #include "../../core/ClipOperations.hpp"
 #include "../../core/DeviceParamMigrations.hpp"
@@ -23,6 +25,7 @@
 #include "../../core/PadChannels.hpp"
 #include "../../core/PadPathMigration.hpp"
 #include "../../core/SelectionManager.hpp"
+#include "../../core/TempoUtils.hpp"
 #include "../../core/TrackManager.hpp"
 #include "../../core/ViewModeState.hpp"
 #include "../ProjectManager.hpp"
@@ -149,29 +152,131 @@ bool ProjectSerializer::saveToFile(const juce::File& file, const ProjectInfo& in
     }
 }
 
+namespace {
+
+/// Remembers a failed write: gzip discards the result of writing its trailer.
+class WriteLatch final : public juce::OutputStream {
+  public:
+    explicit WriteLatch(juce::OutputStream& sink) : sink_(sink) {}
+
+    bool write(const void* data, size_t size) override {
+        if (!failed_ && !sink_.write(data, size))
+            failed_ = true;
+        return !failed_;
+    }
+    void flush() override {
+        sink_.flush();
+    }
+    juce::int64 getPosition() override {
+        return sink_.getPosition();
+    }
+    bool setPosition(juce::int64 position) override {
+        return sink_.setPosition(position);
+    }
+    bool failed() const {
+        return failed_;
+    }
+
+  private:
+    juce::OutputStream& sink_;
+    bool failed_ = false;
+};
+
+bool hasNonFinite(const juce::var& value) {
+    if (value.isDouble())
+        return !std::isfinite(static_cast<double>(value));
+    if (const auto* array = value.getArray())
+        return std::any_of(array->begin(), array->end(), hasNonFinite);
+    if (const auto* object = value.getDynamicObject())
+        for (const auto& property : object->getProperties())
+            if (hasNonFinite(property.value))
+                return true;
+    return false;
+}
+
+void zeroNonFinite(juce::var& value, const juce::String& path, juce::StringArray& zeroed) {
+    if (value.isDouble()) {
+        if (!std::isfinite(static_cast<double>(value))) {
+            value = 0.0;
+            zeroed.add(path);
+        }
+        return;
+    }
+    if (auto* array = value.getArray()) {
+        for (int i = 0; i < array->size(); ++i)
+            zeroNonFinite(array->getReference(i), path + "[" + juce::String(i) + "]", zeroed);
+        return;
+    }
+    if (auto* object = value.getDynamicObject()) {
+        auto& properties = object->getProperties();
+        for (int i = 0; i < properties.size(); ++i) {
+            const auto name = properties.getName(i).toString();
+            zeroNonFinite(*properties.getVarPointerAt(i), path.isEmpty() ? name : path + "." + name,
+                          zeroed);
+        }
+    }
+}
+
+/// @p json with each NaN or infinity as 0: JUCE writes one as null, which no reader accepts
+/// as a number. The tree is copied only when it holds one.
+juce::var finiteJson(const juce::var& json) {
+    if (!hasNonFinite(json))
+        return json;
+    auto finite = json.clone();
+    juce::StringArray zeroed;
+    zeroNonFinite(finite, {}, zeroed);
+    juce::Logger::writeToLog("[save] " + juce::String(zeroed.size()) +
+                             " non-finite number(s) written as 0: " +
+                             zeroed.joinIntoString(", ", 0, 8));
+    return finite;
+}
+
+}  // namespace
+
 bool ProjectSerializer::writeProjectJson(const juce::File& file, const juce::var& json,
                                          int compressionLevel, juce::String& error,
                                          const ProjectFileStamp* expected) {
+    return writeProjectJson(file, json, compressionLevel, error, expected,
+                            [](const juce::File& target) {
+                                return std::make_unique<juce::FileOutputStream>(target);
+                            });
+}
+
+bool ProjectSerializer::writeProjectJson(const juce::File& file, const juce::var& json,
+                                         int compressionLevel, juce::String& error,
+                                         const ProjectFileStamp* expected,
+                                         const SinkOpener& openSink) {
     try {
-        const auto jsonString = juce::JSON::toString(json, true);
+        const auto jsonString = juce::JSON::toString(finiteJson(json), true);
 
         // Write to a temp file, then atomically replace the destination.
         juce::TemporaryFile tempFile(file);
 
         // Windows cannot rename a file with an open handle: close the streams first.
         {
-            juce::FileOutputStream outputStream(tempFile.getFile());
-            if (!outputStream.openedOk()) {
+            const auto outputStream = openSink(tempFile.getFile());
+            if (outputStream == nullptr || !outputStream->openedOk()) {
                 error = "Failed to open temporary file for writing: " +
                         tempFile.getFile().getFullPathName();
                 return false;
             }
 
-            juce::GZIPCompressorOutputStream gzipStream(outputStream, compressionLevel);
-            // Plain UTF-8 JSON text, no JUCE binary length prefix.
-            gzipStream.writeText(jsonString, false, false, nullptr);
-            gzipStream.flush();
-            outputStream.flush();
+            WriteLatch latch(*outputStream);
+            bool written = false;
+            {
+                juce::GZIPCompressorOutputStream gzipStream(latch, compressionLevel);
+                // Plain UTF-8 JSON text, no JUCE binary length prefix.
+                written = gzipStream.writeText(jsonString, false, false, nullptr);
+            }
+            outputStream->flush();
+            // A short write (a full disk) must never reach the rename below.
+            if (!written || latch.failed() || outputStream->getStatus().failed()) {
+                const auto reason = outputStream->getStatus().getErrorMessage();
+                error = "Failed to write the project file" +
+                        (reason.isNotEmpty() ? ": " + reason : juce::String()) +
+                        ". The previous file is unchanged.";
+                return false;
+            }
         }
 
         if (expected && ProjectFileStamp::read(file) != *expected) {
@@ -455,6 +560,8 @@ bool ProjectSerializer::stageProject(const juce::var& json, const juce::File& pr
 
     if (!log.ok())
         return malformed();
+    for (const auto& warning : log.warnings())
+        juce::Logger::writeToLog("[load] " + warning.path + ": " + warning.message);
 
     reconcileProjectScenes(info, outData.clips);
 
@@ -513,11 +620,17 @@ void ProjectSerializer::readProjectSettings(const ser::ObjectReader& in, Project
                                             const ProjectCreationSettings& creationSettings) {
     in.required("name", info.name);
     in.required("tempo", info.tempo);
+    // 0 is what a non-finite tempo is saved as; beats cannot be turned into time with it.
+    if (!(info.tempo > 0.0)) {
+        in.log().warn(in.pathOf("tempo"), "not a tempo, read as the default");
+        info.tempo = DEFAULT_BPM;
+    }
     std::vector<int> timeSignature;
     in.readArray("timeSignature", timeSignature, true);
     if (timeSignature.size() >= 2) {
-        info.timeSignatureNumerator = timeSignature[0];
-        info.timeSignatureDenominator = timeSignature[1];
+        // As setTimeSignature() clamps: a zero denominator is divided by.
+        info.timeSignatureNumerator = clampTimeSignatureValue(timeSignature[0]);
+        info.timeSignatureDenominator = clampTimeSignatureValue(timeSignature[1]);
     } else if (in.has("timeSignature")) {
         in.fail("timeSignature", "expected a numerator and a denominator");
     }
@@ -617,7 +730,8 @@ void ProjectSerializer::commitStaged(StagedProjectData& data) {
     installStagedSources(data.sources, data.legacySources, data.clips);
     ClipOperations::wrapFreeLoops(data.clips, data.info.tempo);
 
-    commitStagedData(data.tracks, data.clips, data.automationLanes, data.automationClips);
+    commitStagedData(data.tracks, data.clips, data.automationLanes, data.automationClips,
+                     data.masterTrack.get());
 
     // After, so re-probing a source can rescale the events that point at it.
     resolveStagedSources(data.sources);
@@ -832,10 +946,53 @@ bool ProjectSerializer::deserializeProject(const juce::var& json, ProjectInfo& o
 // Atomic commit of staged deserialization data
 // ============================================================================
 
+namespace {
+
+/// Whether what @p target addresses is in the model. Only a path ending at a device or a
+/// rack is looked up by id, so an address this cannot judge keeps its lane.
+bool automationTargetExists(const AutomationTarget& target, const TrackInfo* stagedMaster) {
+    if (target.isEditScoped())
+        return true;
+    const auto& path = target.devicePath;
+    // The master's chain is committed after the lanes, so its staged copy answers for it.
+    const auto* track = path.trackId == MASTER_TRACK_ID && stagedMaster != nullptr
+                            ? stagedMaster
+                            : TrackManager::getInstance().getTrack(path.trackId);
+    if (track == nullptr)
+        return false;
+
+    const auto deviceId = path.getDeviceId();
+    const bool endsAtRack = !path.steps.empty() && path.steps.back().type == ChainStepType::Rack;
+    if (deviceId == INVALID_DEVICE_ID && !endsAtRack)
+        return true;
+
+    bool found = false;
+    chain_walk::forEachNode(
+        track->chain.fxChainElements, ChainNodePath::trackLevel(path.trackId),
+        chain_walk::Pads::Enter,
+        [&](const DeviceInfo& device, const ChainNodePath&) {
+            found = found || (!endsAtRack && device.id == deviceId);
+        },
+        [&](const auto& rack, const ChainNodePath&) {
+            found = found || (endsAtRack && rack.id == path.steps.back().id);
+            return chain_walk::Descend::Into;
+        });
+    if (!endsAtRack) {
+        for (const auto& element : track->chain.postFxChainElements)
+            found = found || element.device.id == deviceId;
+        for (const auto& element : track->chain.mixerAnalysisElements)
+            found = found || element.device.id == deviceId;
+    }
+    return found;
+}
+
+}  // namespace
+
 void ProjectSerializer::commitStagedData(std::vector<TrackInfo>& stagedTracks,
                                          std::vector<ClipInfo>& stagedClips,
                                          std::vector<AutomationLaneInfo>& stagedAutomation,
-                                         std::vector<AutomationClipInfo>& stagedAutomationClips) {
+                                         std::vector<AutomationClipInfo>& stagedAutomationClips,
+                                         const TrackInfo* stagedMaster) {
     auto& trackManager = TrackManager::getInstance();
     auto& clipManager = ClipManager::getInstance();
     auto& automationManager = AutomationManager::getInstance();
@@ -889,14 +1046,25 @@ void ProjectSerializer::commitStagedData(std::vector<TrackInfo>& stagedTracks,
             clipManager.restoreClip(clip);
         }
 
-        // Restore automation lanes
+        // A lane outlives its deleted track or device for undo, so a save can carry one;
+        // restored, it would drive whatever is next given that id.
+        std::unordered_set<AutomationLaneId> orphanLanes;
         for (auto& lane : stagedAutomation) {
-            automationManager.restoreLane(lane);
+            if (automationTargetExists(lane.target, stagedMaster)) {
+                automationManager.restoreLane(lane);
+                continue;
+            }
+            orphanLanes.insert(lane.id);
+            juce::Logger::writeToLog("[load] dropped automation lane " + juce::String(lane.id) +
+                                     " (" + lane.getDisplayName() + ") on track " +
+                                     juce::String(lane.target.devicePath.trackId) +
+                                     ": its track, device or rack is not in the project");
         }
 
         // Restore automation clips
         for (auto& clip : stagedAutomationClips) {
-            automationManager.restoreClip(clip);
+            if (!orphanLanes.contains(clip.laneId))
+                automationManager.restoreClip(clip);
         }
 
         // Update automation ID counters to avoid collisions

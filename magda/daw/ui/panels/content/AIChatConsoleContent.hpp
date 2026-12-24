@@ -318,6 +318,10 @@ class AIChatConsoleContent : public PanelContent,
     };
     magda::Config::AscendCodeSettings requestRoute_;
     std::unique_ptr<AscendRequestThread> ascendThread_;
+    // A stopped request still inside a network call: kept until it returns, never killed.
+    std::vector<std::unique_ptr<juce::Thread>> retiredThreads_;
+    void retireThread(std::unique_ptr<juce::Thread> thread);
+    bool previousRequestStillStopping();
     void startAscendRequest(const juce::String& text, const juce::String& shown = {});
     void finishAscendRequest(bool ok, const juce::String& reply, const juce::String& threadId);
     void handleAscendCommand(const juce::String& arguments);

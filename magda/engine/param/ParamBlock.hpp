@@ -198,6 +198,11 @@ class ResolvedParams {
         resolvedSerial_ = tableSerial;
     }
 
+    /// The table every parameter here was last resolved from, or zero.
+    std::uint64_t resolvedSerial() const {
+        return resolvedSerial_;
+    }
+
     /// Audio thread: the values @p param resolved to; empty for an unknown param.
     ParamValues operator[](int param) const;
 

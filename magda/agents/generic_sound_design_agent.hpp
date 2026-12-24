@@ -5,6 +5,8 @@
 
 #include <juce_core/juce_core.h>
 
+#include <atomic>
+#include <functional>
 #include <vector>
 
 #include "../daw/core/ParameterInfo.hpp"
@@ -29,6 +31,10 @@ std::vector<ParameterSnapshot> snapshotParameters(std::vector<ParameterInfo> des
 std::vector<ParameterWrite> resolveParameterWrites(
     const std::vector<ParameterSnapshot>& parameters,
     const std::vector<std::pair<juce::String, juce::var>>& requested, int& skipped);
+
+/// Runs @p fn on the message thread and waits for it. False means stopped or timed out, and
+/// that @p fn did not run and never will.
+bool runOnMessageThreadBlocking(std::atomic<bool>& stop, std::function<void()> fn);
 
 }  // namespace sound_design_detail
 

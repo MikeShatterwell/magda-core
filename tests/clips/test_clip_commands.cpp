@@ -11,6 +11,7 @@
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/ClipOcclusion.hpp"
 #include "magda/daw/core/ClipPropertyCommands.hpp"
+#include "magda/daw/core/MidiNoteCommands.hpp"
 #include "magda/daw/core/TempoMap.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/project/ProjectManager.hpp"
@@ -189,9 +190,9 @@ TEST_CASE("DuplicateClipCommand - undo/redo", "[clip][command][duplicate][undo]"
 
     // Redo recreates it
     cmd.execute();
-    // Note: redo may create a new clip ID
-    // Just verify original still exists and a duplicate was created
     REQUIRE(ClipManager::getInstance().getClip(original) != nullptr);
+    REQUIRE(cmd.getDuplicatedClipId() == dupId);
+    REQUIRE(ClipManager::getInstance().getClip(dupId) != nullptr);
 }
 
 TEST_CASE("DuplicateClipCommand - session undo removes duplicate only",
@@ -1950,8 +1951,8 @@ TEST_CASE("CreateClipCommand - undo/redo", "[clip][command][create][undo]") {
     REQUIRE(ClipManager::getInstance().getClip(created) == nullptr);
 
     cmd.execute();
-    // Clip should exist again after redo
-    // Note: may have a different ID after redo
+    REQUIRE(cmd.getCreatedClipId() == created);
+    REQUIRE(ClipManager::getInstance().getClip(created) != nullptr);
 }
 
 TEST_CASE("CreateClipCommand - a Session clip lands in its slot and undoes out of it",
@@ -2419,6 +2420,29 @@ TEST_CASE("FlattenClipStackCommand - commits what the stack plays into one clip"
         }
     }
 
+    SECTION("undo puts back the stack and leaves every other clip as it is now") {
+        const TrackId otherTrack = createTrack("Other", TrackType::Media);
+        const ClipId apart = createMidi(otherTrack, 0.0, 8.0, {0.0});
+
+        FlattenClipStackCommand cmd(dropped);
+        cmd.execute();
+        REQUIRE(cm.getClip(part) == nullptr);
+        // Not in the history: an agent or the engine changed it after the flatten.
+        cm.setClipName(apart, "edited");
+        const ClipId madeLater = createMidi(otherTrack, 40.0, 1.0);
+
+        cmd.undo();
+        REQUIRE(cm.getClip(part) != nullptr);
+        CHECK(cm.getClip(part)->midiNotes.size() == 3);
+        REQUIRE(cm.getClip(dropped) != nullptr);
+        CHECK(cm.getClip(dropped)->placement.startBeat == Catch::Approx(6.0));
+        CHECK(cm.getClip(dropped)->placement.lengthBeats == Catch::Approx(4.0));
+        CHECK(cm.getClip(dropped)->midiNotes.size() == 1);
+        REQUIRE(cm.getClip(apart) != nullptr);
+        CHECK(cm.getClip(apart)->name == "edited");
+        CHECK(cm.getClip(madeLater) != nullptr);
+    }
+
     SECTION("play both: every note is carried over") {
         // The switch is on the clip now, not on the app.
         cm.setOverlapPlaysBoth(dropped, true);
@@ -2553,4 +2577,482 @@ TEST_CASE("Clip paint respects fractional placement and the source", "[clips][pa
     CHECK(clipPaintStarts(INVALID_CLIP_ID, track, 0, 0, 3).empty());
     TrackManager::getInstance().getTrack(track)->frozen = true;
     CHECK(clipPaintStarts(source, track, 1.5, 0, 3).empty());
+}
+
+// ============================================================================
+// Redo keeps ids, and undo touches only what the command changed
+// ============================================================================
+
+TEST_CASE("CreateClipCommand - redo keeps the id, so the steps after it still find the clip",
+          "[clip][command][create][undo]") {
+    resetState();
+    TrackId track = createTrack();
+    auto& cm = ClipManager::getInstance();
+
+    CreateClipCommand create(ClipType::MIDI, track, BeatPosition{0.0}, BeatDuration{4.0});
+    create.execute();
+    const ClipId created = create.getCreatedClipId();
+    REQUIRE(cm.getClip(created) != nullptr);
+
+    AddMidiNoteCommand addNote(created, 1.0, 60, 1.0, 100);
+    addNote.execute();
+    REQUIRE(cm.getClip(created)->midiNotes.size() == 1);
+
+    addNote.undo();
+    create.undo();
+    REQUIRE(cm.getClip(created) == nullptr);
+
+    // A clip made outside the history in between must not take the redone clip's id.
+    const ClipId other = createMidi(track, 20.0, 1.0);
+    REQUIRE(other != created);
+
+    create.execute();
+    addNote.execute();
+    CHECK(create.getCreatedClipId() == created);
+    const auto* redone = cm.getClip(created);
+    REQUIRE(redone != nullptr);
+    CHECK(redone->midiNotes.size() == 1);
+    CHECK(cm.getClip(other) != nullptr);
+}
+
+TEST_CASE("DuplicateClipCommand - redo keeps the id, so the steps after it still find the copy",
+          "[clip][command][duplicate][undo]") {
+    resetState();
+    TrackId track = createTrack();
+    auto& cm = ClipManager::getInstance();
+    const ClipId original = createMidi(track, 0.0, 2.0, {0.0});
+
+    SECTION("plain copy") {
+        DuplicateClipCommand duplicate(original);
+        duplicate.execute();
+        const ClipId copy = duplicate.getDuplicatedClipId();
+        REQUIRE(cm.getClip(copy) != nullptr);
+
+        AddMidiNoteCommand addNote(copy, 1.0, 64, 1.0, 100);
+        addNote.execute();
+        REQUIRE(cm.getClip(copy)->midiNotes.size() == 2);
+
+        addNote.undo();
+        duplicate.undo();
+        duplicate.execute();
+        addNote.execute();
+
+        CHECK(duplicate.getDuplicatedClipId() == copy);
+        REQUIRE(cm.getClip(copy) != nullptr);
+        CHECK(cm.getClip(copy)->midiNotes.size() == 2);
+    }
+
+    SECTION("ghost copy gets the same link group back") {
+        DuplicateClipCommand duplicate(original, true);
+        duplicate.execute();
+        const ClipId ghost = duplicate.getDuplicatedClipId();
+        REQUIRE(cm.getClip(ghost) != nullptr);
+        const int group = cm.getClip(ghost)->linkGroupId;
+        REQUIRE(group != 0);
+
+        duplicate.undo();
+        duplicate.execute();
+
+        CHECK(duplicate.getDuplicatedClipId() == ghost);
+        REQUIRE(cm.getClip(ghost) != nullptr);
+        CHECK(cm.getClip(ghost)->linkGroupId == group);
+        CHECK(cm.getClip(original)->linkGroupId == group);
+    }
+}
+
+TEST_CASE("SplitClipCommand - redo gives the right half the id it had",
+          "[clip][command][split][undo]") {
+    resetState();
+    TrackId track = createTrack();
+    auto& cm = ClipManager::getInstance();
+    const ClipId clip = createMidi(track, 0.0, 4.0, {0.0, 6.0});
+
+    SplitClipCommand split(clip, BeatPosition{4.0}, 120.0);
+    REQUIRE(split.canExecute());
+    split.execute();
+    const ClipId right = split.getRightClipId();
+    REQUIRE(cm.getClip(right) != nullptr);
+
+    SetClipNameCommand rename(right, "Tail");
+    rename.execute();
+
+    rename.undo();
+    split.undo();
+    REQUIRE(cm.getClip(right) == nullptr);
+
+    split.execute();
+    rename.execute();
+    CHECK(split.getRightClipId() == right);
+    REQUIRE(cm.getClip(right) != nullptr);
+    CHECK(cm.getClip(right)->name == "Tail");
+}
+
+TEST_CASE("PasteClipCommand - redo puts back what was pasted, not what the clipboard holds now",
+          "[clip][command][paste][undo]") {
+    resetState();
+    TrackId track = createTrack();
+    auto& cm = ClipManager::getInstance();
+    const ClipId a = createMidi(track, 0.0, 2.0, {0.0});     // 4 beats, one note
+    const ClipId b = createMidi(track, 10.0, 4.0, {0.0, 1.0, 2.0});  // 8 beats, three notes
+
+    cm.copyToClipboard({a});
+    PasteClipCommand paste(BeatPosition{40.0});
+    paste.execute();
+    REQUIRE(paste.getPastedClipIds().size() == 1);
+    const ClipId pasted = paste.getPastedClipIds().front();
+
+    AddMidiNoteCommand addNote(pasted, 2.0, 67, 1.0, 100);
+    addNote.execute();
+    REQUIRE(cm.getClip(pasted)->midiNotes.size() == 2);
+
+    addNote.undo();
+    paste.undo();
+    REQUIRE(cm.getClip(pasted) == nullptr);
+
+    SECTION("after another copy") {
+        cm.copyToClipboard({b});
+    }
+    SECTION("after the clipboard was emptied") {
+        cm.clearClipboard();
+    }
+
+    REQUIRE(paste.canExecute());
+    paste.execute();
+    addNote.execute();
+
+    REQUIRE(paste.getPastedClipIds() == std::vector<ClipId>{pasted});
+    const auto* redone = cm.getClip(pasted);
+    REQUIRE(redone != nullptr);
+    CHECK(redone->placement.startBeat == Catch::Approx(40.0));
+    CHECK(redone->placement.lengthBeats == Catch::Approx(4.0));
+    CHECK(redone->midiNotes.size() == 2);
+    CHECK(cm.getArrangementClips().size() == 3);
+}
+
+TEST_CASE("Time-range commands - redo gives each new piece the id it had",
+          "[clip][command][split][undo]") {
+    resetState();
+    auto& cm = ClipManager::getInstance();
+    // Enough crossing clips that an unordered walk would not repeat by luck.
+    std::vector<TrackId> tracks;
+    for (int i = 0; i < 12; ++i) {
+        tracks.push_back(createTrack());
+        createAudio(tracks.back(), 0.0, 4.0);  // beats [0, 8]
+    }
+
+    const auto piecesByTrack = [&cm, &tracks] {
+        std::vector<std::vector<ClipId>> pieces;
+        for (auto track : tracks) {
+            auto ids = cm.getClipsOnTrack(track);
+            std::ranges::sort(ids);
+            pieces.push_back(std::move(ids));
+        }
+        return pieces;
+    };
+
+    SECTION("split at a beat") {
+        SplitClipsAtBeatCommand cmd(4.0, {}, 120.0);
+        cmd.execute();
+        const auto first = piecesByTrack();
+        const auto created = cmd.getCreatedClipIds();
+        cmd.undo();
+        cmd.execute();
+        CHECK(piecesByTrack() == first);
+        CHECK(cmd.getCreatedClipIds() == created);
+    }
+
+    SECTION("insert time") {
+        InsertTimeCommand cmd(4.0, 2.0, {}, 120.0);
+        cmd.execute();
+        const auto first = piecesByTrack();
+        cmd.undo();
+        cmd.execute();
+        CHECK(piecesByTrack() == first);
+    }
+
+    SECTION("ripple delete") {
+        RippleDeleteRangeCommand cmd(2.0, 4.0, {}, 120.0);
+        cmd.execute();
+        const auto first = piecesByTrack();
+        cmd.undo();
+        cmd.execute();
+        CHECK(piecesByTrack() == first);
+    }
+
+    SECTION("delete time selection") {
+        DeleteTimeSelectionCommand cmd(1.0, 2.0, {}, 120.0);
+        cmd.execute();
+        const auto first = piecesByTrack();
+        cmd.undo();
+        cmd.execute();
+        CHECK(piecesByTrack() == first);
+    }
+}
+
+TEST_CASE("Clip move, create and paste undo leave every other clip as it is now",
+          "[clips][clip][command][undo]") {
+    resetState();
+    auto& cm = ClipManager::getInstance();
+    const TrackId track = createTrack("T1");
+    const TrackId otherTrack = createTrack("T2");
+    const ClipId subject = createMidi(track, 0.0, 2.0, {0.0});
+    const ClipId neighbour = createMidi(track, 10.0, 2.0, {0.0});
+    const ClipId elsewhere = createMidi(otherTrack, 0.0, 2.0, {0.0});
+    const ClipId sessionClip =
+        cm.createMidiClipBeats(otherTrack, 0.0, 4.0, ClipView::Session);
+    REQUIRE(sessionClip != INVALID_CLIP_ID);
+
+    // Edits that no history step holds: an agent or the engine made them after the command ran.
+    ClipId madeLater = INVALID_CLIP_ID;
+    const auto editOthers = [&] {
+        cm.setClipName(neighbour, "edited");
+        cm.moveClipBeats(elsewhere, 64.0, 120.0);
+        cm.setClipName(sessionClip, "edited");
+        madeLater = createMidi(otherTrack, 50.0, 1.0);
+    };
+    const auto requireOthersKept = [&] {
+        REQUIRE(cm.getClip(neighbour) != nullptr);
+        CHECK(cm.getClip(neighbour)->name == "edited");
+        REQUIRE(cm.getClip(elsewhere) != nullptr);
+        CHECK(cm.getClip(elsewhere)->placement.startBeat == Catch::Approx(64.0));
+        REQUIRE(cm.getClip(sessionClip) != nullptr);
+        CHECK(cm.getClip(sessionClip)->name == "edited");
+        CHECK(cm.getClip(madeLater) != nullptr);
+    };
+
+    RecordingClipListener listener;
+
+    SECTION("move") {
+        MoveClipCommand cmd(subject, BeatPosition{30.0}, 120.0);
+        cmd.execute();
+        editOthers();
+        {
+            ScopedClipListener guard(listener);
+            cmd.undo();
+        }
+        CHECK(listener.clipsChangedCount == 1);
+        CHECK(cm.getClip(subject)->placement.startBeat == Catch::Approx(0.0));
+        requireOthersKept();
+    }
+
+    SECTION("move to another track") {
+        MoveClipToTrackCommand cmd(subject, otherTrack);
+        cmd.execute();
+        REQUIRE(cm.getClip(subject)->trackId == otherTrack);
+        editOthers();
+        {
+            ScopedClipListener guard(listener);
+            cmd.undo();
+        }
+        CHECK(listener.clipsChangedCount == 1);
+        CHECK(cm.getClip(subject)->trackId == track);
+        requireOthersKept();
+    }
+
+    SECTION("create") {
+        CreateClipCommand cmd(ClipType::MIDI, track, BeatPosition{30.0}, BeatDuration{4.0});
+        cmd.execute();
+        const ClipId created = cmd.getCreatedClipId();
+        REQUIRE(cm.getClip(created) != nullptr);
+        editOthers();
+        {
+            ScopedClipListener guard(listener);
+            cmd.undo();
+        }
+        CHECK(listener.clipsChangedCount == 1);
+        CHECK(cm.getClip(created) == nullptr);
+        CHECK(cm.getClip(subject) != nullptr);
+        requireOthersKept();
+    }
+
+    SECTION("paste") {
+        cm.copyToClipboard({subject});
+        PasteClipCommand cmd(BeatPosition{30.0});
+        cmd.execute();
+        REQUIRE(cmd.getPastedClipIds().size() == 1);
+        const ClipId pasted = cmd.getPastedClipIds().front();
+        editOthers();
+        {
+            ScopedClipListener guard(listener);
+            cmd.undo();
+        }
+        CHECK(listener.clipsChangedCount == 1);
+        CHECK(cm.getClip(pasted) == nullptr);
+        CHECK(cm.getClip(subject) != nullptr);
+        requireOthersKept();
+    }
+}
+
+TEST_CASE("DeleteClipCommand - a clip that is already gone makes no history step",
+          "[clip][command][delete][undo]") {
+    resetState();
+    TrackId track = createTrack();
+    auto& cm = ClipManager::getInstance();
+    const ClipId clipId = createMidi(track, 0.0, 2.0);
+    cm.deleteClip(clipId);
+
+    DeleteClipCommand cmd(clipId);
+    CHECK_FALSE(cmd.canExecute());
+
+    auto& undo = UndoManager::getInstance();
+    undo.clearHistory();
+    undo.executeCommand(std::make_unique<DeleteClipCommand>(clipId));
+    CHECK_FALSE(undo.canUndo());
+    undo.clearHistory();
+
+    // The manager refuses the blank clip the old undo handed it.
+    cm.restoreClip(ClipInfo{});
+    CHECK(cm.getClip(INVALID_CLIP_ID) == nullptr);
+    CHECK(cm.getArrangementClips().empty());
+}
+
+TEST_CASE("A MIDI loop length is zero or at least one tick", "[clip][loop]") {
+    resetState();
+    TrackId track = createTrack();
+    auto& cm = ClipManager::getInstance();
+    const ClipId clipId = createMidi(track, 0.0, 2.0);
+    constexpr double tick = 1.0 / 960.0;
+
+    cm.setMidiLoopLengthBeats(clipId, 1.0e-12);
+    CHECK(cm.getClip(clipId)->loopLengthBeats == Catch::Approx(tick));
+
+    cm.setLoopLength(clipId, 1.0e-12, 120.0);
+    CHECK(cm.getClip(clipId)->loopLengthBeats == Catch::Approx(tick));
+
+    cm.relocateLoopRegion(clipId, 0.0, 1.0e-12, 120.0);
+    CHECK(cm.getClip(clipId)->loopLengthBeats == Catch::Approx(tick));
+
+    // Zero still means "no loop length set", and a musical length passes through.
+    cm.setMidiLoopLengthBeats(clipId, 0.0);
+    CHECK(cm.getClip(clipId)->loopLengthBeats == 0.0);
+    cm.setMidiLoopLengthBeats(clipId, -3.0);
+    CHECK(cm.getClip(clipId)->loopLengthBeats == 0.0);
+    cm.setMidiLoopLengthBeats(clipId, 0.25);
+    CHECK(cm.getClip(clipId)->loopLengthBeats == Catch::Approx(0.25));
+}
+
+TEST_CASE("Time-range and record undo put back what they changed and leave the rest as it is now",
+          "[clips][clip][command][undo]") {
+    resetState();
+    auto& cm = ClipManager::getInstance();
+    const TrackId track = createTrack("T1");
+    const TrackId otherTrack = createTrack("T2");
+    // Beats on the edited track: [0, 4], [8, 16] and [24, 28].
+    const ClipId early = createMidi(track, 0.0, 2.0, {0.0});
+    const ClipId crossing = createMidi(track, 4.0, 4.0, {0.0, 6.0});
+    const ClipId late = createMidi(track, 12.0, 2.0, {0.0});
+    const ClipId elsewhere = createMidi(otherTrack, 4.0, 4.0, {0.0});
+
+    const auto layoutOf = [](ClipId id) {
+        const auto layout = arrangementLayout();
+        const auto it = std::ranges::find(layout, id, &ClipLayout::id);
+        REQUIRE(it != layout.end());
+        return *it;
+    };
+    const auto piecesOnTrack = [&cm, track] {
+        auto ids = cm.getClipsOnTrack(track);
+        std::ranges::sort(ids);
+        return ids;
+    };
+    const auto crossingBefore = layoutOf(crossing);
+    const auto lateBefore = layoutOf(late);
+
+    // Edits that no history step holds: an agent or the engine made them after the command ran.
+    ClipId madeLater = INVALID_CLIP_ID;
+    const auto editOthers = [&] {
+        cm.setClipName(early, "edited");
+        cm.moveClipBeats(elsewhere, 64.0, 120.0);
+        madeLater = createMidi(otherTrack, 50.0, 1.0);
+    };
+    const auto requireOthersKept = [&] {
+        REQUIRE(cm.getClip(early) != nullptr);
+        CHECK(cm.getClip(early)->name == "edited");
+        REQUIRE(cm.getClip(elsewhere) != nullptr);
+        CHECK(cm.getClip(elsewhere)->placement.startBeat == Catch::Approx(64.0));
+        CHECK(cm.getClip(madeLater) != nullptr);
+    };
+
+    RecordingClipListener listener;
+    const auto undoAndCheck = [&](UndoableCommand& cmd) {
+        const auto piecesAfterFirstRun = piecesOnTrack();
+        editOthers();
+        {
+            ScopedClipListener guard(listener);
+            cmd.undo();
+        }
+        CHECK(listener.clipsChangedCount == 1);
+        CHECK(piecesOnTrack() == std::vector<ClipId>{early, crossing, late});
+        CHECK(layoutOf(crossing) == crossingBefore);
+        CHECK(layoutOf(late) == lateBefore);
+        requireOthersKept();
+
+        cmd.execute();
+        CHECK(piecesOnTrack() == piecesAfterFirstRun);
+        requireOthersKept();
+    };
+
+    SECTION("split at a beat") {
+        SplitClipsAtBeatCommand cmd(12.0, {track}, 120.0);
+        cmd.execute();
+        REQUIRE(cmd.getCreatedClipIds().size() == 1);
+        undoAndCheck(cmd);
+    }
+
+    SECTION("insert time") {
+        InsertTimeCommand cmd(12.0, 2.0, {track}, 120.0);
+        cmd.execute();
+        REQUIRE(piecesOnTrack().size() == 4);
+        REQUIRE(cm.getClip(late)->placement.startBeat == Catch::Approx(26.0));
+        undoAndCheck(cmd);
+    }
+
+    SECTION("ripple delete") {
+        RippleDeleteRangeCommand cmd(10.0, 12.0, {track}, 120.0);
+        cmd.execute();
+        REQUIRE(piecesOnTrack().size() == 4);
+        REQUIRE(cm.getClip(late)->placement.startBeat == Catch::Approx(22.0));
+        undoAndCheck(cmd);
+    }
+
+    SECTION("delete time selection") {
+        DeleteTimeSelectionCommand cmd(5.0, 6.0, {track}, 120.0);  // seconds: beats [10, 12]
+        cmd.execute();
+        REQUIRE(piecesOnTrack().size() == 4);
+        undoAndCheck(cmd);
+    }
+
+    SECTION("record session to arrangement") {
+        const auto preRecord = cm.getArrangementClips();
+        const auto preRecordIds = cm.getArrangementClipIds();
+        const ClipId recordedA = createMidi(otherTrack, 20.0, 1.0, {0.0});
+        const ClipId recordedB = createMidi(otherTrack, 24.0, 1.0, {0.0});
+        std::unique_ptr<RecordSessionToArrangementCommand> command;
+        SECTION("from the clips before the pass") {
+            command = std::make_unique<RecordSessionToArrangementCommand>(preRecord);
+        }
+        SECTION("from their ids") {
+            command = std::make_unique<RecordSessionToArrangementCommand>(preRecordIds);
+        }
+        auto& cmd = *command;
+        cmd.execute();
+        editOthers();
+
+        {
+            ScopedClipListener guard(listener);
+            cmd.undo();
+            CHECK(listener.clipsChangedCount == 1);
+            CHECK(cm.getClip(recordedA) == nullptr);
+            CHECK(cm.getClip(recordedB) == nullptr);
+            requireOthersKept();
+
+            listener.clipsChangedCount = 0;
+            cmd.execute();
+            CHECK(listener.clipsChangedCount == 1);
+        }
+        REQUIRE(cm.getClip(recordedA) != nullptr);
+        REQUIRE(cm.getClip(recordedB) != nullptr);
+        CHECK(cm.getClip(recordedA)->midiNotes.size() == 1);
+        CHECK(cm.getClip(recordedB)->placement.startBeat == Catch::Approx(48.0));
+        requireOthersKept();
+    }
 }

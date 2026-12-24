@@ -299,15 +299,21 @@ bool AudioFileSink::close() {
         failed_ = true;
 
     // The one moment the destination changes. A render that failed leaves it
-    // alone, so what was there yesterday survives today's full disk.
-    if (failed_)
+    // alone, so what was there yesterday survives today's full disk. A take
+    // asked for the opposite: its name is new, and what it holds is all there is.
+    if (failed_) {
+        if (keepsPartial_ && samplesWritten_ > 0)
+            placed_ = temporary_->overwriteTargetFileWithTemporary();
+
         return false;
+    }
 
     if (!temporary_->overwriteTargetFileWithTemporary()) {
         failed_ = true;
         return false;
     }
 
+    placed_ = true;
     return true;
 }
 

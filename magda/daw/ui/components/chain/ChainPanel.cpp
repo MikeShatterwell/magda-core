@@ -349,7 +349,7 @@ ChainPanel::ChainPanel()
     // No header - controls are on the chain row
 
     // Listen for debug settings changes
-    DebugSettings::getInstance().addListener([this]() {
+    debugSettingsListenerId_ = DebugSettings::getInstance().addListener([this]() {
         // Force all element slots to update their fonts
         for (auto& slot : elementSlots_) {
             slot->resized();
@@ -387,6 +387,7 @@ ChainPanel::ChainPanel()
 }
 
 ChainPanel::~ChainPanel() {
+    DebugSettings::getInstance().removeListener(debugSettingsListenerId_);
     stopTimer();
 }
 

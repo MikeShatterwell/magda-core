@@ -20,6 +20,7 @@
 #include "TrackCommands.hpp"
 #include "TrackPropertyCommands.hpp"
 #include "UndoManager.hpp"
+#include "project/ProjectManager.hpp"
 #include "ui/state/TimelineController.hpp"
 
 namespace magda::transcription {
@@ -141,13 +142,23 @@ BasicPitchTranscriber* TranscriptionService::backend() {
             if (t->isLoaded())
                 backend_ = std::move(t);
         }
+        backendState_ = backend_ ? BackendState::Loaded : BackendState::Missing;
     });
     return backend_.get();
 }
 
 bool TranscriptionService::isAvailable() {
-    std::scoped_lock lock(backendMutex_);
-    return backend() != nullptr;
+    // Asked while a context menu is built: never the model load, nor a wait on a running
+    // transcription. Until a job has tried the load, the model file's presence answers.
+    const auto state = backendState_.load();
+    if (state != BackendState::Unknown)
+        return state == BackendState::Loaded;
+#if defined(MAGDA_HAVE_CLAP) && MAGDA_HAVE_CLAP
+    static const bool modelOnDisk = findBundledModel().existsAsFile();
+    return modelOnDisk;
+#else
+    return false;  // The stub backend never loads.
+#endif
 }
 
 void TranscriptionService::transcribeAudioClip(ClipId sourceClipId, Completion onComplete) {
@@ -169,12 +180,9 @@ void TranscriptionService::transcribeAudioClip(ClipId sourceClipId, Completion o
         return;
     }
 
-    {
-        std::scoped_lock lock(backendMutex_);
-        if (backend() == nullptr) {
-            fail("Transcription model not installed");
-            return;
-        }
+    if (!isAvailable()) {
+        fail("Transcription model not installed");
+        return;
     }
 
     // Snapshot everything we need off the clip now (message thread); the clip
@@ -188,26 +196,37 @@ void TranscriptionService::transcribeAudioClip(ClipId sourceClipId, Completion o
     const double lengthBeats = clip->placement.lengthBeats;
     const double offsetSec = audioEventRef(*clip).anchorSeconds();
     const double bpm = projectBpm();
+    const auto generation = magda::ProjectManager::getInstance().getProjectGeneration();
 
     pool_->addJob([this, filePath, sourceName, sourceTrackId, view, sceneIndex, startBeat,
-                   lengthBeats, offsetSec, bpm, completion]() {
+                   lengthBeats, offsetSec, bpm, generation, completion]() {
         int sampleRate = 0;
         std::vector<float> mono = decodeMono(filePath, sampleRate);
 
+        // The pool has one thread, so the model is loaded and used by one job at a time.
+        auto* transcriber = backend();
         std::vector<TranscribedNote> notes;
-        if (!mono.empty() && sampleRate > 0) {
-            std::scoped_lock lock(backendMutex_);
-            if (auto* t = backend())
-                notes = t->transcribe(mono.data(), static_cast<int>(mono.size()), sampleRate);
-        }
+        if (transcriber != nullptr && !mono.empty() && sampleRate > 0)
+            notes = transcriber->transcribe(mono.data(), static_cast<int>(mono.size()), sampleRate);
 
         juce::MessageManager::callAsync([notes = std::move(notes), sourceName, sourceTrackId, view,
                                          sceneIndex, startBeat, lengthBeats, offsetSec, bpm,
+                                         generation, modelMissing = transcriber == nullptr,
                                          completion]() mutable {
             auto report = [&](ClipId id, const juce::String& err) {
                 if (completion && *completion)
                     (*completion)(id, err);
             };
+
+            // The ids captured above belong to the project that asked.
+            if (magda::ProjectManager::getInstance().getProjectGeneration() != generation) {
+                report(INVALID_CLIP_ID, "The project changed before the transcription finished");
+                return;
+            }
+            if (modelMissing) {
+                report(INVALID_CLIP_ID, "Transcription model not installed");
+                return;
+            }
 
             // Convert source-seconds notes -> clip-relative beats, keeping
             // those that fall inside the clip's audible beat range.

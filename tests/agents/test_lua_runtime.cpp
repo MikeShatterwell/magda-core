@@ -199,3 +199,26 @@ TEST_CASE("LuaRuntime survives a runtime error and remains usable", "[lua_runtim
     REQUIRE(*ok == 2);
     REQUIRE(rt.lastError().isEmpty());
 }
+
+TEST_CASE("LuaRuntime stops a script that never returns", "[lua_runtime][limits]") {
+    LuaRuntime rt;
+    const auto started = juce::Time::getMillisecondCounter();
+    REQUIRE_FALSE(rt.eval("while true do end"));
+    CHECK(juce::Time::getMillisecondCounter() - started < 10000);
+    CHECK(rt.lastError().contains("was stopped"));
+    CHECK(rt.stopped());
+}
+
+TEST_CASE("LuaRuntime refuses a script that keeps taking memory", "[lua_runtime][limits]") {
+    LuaRuntime rt;
+    REQUIRE_FALSE(rt.eval("local t = {} for i = 1, 1000000000 do t[i] = string.rep('x', 4096) .. i end"));
+    CHECK(rt.lastError().contains("not enough memory"));
+    // What the script held is garbage now, so the runtime is still usable.
+    CHECK(rt.evalToInt("1 + 1") == 2);
+}
+
+TEST_CASE("LuaRuntime loads source text only, never a precompiled chunk", "[lua_runtime][limits]") {
+    LuaRuntime rt;
+    REQUIRE_FALSE(rt.eval(juce::String::fromUTF8("\x1bLua\x54")));
+    CHECK(rt.lastError().contains("attempt to load a binary chunk"));
+}

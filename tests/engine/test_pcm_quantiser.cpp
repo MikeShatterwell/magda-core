@@ -7,6 +7,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <vector>
@@ -234,6 +235,31 @@ TEST_CASE("A full-scale sample is held rather than wrapped", "[engine][io][dithe
         INFO("sample " << at);
         CHECK(std::abs(buffer.getSample(0, at)) <= 1.0f);
         CHECK(std::abs(buffer.getSample(0, at)) > 0.99f);
+    }
+}
+
+TEST_CASE("One sample that is not a number costs that sample", "[engine][io][dither][2248]") {
+    for (const auto mode : {DitherMode::none, DitherMode::tpdf, DitherMode::shaped}) {
+        INFO("mode " << static_cast<int>(mode));
+
+        auto buffer = tone(1024, 0.25f);
+        const auto played = tone(1024, 0.25f);
+        buffer.setSample(0, 100, std::numeric_limits<float>::quiet_NaN());
+        buffer.setSample(0, 200, std::numeric_limits<float>::infinity());
+        buffer.setSample(0, 300, -std::numeric_limits<float>::infinity());
+
+        PcmQuantiser quantiser(16, 1, mode);
+        quantiser.process(buffer, 1024);
+
+        // The shaper feeds each error into the nine samples after it, so one
+        // that was not a number used to be every sample to the end of the file.
+        for (auto at = 0; at < 1024; ++at) {
+            INFO("sample " << at);
+            const auto broken = at == 100 || at == 200 || at == 300;
+            const auto wanted = broken ? 0.0f : played.getSample(0, at);
+            REQUIRE(std::isfinite(buffer.getSample(0, at)));
+            REQUIRE(std::abs(buffer.getSample(0, at) - wanted) < 0.01f);
+        }
     }
 }
 

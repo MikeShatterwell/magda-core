@@ -112,3 +112,71 @@ TEST_CASE("Ascend: live round trip", "[.ascend_live]") {
     CHECK(second.ok);
     CHECK(second.text.contains("two"));
 }
+
+#if JUCE_WINDOWS
+
+namespace {
+
+/** A folder holding a stand-in launcher script, removed with the test. */
+struct FakeLauncher {
+    juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("magda_ascend_" +
+                                          juce::String::toHexString(
+                                              juce::Random::getSystemRandom().nextInt()));
+
+    FakeLauncher() {
+        folder.createDirectory();
+    }
+    ~FakeLauncher() {
+        folder.deleteRecursively();
+    }
+
+    ascend::Settings settings(const juce::String& script) const {
+        const auto launcher = folder.getChildFile("launcher.cmd");
+        launcher.replaceWithText(script);
+        return {launcher.getFullPathName(), folder.getFullPathName(), "claudeAgent", "claude-x",
+                {}};
+    }
+};
+
+}  // namespace
+
+TEST_CASE("Ascend: the message goes in on stdin and the reply comes back", "[ascend]") {
+    FakeLauncher fake;
+    const auto settings = fake.settings(
+        "@echo off\n"
+        "set /p line=\n"
+        "echo {\"status\":\"completed\",\"threadId\":\"t-1\",\"reply\":\"heard %line%\"}\n");
+    const auto reply = ascend::send(settings, "ping", nullptr);
+    INFO(reply.text);
+    CHECK(reply.ok);
+    CHECK(reply.text == "heard ping");
+    CHECK(reply.threadId == "t-1");
+}
+
+TEST_CASE("Ascend: stopping the wait returns at once and ends what the launcher started",
+          "[ascend]") {
+    FakeLauncher fake;
+    const auto marker = fake.folder.getChildFile("marker.txt");
+    // A grandchild that would outlive a launcher killed on its own, and then leave its mark.
+    fake.folder.getChildFile("inner.cmd")
+        .replaceWithText("@echo off\n"
+                         "ping -n 3 127.0.0.1 >nul\n"
+                         "echo done>\"%~dp0marker.txt\"\n");
+    const auto settings = fake.settings("@echo off\n"
+                                        "cmd /c \"%~dp0inner.cmd\"\n");
+
+    const auto started = juce::Time::getMillisecondCounter();
+    const auto reply = ascend::send(settings, "ping", [started] {
+        return juce::Time::getMillisecondCounter() - started > 300;
+    });
+    const auto waited = juce::Time::getMillisecondCounter() - started;
+
+    CHECK_FALSE(reply.ok);
+    CHECK(reply.text.startsWith("Stopped waiting"));
+    CHECK(waited < 1500);
+    juce::Thread::sleep(3000);
+    CHECK_FALSE(marker.existsAsFile());
+}
+
+#endif  // JUCE_WINDOWS

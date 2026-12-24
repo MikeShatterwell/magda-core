@@ -9,6 +9,7 @@
 #include "speech_transcriber.hpp"
 
 #include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_cryptography/juce_cryptography.h>
 
 #include <cmath>
 
@@ -19,7 +20,11 @@ namespace magda {
 
 namespace {
 
+// Pinned to a revision: /resolve/<commit>/ always serves these bytes, so the size and hash hold.
+constexpr const char* kModelRevision = "5359861c739e955e79d9a303bcbc70fb988958b1";
 constexpr const char* kModelName = "ggml-small.en-q5_1.bin";
+constexpr const char* kModelSha256 =
+    "bfdff4894dcb76bbf647d56263ea2a96645423f1669176f4844a1bf8e478ad30";
 
 /// Under the 8 kHz Nyquist of the resampled signal, with room for two biquads' roll-off.
 constexpr double kAntiAliasHz = 7000.0;
@@ -46,7 +51,21 @@ juce::File SpeechTranscriber::modelFile() {
 }
 
 juce::String SpeechTranscriber::modelUrl() {
-    return juce::String("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/") + kModelName;
+    return juce::String("https://huggingface.co/ggerganov/whisper.cpp/resolve/") + kModelRevision +
+           "/" + kModelName;
+}
+
+bool SpeechTranscriber::isModel(const juce::File& file) {
+    if (file.getSize() != kModelBytes)
+        return false;
+
+    juce::FileInputStream input(file);
+    if (!input.openedOk())
+        return false;
+
+    // SHA256 reads 64 bytes at a time; the buffer keeps that off the disk.
+    juce::BufferedInputStream buffered(input, 1 << 20);
+    return juce::SHA256(buffered).toHexString().equalsIgnoreCase(kModelSha256);
 }
 
 std::vector<float> SpeechTranscriber::toWhisperRate(const float* input, int numSamples,

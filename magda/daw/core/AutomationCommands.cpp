@@ -4,7 +4,9 @@
 #include "AutomationCommands.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <ranges>
+#include <unordered_set>
 
 #include "LinkModeManager.hpp"
 #include "TrackManager.hpp"
@@ -43,6 +45,20 @@ const AutomationPoint* findPoint(bool isClip, AutomationLaneId laneId, Automatio
                                  AutomationPointId pointId) {
     return isClip ? findPointInClip(clipId, pointId) : findPointInLane(laneId, pointId);
 }
+
+/// Redo of a clip creation: puts back the clip undo removed, under the id the
+/// history steps after it know it by. False when there is none to put back.
+bool restoreUndoneClip(std::optional<AutomationClipInfo>& undone) {
+    if (!undone)
+        return false;
+    auto clip = *undone;
+    undone.reset();
+    auto& mgr = AutomationManager::getInstance();
+    if (mgr.getClip(clip.id) != nullptr || mgr.getLane(clip.laneId) == nullptr)
+        return false;
+    mgr.restoreClip(clip);
+    return true;
+}
 }  // namespace
 
 // ============================================================================
@@ -51,6 +67,14 @@ const AutomationPoint* findPoint(bool isClip, AutomationLaneId laneId, Automatio
 
 void AddAutomationPointCommand::execute() {
     auto& mgr = AutomationManager::getInstance();
+    // A redo puts back the point undo removed: adding again would give it a new id,
+    // and the history steps after this one name the point by its first.
+    if (undonePoint_) {
+        const auto point = *undonePoint_;
+        undonePoint_.reset();
+        if (isClip_ ? mgr.restorePointInClip(clipId_, point) : mgr.restorePoint(laneId_, point))
+            return;
+    }
     if (isClip_)
         addedPointId_ = mgr.addPointToClip(clipId_, beatPosition_, value_, curveType_);
     else
@@ -60,6 +84,8 @@ void AddAutomationPointCommand::execute() {
 void AddAutomationPointCommand::undo() {
     auto& mgr = AutomationManager::getInstance();
     if (addedPointId_ != INVALID_AUTOMATION_POINT_ID) {
+        if (const auto* point = findPoint(isClip_, laneId_, clipId_, addedPointId_))
+            undonePoint_ = *point;
         if (isClip_)
             mgr.deletePointFromClip(clipId_, addedPointId_);
         else
@@ -87,25 +113,11 @@ void DeleteAutomationPointCommand::execute() {
 
 void DeleteAutomationPointCommand::undo() {
     auto& mgr = AutomationManager::getInstance();
-    if (isClip_) {
-        AutomationPointId newId = mgr.addPointToClip(clipId_, storedPoint_.beatPosition,
-                                                     storedPoint_.value, storedPoint_.curveType);
-        // Restore tension and handles on the re-created point
-        if (newId != INVALID_AUTOMATION_POINT_ID) {
-            mgr.setPointTensionInClip(clipId_, newId, storedPoint_.tension);
-            mgr.setPointHandlesInClip(clipId_, newId, storedPoint_.inHandle,
-                                      storedPoint_.outHandle);
-            pointId_ = newId;  // Update for potential redo
-        }
-    } else {
-        AutomationPointId newId = mgr.addPoint(laneId_, storedPoint_.beatPosition,
-                                               storedPoint_.value, storedPoint_.curveType);
-        if (newId != INVALID_AUTOMATION_POINT_ID) {
-            mgr.setPointTension(laneId_, newId, storedPoint_.tension);
-            mgr.setPointHandles(laneId_, newId, storedPoint_.inHandle, storedPoint_.outHandle);
-            pointId_ = newId;
-        }
-    }
+    // Under its own id: earlier history steps for this point still have to find it.
+    if (isClip_)
+        mgr.restorePointInClip(clipId_, storedPoint_);
+    else
+        mgr.restorePoint(laneId_, storedPoint_);
 }
 
 // ============================================================================
@@ -248,7 +260,9 @@ void DeleteAutomationLaneCommand::undo() {
         return;
     auto& mgr = AutomationManager::getInstance();
     AutomationLaneInfo laneCopy = storedLane_;
-    mgr.insertLaneAt(laneCopy, storedIndex_);
+    // Refused when the target has a lane again; its clips would then have no lane.
+    if (!mgr.insertLaneAt(laneCopy, storedIndex_))
+        return;
     for (const auto& clip : storedClips_) {
         AutomationClipInfo clipCopy = clip;
         mgr.restoreClip(clipCopy);
@@ -313,6 +327,11 @@ void ConvertAutomationLaneTypeCommand::execute() {
     if (!captured_)
         return;
     auto& mgr = AutomationManager::getInstance();
+    // Converting again would hand out new clip and point ids; a redo puts back what undo took.
+    if (hasConverted_) {
+        mgr.restoreLaneState(convertedLane_, convertedClips_);
+        return;
+    }
     if (storedLane_.isAbsolute())
         mgr.convertLaneToClipBased(laneId_, clipMinLengthBeats_);
     else
@@ -322,7 +341,17 @@ void ConvertAutomationLaneTypeCommand::execute() {
 void ConvertAutomationLaneTypeCommand::undo() {
     if (!captured_)
         return;
-    AutomationManager::getInstance().restoreLaneState(storedLane_, storedClips_);
+    auto& mgr = AutomationManager::getInstance();
+    if (const auto* lane = mgr.getLane(laneId_)) {
+        convertedLane_ = *lane;
+        convertedClips_.clear();
+        for (auto clipId : lane->clipIds) {
+            if (const auto* clip = mgr.getClip(clipId))
+                convertedClips_.push_back(*clip);
+        }
+        hasConverted_ = true;
+    }
+    mgr.restoreLaneState(storedLane_, storedClips_);
 }
 
 // ============================================================================
@@ -330,6 +359,8 @@ void ConvertAutomationLaneTypeCommand::undo() {
 // ============================================================================
 
 void CreateAutomationClipCommand::execute() {
+    if (restoreUndoneClip(undoneClip_))
+        return;
     auto& mgr = AutomationManager::getInstance();
     createdClipId_ = mgr.createClip(laneId_, startBeats_, lengthBeats_);
     if (createdClipId_ == INVALID_AUTOMATION_CLIP_ID)
@@ -348,8 +379,12 @@ void CreateAutomationClipCommand::execute() {
 }
 
 void CreateAutomationClipCommand::undo() {
-    if (createdClipId_ != INVALID_AUTOMATION_CLIP_ID)
-        AutomationManager::getInstance().deleteClip(createdClipId_);
+    if (createdClipId_ == INVALID_AUTOMATION_CLIP_ID)
+        return;
+    auto& mgr = AutomationManager::getInstance();
+    if (const auto* clip = mgr.getClip(createdClipId_))
+        undoneClip_ = *clip;
+    mgr.deleteClip(createdClipId_);
 }
 
 void DeleteAutomationClipCommand::captureClip() {
@@ -429,12 +464,18 @@ void ResizeAutomationClipCommand::undo() {
 }
 
 void DuplicateAutomationClipCommand::execute() {
+    if (restoreUndoneClip(undoneClip_))
+        return;
     createdClipId_ = AutomationManager::getInstance().duplicateClip(sourceClipId_);
 }
 
 void DuplicateAutomationClipCommand::undo() {
-    if (createdClipId_ != INVALID_AUTOMATION_CLIP_ID)
-        AutomationManager::getInstance().deleteClip(createdClipId_);
+    if (createdClipId_ == INVALID_AUTOMATION_CLIP_ID)
+        return;
+    auto& mgr = AutomationManager::getInstance();
+    if (const auto* clip = mgr.getClip(createdClipId_))
+        undoneClip_ = *clip;
+    mgr.deleteClip(createdClipId_);
 }
 
 void UpdateAutomationClipCommand::execute() {
@@ -610,7 +651,18 @@ void BakeModulationCommand::execute() {
     // Keeping the transient mode alive leaves its banner and overlays active
     // even though the source link is about to be disabled.
     LinkModeManager::getInstance().exitAllLinkModes();
+    std::unordered_set<AutomationPointId> idsBefore;
+    for (const auto& point : lane->absolutePoints)
+        idsBefore.insert(point.id);
     removedPoints_ = autoMgr.replacePointsInRange(laneId_, startBeat_, endBeat_, bakedPoints_);
+    // Keep the baked points with the ids they were given, so a redo inserts the same ones.
+    if (const auto* baked = bakedIdsKnown_ ? nullptr : autoMgr.getLane(laneId_)) {
+        bakedPoints_.clear();
+        for (const auto& point : baked->absolutePoints)
+            if (!idsBefore.contains(point.id))
+                bakedPoints_.push_back(point);
+        bakedIdsKnown_ = true;
+    }
     disabledLinks_ = disableModLinks(linksToDisable_);
     // A bake replaces the source modulation with automation, so the resulting
     // lane must enter Reading even if it was explicitly disabled beforehand.
@@ -644,20 +696,27 @@ void BakeModulationToClipCommand::execute() {
         capturedLaneAuthority_ = true;
     }
 
-    createdClipId_ = autoMgr.createClip(laneId_, startBeat_, endBeat_ - startBeat_);
-    if (createdClipId_ == INVALID_AUTOMATION_CLIP_ID) {
-        restoreBakeAutomationLaneState(laneId_, previousLaneState_);
-        return;
-    }
+    // A redo puts back the clip undo removed: a new one would get new clip and point ids.
+    const auto undoneClipId = undoneClip_ ? undoneClip_->id : INVALID_AUTOMATION_CLIP_ID;
+    if (restoreUndoneClip(undoneClip_)) {
+        createdClipId_ = undoneClipId;
+        LinkModeManager::getInstance().exitAllLinkModes();
+    } else {
+        createdClipId_ = autoMgr.createClip(laneId_, startBeat_, endBeat_ - startBeat_);
+        if (createdClipId_ == INVALID_AUTOMATION_CLIP_ID) {
+            restoreBakeAutomationLaneState(laneId_, previousLaneState_);
+            return;
+        }
 
-    LinkModeManager::getInstance().exitAllLinkModes();
-    auto localPoints = bakedPoints_;
-    for (auto& point : localPoints)
-        point.beatPosition -= startBeat_;
-    autoMgr.setClipPoints(createdClipId_, std::move(localPoints));
-    if (loopLengthBeats_ > 0.0) {
-        autoMgr.setClipLooping(createdClipId_, true);
-        autoMgr.setClipLoopLength(createdClipId_, loopLengthBeats_);
+        LinkModeManager::getInstance().exitAllLinkModes();
+        auto localPoints = bakedPoints_;
+        for (auto& point : localPoints)
+            point.beatPosition -= startBeat_;
+        autoMgr.setClipPoints(createdClipId_, std::move(localPoints));
+        if (loopLengthBeats_ > 0.0) {
+            autoMgr.setClipLooping(createdClipId_, true);
+            autoMgr.setClipLoopLength(createdClipId_, loopLengthBeats_);
+        }
     }
     autoMgr.moveClipToFront(createdClipId_);
 
@@ -666,6 +725,8 @@ void BakeModulationToClipCommand::execute() {
 }
 
 void BakeModulationToClipCommand::undo() {
+    if (const auto* clip = AutomationManager::getInstance().getClip(createdClipId_))
+        undoneClip_ = *clip;
     if (previousLaneState_.captured) {
         restoreBakeAutomationLaneState(laneId_, previousLaneState_);
         createdClipId_ = INVALID_AUTOMATION_CLIP_ID;
@@ -703,6 +764,17 @@ void DuplicateAutomationTimeSelectionCommand::execute() {
         return;
 
     auto& mgr = AutomationManager::getInstance();
+    // A redo puts back the points undo removed, under the ids they had.
+    if (!undonePoints_.empty()) {
+        AutomationManager::BatchScope batch;
+        for (const auto& [laneId, point] : std::views::reverse(undonePoints_)) {
+            if (mgr.restorePoint(laneId, point))
+                insertedPoints_.push_back({laneId, point.id});
+        }
+        undonePoints_.clear();
+        return;
+    }
+
     std::vector<std::pair<AutomationLaneId, AutomationPoint>> pointsToDuplicate;
 
     for (const auto& lane : mgr.getLanes()) {
@@ -740,7 +812,10 @@ void DuplicateAutomationTimeSelectionCommand::undo() {
 
     auto& mgr = AutomationManager::getInstance();
     AutomationManager::BatchScope batch;
+    undonePoints_.clear();
     for (auto& insertedPoint : std::views::reverse(insertedPoints_)) {
+        if (const auto* point = findPointInLane(insertedPoint.laneId, insertedPoint.pointId))
+            undonePoints_.emplace_back(insertedPoint.laneId, *point);
         mgr.deletePoint(insertedPoint.laneId, insertedPoint.pointId);
     }
     insertedPoints_.clear();
@@ -859,7 +934,14 @@ void SetAutomationLanePointsCommand::execute() {
     // One batch so listeners see the replacement as a single change rather than
     // a clear followed by N inserts.
     AutomationManager::BatchScope batch;
+    if (applied_) {
+        // A redo keeps the ids the first run gave the points: replacing in range does.
+        mgr.replacePointsInRange(laneId_, std::numeric_limits<double>::lowest(),
+                                 std::numeric_limits<double>::max(), points_);
+        return;
+    }
     mgr.replaceLanePoints(laneId_, points_);
+    points_ = lane->absolutePoints;
 
     applied_ = true;
 }

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 
 #include "../daw/api/clip_api.hpp"
@@ -40,6 +41,15 @@ struct CompoundScope {
     CompoundScope(const CompoundScope&) = delete;
     CompoundScope& operator=(const CompoundScope&) = delete;
 };
+
+// Instructions carry model-written numbers; NaN or inf must not become a beat in the project.
+bool allFinite(std::initializer_list<double> values) {
+    return std::ranges::all_of(values, [](double v) { return std::isfinite(v); });
+}
+
+int noteVelocity(int requested) {
+    return requested >= 0 ? std::min(requested, 127) : 100;
+}
 }  // namespace
 
 // ============================================================================
@@ -164,16 +174,20 @@ bool InstructionExecutor::execute(const std::vector<Instruction>& instructions) 
         switch (inst.opcode) {
             case OpCode::Note: {
                 const auto& n = std::get<NoteOp>(inst.payload);
-                pendingContentEndBeats_ = std::max(pendingContentEndBeats_, n.beat + n.length);
+                if (allFinite({n.beat, n.length}))
+                    pendingContentEndBeats_ = std::max(pendingContentEndBeats_, n.beat + n.length);
                 break;
             }
             case OpCode::Chord: {
                 const auto& c = std::get<ChordOp>(inst.payload);
-                pendingContentEndBeats_ = std::max(pendingContentEndBeats_, c.beat + c.length);
+                if (allFinite({c.beat, c.length}))
+                    pendingContentEndBeats_ = std::max(pendingContentEndBeats_, c.beat + c.length);
                 break;
             }
             case OpCode::Arp: {
                 const auto& a = std::get<ArpOp>(inst.payload);
+                if (!allFinite({a.beat, a.step, a.beats}))
+                    break;
                 double span = a.beats;
                 if (span <= 0.0) {
                     std::vector<int> midiNotes;
@@ -197,7 +211,8 @@ bool InstructionExecutor::execute(const std::vector<Instruction>& instructions) 
             }
             case OpCode::Hit: {
                 const auto& h = std::get<HitOp>(inst.payload);
-                pendingContentEndBeats_ = std::max(pendingContentEndBeats_, h.beat + h.length);
+                if (allFinite({h.beat, h.length}))
+                    pendingContentEndBeats_ = std::max(pendingContentEndBeats_, h.beat + h.length);
                 break;
             }
             default:
@@ -541,11 +556,12 @@ void InstructionExecutor::applySetProps(int trackId, const juce::StringPairArray
     for (const auto& key : props.getAllKeys()) {
         auto val = props.getValue(key, "");
         if (key == "vol" || key == "volume_db") {
-            double db = val.getDoubleValue();
+            double db = music::finiteOrZero(val.getDoubleValue());
             auto vol = static_cast<float>(std::pow(10.0, db / 20.0));
             undo.executeCommand(std::make_unique<SetTrackVolumeCommand>(trackId, vol));
         } else if (key == "pan") {
-            undo.executeCommand(std::make_unique<SetTrackPanCommand>(trackId, val.getFloatValue()));
+            undo.executeCommand(std::make_unique<SetTrackPanCommand>(
+                trackId, static_cast<float>(music::finiteOrZero(val.getFloatValue()))));
         } else if (key == "mute") {
             undo.executeCommand(
                 std::make_unique<SetTrackMuteCommand>(trackId, val == "true" || val == "1"));
@@ -609,6 +625,10 @@ bool InstructionExecutor::executeClip(const ClipOp& op) {
     // signature; do NOT round-trip through seconds.
     double startBeats = barsToBeats(op.bar - 1.0);
     double lengthBeats = barsToBeats(op.lengthBars);
+    if (!allFinite({startBeats, lengthBeats}) || lengthBeats <= 0.0) {
+        error_ = "CLIP needs a bar number and a length in bars greater than 0";
+        return false;
+    }
     startBeats = findNonOverlappingClipStartBeats(trackId, startBeats, lengthBeats);
 
     auto& cm = api_.clips();
@@ -843,6 +863,12 @@ bool InstructionExecutor::executeSelect(const SelectOp& op) {
 }
 
 bool InstructionExecutor::executeArp(const ArpOp& op) {
+    // A step of zero or less never reaches the end of a fill (the DSL path checks the same).
+    if (!allFinite({op.beat, op.step, op.beats}) || op.step <= 0.0) {
+        error_ = "ARP step must be greater than 0";
+        return false;
+    }
+
     if (currentClipId_ < 0) {
         if (!autoCreateClip())
             return false;
@@ -895,6 +921,12 @@ bool InstructionExecutor::executeArp(const ArpOp& op) {
     while (idx < count) {
         if (fill && currentBeat >= fillBeats)
             break;
+        if (idx >= music::kMaxArpeggioNotes) {
+            error_ = "ARP would write more than " +
+                     juce::String(static_cast<int>(music::kMaxArpeggioNotes)) +
+                     " notes; use a larger step or fewer beats";
+            return false;
+        }
         int n = ordered[idx % ordered.size()];
         MidiNote mn;
         mn.noteNumber = n;
@@ -915,6 +947,11 @@ bool InstructionExecutor::executeArp(const ArpOp& op) {
 }
 
 bool InstructionExecutor::executeChord(const ChordOp& op) {
+    if (!allFinite({op.beat, op.length})) {
+        error_ = "CHORD beat and length must be numbers";
+        return false;
+    }
+
     if (currentClipId_ < 0) {
         if (!autoCreateClip())
             return false;
@@ -928,7 +965,7 @@ bool InstructionExecutor::executeChord(const ChordOp& op) {
         return false;
     }
 
-    int velocity = op.velocity >= 0 ? op.velocity : 100;
+    int velocity = noteVelocity(op.velocity);
 
     std::vector<MidiNote> notes;
     for (int n : midiNotes) {
@@ -949,6 +986,11 @@ bool InstructionExecutor::executeChord(const ChordOp& op) {
 }
 
 bool InstructionExecutor::executeHit(const HitOp& op) {
+    if (!allFinite({op.beat, op.length})) {
+        error_ = "HIT beat and length must be numbers";
+        return false;
+    }
+
     if (currentTrackId_ < 0) {
         error_ = "No current track context for HIT (drummer needs a selected track)";
         return false;
@@ -983,7 +1025,7 @@ bool InstructionExecutor::executeHit(const HitOp& op) {
         return true;
     }
 
-    int velocity = op.velocity >= 0 ? op.velocity : 100;
+    int velocity = noteVelocity(op.velocity);
     api_.undo().executeCommand(std::make_unique<AddMidiNoteCommand>(
         currentClipId_, op.beat, noteNumber, op.length, velocity));
     results_.add("Hit " + op.role);
@@ -991,6 +1033,11 @@ bool InstructionExecutor::executeHit(const HitOp& op) {
 }
 
 bool InstructionExecutor::executeNote(const NoteOp& op) {
+    if (!allFinite({op.beat, op.length})) {
+        error_ = "NOTE beat and length must be numbers";
+        return false;
+    }
+
     if (currentClipId_ < 0) {
         if (!autoCreateClip())
             return false;
@@ -1002,7 +1049,7 @@ bool InstructionExecutor::executeNote(const NoteOp& op) {
         return false;
     }
 
-    int velocity = op.velocity >= 0 ? op.velocity : 100;
+    int velocity = noteVelocity(op.velocity);
 
     api_.undo().executeCommand(std::make_unique<AddMidiNoteCommand>(
         currentClipId_, op.beat, noteNumber, op.length, velocity));

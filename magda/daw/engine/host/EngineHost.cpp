@@ -26,6 +26,7 @@
 #include <utility>
 #include <vector>
 
+#include "../../api/live_edits.hpp"
 #include "../../audio/DeviceParameterDisplayTextProvider.hpp"
 #include "../../audio/DeviceParameterList.hpp"
 #include "../../audio/MidiBridge.hpp"
@@ -75,6 +76,7 @@
 #include "MasterInputSource.hpp"
 #include "SessionArrangementCapture.hpp"
 #include "SlotLauncher.hpp"
+#include "TakeNotices.hpp"
 #include "TrackFreeze.hpp"
 #include "TracksBeingPlayed.hpp"
 #include "clip/ClipSnapshotCompiler.hpp"
@@ -494,6 +496,9 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     }
 
     ~Impl() override {
+        // A host that goes mid-render must not leave autosave skipping plugin states for good.
+        if (offlineRenders_ > 0)
+            offlineRendersOpen_.fetch_sub(1, std::memory_order_acq_rel);
         engine::setPlaybackTraceSink(nullptr, nullptr);
         stopTimer();
         detach();
@@ -517,13 +522,27 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     }
 
     std::set<engine::DeviceKey> serumEditors_;
+    // Open Serum editors whose plugin reported a parameter since the last read.
+    std::set<engine::DeviceKey> serumMoved_;
     int serumTicks_ = 0;
+    int serumPolls_ = 0;
+
+    // A patch saved under a new name moves no parameter, so a quiet editor is still read,
+    // every this many polls (about 6 s).
+    static constexpr int kSerumIdlePolls = 8;
 
     static void syncSerumName(engine::DeviceKey key, DeviceInfo& device,
                               const juce::MemoryBlock& state, bool fromEditor = false) {
-        const auto name = serumPresetName(state);
+        applySerumName(key, device, serumPresetName(state), fromEditor);
+    }
+
+    static void applySerumName(engine::DeviceKey key, DeviceInfo& device, const juce::String& name,
+                               bool fromEditor) {
         if (name.isEmpty() || name == device.presetName)
             return;
+        // A name read out of a saved chunk is the engine's write; one browsed to is the player's.
+        auto& writeback = magda::remote::LiveEdits::engineWriteback;
+        const juce::ScopedValueSetter<bool> engineWrite(writeback, writeback || !fromEditor);
         auto& tracks = TrackManager::getInstance();
         const auto path = tracks.findDevicePath(key.deviceId, key.segment);
         const auto previous = device.presetName;
@@ -540,10 +559,24 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         tracks.notifyDevicePropertyChanged(path);
     }
 
-    static void syncSavedSerumName(engine::DeviceKey key, DeviceInfo& device) {
+    /// The patch name a saved chunk holds. Remembered by the chunk's text, so a save does not
+    /// decode and parse every unchanged Serum state again. Message thread.
+    static juce::String savedSerumName(const juce::String& encoded) {
+        static std::map<std::pair<juce::int64, int>, juce::String> names;
+        const std::pair<juce::int64, int> chunk{encoded.hashCode64(), encoded.length()};
+        if (const auto known = names.find(chunk); known != names.end())
+            return known->second;
         juce::MemoryBlock state;
-        if (device.name == "Serum 2" && state.fromBase64Encoding(device.pluginState))
-            syncSerumName(key, device, state);
+        auto name = state.fromBase64Encoding(encoded) ? serumPresetName(state) : juce::String();
+        if (names.size() >= 64)
+            names.clear();
+        names.emplace(chunk, name);
+        return name;
+    }
+
+    static void syncSavedSerumName(engine::DeviceKey key, DeviceInfo& device) {
+        if (device.name == "Serum 2" && device.pluginState.isNotEmpty())
+            applySerumName(key, device, savedSerumName(device.pluginState), false);
     }
 
     // Serum's own browser does not go through the host's preset menu. Read only
@@ -552,6 +585,13 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (serumEditors_.empty() || ++serumTicks_ < 24)
             return;
         serumTicks_ = 0;
+        // The read is unsuspended, so it stays off a bounce's blocks; the keys wait for its end.
+        if (offlineRenders_ > 0)
+            return;
+        const auto idle = ++serumPolls_ >= kSerumIdlePolls;
+        if (idle)
+            serumPolls_ = 0;
+        const auto moved = std::exchange(serumMoved_, {});
         const auto pending = serumEditors_;
         for (const auto key : pending) {
             auto* external = externalDeviceFor(key);
@@ -562,6 +602,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             }
             if (!external->isEditorOpen())
                 serumEditors_.erase(key);
+            else if (!idle && !moved.contains(key))
+                continue;
             juce::MemoryBlock state;
             try {
                 external->plugin().getStateInformation(state);
@@ -576,6 +618,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     /// The meters, and the audio thread's side of the trace.
     void timerCallback() override {
         pollSerumEditors();
+        showTakeNotices();
         // A render-ahead change held back while playing or recording (handleAsyncUpdate).
         if ((renderAheadMoved_.load(std::memory_order_relaxed) ||
              captureMoved_.load(std::memory_order_relaxed)) &&
@@ -1665,6 +1708,28 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         return true;
     }
 
+    // Shown together from the timer: a second toast would replace the first.
+    juce::StringArray takeNotices_;
+
+    void noteTakeFault(const juce::String& notice) {
+        if (notice.isNotEmpty())
+            takeNotices_.add(notice);
+    }
+
+    void showTakeNotices() {
+        if (takeNotices_.isEmpty())
+            return;
+        const auto text = joinTakeNotices(takeNotices_);
+        takeNotices_.clear();
+        notifyUserAlert(text);
+    }
+
+    static juce::String takeTrackName(TrackId id) {
+        const auto* track = TrackManager::getInstance().getTrack(id);
+        return track != nullptr && track->name.isNotEmpty() ? track->name
+                                                            : "Track " + juce::String(id);
+    }
+
     bool materializeMidi(engine::ClosedTake closed, bool createClip = true,
                          std::optional<int> sessionScene = {}) {
         if (closed.take == nullptr)
@@ -1682,6 +1747,10 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
                                      juce::String(take.eventsLost) + " events lost, " +
                                      juce::String(take.messagesDropped) + " messages dropped, " +
                                      juce::String(take.passesLost) + " pass boundaries lost");
+        if (createClip)
+            noteTakeFault(midiTakeNotice(
+                takeTrackName(closed.key.trackId),
+                {.eventsLost = take.eventsLost, .passesLost = take.passesLost}));
 
         if (take.empty() || !createClip)
             return false;
@@ -1735,7 +1804,20 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
             juce::Logger::writeToLog(
                 "[engine] audio take track " + juce::String(closed.key.trackId) + ": " +
                 juce::String(take.samplesLost) + " samples lost, " + juce::String(take.passesLost) +
-                " pass boundaries lost" + (take.failed ? ", file write failed" : ""));
+                " pass boundaries lost" + (take.failed ? ", file write failed" : "") +
+                (take.samplesUnwritten > 0
+                     ? ", " + juce::String(take.samplesUnwritten) + " samples unwritten"
+                     : juce::String()));
+        // Before the gate: a take whose file never opened is empty, and is the one most
+        // worth telling the player about.
+        if (createClip)
+            noteTakeFault(audioTakeNotice(takeTrackName(closed.key.trackId),
+                                          {.samplesLost = take.samplesLost,
+                                           .samplesUnwritten = take.samplesUnwritten,
+                                           .passesLost = take.passesLost,
+                                           .failed = take.failed,
+                                           .kept = !take.empty()},
+                                          context_.sampleRate));
 
         if (take.empty() || !createClip)
             return false;
@@ -3115,6 +3197,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
      */
     void observePluginParameter(engine::DeviceKey key,
                                 adapter::EngineExternalDevice::Observation observation) {
+        if (observation.source != ObservationSource::Driven && serumEditors_.contains(key))
+            serumMoved_.insert(key);
         const auto path = publishObservation(key, observation);
         if (!path.isValid() || observation.source != ObservationSource::EditorGesture)
             return;
@@ -3377,6 +3461,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     void beginOfflineRender() override {
         if (offlineRenders_++ > 0)
             return;
+        offlineRendersOpen_.fetch_add(1, std::memory_order_acq_rel);
 
         stopRecording(true, false);
         if (request_.playing)
@@ -3391,6 +3476,7 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
     void endOfflineRender(bool resumePlayback) override {
         if (--offlineRenders_ > 0)
             return;
+        offlineRendersOpen_.fetch_sub(1, std::memory_order_acq_rel);
 
         // Structural, so the live executor prepares its devices' MIDI bounds again.
         if (session_ != nullptr)
@@ -3894,6 +3980,11 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
         if (device == nullptr)
             return;
 
+        // A finished load is the engine's write: an agent's own devices.add must not turn its
+        // track into one the player edited.
+        const juce::ScopedValueSetter<bool> engineWrite(magda::remote::LiveEdits::engineWriteback,
+                                                        true);
+
         *device = resolved;
         device->loadState = DeviceLoadState::Loaded;
         applyRestoredParameters(*device, restored);
@@ -3935,6 +4026,8 @@ struct EngineHost::Impl final : private juce::AudioIODeviceCallback,
 
         device->loadState = DeviceLoadState::Failed;
         notifyPluginLoadFailure(device->name, reason);
+        const juce::ScopedValueSetter<bool> engineWrite(magda::remote::LiveEdits::engineWriteback,
+                                                        true);
         const auto path = TrackManager::getInstance().findDevicePath(key.deviceId, key.segment);
         if (path.isValid())
             TrackManager::getInstance().notifyTrackDevicesChanged(path.trackId);

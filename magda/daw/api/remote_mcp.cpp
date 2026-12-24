@@ -922,6 +922,7 @@ std::optional<RequestContext> McpEndpoint::requestContext(const Call& call, McpE
     context.scopes = call.scopes;
     context.deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.defaultDeadlineMs);
+    context.started = call.started;
 
     const auto meta = call.params["_meta"];
     if (meta.getDynamicObject() == nullptr)

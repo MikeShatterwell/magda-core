@@ -338,14 +338,14 @@ int Params::getInt(const std::string& key, int def) const {
     auto it = params_.find(key);
     if (it == params_.end())
         return def;
-    return std::atoi(it->second.c_str());
+    return music::parseIntClamped(it->second.c_str());
 }
 
 double Params::getFloat(const std::string& key, double def) const {
     auto it = params_.find(key);
     if (it == params_.end())
         return def;
-    return std::atof(it->second.c_str());
+    return music::finiteOrZero(std::atof(it->second.c_str()));
 }
 
 bool Params::getBool(const std::string& key, bool def) const {
@@ -853,6 +853,21 @@ bool Interpreter::parseValue(Tokenizer& tok, std::string& outValue) {
 // ============================================================================
 
 bool Interpreter::evaluateFunction(const std::string& name, Tokenizer& tok, std::string& outValue) {
+    // Arguments recurse through parseValue, so nesting depth is model-controlled stack use.
+    struct DepthScope {
+        int& depth;
+        explicit DepthScope(int& d) : depth(d) {
+            ++depth;
+        }
+        ~DepthScope() {
+            --depth;
+        }
+    } depthScope(functionDepth_);
+    if (functionDepth_ > kMaxFunctionDepth) {
+        ctx_.setError("Function calls are nested too deeply");
+        return false;
+    }
+
     // Parse arguments as comma-separated values
     std::vector<std::string> args;
     if (!tok.peek().is(TokenType::RPAREN)) {
@@ -877,10 +892,18 @@ bool Interpreter::evaluateFunction(const std::string& name, Tokenizer& tok, std:
             ctx_.setError("random() requires 2 arguments: random(min, max)");
             return false;
         }
-        double lo = std::stod(args[0]);
-        double hi = std::stod(args[1]);
+        double lo = 0.0;
+        double hi = 0.0;
+        if (!music::parseFiniteNumber(args[0], lo) || !music::parseFiniteNumber(args[1], hi)) {
+            ctx_.setError("random() arguments must be numbers");
+            return false;
+        }
         if (lo > hi)
             std::swap(lo, hi);
+        // The integer distribution takes ints, and the real one needs a finite hi - lo.
+        constexpr double limit = 2147483647.0;
+        lo = std::clamp(lo, -limit, limit);
+        hi = std::clamp(hi, -limit, limit);
 
         static thread_local std::mt19937 rng{std::random_device{}()};
 
@@ -947,6 +970,10 @@ bool Interpreter::executeNewClip(const Params& params) {
     // seconds round-trip.
     double startBeats = barsToBeats(bar - 1.0);
     double lengthBeats = barsToBeats(lengthBars);
+    if (!std::isfinite(startBeats) || !std::isfinite(lengthBeats)) {
+        ctx_.setError("Clip position or length is out of range");
+        return false;
+    }
 
     auto& cm = api_.clips();
     auto clipId = cm.createMidiClipBeats(ctx_.currentTrackId, startBeats, lengthBeats);
@@ -1894,9 +1921,9 @@ int Interpreter::findTrackByName(const juce::String& name) const {
 }
 
 int Interpreter::trackIndexToId(int oneBasedIndex) const {
-    const int index = oneBasedIndex - 1;
-    if (index < 0)
+    if (oneBasedIndex < 1)
         return -1;
+    const int index = oneBasedIndex - 1;
 
     if (index < static_cast<int>(ctx_.trackIndexSnapshotIds.size()))
         return ctx_.trackIndexSnapshotIds[static_cast<size_t>(index)];
@@ -2397,7 +2424,7 @@ bool Interpreter::executeAddNote(const Params& params) {
 
     double beat = params.getFloat("beat", 0.0);
     double length = params.getFloat("length", 1.0);
-    int velocity = params.getInt("velocity", 100);
+    int velocity = juce::jlimit(0, 127, params.getInt("velocity", 100));
 
     api_.undo().executeCommand(
         std::make_unique<AddMidiNoteCommand>(clipId, beat, noteNumber, length, velocity));
@@ -2440,7 +2467,7 @@ bool Interpreter::executeAddChord(const Params& params) {
 
     double beat = params.getFloat("beat", 0.0);
     double length = params.getFloat("length", 1.0);
-    int velocity = params.getInt("velocity", 100);
+    int velocity = juce::jlimit(0, 127, params.getInt("velocity", 100));
     std::string quality = params.get("quality");
 
     // Build MidiNote objects
@@ -2479,7 +2506,7 @@ bool Interpreter::executeAddArpeggio(const Params& params) {
     double beat = params.getFloat("beat", 0.0);
     double step = params.getFloat("step", 0.5);
     double noteLength = params.has("note_length") ? params.getFloat("note_length") : step;
-    int velocity = params.getInt("velocity", 100);
+    int velocity = juce::jlimit(0, 127, params.getInt("velocity", 100));
     std::string pattern = params.get("pattern");
     if (pattern.empty())
         pattern = "up";
@@ -2536,6 +2563,12 @@ bool Interpreter::executeAddArpeggio(const Params& params) {
     while (idx < count) {
         if (fill && currentBeat >= fillBeats)
             break;
+        if (idx >= music::kMaxArpeggioNotes) {
+            ctx_.setError("notes.add_arpeggio: more than " +
+                          juce::String(static_cast<int>(music::kMaxArpeggioNotes)) +
+                          " notes; use a larger step or fewer beats");
+            return false;
+        }
         int n = ordered[idx % ordered.size()];
         MidiNote mn;
         mn.noteNumber = n;
@@ -2577,7 +2610,8 @@ bool Interpreter::executeDeleteNotes() {
 }
 
 bool Interpreter::executeTranspose(const Params& params) {
-    int semitones = params.getInt("semitones", 0);
+    // Past the MIDI range every note pins to 0 or 127 anyway, and the sum must not overflow.
+    int semitones = juce::jlimit(-127, 127, params.getInt("semitones", 0));
     if (semitones == 0) {
         ctx_.addResult("Transpose by 0 semitones (no change)");
         return true;
@@ -2692,6 +2726,11 @@ bool Interpreter::executeSetVelocity(const Params& params) {
 
 bool Interpreter::executeQuantize(const Params& params) {
     double grid = params.getFloat("grid", 0.25);
+    // The command divides by the grid; zero would write NaN start beats.
+    if (grid <= 0.0) {
+        ctx_.setError("notes.quantize: grid must be > 0");
+        return false;
+    }
 
     if (!ensureNoteSelection()) {
         ctx_.setError("No notes selected for notes.quantize");
@@ -2829,11 +2868,17 @@ bool Interpreter::executeGrooveNew(const Params& params) {
         return false;
     }
 
+    if (notesPerBeat < 1) {
+        ctx_.setError("groove.new: notesPerBeat must be at least 1");
+        return false;
+    }
+
     const juce::String grooveName(name);
     std::vector<float> lateness;
     lateness.reserve(static_cast<size_t>(shiftTokens.size()));
     for (const auto& token : shiftTokens)
-        lateness.push_back(token.trim().getFloatValue());
+        lateness.push_back(
+            static_cast<float>(music::finiteOrZero(token.trim().getFloatValue())));
 
     const bool existed = api_.grooves().getTemplateNames().contains(grooveName);
     if (!api_.grooves().upsertTemplate(grooveName, notesPerBeat, parameterized, lateness)) {
@@ -2911,11 +2956,18 @@ bool Interpreter::executeGrooveExtract(const Params& params) {
 
     // Compute how many grid steps fit in the clip
     double clipLengthSec = clip->lengthBeats * beatDuration;
-    int numSteps = static_cast<int>(std::round(clipLengthSec / gridStepSec));
-    if (numSteps < 2) {
+    const double stepCount = std::round(clipLengthSec / gridStepSec);
+    if (!(stepCount >= 2.0)) {
         ctx_.setError("groove.extract: clip too short for groove extraction");
         return false;
     }
+    // One entry per step is allocated below; a clip this long is not a groove source.
+    constexpr double kMaxGrooveSteps = 65536.0;
+    if (stepCount > kMaxGrooveSteps) {
+        ctx_.setError("groove.extract: clip too long for groove extraction");
+        return false;
+    }
+    int numSteps = static_cast<int>(stepCount);
 
     // For each transient, find the nearest grid position and compute delta
     std::vector<float> latenesses(static_cast<size_t>(numSteps), 0.0f);

@@ -128,6 +128,7 @@ class SplitClipCommand : public SnapshotCommand<ClipInfo> {
     double splitBeat_;
     double tempo_;
     ClipId rightClipId_ = INVALID_CLIP_ID;
+    ClipManager::IdReplay createdIds_;
 };
 
 /**
@@ -153,7 +154,7 @@ class MoveClipCommand : public ValidatedCommand {
     ClipId clipId_;
     double newStartBeat_;
     double tempo_;
-    std::vector<ClipInfo> arrangementSnapshot_;
+    ClipInfo clipBefore_;  // the moved clip only: a move changes nothing else on the lane
 };
 
 /**
@@ -199,7 +200,7 @@ class MoveClipToTrackCommand : public ValidatedCommand {
   private:
     ClipId clipId_;
     TrackId newTrackId_;
-    std::vector<ClipInfo> arrangementSnapshot_;
+    ClipInfo clipBefore_;
 };
 
 /**
@@ -242,6 +243,11 @@ class DeleteClipCommand : public SnapshotCommand<ClipInfo> {
 
     juce::String getDescription() const override {
         return "Delete Clip";
+    }
+
+    bool canExecute() const override;
+    bool didMutate() const override {
+        return executed_;
     }
 
   protected:
@@ -290,7 +296,7 @@ class CreateClipCommand : public ValidatedCommand {
     ClipOverlapPolicy overlapPolicy_;
     int sceneIndex_;
     ClipId createdClipId_ = INVALID_CLIP_ID;
-    std::vector<ClipInfo> arrangementSnapshot_;
+    ClipManager::IdReplay createdIds_;
 };
 
 /**
@@ -330,6 +336,7 @@ class DuplicateClipCommand : public ValidatedCommand {
     bool asGhost_ = false;            // copy joins the source's link group (ghost clip)
     bool sourceWasUnlinked_ = false;  // execute created the source's link group
     ClipId duplicatedClipId_ = INVALID_CLIP_ID;
+    ClipManager::IdReplay createdIds_;
 };
 
 /// Copies of the selection placed right after it. With @p findFreeSpace the block
@@ -403,8 +410,9 @@ class PasteClipCommand : public ValidatedCommand {
     int targetSceneIndex_;
     double tempo_;
     std::vector<ClipId> pastedClipIds_;
-    std::vector<ClipInfo> arrangementSnapshot_;
-    std::vector<ClipInfo> sessionSnapshot_;
+    // What undo took out. Redo puts these back rather than pasting again, so it
+    // keeps their ids and does not depend on what the clipboard holds by then.
+    std::vector<ClipInfo> undonePaste_;
 };
 
 /**
@@ -479,6 +487,7 @@ class ReplaceWithRenderedClipCommand : public UndoableCommand {
     juce::File rendered_;
     std::vector<ClipInfo> originals_;
     ClipId joinedId_ = INVALID_CLIP_ID;
+    ClipManager::IdReplay createdIds_;
 };
 
 /**
@@ -648,6 +657,7 @@ class RenderClipCommand : public UndoableCommand {
     ClipId newClipId_ = INVALID_CLIP_ID;
     juce::File renderedFile_;
     bool success_ = false;
+    ClipManager::IdReplay createdIds_;
 };
 
 /**
@@ -695,13 +705,15 @@ class RenderTimeSelectionCommand : public UndoableCommand {
     std::vector<RenderTrackState> trackStates_;
     std::vector<ClipId> newClipIds_;
     bool success_ = false;
+    std::vector<ClipManager::IdReplay> createdIds_;  // one per entry of trackIds_
 };
 
 /**
  * @brief Command for deleting content within a time selection (no ripple)
  *
  * Removes/trims clips that overlap the time range but does NOT shift
- * subsequent clips left. Uses full arrangement snapshot for reliable undo.
+ * subsequent clips left. Undo puts back the clips the edit changed and takes
+ * out the pieces it made; the rest of the arrangement is not copied.
  */
 class DeleteTimeSelectionCommand : public UndoableCommand {
   public:
@@ -720,7 +732,9 @@ class DeleteTimeSelectionCommand : public UndoableCommand {
     double endTime_;
     std::vector<TrackId> trackIds_;
     double tempo_;
-    std::vector<ClipInfo> snapshot_;
+    std::vector<ClipInfo> touchedBefore_;  // the clips the edit changed, as they were
+    std::vector<ClipId> madeClipIds_;      // the pieces it left behind
+    ClipManager::IdReplay createdIds_;
     bool executed_ = false;
 };
 
@@ -730,8 +744,8 @@ class DeleteTimeSelectionCommand : public UndoableCommand {
  * Opens a gap of `durationBeats` at `insertBeat`, shifting every later clip on
  * affected tracks right to make room. Clips spanning the insert point are split
  * (or, if looped, grown). All timeline placement is beat-domain, so the shift is
- * a pure beat delta via setBeatPlacement. Uses a full arrangement snapshot for
- * reliable undo. Empty trackIds means all tracks.
+ * a pure beat delta via setBeatPlacement. Undo puts back the clips the edit
+ * changed and takes out the pieces it made. Empty trackIds means all tracks.
  */
 class InsertTimeCommand : public UndoableCommand {
   public:
@@ -750,7 +764,9 @@ class InsertTimeCommand : public UndoableCommand {
     double durationBeats_;
     std::vector<TrackId> trackIds_;
     double tempo_;
-    std::vector<ClipInfo> snapshot_;  // Full arrangement clips snapshot for undo
+    std::vector<ClipInfo> touchedBefore_;  // the clips the edit changed, as they were
+    std::vector<ClipId> madeClipIds_;      // the pieces it left behind
+    ClipManager::IdReplay createdIds_;
     bool executed_ = false;
 };
 
@@ -760,7 +776,7 @@ class InsertTimeCommand : public UndoableCommand {
  * Splits all arrangement clips on affected tracks that strictly span
  * `splitBeat`, leaving a clean cut at that beat. Clips already starting or
  * ending exactly on the beat are left untouched. Empty trackIds means all
- * tracks. Uses a full arrangement snapshot for reliable undo.
+ * tracks. Undo puts back the clips that were cut and takes out their right halves.
  */
 class SplitClipsAtBeatCommand : public UndoableCommand {
   public:
@@ -783,8 +799,9 @@ class SplitClipsAtBeatCommand : public UndoableCommand {
     double splitBeat_;
     std::vector<TrackId> trackIds_;
     double tempo_;
-    std::vector<ClipInfo> snapshot_;  // Full arrangement clips snapshot for undo
+    std::vector<ClipInfo> touchedBefore_;  // the clips that were cut, as they were
     std::vector<ClipId> createdClipIds_;
+    ClipManager::IdReplay createdIds_;
     bool executed_ = false;
 };
 
@@ -794,8 +811,8 @@ class SplitClipsAtBeatCommand : public UndoableCommand {
  * Removes all content in [startBeat, endBeat] on affected tracks and shifts
  * every later clip left by the range length to close the gap. The inverse of
  * InsertTimeCommand. Clips spanning a boundary are split/trimmed; looped clips
- * shrink instead of splitting. Empty trackIds means all tracks. Uses a full
- * arrangement snapshot for reliable undo.
+ * shrink instead of splitting. Empty trackIds means all tracks. Undo puts back
+ * the clips the edit changed and takes out the pieces it made.
  */
 class RippleDeleteRangeCommand : public UndoableCommand {
   public:
@@ -814,7 +831,9 @@ class RippleDeleteRangeCommand : public UndoableCommand {
     double endBeat_;
     std::vector<TrackId> trackIds_;
     double tempo_;
-    std::vector<ClipInfo> snapshot_;  // Full arrangement clips snapshot for undo
+    std::vector<ClipInfo> touchedBefore_;  // the clips the edit changed, as they were
+    std::vector<ClipId> madeClipIds_;      // the pieces it left behind
+    ClipManager::IdReplay createdIds_;
     bool executed_ = false;
 };
 
@@ -851,6 +870,7 @@ class BounceInPlaceCommand : public UndoableCommand {
     juce::File renderedFile_;
     bool success_ = false;
     juce::String errorMessage_;
+    ClipManager::IdReplay createdIds_;
 
   public:
     // Non-empty when the bounce failed for a reason worth showing the user
@@ -896,6 +916,10 @@ class BounceToNewTrackCommand : public UndoableCommand {
     juce::File renderedFile_;
     bool success_ = false;
     juce::String errorMessage_;
+    ClipManager::IdReplay createdIds_;
+    /// The bounced track as undo removed it, so redo restores it under the same id.
+    struct UndoneTrack;
+    std::shared_ptr<UndoneTrack> undoneTrack_;
 
   public:
     // Non-empty when the bounce failed for a reason worth showing the user
@@ -960,7 +984,7 @@ class FlattenClipStackCommand : public UndoableCommand {
 
   private:
     ClipId anchorId_;
-    std::vector<ClipInfo> arrangementSnapshot_;
+    std::vector<ClipInfo> stackSnapshot_;  // the stacked clips only; nothing else changes
     bool executed_ = false;
 };
 
@@ -969,11 +993,14 @@ class FlattenClipStackCommand : public UndoableCommand {
  *
  * The SessionRecorder creates arrangement clips during recording. When it
  * finishes, it pushes this command so the entire recording pass can be
- * undone/redone as a single operation.
+ * undone/redone as a single operation. A pass only adds clips, so the step
+ * keeps the clips it added and leaves every other clip as it is.
  */
 class RecordSessionToArrangementCommand : public UndoableCommand {
   public:
     explicit RecordSessionToArrangementCommand(const std::vector<ClipInfo>& preRecordSnapshot);
+    /// The same step from the ids the arrangement held before the pass, any order.
+    explicit RecordSessionToArrangementCommand(std::vector<ClipId> preRecordClipIds);
 
     juce::String getDescription() const override {
         return "Record Session to Arrangement";
@@ -983,9 +1010,9 @@ class RecordSessionToArrangementCommand : public UndoableCommand {
     void undo() override;
 
   private:
-    std::vector<ClipInfo> preRecordSnapshot_;  // Arrangement state before recording
-    std::vector<ClipInfo>
-        postRecordSnapshot_;  // Arrangement state after recording (captured on first execute)
+    std::vector<ClipId> preRecordClipIds_;  // sorted; what the arrangement held before the pass
+    std::vector<ClipId> recordedClipIds_;   // what the pass added (found on first execute)
+    std::vector<ClipInfo> undoneClips_;     // the recorded clips an undo took out, for redo
     bool snapshotCaptured_ = false;
 };
 

@@ -350,11 +350,13 @@ void MultibandDistortion::processAudio(sdk::ProcessContext& context) {
     std::array<float, kBandCount> crushStep{};
     std::array<float, kBandCount> crushLevels{};
     std::array<float, kBandCount> crushPreGain{};
+    // The hold was dialled in as a count of samples at 48 kHz; keep its frequency at any rate.
+    const float crushRateScale = 48000.0f / sr;
     for (int b = 0; b < kBandCount; ++b) {
         const auto bi = static_cast<size_t>(b);
         const float driveNorm =
             std::clamp(std::log10(std::max(1.0f, targetDrives[bi])) / 1.8f, 0.0f, 1.0f);
-        crushStep[bi] = 1.0f / (1.0f + driveNorm * 14.0f);
+        crushStep[bi] = std::min(1.0f, crushRateScale / (1.0f + driveNorm * 14.0f));
         crushLevels[bi] = std::pow(2.0f, 10.0f - driveNorm * 7.0f);
         crushPreGain[bi] = 1.0f + driveNorm * 2.0f;
     }

@@ -54,9 +54,9 @@ juce::String noteLabel(double note) {
 /// Everything about a slot's sidechain in one popover: the source, and what is done to it.
 class SidechainPanel : public juce::Component {
   public:
-    SidechainPanel(magda::DeviceId deviceId, magda::ChainNodePath nodePath, bool canAudio,
-                   bool canMidi, std::function<void()> onChanged)
-        : deviceId_(deviceId), nodePath_(std::move(nodePath)), onChanged_(std::move(onChanged)) {
+    SidechainPanel(magda::ChainNodePath nodePath, bool canAudio, bool canMidi,
+                   std::function<void()> onChanged)
+        : nodePath_(std::move(nodePath)), onChanged_(std::move(onChanged)) {
         sourceLabel_ = makeLabel("Source");
         tapLabel_ = makeLabel("Tap");
         trimLabel_ = makeLabel("Trim");
@@ -79,7 +79,7 @@ class SidechainPanel : public juce::Component {
         tap_.setOptions({"Pre-FX", "Post-FX", "Post-Fader"});
         tap_.onChange = [this](int index) {
             magda::TrackManager::getInstance().setSidechainTapPoint(
-                deviceId_, kTapPoints[static_cast<std::size_t>(index)]);
+                nodePath_, kTapPoints[static_cast<std::size_t>(index)]);
             changed();
         };
         addChildComponent(tap_);
@@ -88,14 +88,14 @@ class SidechainPanel : public juce::Component {
         trim_.setDefaultValue(0.0);
         trim_.setValueFormatter(trimLabel);
         trim_.onValueChanged = [this](double decibels) {
-            magda::TrackManager::getInstance().setSidechainGainDb(deviceId_,
+            magda::TrackManager::getInstance().setSidechainGainDb(nodePath_,
                                                                   static_cast<float>(decibels));
             changed();
         };
         addChildComponent(trim_);
 
         listen_.onClick = [this] {
-            magda::TrackManager::getInstance().setSidechainListen(deviceId_, !sidechain_.listen);
+            magda::TrackManager::getInstance().setSidechainListen(nodePath_, !sidechain_.listen);
             changed();
         };
         addChildComponent(listen_);
@@ -218,19 +218,19 @@ class SidechainPanel : public juce::Component {
         const auto& entry = sources_[static_cast<std::size_t>(id - 1)];
         auto& tracks = magda::TrackManager::getInstance();
         if (entry.type == Type::None)
-            tracks.clearSidechain(deviceId_);
+            tracks.clearSidechain(nodePath_);
         else
-            tracks.setSidechainSource(deviceId_, entry.trackId, entry.type);
+            tracks.setSidechainSource(nodePath_, entry.trackId, entry.type);
         changed();
     }
 
     void setHighPass(bool enabled, float hz) {
-        magda::TrackManager::getInstance().setSidechainHighPass(deviceId_, enabled, hz);
+        magda::TrackManager::getInstance().setSidechainHighPass(nodePath_, enabled, hz);
         changed();
     }
 
     void setLowPass(bool enabled, float hz) {
-        magda::TrackManager::getInstance().setSidechainLowPass(deviceId_, enabled, hz);
+        magda::TrackManager::getInstance().setSidechainLowPass(nodePath_, enabled, hz);
         changed();
     }
 
@@ -245,7 +245,7 @@ class SidechainPanel : public juce::Component {
             high = note;
             low = std::min(low, note);
         }
-        magda::TrackManager::getInstance().setSidechainNoteRange(deviceId_, low, high);
+        magda::TrackManager::getInstance().setSidechainNoteRange(nodePath_, low, high);
         changed();
     }
 
@@ -297,7 +297,7 @@ class SidechainPanel : public juce::Component {
         resized();
     }
 
-    magda::DeviceId deviceId_;
+    // The slot's path, not its id: a post-FX id repeats one of the main chain's.
     magda::ChainNodePath nodePath_;
     std::function<void()> onChanged_;
     magda::SidechainConfig sidechain_;
@@ -334,7 +334,7 @@ void showDeviceSlotSidechainPanel(const magda::DeviceInfo& device,
     }
 
     juce::CallOutBox::launchAsynchronously(
-        std::make_unique<SidechainPanel>(device.id, nodePath, canAudio, canMidi,
+        std::make_unique<SidechainPanel>(nodePath, canAudio, canMidi,
                                          std::move(onSidechainChanged)),
         targetButton->getScreenBounds(), nullptr);
 }

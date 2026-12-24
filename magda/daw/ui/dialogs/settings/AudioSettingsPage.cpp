@@ -669,9 +669,7 @@ void AudioSettingsPage::hardwareChannelsChanged() {
     // pairing come through MidiDeviceListConnection instead.
 
     // A channel toggle reopens the interface too, and its lists are already right.
-    const auto chosen = audio_->chosen();
-    if (chosen.backend == listed_.backend && chosen.inputInterface == listed_.inputInterface &&
-        chosen.outputInterface == listed_.outputInterface) {
+    if (listsShowChosen()) {
         showOpenInterface();
         populateStreamLists();
         // Inputs have no names to list until the microphone prompt is answered.
@@ -683,9 +681,16 @@ void AudioSettingsPage::hardwareChannelsChanged() {
         return;
     }
 
-    showDeviceRefreshIndicator(true);
-    refreshChosenInterface();
-    hideDeviceRefreshIndicator();
+    afterRefreshIndicator([this] {
+        if (!listsShowChosen())
+            refreshChosenInterface();
+    });
+}
+
+bool AudioSettingsPage::listsShowChosen() const {
+    const auto chosen = audio_->chosen();
+    return chosen.backend == listed_.backend && chosen.inputInterface == listed_.inputInterface &&
+           chosen.outputInterface == listed_.outputInterface;
 }
 
 void AudioSettingsPage::lookAndFeelChanged() {
@@ -878,7 +883,7 @@ void AudioSettingsPage::updateDevicePickerMode() {
     outputDeviceComboBox_.setVisible(!singleDeviceDriver);
 }
 
-void AudioSettingsPage::showDeviceRefreshIndicator(bool flushRepaint) {
+void AudioSettingsPage::showDeviceRefreshIndicator() {
     if (!deviceRefreshSpinner_.isVisible()) {
         deviceRefreshSpinner_.setVisible(true);
         deviceRefreshLabel_.setVisible(true);
@@ -888,13 +893,27 @@ void AudioSettingsPage::showDeviceRefreshIndicator(bool flushRepaint) {
     deviceRefreshSpinner_.toFront(false);
     deviceRefreshLabel_.toFront(false);
     repaint();
+}
 
-    if (flushRepaint)
-        juce::MessageManager::getInstance()->runDispatchLoopUntil(20);
+void AudioSettingsPage::afterRefreshIndicator(std::function<void()> work) {
+    showDeviceRefreshIndicator();
+    ++queuedDeviceWork_;
+    // Queued, not a nested dispatch loop: that ran whatever was waiting, a window close or
+    // an API command included, in the middle of the device change.
+    juce::Timer::callAfterDelay(
+        20, [safe = juce::Component::SafePointer(this), work = std::move(work)] {
+            if (safe == nullptr)
+                return;
+            work();
+            if (safe == nullptr)
+                return;
+            --safe->queuedDeviceWork_;
+            safe->hideDeviceRefreshIndicator();
+        });
 }
 
 void AudioSettingsPage::hideDeviceRefreshIndicator() {
-    if (!deviceRefreshSpinner_.isVisible())
+    if (queuedDeviceWork_ > 0 || !deviceRefreshSpinner_.isVisible())
         return;
     deviceRefreshSpinner_.setVisible(false);
     deviceRefreshLabel_.setVisible(false);
@@ -936,31 +955,34 @@ void keepChannelsTheyHave(AudioIOControl& audio, AudioIOSettings& settings, bool
 }  // namespace
 
 void AudioSettingsPage::chooseInterface(const juce::String& interfaceName, bool inputs) {
-    const auto single = audio_->isSingleInterfaceBackend(audio_->chosen().backend);
-    auto settings = audio_->chosen();
-    if (single || inputs)
-        settings.inputInterface = interfaceName.toStdString();
-    if (single || !inputs)
-        settings.outputInterface = interfaceName.toStdString();
-    keepChannelsTheyHave(*audio_, settings, single || !inputs);
+    afterRefreshIndicator([this, interfaceName, inputs] {
+        const auto single = audio_->isSingleInterfaceBackend(audio_->chosen().backend);
+        auto settings = audio_->chosen();
+        if (single || inputs)
+            settings.inputInterface = interfaceName.toStdString();
+        if (single || !inputs)
+            settings.outputInterface = interfaceName.toStdString();
+        keepChannelsTheyHave(*audio_, settings, single || !inputs);
 
-    showDeviceRefreshIndicator(true);
-    auto error = audio_->apply(settings);
+        auto error = audio_->apply(settings);
 
-    // CoreAudio cannot pair some interfaces (no shared sample rate), so use this one both ways.
-    if (error.isNotEmpty() && !single && settings.inputInterface != settings.outputInterface) {
-        settings.inputInterface = settings.outputInterface = interfaceName.toStdString();
-        keepChannelsTheyHave(*audio_, settings, true);
-        error = audio_->apply(settings);
-    }
+        // CoreAudio cannot pair some interfaces (no shared sample rate), so use this one both
+        // ways.
+        if (error.isNotEmpty() && !single && settings.inputInterface != settings.outputInterface) {
+            settings.inputInterface = settings.outputInterface = interfaceName.toStdString();
+            keepChannelsTheyHave(*audio_, settings, true);
+            error = audio_->apply(settings);
+        }
 
-    if (error.isNotEmpty())
-        juce::AlertWindow::showMessageBoxAsync(
-            juce::AlertWindow::WarningIcon, tr("audio_settings.error.title"),
-            tr("audio_settings.error.open").replace("{0}", interfaceName).replace("{1}", error));
+        if (error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon,
+                                                   tr("audio_settings.error.title"),
+                                                   tr("audio_settings.error.open")
+                                                       .replace("{0}", interfaceName)
+                                                       .replace("{1}", error));
 
-    refreshChosenInterface();
-    hideDeviceRefreshIndicator();
+        refreshChosenInterface();
+    });
 }
 
 void AudioSettingsPage::onDriverSelected() {
@@ -969,25 +991,28 @@ void AudioSettingsPage::onDriverSelected() {
         return;
 
     const auto backend = driverComboBox_.getItemText(id - 1);
-    auto settings = audio_->chosen();
-    if (juce::String(settings.backend) == backend)
+    if (juce::String(audio_->chosen().backend) == backend)
         return;
 
-    // Nothing is carried over: the interfaces and their channels belong to the backend
-    // that named them, so the new one opens its own defaults (#2528).
-    settings.backend = backend.toStdString();
-    settings.outputInterface = audio_->defaultInterface(backend, false).toStdString();
-    settings.inputInterface = audio_->defaultInterface(backend, true).toStdString();
-    settings.inputChannels.clear();
-    settings.outputChannels = {0, 1};
+    afterRefreshIndicator([this, backend] {
+        auto settings = audio_->chosen();
+        if (juce::String(settings.backend) == backend)
+            return;
 
-    showDeviceRefreshIndicator(true);
-    if (const auto error = audio_->apply(settings); error.isNotEmpty())
-        juce::AlertWindow::showMessageBoxAsync(
-            juce::AlertWindow::WarningIcon, tr("audio_settings.error.title"),
-            tr("audio_settings.error.open").replace("{0}", backend).replace("{1}", error));
-    refreshChosenInterface();
-    hideDeviceRefreshIndicator();
+        // Nothing is carried over: the interfaces and their channels belong to the backend
+        // that named them, so the new one opens its own defaults (#2528).
+        settings.backend = backend.toStdString();
+        settings.outputInterface = audio_->defaultInterface(backend, false).toStdString();
+        settings.inputInterface = audio_->defaultInterface(backend, true).toStdString();
+        settings.inputChannels.clear();
+        settings.outputChannels = {0, 1};
+
+        if (const auto error = audio_->apply(settings); error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon, tr("audio_settings.error.title"),
+                tr("audio_settings.error.open").replace("{0}", backend).replace("{1}", error));
+        refreshChosenInterface();
+    });
 }
 
 void AudioSettingsPage::onSampleRateSelected() {
@@ -1025,7 +1050,7 @@ void AudioSettingsPage::applyStreamChange(const AudioIOSettings& settings, const
         juce::dontSendNotification);
     sampleRateComboBox_.setEnabled(false);
     bufferSizeComboBox_.setEnabled(false);
-    showDeviceRefreshIndicator(false);
+    showDeviceRefreshIndicator();
 
     audio_->applyAsync(settings, [safe = juce::Component::SafePointer(this), what,
                                   asked](const juce::String& error) {

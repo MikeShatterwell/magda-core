@@ -84,4 +84,21 @@ EffectiveFades effectiveFadesOf(const ClipInfo& clip, const std::vector<const Cl
                                 double bpm);
 EffectiveFades effectiveFadesIn(const std::vector<ClipInfo>& lane, ClipId clipId, double bpm);
 
+/**
+ * @brief One lane's fades, for a caller that asks about every clip on it.
+ *
+ * Built once per lane, it answers each clip from the clips that reach it rather than from the
+ * whole lane. The answers are effectiveFadesOf's. The lane must outlive it, unchanged.
+ */
+class LaneFades {
+  public:
+    explicit LaneFades(const std::vector<ClipInfo>& lane);
+
+    EffectiveFades of(const ClipInfo& clip, double bpm) const;
+
+  private:
+    std::vector<const ClipInfo*> byStart_;  // the clips that can crossfade, earliest first
+    std::vector<double> reach_;             // the furthest end among byStart_[0..i]
+};
+
 }  // namespace magda

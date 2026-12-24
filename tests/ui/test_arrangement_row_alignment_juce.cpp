@@ -43,6 +43,8 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
 
     void runTest() override {
         testMiddleDragOnClip();
+        testResizeEndsWhenTheLaneIsRebuilt();
+        testDeleteSkipsClipsAlreadyGone();
         testAuxIsTheOnlyTypeWithoutARow();
         testContentColumnGivesNoLaneToAux();
         testAuxDoesNotDisplaceTheTracksBelowIt();
@@ -88,6 +90,71 @@ class ArrangementRowAlignmentTest final : public juce::UnitTest {
             expect(selection.isClipSelected(first) && !selection.isClipSelected(second));
             expect(clips.getClipsOnTrack(id).size() == 2 && clips.getClip(second) != nullptr);
         }
+    }
+
+    static ClipComponent* componentFor(TrackContentPanel& panel, ClipId id) {
+        for (auto* child : panel.getChildren())
+            if (auto* clip = dynamic_cast<ClipComponent*>(child);
+                clip != nullptr && clip->getClipId() == id)
+                return clip;
+        return nullptr;
+    }
+
+    void testResizeEndsWhenTheLaneIsRebuilt() {
+        beginTest("A resize whose lane is rebuilt under it puts the clip back");
+        test::resetJuceProjectState();
+        const auto track = TrackManager::getInstance().createTrack("Keys", TrackType::Media);
+        auto& clips = ClipManager::getInstance();
+        const auto id = clips.createMidiClipBeats(track, 4, 4);
+        TrackContentPanel panel;
+        panel.setSize(2000, 400);
+        panel.setZoom(40.0);
+        auto* clip = componentFor(panel, id);
+        expect(clip != nullptr, "the lane built the clip");
+        if (clip == nullptr)
+            return;
+
+        const auto x = static_cast<float>(clip->getWidth() - 2);
+        const auto y = static_cast<float>(clip->getHeight() / 2);
+        const auto now = juce::Time::getCurrentTime();
+        const auto event = [&](float px) {
+            return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), {px, y},
+                                    juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), 0,
+                                    0, 0, 0, 0, clip, clip, now, {x, y}, now, 1, px != x);
+        };
+        clip->mouseDown(event(x));
+        clip->mouseDrag(event(x + 80.0f));
+        expect(clip->isCurrentlyDragging(), "the right edge is being dragged");
+        expect(clips.getClip(id)->placement.lengthBeats > 4.5, "and the model previews it");
+
+        // What an agent's API call does in the middle of the drag: the release never arrives.
+        clips.createMidiClipBeats(track, 20, 2);
+        expectWithinAbsoluteError(clips.getClip(id)->placement.lengthBeats, 4.0, 1.0e-6);
+        const auto* rebuilt = componentFor(panel, id);
+        expect(rebuilt != nullptr && !rebuilt->isCurrentlyDragging(), "no drag is left running");
+    }
+
+    void testDeleteSkipsClipsAlreadyGone() {
+        beginTest("Delete leaves out a selected clip that something else already removed");
+        test::resetJuceProjectState();
+        const auto track = TrackManager::getInstance().createTrack("Keys", TrackType::Media);
+        auto& clips = ClipManager::getInstance();
+        const auto gone = clips.createMidiClipBeats(track, 0, 2);
+        const auto kept = clips.createMidiClipBeats(track, 4, 2);
+        TrackContentPanel panel;
+        panel.setSize(2000, 400);
+        SelectionManager::getInstance().selectClips({gone, kept});
+        // An API call or an undo: the selection is not told.
+        clips.deleteClip(gone);
+
+        auto& undo = UndoManager::getInstance();
+        expect(panel.keyPressed(juce::KeyPress(juce::KeyPress::deleteKey)));
+        expect(clips.getArrangementClips().empty(), "the clip still there is deleted");
+        expectEquals(undo.getUndoDescription(), juce::String("Delete Clip"), "as one plain step");
+
+        undo.undo();
+        const auto restored = clips.getArrangementClips();
+        expect(restored.size() == 1 && restored.front().id == kept, "undo restores only that one");
     }
 
     void testAuxIsTheOnlyTypeWithoutARow() {

@@ -1132,10 +1132,11 @@ void MixerView::ChannelStrip::showAddSendMenu() {
     if (menu.getNumItems() == 0)
         menu.addItem(-1, "(No tracks available)", false);
     menu.showMenuAsync(
-        juce::PopupMenu::Options().withTargetComponent(addSendButton_.get()), [this](int result) {
+        juce::PopupMenu::Options().withTargetComponent(addSendButton_.get()),
+        [trackId = trackId_](int result) {
             if (result > 0)
                 UndoManager::getInstance().executeCommand(
-                    std::make_unique<AddSendCommand>(trackId_, static_cast<TrackId>(result)));
+                    std::make_unique<AddSendCommand>(trackId, static_cast<TrackId>(result)));
         });
 }
 
@@ -1904,9 +1905,10 @@ void MixerView::ChannelStrip::mouseDown(const juce::MouseEvent& event) {
         }
         menu.addItem(deleteTrackId, "Delete Track");
 
-        menu.showMenuAsync(juce::PopupMenu::Options(), [this](int result) {
+        // By value: a track change rebuilds every strip, this one included, under the open menu.
+        menu.showMenuAsync(juce::PopupMenu::Options(), [trackId = trackId_](int result) {
             if (result == -103) {
-                auto cmd = std::make_unique<UngroupTrackCommand>(trackId_);
+                auto cmd = std::make_unique<UngroupTrackCommand>(trackId);
                 auto childIds = cmd->getChildren();
                 UndoManager::getInstance().executeCommand(std::move(cmd));
                 if (!childIds.empty()) {
@@ -1924,7 +1926,7 @@ void MixerView::ChannelStrip::mouseDown(const juce::MouseEvent& event) {
                 if (groupId != INVALID_TRACK_ID)
                     selection.selectTrack(groupId);
             } else if (result == -101) {
-                deleteTracksFromMenu(trackId_);
+                deleteTracksFromMenu(trackId);
             }
         });
     } else if (magda::isToggleSelectClick(event.mods)) {
@@ -2040,7 +2042,10 @@ MixerView::MixerView(AudioEngine* audioEngine) : audioEngine_(audioEngine) {
 }
 
 void MixerView::midiDeviceListChanged() {
-    juce::MessageManager::callAsync([this]() { tracksChanged(); });
+    juce::MessageManager::callAsync([self = juce::Component::SafePointer<MixerView>(this)]() {
+        if (self != nullptr)
+            self->tracksChanged();
+    });
 }
 
 void MixerView::hardwareChannelsChanged() {
@@ -2091,7 +2096,10 @@ void MixerView::rebuildChannelStrips() {
     if (stripDropLine_ != nullptr)
         stripDropLine_->setVisible(false);
 
-    const auto& tracks = TrackManager::getInstance().getTracks();
+    // Parked, the mixer keeps no strips; visibilityChanged() builds them when it is shown.
+    stripsParked_ = parked_.isParked();
+    static const std::vector<TrackInfo> noTracks;
+    const auto& tracks = stripsParked_ ? noTracks : TrackManager::getInstance().getTracks();
 
     for (const auto& track : tracks) {
         if (track.isSeparator() && track.isVisibleIn(currentViewMode_)) {
@@ -3087,12 +3095,12 @@ void MixerView::timerCallback() {
 }
 
 void MixerView::visibilityChanged() {
-    if (!isVisible()) {
+    if (!isVisible() || parked_.isParked()) {
         stopTimer();
         return;
     }
 
-    if (namesAtBuild_.isStale())
+    if (stripsParked_ || namesAtBuild_.isStale())
         rebuildChannelStrips();
 
     // The rings filled while nothing read them; what they hold is not what plays now.

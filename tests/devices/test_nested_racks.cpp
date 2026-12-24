@@ -6,6 +6,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "../../magda/daw/core/DrumGridPads.hpp"
 #include "../../magda/daw/core/RackInfo.hpp"
 #include "../../magda/daw/core/SelectionManager.hpp"
 #include "../../magda/daw/core/TrackCommands.hpp"
@@ -1482,4 +1483,24 @@ TEST_CASE("TrackManager: Rack Bypass Operations", "[trackmanager][rack][bypass]"
         rack = fixture.tm().getRack(trackId, rackId);
         REQUIRE_FALSE(rack->bypassed);
     }
+}
+
+TEST_CASE("TrackManager: a chain's output is kept inside the range a project reloads",
+          "[trackmanager][rack][chain]") {
+    // Whatever asked, the model stored it: a negative or huge bus was in the
+    // session until a save and reload clamped it to something else.
+    TrackManagerTestFixture fixture;
+    auto trackId = fixture.tm().createTrack("Test Track");
+    auto rackId = fixture.tm().addRackToTrack(trackId, "Test Rack");
+    auto chainId = fixture.tm().addChainToRack(ChainNodePath::rack(trackId, rackId));
+    const auto chainPath = ChainNodePath::chain(trackId, rackId, chainId);
+
+    fixture.tm().setChainOutput(chainPath, 3);
+    REQUIRE(fixture.tm().getChain(trackId, rackId, chainId)->outputIndex == 3);
+
+    fixture.tm().setChainOutput(chainPath, -5);
+    REQUIRE(fixture.tm().getChain(trackId, rackId, chainId)->outputIndex == 0);
+
+    fixture.tm().setChainOutput(chainPath, 100000);
+    REQUIRE(fixture.tm().getChain(trackId, rackId, chainId)->outputIndex == kPadBusCount - 1);
 }

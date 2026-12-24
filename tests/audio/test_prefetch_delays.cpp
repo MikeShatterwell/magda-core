@@ -278,6 +278,51 @@ TEST_CASE("A seek during an in-flight fill costs only the read already in flight
     CHECK(stream.missing() == 64);
 }
 
+TEST_CASE("A read slower than a callback is still what plays when it lands",
+          "[engine][io][prefetch][2704]") {
+    Gate gate;
+    Stream stream(64, {256, 4}, 1000000, 0.0f, &gate);
+    stream.fill();
+    REQUIRE(stream.read(0) == 64);
+
+    constexpr std::int64_t kTarget = 50000;
+    CHECK(stream.read(kTarget) == 0);
+
+    gate.closeFrom(kTarget);
+    {
+        // The one read the locate asked for, held across two more callbacks.
+        Worker worker(gate, [&] { stream.stream->fill(1); });
+        REQUIRE(gate.waitUntilHeld());
+
+        CHECK(stream.read(kTarget + 64) == 0);
+        CHECK(stream.read(kTarget + 128) == 0);
+    }
+
+    // Asked for again on every short read, it would be dropped as stale on
+    // arrival, and a disk this slow would never be heard at all.
+    REQUIRE(stream.read(kTarget + 192) == 64);
+    CHECK(stream.holds(kTarget + 192, 64));
+    CHECK(stream.missing() == 3 * 64);
+}
+
+TEST_CASE("A stall longer than the read in flight still sends the reader ahead",
+          "[engine][io][prefetch][2704]") {
+    Stream stream(64, {256, 4});
+    stream.fill();
+    REQUIRE(stream.read(0) == 64);
+
+    // Four callbacks is the whole chunk the reader owes, so it is behind the
+    // cursor before it could land.
+    constexpr std::int64_t kTarget = 50000;
+    for (auto block = 0; block < 4; ++block)
+        CHECK(stream.read(kTarget + block * 64) == 0);
+
+    stream.fill();
+    CHECK(readsBefore(*stream.reader, kTarget + 256) == 4);
+    REQUIRE(stream.read(kTarget + 256) == 64);
+    CHECK(stream.holds(kTarget + 256, 64));
+}
+
 TEST_CASE("A held read costs the other streams one round, not their whole turn",
           "[engine][io][prefetch][2705]") {
     // A disk read that blocks cannot be called back, so whichever stream is

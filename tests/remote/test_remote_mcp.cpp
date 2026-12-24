@@ -751,6 +751,24 @@ TEST_CASE("expectedRevision rides in _meta under a vendor prefix", "[remote-api]
     REQUIRE(rejected.error->code == MCP_INVALID_PARAMS);
 }
 
+TEST_CASE("A dispatched call is marked started, and a refused one is not",
+          "[remote-api][mcp][m4-api-4]") {
+    Harness harness;
+
+    auto dispatched = modernCall("tools/call", object({{"name", "project.setTempo"},
+                                                       {"arguments", object({{"tempo", 132.0}})}}));
+    dispatched.started = std::make_shared<std::atomic_bool>(false);
+    REQUIRE_FALSE(run(harness.endpoint, dispatched).failed());
+    CHECK(dispatched.started->load());
+
+    // Refused by validation on the caller's thread, so it never reached the queue.
+    auto refused = modernCall("tools/call", object({{"name", "project.setTempo"},
+                                                    {"arguments", object({{"tempo", "fast"}})}}));
+    refused.started = std::make_shared<std::atomic_bool>(false);
+    run(harness.endpoint, refused);
+    CHECK_FALSE(refused.started->load());
+}
+
 TEST_CASE("Idempotency is opt-in and scoped by the client's own key", "[remote-api][mcp]") {
     Harness harness;
 

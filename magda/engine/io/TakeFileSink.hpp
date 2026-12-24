@@ -91,6 +91,17 @@ class TakeFileSink final : public RecordSink {
         return failed_;
     }
 
+    /**
+     * @brief Make the first pass begin at @p firstSample of itself. After
+     *        finish(), off the record thread.
+     *
+     * For a take that rolled into the loop from before it: what follows the
+     * loop start is a pass, and what precedes it is not. The kept part is
+     * copied to a file of its own and the recorded file is left where it is.
+     * False, and nothing changed, when it cannot be done.
+     */
+    bool cutLeadIn(std::int64_t firstSample);
+
   private:
     /// The boundary the current pass ends on, or nothing.
     std::optional<std::int64_t> peekBoundary() const;
@@ -119,7 +130,8 @@ class TakeFileSink final : public RecordSink {
     std::vector<RecordedPass> passes_;
 
     /// Samples handed to the sink so far, which is what a boundary is counted
-    /// in. Not the same as the samples the take offered, once it has lost any.
+    /// in. The samples the take offered: the queue hands over silence for any
+    /// it dropped, so the two only part once a write has failed.
     std::int64_t written_ = 0;
 
     bool failed_ = false;

@@ -337,7 +337,11 @@ bool FaustAgent::compileCheck(const std::string& name, const std::string& source
 
     auto* mcp = manager.getServer("faust-mcp");
     if (mcp == nullptr) {
-        errorOut = "Faust MCP is enabled but unavailable; code was not verified.";
+        errorOut = MCPClient::canStartServers
+                       ? "Faust MCP is enabled but unavailable; code was not verified."
+                       : "Faust MCP cannot run on Windows yet, so the code was not verified. "
+                         "Turn Faust MCP off in the AI settings to stage generated code for "
+                         "manual review instead.";
         return false;
     }
 
@@ -481,6 +485,15 @@ FaustAgent::Result FaustAgent::runConversational(const std::string& message,
             conversation.messages.emplace_back("assistant", response.text.trim());
             conversation.lastResponseId = working.lastResponseId;
             result.mcpVerified = verified;
+            logFaustAgentResult(result);
+            return result;
+        }
+
+        // No server can start here, so asking the model again would only fail the same way.
+        if constexpr (!MCPClient::canStartServers) {
+            result = Result{};
+            result.hasError = true;
+            result.error = compileErr;
             logFaustAgentResult(result);
             return result;
         }

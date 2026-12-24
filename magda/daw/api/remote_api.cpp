@@ -1539,6 +1539,22 @@ void addIssue(std::vector<ValidationIssue>& issues, const juce::String& path,
     issues.push_back({path, code, message});
 }
 
+/// A schema bound as the caller would write it, so the message alone is enough to retry on.
+juce::String boundText(const juce::var& bound) {
+    return juce::JSON::toString(bound, true);
+}
+
+juce::String allowedText(const juce::Array<juce::var>& allowed) {
+    constexpr int kShown = 40;
+    juce::StringArray values;
+    for (int index = 0; index < std::min(allowed.size(), kShown); ++index)
+        values.add(boundText(allowed[index]));
+    auto text = values.joinIntoString(", ");
+    if (allowed.size() > kShown)
+        text += ", and " + juce::String(allowed.size() - kShown) + " more";
+    return text;
+}
+
 void validateValue(const juce::var& value, const juce::var& schema, const juce::String& path,
                    std::vector<ValidationIssue>& issues) {
     auto* schemaObject = schema.getDynamicObject();
@@ -1615,11 +1631,13 @@ void validateValue(const juce::var& value, const juce::var& schema, const juce::
 
     const auto requiredValue = schemaObject->getProperty("const");
     if (!requiredValue.isVoid() && requiredValue != value)
-        addIssue(issues, path, "const", "Value does not match the required constant");
+        addIssue(issues, path, "const",
+                 "Value does not match the required constant " + boundText(requiredValue));
 
     if (auto* allowed = schemaObject->getProperty("enum").getArray()) {
         if (!std::ranges::contains(*allowed, value))
-            addIssue(issues, path, "enum", "Value is not one of the allowed values");
+            addIssue(issues, path, "enum",
+                     "Value is not one of the allowed values: " + allowedText(*allowed));
     }
 
     if (value.isInt() || value.isInt64() || value.isDouble()) {
@@ -1630,32 +1648,42 @@ void validateValue(const juce::var& value, const juce::var& schema, const juce::
         }
         const auto minimum = schemaObject->getProperty("minimum");
         if (!minimum.isVoid() && number < static_cast<double>(minimum))
-            addIssue(issues, path, "minimum", "Number is below the allowed minimum");
+            addIssue(issues, path, "minimum",
+                     "Number is below the allowed minimum of " + boundText(minimum));
         const auto exclusiveMinimum = schemaObject->getProperty("exclusiveMinimum");
         if (!exclusiveMinimum.isVoid() && number <= static_cast<double>(exclusiveMinimum))
             addIssue(issues, path, "exclusive_minimum",
-                     "Number must be greater than the allowed minimum");
+                     "Number must be greater than the allowed minimum of " +
+                         boundText(exclusiveMinimum));
         const auto maximum = schemaObject->getProperty("maximum");
         if (!maximum.isVoid() && number > static_cast<double>(maximum))
-            addIssue(issues, path, "maximum", "Number is above the allowed maximum");
+            addIssue(issues, path, "maximum",
+                     "Number is above the allowed maximum of " + boundText(maximum));
     }
 
     if (value.isString()) {
         const auto minLength = schemaObject->getProperty("minLength");
         if (!minLength.isVoid() && value.toString().length() < static_cast<int>(minLength))
-            addIssue(issues, path, "min_length", "String is shorter than the allowed length");
+            addIssue(issues, path, "min_length",
+                     "String is shorter than the allowed length of " + boundText(minLength) +
+                         " characters");
         const auto maxLength = schemaObject->getProperty("maxLength");
         if (!maxLength.isVoid() && value.toString().length() > static_cast<int>(maxLength))
-            addIssue(issues, path, "max_length", "String exceeds the allowed length");
+            addIssue(issues, path, "max_length",
+                     "String exceeds the allowed length of " + boundText(maxLength) +
+                         " characters; it has " + juce::String(value.toString().length()));
     }
 
     if (auto* array = value.getArray()) {
         const auto maxItems = schemaObject->getProperty("maxItems");
         if (!maxItems.isVoid() && array->size() > static_cast<int>(maxItems))
-            addIssue(issues, path, "max_items", "Array exceeds the allowed item count");
+            addIssue(issues, path, "max_items",
+                     "Array exceeds the allowed item count of " + boundText(maxItems) +
+                         "; it has " + juce::String(array->size()));
         const auto minItems = schemaObject->getProperty("minItems");
         if (!minItems.isVoid() && array->size() < static_cast<int>(minItems))
-            addIssue(issues, path, "min_items", "Array has fewer items than allowed");
+            addIssue(issues, path, "min_items",
+                     "Array has fewer items than the allowed minimum of " + boundText(minItems));
         const auto itemSchema = schemaObject->getProperty("items");
         if (!itemSchema.isVoid()) {
             for (int index = 0; index < array->size(); ++index)
@@ -1686,7 +1714,14 @@ void validateValue(const juce::var& value, const juce::var& schema, const juce::
                           issues);
         } else if (schemaObject->getProperty("additionalProperties").isBool() &&
                    !static_cast<bool>(schemaObject->getProperty("additionalProperties"))) {
-            addIssue(issues, path + "." + name, "unknown_field", "Unknown field");
+            juce::Array<juce::var> known;
+            if (properties != nullptr)
+                for (const auto& declared : properties->getProperties())
+                    known.add(declared.name.toString());
+            addIssue(issues, path + "." + name, "unknown_field",
+                     known.isEmpty() ? juce::String("Unknown field")
+                                     : "Unknown field; the allowed fields are: " +
+                                           allowedText(known));
         }
     }
 }

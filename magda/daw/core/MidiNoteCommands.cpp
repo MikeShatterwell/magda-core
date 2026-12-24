@@ -1021,6 +1021,7 @@ void AddMultipleMidiNotesCommand::execute() {
         auto clippedNote = note;
         if (!ClipOperations::clipMidiNoteToVisibleRange(*clip, clippedNote))
             continue;
+        ClipOperations::keepMidiNoteInRange(clippedNote);
 
         if (clippedNote.id == INVALID_EVENT_ID) {
             clippedNote.id = clip->allocateMidiEventId();

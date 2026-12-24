@@ -218,6 +218,26 @@ TEST_CASE("A loop wrap cuts the callback rather than the timeline",
     CHECK(!after.segments[0].block.wrapped);
 }
 
+TEST_CASE("A stopped block after a wrap on a callback boundary is not a wrap",
+          "[engine][transport][clock][loop]") {
+    TransportClock clock;
+    auto snapshot = playing(0.0);
+    snapshot.loop = {true, 0.0, 1.0};
+
+    // Exactly to the loop end, so the wrap opens the next callback's first segment.
+    advance(clock, snapshot, static_cast<int>(kSamplesPerBeat));
+    const auto wrapped = advance(clock, snapshot, 512);
+    REQUIRE(wrapped.segments.size() == 1);
+    REQUIRE(wrapped.segments[0].block.wrapped);
+
+    auto stop = halt(2);
+    stop.loop = snapshot.loop;
+    const auto still = advance(clock, stop, 512);
+    REQUIRE(still.segments.size() == 1);
+    CHECK(!still.segments[0].block.playing);
+    CHECK(!still.segments[0].block.wrapped);
+}
+
 TEST_CASE("A loop is entered from before it and left where it ends",
           "[engine][transport][clock][loop]") {
     TransportClock clock;

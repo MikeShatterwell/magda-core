@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "transport/TimeDomains.hpp"
+
 namespace magda::engine {
 
 namespace {
@@ -49,7 +51,7 @@ int foldBlock(const MidiFold& fold, double startBeat, double endBeat, double cli
     if (endBeat <= startBeat)
         return 0;
 
-    if (!fold.loopEnabled || fold.loopLengthBeats <= 0.0) {
+    if (!fold.loopEnabled || !isLoopLength(fold.loopLengthBeats)) {
         // One pass, and its window is the whole clip: what crops it is the
         // span, which the caller has already applied.
         auto& pass = out[0];
@@ -77,6 +79,11 @@ int foldBlock(const MidiFold& fold, double startBeat, double endBeat, double cli
     for (auto pass = firstPass; pass <= lastPass && count < kMaxFoldPassesPerBlock; pass += 1.0) {
         const auto passStart = pass * length;
         const auto passEnd = passStart + length;
+
+        // Out of double resolution the pass has no extent or the counter stops moving: leave
+        // rather than spin on the audio thread.
+        if (!(passEnd > passStart) || !(pass + 1.0 > pass))
+            break;
 
         const auto from = std::max(elapsedStart, passStart);
         const auto to = std::min(elapsedEnd, passEnd);

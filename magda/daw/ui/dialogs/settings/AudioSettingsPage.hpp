@@ -139,8 +139,12 @@ class AudioSettingsPage : public juce::Component, private HardwareChannels::List
   private:
     void populateDeviceLists();
     void updateDevicePickerMode();
-    void showDeviceRefreshIndicator(bool flushRepaint);
+    void showDeviceRefreshIndicator();
+    /** @brief Show the indicator, then run @p work once it has had time to reach the screen. */
+    void afterRefreshIndicator(std::function<void()> work);
     void hideDeviceRefreshIndicator();
+    /** @brief True while the lists are of the backend and interfaces now chosen. */
+    bool listsShowChosen() const;
     void onInputDeviceSelected();
     void onOutputDeviceSelected();
     void onDriverSelected();
@@ -187,6 +191,8 @@ class AudioSettingsPage : public juce::Component, private HardwareChannels::List
     double deviceRefreshProgress_ = -1.0;
     juce::ProgressBar deviceRefreshSpinner_;
     juce::Label deviceRefreshLabel_;
+    /// Device changes waiting on afterRefreshIndicator(); the indicator stays up for them.
+    int queuedDeviceWork_ = 0;
     juce::ToggleButton setAsPreferredCheckbox_;
 
     juce::Label sampleRateLabel_;

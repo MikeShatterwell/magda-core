@@ -117,6 +117,10 @@ void PcmQuantiser::quantise(juce::AudioBuffer<float>& buffer, int numSamples, in
             // signal's parity rather than on the noise.
             auto value = static_cast<double>(samples[at]) * scale_;
 
+            // One NaN or Inf in the shaper's feedback is every later sample.
+            if (!std::isfinite(value))
+                value = 0.0;
+
             if (mode_ == DitherMode::shaped)
                 for (auto tap = 0; tap < kShaperTaps; ++tap)
                     value += kFWeighted[static_cast<std::size_t>(tap)] *

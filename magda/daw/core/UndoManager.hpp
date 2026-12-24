@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <map>
 #include <vector>
@@ -103,7 +104,8 @@ class UndoManager {
 
     /**
      * Undo the last command.
-     * @return true if undo was performed, false if nothing to undo
+     * @return true if undo was performed, false if nothing to undo or a
+     *         command or compound operation is still in progress
      */
     bool undo();
 
@@ -197,6 +199,14 @@ class UndoManager {
         return maxUndoSteps_;
     }
 
+    /// Longest pause between two edits that still counts as one gesture and merges.
+    static constexpr std::uint32_t kMergeWindowMs = 500;
+
+    /// Replace the millisecond clock that times the merge window; empty restores the real one.
+    void setMergeClockForTests(std::function<std::uint32_t()> clock) {
+        mergeClock_ = std::move(clock);
+    }
+
     // Listener management
     void addListener(UndoManagerListener* listener);
     void removeListener(UndoManagerListener* listener);
@@ -206,6 +216,8 @@ class UndoManager {
         std::unique_ptr<UndoableCommand> command;
         std::uint64_t beforeStateId = 0;
         std::uint64_t afterStateId = 0;
+        // When this entry was pushed or last merged into; compounds never merge.
+        std::uint32_t editedMs = 0;
     };
 
     UndoManager();
@@ -224,6 +236,12 @@ class UndoManager {
     juce::String compoundDescription_;
     std::vector<std::unique_ptr<UndoableCommand>> compoundCommands_;
     std::uint64_t compoundBeforeStateId_ = 0;
+
+    // Commands whose execute() or undo() is on the stack. A render command
+    // pumps the message loop there, and history must not move underneath it.
+    int commandsInFlight_ = 0;
+
+    std::function<std::uint32_t()> mergeClock_;
 
     size_t maxUndoSteps_ = 100;
 

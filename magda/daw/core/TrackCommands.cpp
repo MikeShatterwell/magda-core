@@ -495,6 +495,14 @@ void CreateTrackCommand::execute() {
         }
     }
 
+    // A redo puts back the track the first run made: creating again hands out a
+    // new id, and the history steps after this one name the track by its first.
+    if (hasMaterialisedTrack_) {
+        trackManager.restoreTrack(materialisedTrack_, materialisedPosition_);
+        executed_ = trackManager.getTrack(createdTrackId_) != nullptr;
+        return;
+    }
+
     if (type_ == TrackType::Group) {
         createdTrackId_ = trackManager.createGroupTrack(name_);
     } else {
@@ -507,6 +515,12 @@ void CreateTrackCommand::execute() {
         if (afterIndex >= 0) {
             trackManager.moveTrack(createdTrackId_, afterIndex + 1);
         }
+    }
+
+    if (const auto* created = trackManager.getTrack(createdTrackId_)) {
+        materialisedTrack_ = *created;
+        materialisedPosition_ = trackManager.restorePositionOf(createdTrackId_);
+        hasMaterialisedTrack_ = true;
     }
 
     executed_ = true;
@@ -553,8 +567,19 @@ juce::String CreateTrackCommand::getDescription() const {
 void EnsureChordTrackCommand::execute() {
     auto& tracks = TrackManager::getInstance();
     const auto existing = tracks.getChordTrackId();
+    // A redo puts back the chord track the first run made, under the same id.
+    if (existing == INVALID_TRACK_ID && hasMaterialisedTrack_) {
+        tracks.restoreTrack(materialisedTrack_, materialisedPosition_);
+        created_ = tracks.getTrack(chordTrackId_) != nullptr;
+        return;
+    }
     chordTrackId_ = tracks.ensureChordTrack();
     created_ = existing == INVALID_TRACK_ID && chordTrackId_ != INVALID_TRACK_ID;
+    if (const auto* made = created_ ? tracks.getTrack(chordTrackId_) : nullptr) {
+        materialisedTrack_ = *made;
+        materialisedPosition_ = tracks.restorePositionOf(chordTrackId_);
+        hasMaterialisedTrack_ = true;
+    }
 }
 
 void EnsureChordTrackCommand::undo() {
@@ -885,14 +910,41 @@ AddDeviceToTrackCommand::AddDeviceToTrackCommand(TrackId trackId, DeviceInfo dev
 
 void AddDeviceToTrackCommand::execute() {
     auto& trackManager = TrackManager::getInstance();
+
+    // A redo puts back what the first run made: adding again stamps a fresh id,
+    // and the history steps after this one name the device by its first (#2228).
+    if (hasMaterialised_) {
+        std::vector<ChainElement> elements;
+        elements.push_back(createdRackId_ != INVALID_RACK_ID
+                               ? makeRackElement(materialisedRack_)
+                               : makeDeviceElement(materialisedDevice_));
+        executed_ = trackManager.insertChainElementsByPath(ChainNodePath::trackLevel(trackId_),
+                                                           std::move(elements), insertIndex_,
+                                                           /*reassignIds=*/false);
+        return;
+    }
+
     if (isRackDevice(device_)) {
         createdRackId_ = trackManager.addRackDevice(ChainNodePath::trackLevel(trackId_), device_,
                                                     std::numeric_limits<int>::max());
         executed_ = createdRackId_ != INVALID_RACK_ID;
+        const auto rackPath = ChainNodePath::rack(trackId_, createdRackId_);
+        if (const auto* rack = executed_ ? trackManager.getRackByPath(rackPath) : nullptr) {
+            materialisedRack_ = *rack;
+            insertIndex_ = trackManager.getChainElementIndex(rackPath);
+            hasMaterialised_ = insertIndex_ >= 0;
+        }
         return;
     }
     createdDeviceId_ = trackManager.addDeviceToTrack(trackId_, device_);
     executed_ = (createdDeviceId_ != INVALID_DEVICE_ID);
+    const auto devicePath = ChainNodePath::topLevelDevice(trackId_, createdDeviceId_);
+    const auto* device = executed_ ? trackManager.getDeviceInChainByPath(devicePath) : nullptr;
+    if (device != nullptr) {
+        materialisedDevice_ = *device;
+        insertIndex_ = trackManager.getChainElementIndex(devicePath);
+        hasMaterialised_ = insertIndex_ >= 0;
+    }
     DBG("UNDO: Added device to track " << trackId_ << " (deviceId=" << createdDeviceId_ << ")");
 }
 
@@ -1349,6 +1401,16 @@ CreateTrackWithDeviceCommand::CreateTrackWithDeviceCommand(juce::String trackNam
 void CreateTrackWithDeviceCommand::execute() {
     auto& trackManager = TrackManager::getInstance();
 
+    // A redo puts back the track and device the first run made: creating again
+    // hands out new ids, and the history steps after this one name the first.
+    if (hasMaterialisedTrack_) {
+        trackManager.restoreTrack(materialisedTrack_, materialisedPosition_);
+        executed_ = trackManager.getTrack(createdTrackId_) != nullptr;
+        if (executed_)
+            trackManager.setSelectedTrack(createdTrackId_);
+        return;
+    }
+
     createdTrackId_ = trackManager.createTrack(trackName_, type_);
     if (createdTrackId_ == INVALID_TRACK_ID) {
         return;
@@ -1362,6 +1424,12 @@ void CreateTrackWithDeviceCommand::execute() {
     // type/routing-dependent header setup). Rebuild now so the new track's
     // header is correct immediately instead of only after a view switch.
     trackManager.notifyTracksChanged();
+
+    if (const auto* created = trackManager.getTrack(createdTrackId_)) {
+        materialisedTrack_ = *created;
+        materialisedPosition_ = trackManager.restorePositionOf(createdTrackId_);
+        hasMaterialisedTrack_ = true;
+    }
 
     executed_ = true;
     DBG("UNDO: Created track " << createdTrackId_ << " with device " << createdDeviceId_);

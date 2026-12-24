@@ -63,3 +63,34 @@ TEST_CASE("Audio already at 16 kHz passes through", "[agents][speech]") {
 TEST_CASE("No audio resamples to none", "[agents][speech]") {
     CHECK(magda::SpeechTranscriber::toWhisperRate(nullptr, 0, 48000.0).empty());
 }
+
+TEST_CASE("The speech model is fetched from one fixed revision", "[agents][speech]") {
+    const auto url = magda::SpeechTranscriber::modelUrl();
+    const auto revision = url.fromFirstOccurrenceOf("/resolve/", false, false)
+                              .upToFirstOccurrenceOf("/", false, false);
+
+    CHECK(revision.length() == 40);
+    CHECK(revision.containsOnly("0123456789abcdef"));
+}
+
+TEST_CASE("A file of the speech model's size with other bytes is not the model",
+          "[agents][speech]") {
+    const juce::TemporaryFile temp(".bin");
+    {
+        juce::FileOutputStream output(temp.getFile());
+        REQUIRE(output.openedOk());
+        REQUIRE(output.setPosition(magda::SpeechTranscriber::kModelBytes - 1));
+        REQUIRE(output.writeByte(0));
+    }
+    REQUIRE(temp.getFile().getSize() == magda::SpeechTranscriber::kModelBytes);
+
+    CHECK_FALSE(magda::SpeechTranscriber::isModel(temp.getFile()));
+}
+
+TEST_CASE("A short or missing file is not the speech model", "[agents][speech]") {
+    const juce::TemporaryFile temp(".bin");
+    CHECK_FALSE(magda::SpeechTranscriber::isModel(temp.getFile()));
+
+    REQUIRE(temp.getFile().replaceWithText("not a model"));
+    CHECK_FALSE(magda::SpeechTranscriber::isModel(temp.getFile()));
+}

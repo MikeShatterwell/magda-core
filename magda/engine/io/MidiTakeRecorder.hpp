@@ -217,6 +217,10 @@ class MidiTakeRecorder final : public TakeCapture {
     /// A wrap: where the pass ended, in the take's own positions.
     void openPass(const BlockInfo& block, const LoopRange& loop);
 
+    /// Where a take begun before the loop start rolls onto it, if this block
+    /// is where: the start of the one run of the loop its first pass holds.
+    void noteLoopEntry(const BlockInfo& block, const LoopRange& loop);
+
     void stop();
 
     /// End the timeline window and retain adjusted events that arrive after it.
@@ -238,7 +242,7 @@ class MidiTakeRecorder final : public TakeCapture {
     /// conversion finish() makes, so the preview and the clip place a note
     /// alike unless the tempo is edited mid-take.
     double liveBeatAt(const BlockInfo& block, std::int64_t sample) const {
-        return block.beatAtTime(timeAt(sample));
+        return block.beatAtTime(timeAt(sample, passOrigin_, passOriginSeconds_));
     }
 
     /// The beat @p moment falls on, as BlockInfo::beatAtTime reads it.
@@ -247,8 +251,14 @@ class MidiTakeRecorder final : public TakeCapture {
     /// The take position @p sample falls on, in seconds.
     double timeAt(std::int64_t sample) const;
 
+    /// The same inside a pass that opened at @p origin, @p originSeconds along
+    /// the timeline: a wrap moves the timeline back and the take's count on.
+    double timeAt(std::int64_t sample, std::int64_t origin, double originSeconds) const;
+
     /// The events, split into the passes @p edges names and put into beats.
-    std::vector<MidiTake> passesFrom(const TempoMap& tempo, std::span<const std::int64_t> edges);
+    /// @p opens is the timeline second each edge's pass begins on.
+    std::vector<MidiTake> passesFrom(const TempoMap& tempo, std::span<const std::int64_t> edges,
+                                     std::span<const double> opens);
 
     /// Where the take is, once there is nothing more to add to it.
     void placeClip(const TempoMap& tempo, RecordedMidiTake& take) const;
@@ -282,8 +292,18 @@ class MidiTakeRecorder final : public TakeCapture {
     int postRollRemaining_ = 0;
 
     std::array<std::int64_t, kMaxPasses> boundaries_{};
+
+    /// The timeline second each boundary's pass opens on: the loop start, which
+    /// counting on from the take's own start would put past the loop end.
+    std::array<double, kMaxPasses> passSeconds_{};
+
     std::size_t numBoundaries_ = 0;
     std::int64_t boundariesLost_ = 0;
+
+    /// The take position the loop start fell on before any wrap, or -1, and
+    /// the loop start it was.
+    std::int64_t loopEntry_ = -1;
+    double loopEntryBeat_ = 0.0;
 
     double startBeat_ = 0.0;
     double startSeconds_ = 0.0;
@@ -301,6 +321,7 @@ class MidiTakeRecorder final : public TakeCapture {
     /// what MidiTake holds them relative to.
     std::int64_t passOrigin_ = 0;
     double passOriginBeat_ = 0.0;
+    double passOriginSeconds_ = 0.0;
 
     /// The block's own beat origin, so a beat is read here as the render read it.
     MaterialOrigin origin_;

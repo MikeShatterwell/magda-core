@@ -2076,6 +2076,10 @@ class Config {
 
     std::vector<ConfigListener*> listeners_;
 
+    // What this process last read from or wrote to config.json: save() leaves the settings
+    // it has not changed since then as another MAGDA process wrote them.
+    juce::var synced_;
+
     // MIDI Learn default scope: 0 = Global, 1 = Project
     // Default is Project (1) to keep bindings per-song by default.
     int midiLearnDefaultScope_ = 1;

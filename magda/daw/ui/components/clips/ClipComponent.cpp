@@ -113,6 +113,13 @@ void restoreLeftResizePreview(ClipInfo& target, const ClipInfo& snapshot, double
     target.midiTrimOffset = snapshot.midiTrimOffset;
 }
 
+// The selection keeps the ids of clips an API call or an undo has since deleted,
+// and deleting one of those records an undo step that restores a blank clip.
+void dropMissingClips(auto& clipIds) {
+    std::erase_if(clipIds,
+                  [](ClipId id) { return ClipManager::getInstance().getClip(id) == nullptr; });
+}
+
 void showMidiClipLibrarySaveFailedAlert() {
     juce::AlertWindow::showMessageBoxAsync(
         juce::AlertWindow::WarningIcon, "Save MIDI Clip Failed",
@@ -1565,6 +1572,93 @@ void ClipComponent::captureMultiResizeSnapshots() {
     }
 }
 
+bool ClipComponent::cancelDrag() {
+    if (!isDragging_)
+        return false;
+    const auto mode = std::exchange(dragMode_, DragMode::None);
+    isDragging_ = false;
+
+    auto& cm = ClipManager::getInstance();
+    const double tempo = parentPanel_ ? parentPanel_->getTempo() : DEFAULT_BPM;
+    std::vector<ClipId> restored;
+    const auto restoreResize = [&](ClipId cid, const ClipInfo& before, double start,
+                                   double length) {
+        auto* c = cm.getClip(cid);
+        if (c == nullptr)
+            return;
+        if (mode == DragMode::ResizeLeft)
+            restoreLeftResizePreview(*c, before, start, length, tempo);
+        else
+            ClipOperations::setTimelinePlacement(*c, start, length, tempo);
+        restored.push_back(cid);
+    };
+    const auto restoreWhole = [&](ClipId cid, const ClipInfo& before) {
+        auto* c = cm.getClip(cid);
+        if (c == nullptr)
+            return;
+        // A move to another lane made during the drag stands.
+        const TrackId lane = c->trackId;
+        *c = before;
+        c->trackId = lane;
+        restored.push_back(cid);
+    };
+    const auto restoreLevel = [&](ClipId cid, const ClipInfo& before) {
+        if (cm.getClip(cid) == nullptr)
+            return;
+        if (mode == DragMode::FadeIn)
+            cm.setFadeIn(cid, audioEventRef(before).fadeInSeconds);
+        else if (mode == DragMode::FadeOut)
+            cm.setFadeOut(cid, audioEventRef(before).fadeOutSeconds);
+        else if (volumeDragAdjustsGain_)
+            cm.setClipGainDB(cid, before.gainDB);
+        else
+            cm.setClipVolumeDB(cid, before.volumeDB);
+    };
+
+    switch (mode) {
+        case DragMode::ResizeLeft:
+        case DragMode::ResizeRight:
+            restoreResize(clipId_, dragStartClipSnapshot_, dragStartTime_, dragStartLength_);
+            for (const auto& [cid, length] : dragStartSelectedLengths_) {
+                if (auto it = dragStartSelectedClipSnapshots_.find(cid);
+                    it != dragStartSelectedClipSnapshots_.end())
+                    restoreResize(cid, it->second, timelineStartSeconds(it->second, tempo),
+                                  length);
+            }
+            break;
+        case DragMode::StretchLeft:
+        case DragMode::StretchRight:
+            restoreWhole(clipId_, dragStartClipSnapshot_);
+            break;
+        case DragMode::CrossfadeIn:
+        case DragMode::CrossfadeOut:
+            restoreWhole(clipId_, dragStartClipSnapshot_);
+            restoreWhole(mode == DragMode::CrossfadeIn ? crossfadeDragPair_.leftClipId
+                                                       : crossfadeDragPair_.rightClipId,
+                         crossfadeOtherSnapshot_);
+            break;
+        case DragMode::FadeIn:
+        case DragMode::FadeOut:
+        case DragMode::VolumeDrag:
+            restoreLevel(clipId_, dragStartClipSnapshot_);
+            for (const auto& [cid, before] : dragStartSelectedFadeSnapshots_)
+                restoreLevel(cid, before);
+            break;
+        default:
+            break;  // a move previews in the component only
+    }
+    dragStartSelectedLengths_.clear();
+    dragStartSelectedClipSnapshots_.clear();
+    dragStartSelectedFadeSnapshots_.clear();
+    isDuplicating_ = false;
+    isDuplicatingGhost_ = false;
+
+    // Last, and on locals only: a listener may rebuild the lane and destroy this.
+    for (const ClipId cid : restored)
+        cm.forceNotifyClipPropertyChanged(cid);
+    return true;
+}
+
 void ClipComponent::mouseDown(const juce::MouseEvent& e) {
     if (e.mods.isMiddleButtonDown()) {
         dragMode_ = DragMode::None;
@@ -1661,7 +1755,8 @@ void ClipComponent::mouseDown(const juce::MouseEvent& e) {
         }
 
         dragMode_ = DragMode::None;
-        juce::MessageManager::callAsync([clipIds = std::move(clipIds)]() {
+        juce::MessageManager::callAsync([clipIds = std::move(clipIds)]() mutable {
+            dropMissingClips(clipIds);
             if (clipIds.size() > 1)
                 UndoManager::getInstance().beginCompoundOperation("Delete Clips");
 
@@ -2680,11 +2775,11 @@ void ClipComponent::mouseUp(const juce::MouseEvent& e) {
     auto& selectionManager = SelectionManager::getInstance();
     if (isDragging_ && parentPanel_ && selectionManager.getSelectedClipCount() > 1 &&
         selectionManager.isClipSelected(clipId_) && dragMode_ == DragMode::Move) {
-        // Finish multi-clip drag via parent
-        parentPanel_->finishMultiClipDrag();
+        // Cleared first: the commit rebuilds the lane and destroys this.
         dragMode_ = DragMode::None;
         isDragging_ = false;
         shouldDeselectOnMouseUp_ = false;
+        parentPanel_->finishMultiClipDrag();
         return;
     }
 
@@ -3960,6 +4055,7 @@ void ClipComponent::showContextMenu() {
 
             case 2: {  // Cut
                 auto selectedClips = selectionManager.getSelectedClips();
+                dropMissingClips(selectedClips);
                 if (!selectedClips.empty()) {
                     clipManager.copyToClipboard(selectedClips);
                     if (selectedClips.size() > 1)
@@ -4186,7 +4282,8 @@ void ClipComponent::showContextMenu() {
                 if (selectionManager.getSelectedClipCount() > 1) {
                     UndoManager::getInstance().beginCompoundOperation(
                         "Extract Chords to Chord Track");
-                    for (auto cid : selectionManager.getSelectedClips()) {
+                    const auto selected = selectionManager.getSelectedClips();
+                    for (auto cid : selected) {
                         const auto* c = clipManager.getClip(cid);
                         if (c && c->isMidi())
                             extractChordsToChordTrack(cid, false);
@@ -4205,7 +4302,8 @@ void ClipComponent::showContextMenu() {
                     // Replace clears the chord track once (first clip), then the
                     // rest append so all selected clips' chords land on the track.
                     bool replace = true;
-                    for (auto cid : selectionManager.getSelectedClips()) {
+                    const auto selected = selectionManager.getSelectedClips();
+                    for (auto cid : selected) {
                         const auto* c = clipManager.getClip(cid);
                         if (c && c->isMidi()) {
                             extractChordsToChordTrack(cid, replace);
@@ -4262,9 +4360,10 @@ void ClipComponent::showContextMenu() {
                     if (splitTime >= 0) {
                         auto selectedClips = selectionManager.getSelectedClips();
                         std::vector<ClipId> toSplit;
+                        // Read once: the first split rebuilds the lane and destroys this.
+                        const double tempo = parentPanel_ ? parentPanel_->getTempo() : 120.0;
                         for (auto cid : selectedClips) {
                             const auto* c = clipManager.getClip(cid);
-                            const double tempo = parentPanel_ ? parentPanel_->getTempo() : 120.0;
                             if (c && splitTime > timelineStartSeconds(*c, tempo) &&
                                 splitTime < timelineEndSeconds(*c, tempo)) {
                                 toSplit.push_back(cid);
@@ -4274,7 +4373,6 @@ void ClipComponent::showContextMenu() {
                             if (toSplit.size() > 1)
                                 UndoManager::getInstance().beginCompoundOperation("Split Clips");
                             for (auto cid : toSplit) {
-                                double tempo = parentPanel_ ? parentPanel_->getTempo() : 120.0;
                                 auto cmd = std::make_unique<SplitClipCommand>(
                                     cid, BeatPosition{splitTime * tempo / 60.0}, tempo);
                                 UndoManager::getInstance().executeCommand(std::move(cmd));
@@ -4289,6 +4387,7 @@ void ClipComponent::showContextMenu() {
 
             case 6: {  // Delete
                 auto selectedClips = selectionManager.getSelectedClips();
+                dropMissingClips(selectedClips);
                 if (!selectedClips.empty()) {
                     if (selectedClips.size() > 1)
                         UndoManager::getInstance().beginCompoundOperation("Delete Clips");
@@ -4306,13 +4405,14 @@ void ClipComponent::showContextMenu() {
             case 8: {  // Join Clips
                 if (selectionManager.getSelectedClipCount() >= 2) {
                     const auto sorted = selectedClipsInTimelineOrder();
+                    // Read once: the first join rebuilds the lane and destroys this.
+                    const double tempo = parentPanel_ ? parentPanel_->getTempo() : 120.0;
 
                     if (sorted.size() > 2)
                         UndoManager::getInstance().beginCompoundOperation("Join Clips");
 
                     ClipId leftId = sorted[0];
                     for (size_t i = 1; i < sorted.size(); ++i) {
-                        double tempo = parentPanel_ ? parentPanel_->getTempo() : 120.0;
                         auto cmd = std::make_unique<JoinClipsCommand>(leftId, sorted[i], tempo);
                         if (cmd->canExecute()) {
                             UndoManager::getInstance().executeCommand(std::move(cmd));
@@ -4471,7 +4571,8 @@ void ClipComponent::showContextMenu() {
                 if (selectionManager.getSelectedClipCount() > 1) {
                     UndoManager::getInstance().beginCompoundOperation(
                         "Slice Clips at Warp Markers");
-                    for (auto cid : selectionManager.getSelectedClips()) {
+                    const auto selected = selectionManager.getSelectedClips();
+                    for (auto cid : selected) {
                         const auto* c = clipManager.getClip(cid);
                         if (c && c->isAudio())
                             sliceClipAtWarpMarkers(cid, tempo);
@@ -4492,7 +4593,8 @@ void ClipComponent::showContextMenu() {
                 }
                 if (selectionManager.getSelectedClipCount() > 1) {
                     UndoManager::getInstance().beginCompoundOperation("Slice Clips at Grid");
-                    for (auto cid : selectionManager.getSelectedClips()) {
+                    const auto selected = selectionManager.getSelectedClips();
+                    for (auto cid : selected) {
                         const auto* c = clipManager.getClip(cid);
                         if (c && c->isAudio())
                             sliceClipAtGrid(cid, gridInterval, tempo);

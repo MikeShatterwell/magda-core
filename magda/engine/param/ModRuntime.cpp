@@ -4,6 +4,7 @@
 #include "param/ModRuntime.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 
 #include "param/ParamTable.hpp"
@@ -112,6 +113,7 @@ void ModRuntime::reset() {
     listeners_.clear();
     listenerOffsets_.clear();
     detectScratch_.clear();
+    detectClean_.clear();
     fingerprint_ = 0;
     sampleRate_ = 44100.0;
     timing_ = ModTiming{};
@@ -180,6 +182,7 @@ void ModRuntime::prepare(const ParamTable& table, const RenderContext& context,
     // One block of room for band-limited detection, which is the only place a
     // modifier touches a buffer at all.
     detectScratch_.assign(static_cast<std::size_t>(std::max(context.maxBlockSize, 0)), 0.0f);
+    detectClean_.assign(detectScratch_.size(), 0.0f);
 }
 
 void ModRuntime::buildListenerRouting(const ParamTable& table) {
@@ -321,7 +324,16 @@ void ModRuntime::detectSource(int index, const ParamTable& table, std::span<cons
     if (modifier.kind != ModKind::Follower || !modifier.enabled)
         return;
 
-    detectFollowerSource(state->follower, modifier.follower, mono, sampleRate_, detectScratch_);
+    // The follower's filters and envelope are carried across plan swaps and would keep a
+    // non-finite sample for good, so it is taken out on the way in.
+    const auto count = std::min(mono.size(), detectClean_.size());
+    std::transform(mono.begin(), mono.begin() + static_cast<std::ptrdiff_t>(count),
+                   detectClean_.begin(),
+                   [](float sample) { return std::isfinite(sample) ? sample : 0.0f; });
+
+    detectFollowerSource(state->follower, modifier.follower,
+                         std::span<const float>{detectClean_}.first(count), sampleRate_,
+                         detectScratch_);
 }
 
 float ModRuntime::value(int index) const {

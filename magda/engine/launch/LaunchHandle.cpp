@@ -130,7 +130,7 @@ void LaunchHandle::playSynced(const LaunchHandle& other, std::optional<double> m
 }
 
 void LaunchHandle::setLooping(std::optional<double> beats) {
-    if (beats && *beats <= 0.0) {
+    if (beats && !isLoopLength(*beats)) {
         loopBeats_.reset();
         return;
     }
@@ -379,10 +379,15 @@ SplitStatus LaunchHandle::advanceOver(const SyncRange& range) {
         const auto turns = std::max(1.0, std::ceil(elapsed / *loopBeats_));
         auto wrap = origin + (turns * *loopBeats_);
 
-        while (wrap < range.monotonic.start)
-            wrap += *loopBeats_;
+        while (wrap < range.monotonic.start) {
+            // A length under the spacing of the beats it is added to moves nothing.
+            const auto next = wrap + *loopBeats_;
+            if (!(next > wrap))
+                break;
+            wrap = next;
+        }
 
-        if (wrap < range.monotonic.end) {
+        if (wrap >= range.monotonic.start && wrap < range.monotonic.end) {
             eventBeat = wrap;
             fromPending = false;
             playbackTrace({.kind = PlaybackTraceEntry::Kind::PassWrap,

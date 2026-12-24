@@ -5,6 +5,9 @@
 
 #include <juce_core/juce_core.h>
 
+#include <functional>
+#include <memory>
+
 #include "../../core/AutomationInfo.hpp"
 #include "../../core/ClipInfo.hpp"
 #include "../../core/Source.hpp"
@@ -96,6 +99,12 @@ class ProjectSerializer {
     static bool writeProjectJson(const juce::File& file, const juce::var& json,
                                  int compressionLevel, juce::String& error,
                                  const ProjectFileStamp* expected = nullptr);
+
+    /// Opens the stream the temp file is written through; a test's can fail part-way.
+    using SinkOpener = std::function<std::unique_ptr<juce::FileOutputStream>(const juce::File&)>;
+    static bool writeProjectJson(const juce::File& file, const juce::var& json,
+                                 int compressionLevel, juce::String& error,
+                                 const ProjectFileStamp* expected, const SinkOpener& openSink);
 
     /**
      * @brief Load entire project from .mgd file
@@ -312,12 +321,14 @@ class ProjectSerializer {
      * @brief Atomically commit staged deserialization data to singleton managers
      *
      * Clears all existing data and restores from the staged collections; only called
-     * once every staging step has succeeded.
+     * once every staging step has succeeded. A lane whose track, device or rack is in
+     * neither the tracks nor @p stagedMaster is dropped.
      */
     static void commitStagedData(std::vector<TrackInfo>& stagedTracks,
                                  std::vector<ClipInfo>& stagedClips,
                                  std::vector<AutomationLaneInfo>& stagedAutomation,
-                                 std::vector<AutomationClipInfo>& stagedAutomationClips);
+                                 std::vector<AutomationClipInfo>& stagedAutomationClips,
+                                 const TrackInfo* stagedMaster);
 
     // ========================================================================
     // Readers. Each reads the current layout through a checked reader; the public

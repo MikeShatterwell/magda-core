@@ -32,6 +32,7 @@
 #include "../components/tracks/TrackSeparatorView.hpp"
 #include "../themes/MixerLookAndFeel.hpp"
 #include "../themes/MixerMetrics.hpp"
+#include "../utils/ParkedWatcher.hpp"
 #include "../utils/TrackNamesSnapshot.hpp"
 #include "TrackWidthPresetButtons.hpp"
 #include "audio/MidiBridge.hpp"
@@ -93,7 +94,7 @@ class MixerView : public juce::Component,
     // Timer callback for meter animation
     void timerCallback() override;
 
-    /// Runs the meter timer only while the mixer is on screen.
+    /// Runs the meter timer only while the mixer is on screen, and builds strips it dropped.
     void visibilityChanged() override;
 
     // TrackManagerListener
@@ -411,6 +412,7 @@ class MixerView : public juce::Component,
     bool wasPlaying_ = false;             // tracks transport edge to auto-reset peak holds
     std::uint64_t seenPublishCount_ = 0;  // the engine publish the analysers last re-read at
     TrackNamesSnapshot namesAtBuild_;
+    bool stripsParked_ = false;  // Dropped while nobody could see them; built on show.
     bool pendingResizeUpdate_ = false;
     bool pendingSendResizeUpdate_ = false;
     std::vector<TrackId> channelWidthResizeTargets_;
@@ -471,6 +473,9 @@ class MixerView : public juce::Component,
     void showStripDropTarget(const StripDropTarget& target);
     void updateStripDropTarget(TrackId draggedId, const juce::MouseEvent& event);
     void dropDraggedStrip(TrackId draggedId);
+
+    // Last, so it is gone before anything its callback reads.
+    ParkedWatcher parked_{*this, [this] { visibilityChanged(); }};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MixerView)
 };

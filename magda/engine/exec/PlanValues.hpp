@@ -133,6 +133,11 @@ struct PlanValues {
      * about parameters and every render of a project that has none.
      */
     std::shared_ptr<const ParamTable> params;
+
+    /// What @ref params moved since the tables published before it, so the block after a knob
+    /// turn resolves those parameters rather than all of them. Filled by the session that
+    /// publishes; null resolves whole.
+    std::shared_ptr<const ParamTableDelta> paramsDelta;
 };
 
 /**

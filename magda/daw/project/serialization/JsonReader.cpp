@@ -12,6 +12,10 @@ void DecodeLog::add(const juce::String& path, const juce::String& message) {
     issues_.push_back({path, message});
 }
 
+void DecodeLog::warn(const juce::String& path, const juce::String& message) {
+    warnings_.push_back({path, message});
+}
+
 juce::String DecodeLog::summary() const {
     if (issues_.empty())
         return {};

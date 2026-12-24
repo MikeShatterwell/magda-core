@@ -98,3 +98,40 @@ TEST_CASE("RenderLoad files the master and devices on other chains apart", "[eng
     });
     CHECK(seen == 2);
 }
+
+TEST_CASE("A crowded RenderLoad keeps what it holds, and a reset frees it", "[engine][cpu]") {
+    using std::chrono::microseconds;
+    RenderLoad load;
+    const auto claimed = [&] {
+        std::size_t count = 0;
+        load.forEach([&](const RenderLoad::Entry&) { ++count; });
+        return count;
+    };
+
+    // Twice as many keys as slots: the ones that find no room are dropped, the rest keep time.
+    for (TrackId track = 1; track <= static_cast<TrackId>(2 * RenderLoad::kSlots); ++track)
+        load.addOp(opOf(OpKind::Device, track, 7), microseconds(1));
+    CHECK(claimed() > 0);
+    CHECK(claimed() <= RenderLoad::kSlots);
+
+    load.addOp(opOf(OpKind::Device, 1, 7), microseconds(4));
+    std::uint64_t first = 0;
+    load.forEach([&](const RenderLoad::Entry& entry) {
+        if (entry.track == 1)
+            first = entry.nanos[0];
+    });
+    CHECK(first == 5000U);
+
+    CHECK(load.resets() == 0);
+    load.reset();
+    CHECK(load.resets() == 1);
+    CHECK(claimed() == 0);
+
+    const auto late = static_cast<TrackId>(3 * RenderLoad::kSlots);
+    load.addOp(opOf(OpKind::Device, late, 7), microseconds(2));
+    REQUIRE(claimed() == 1);
+    load.forEach([&](const RenderLoad::Entry& entry) {
+        CHECK(entry.track == late);
+        CHECK(entry.nanos[0] == 2000U);
+    });
+}

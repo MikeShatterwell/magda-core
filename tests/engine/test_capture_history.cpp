@@ -57,6 +57,21 @@ struct OnDisk {
     CaptureHistory history;
 };
 
+/// A file stream that counts how often it was asked to sync the disk.
+class SyncCounting final : public juce::FileOutputStream {
+  public:
+    SyncCounting(const juce::File& file, int& syncs)
+        : juce::FileOutputStream(file), syncs_(syncs) {}
+
+    void flush() override {
+        ++syncs_;
+        juce::FileOutputStream::flush();
+    }
+
+  private:
+    int& syncs_;
+};
+
 }  // namespace
 
 TEST_CASE("Without a file the history is the ring", "[engine][capture][3052]") {
@@ -144,6 +159,108 @@ TEST_CASE("The file laps like the ring does", "[engine][capture][3052]") {
     CHECK_FALSE(disk.history.read(oldest - kBlock, kBlock, out));
     REQUIRE(disk.history.read(oldest, kBlock, out));
     CHECK(out.getSample(0, 0) == levelOf(static_cast<int>(oldest / kBlock)));
+}
+
+TEST_CASE("A drain reaches a reader's handle without syncing the disk",
+          "[engine][capture][3052]") {
+    // A file of seventeen drains less 512 frames, so the seventeenth wraps and
+    // leaves a tail short enough to sit in the stream's own buffer.
+    constexpr std::int64_t kDiskFrames = (17 * CaptureHistory::kMinDrainFrames) - 512;
+
+    auto syncs = 0;
+    CaptureRing ring(2, kRingFrames, kRate);
+    const auto file = juce::File::createTempFile(".raw");
+    CaptureHistory history(ring, file, std::make_unique<SyncCounting>(file, syncs), kDiskFrames);
+
+    record(ring, history, 0, 136);
+    CHECK_FALSE(history.failed());
+    CHECK(syncs == 0);
+
+    // The tail, at the head of the file where the wrap put it.
+    juce::FileInputStream in(file);
+    REQUIRE(in.openedOk());
+    CHECK(in.readFloat() == levelOf(135));
+    REQUIRE(in.setPosition((511 * 2) * static_cast<juce::int64>(sizeof(float))));
+    CHECK(in.readFloat() == levelOf(135));
+    CHECK(in.readFloat() == levelOf(135));
+
+    // And what it did not reach is still the first lap's.
+    CHECK(in.readFloat() == levelOf(0));
+}
+
+TEST_CASE("A long range reads a piece at a time", "[engine][capture][3052]") {
+    SECTION("the same frames a whole read gives, across the file and the ring") {
+        OnDisk disk(1 << 18);
+        record(disk.ring, disk.history, 0, 200);
+
+        const auto first = disk.ring.oldestReadable() - (100 * kBlock);
+        const auto frames = disk.ring.writtenFrames() - first;
+
+        juce::AudioBuffer<float> whole;
+        REQUIRE(disk.history.read(first, frames, whole));
+
+        auto pieces = 0;
+        std::int64_t taken = 0;
+        auto matches = true;
+
+        const auto result =
+            disk.history.readInPieces(first, frames, [&](const juce::AudioBuffer<float>& piece) {
+                ++pieces;
+                matches = matches && piece.getNumSamples() <= CaptureHistory::kDrainFrames;
+
+                for (int frame = 0; frame < piece.getNumSamples(); frame += 64) {
+                    const auto at = first + taken + frame;
+                    matches = matches &&
+                              piece.getSample(1, frame) == levelOf(static_cast<int>(at / kBlock)) &&
+                              piece.getSample(1, frame) ==
+                                  whole.getSample(1, static_cast<int>(taken + frame));
+                }
+
+                taken += piece.getNumSamples();
+                return true;
+            });
+
+        CHECK(result == CaptureHistory::Pieces::whole);
+        CHECK(pieces >= 2);
+        CHECK(taken == frames);
+        CHECK(matches);
+    }
+
+    SECTION("stopping where the taker says to") {
+        OnDisk disk(1 << 18);
+        record(disk.ring, disk.history, 0, 200);
+
+        auto pieces = 0;
+        const auto result = disk.history.readInPieces(
+            16 * kBlock, 100 * kBlock, [&](const juce::AudioBuffer<float>&) {
+                ++pieces;
+                return false;
+            });
+
+        CHECK(result == CaptureHistory::Pieces::stopped);
+        CHECK(pieces == 1);
+    }
+
+    SECTION("and saying when the range has left the history") {
+        OnDisk disk(1 << 17);
+        record(disk.ring, disk.history, 0, 400);
+
+        auto pieces = 0;
+        const auto take = [&](const juce::AudioBuffer<float>&) {
+            ++pieces;
+            return true;
+        };
+
+        const auto oldest = disk.history.meter(1).oldestReadable;
+        CHECK(disk.history.readInPieces(oldest - kBlock, 2 * kBlock, take) ==
+              CaptureHistory::Pieces::gone);
+        CHECK(disk.history.readInPieces(oldest, 0, take) == CaptureHistory::Pieces::gone);
+        CHECK(pieces == 0);
+
+        CHECK(disk.history.readInPieces(oldest, 2 * kBlock, take) ==
+              CaptureHistory::Pieces::whole);
+        CHECK(pieces == 1);
+    }
 }
 
 TEST_CASE("The file goes with the history", "[engine][capture][3052]") {

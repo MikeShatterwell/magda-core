@@ -367,6 +367,45 @@ void SelectionManager::removeClipFromSelection(ClipId clipId) {
     }
 }
 
+void SelectionManager::dropDeletedClips() {
+    const auto& clips = ClipManager::getInstance();
+    const auto gone = [&clips](ClipId id) {
+        return id != INVALID_CLIP_ID && clips.getClip(id) == nullptr;
+    };
+
+    if (gone(anchorClipId_))
+        anchorClipId_ = INVALID_CLIP_ID;
+    if (gone(anchorNoteClipId_)) {
+        anchorNoteClipId_ = INVALID_CLIP_ID;
+        anchorNoteIndex_ = std::numeric_limits<size_t>::max();
+    }
+
+    // Selected notes go with their clip.
+    if (selectionType_ == SelectionType::Note && gone(noteSelection_.clipId)) {
+        clearSelection();
+        return;
+    }
+
+    if (!gone(selectedClipId_) && std::ranges::none_of(selectedClipIds_, gone))
+        return;
+
+    auto kept = selectedClipIds_;
+    std::erase_if(kept, gone);
+    if (selectionType_ == SelectionType::Clip || selectionType_ == SelectionType::MultiClip) {
+        // Empty clears, one becomes the single selection, more stay a multi-selection.
+        const ClipId anchor = anchorClipId_;
+        selectClips(kept);
+        if (anchor != INVALID_CLIP_ID && !kept.empty())
+            anchorClipId_ = anchor;
+        return;
+    }
+
+    // Another kind of selection is active, so these are leftovers nobody is shown.
+    selectedClipIds_ = std::move(kept);
+    if (gone(selectedClipId_))
+        selectedClipId_ = INVALID_CLIP_ID;
+}
+
 void SelectionManager::toggleClipSelection(ClipId clipId) {
     if (isClipSelected(clipId)) {
         removeClipFromSelection(clipId);

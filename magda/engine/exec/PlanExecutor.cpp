@@ -1530,7 +1530,10 @@ void PlanExecutor::feedNoteTriggers(std::size_t op, const juce::MidiBuffer& midi
     // Whether the block holds a note at all, settled before anything is fed.
     // A cross-track listener takes one trigger for the block rather than one
     // per note.
-    const auto isNoteOn = [](const auto& metadata) { return metadata.getMessage().isNoteOn(); };
+    // Nothing over three bytes is a note, and making a message of a system exclusive allocates.
+    const auto isNoteOn = [](const auto& metadata) {
+        return metadata.numBytes <= 3 && metadata.getMessage().isNoteOn();
+    };
     const bool anyNoteOn = std::ranges::any_of(midi, isNoteOn);
 
     for (const auto index : modSourceForOp_[op]) {
@@ -1550,6 +1553,8 @@ void PlanExecutor::feedNoteTriggers(std::size_t op, const juce::MidiBuffer& midi
         // A modifier on the source hears its notes as its own, one at a time,
         // so the held count is right and the gate shuts when the last lifts.
         for (const auto metadata : midi) {
+            if (metadata.numBytes > 3)
+                continue;
             const auto message = metadata.getMessage();
 
             if (message.isNoteOn())
@@ -1611,6 +1616,13 @@ void PlanExecutor::renderModSource(OpId id, const BlockInfo& block) {
     auto* detector = triggerForOp_[i].get();
     if (detector == nullptr)
         return;
+
+    // The envelope is carried across every plan swap, so one non-finite block would hold
+    // the gate where it was for the rest of the session.
+    if (!std::isfinite(peak))
+        peak = 0.0f;
+    if (!std::isfinite(detector->envelope))
+        detector->envelope = 0.0f;
 
     // One envelope per source rather than one per modifier: a fast attack so a
     // transient opens the gate, a moderate release so it does not chatter, and
@@ -1680,11 +1692,15 @@ void PlanExecutor::resolveParameters(const PlanValues& values, const BlockInfo& 
         return;
     }
 
+    // What the publish that carried this table moved, where it said (ParamTableDelta).
+    const auto* delta = values.params.get() == table ? values.paramsDelta.get() : nullptr;
+
     // A table resolved without a plan has no sides, and resolves whole on the first.
     if (table->opSide.empty()) {
         if (mine(0)) {
             auto& side = paramSides_[0];
-            resolveParams(*table, side.values, side.scratch, side.segments, block, &side.mods);
+            resolveParams(*table, side.values, side.scratch, side.segments, block, &side.mods,
+                          delta);
         }
     } else {
         for (std::size_t s = 0; s < paramSides_.size(); ++s) {
@@ -1692,7 +1708,8 @@ void PlanExecutor::resolveParameters(const PlanValues& values, const BlockInfo& 
                 continue;
             auto& side = paramSides_[s];
             resolveParamSteps(*table, side.values, side.scratch, side.segments, block, &side.mods,
-                              table->sideOrder[s], table->sideMovingOrder[s]);
+                              table->sideOrder[s], table->sideMovingOrder[s], delta,
+                              static_cast<int>(s));
         }
     }
     publishValueTaps(*table, only);
@@ -2308,6 +2325,11 @@ void PlanExecutor::renderOpUntimed(OpId id, const OpValue& published, const Bloc
             const int channel = op.noteGateChannel;
 
             for (const auto metadata : midiIn(op.inputs[0])) {
+                // A system exclusive passes as bytes: making a message of it allocates.
+                if (metadata.numBytes > 3) {
+                    out.addEvent(metadata.data, metadata.numBytes, metadata.samplePosition);
+                    continue;
+                }
                 auto message = metadata.getMessage();
                 if (channel != 0)
                     message.setChannel(channel);
@@ -2429,8 +2451,15 @@ void PlanExecutor::renderOpUntimed(OpId id, const OpValue& published, const Bloc
             };
 
             for (const auto metadata : midiIn(op.inputs[0])) {
-                const auto message = metadata.getMessage();
                 const auto at = metadata.samplePosition;
+
+                // A system exclusive passes as bytes: making a message of it allocates.
+                if (metadata.numBytes > 3) {
+                    for (int port = 0; port < outputs; ++port)
+                        midiOut(id, port).addEvent(metadata.data, metadata.numBytes, at);
+                    continue;
+                }
+                const auto message = metadata.getMessage();
 
                 if (!message.isNoteOnOrOff() && !message.isAftertouch()) {
                     for (int port = 0; port < outputs; ++port)

@@ -3,6 +3,8 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <vector>
 
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/ClipOcclusion.hpp"
@@ -356,6 +358,38 @@ TEST_CASE("occlusion - a clip that swallows another shows it through",
 
         CHECK(computeShowThroughRanges(unflagged, 2).empty());
     }
+}
+
+// A view that holds the lane as pointers asks without copying a clip, and is told the same.
+TEST_CASE("occlusion - a lane held as pointers gets the answers a copied lane gets",
+          "[clip][occlusion]") {
+    std::vector<ClipInfo> lane{makeClip(1, 0.0, 16.0, 1), makeClip(2, 2.0, 4.0, 2),
+                               makeClip(3, 5.0, 6.0, 3), makeClip(4, 10.0, 8.0, 4),
+                               makeClip(5, 30.0, 4.0, 5)};
+    lane[0].overlapPlaysBoth = true;
+    lane[2].overlapPlaysBoth = true;
+    lane[3].enabled = false;
+
+    std::vector<const ClipInfo*> pointers;
+    for (const auto& clip : lane)
+        pointers.push_back(&clip);
+
+    const auto same = [](const std::vector<BeatRange>& a, const std::vector<BeatRange>& b) {
+        return std::ranges::equal(a, b, [](const BeatRange& x, const BeatRange& y) {
+            return x.start.value == y.start.value && x.end.value == y.end.value;
+        });
+    };
+
+    for (const auto& clip : lane) {
+        INFO("clip " << clip.id);
+        CHECK(same(computeBothPlayRanges(clip, pointers), computeBothPlayRanges(lane, clip.id)));
+        CHECK(same(computeShowThroughRanges(clip, pointers),
+                   computeShowThroughRanges(lane, clip.id)));
+    }
+
+    // Not a lane where every answer is empty.
+    CHECK(computeBothPlayRanges(lane[0], pointers).size() == 1);
+    CHECK(computeShowThroughRanges(lane[2], pointers).size() == 1);
 }
 
 // The arrangement paint reads the count without copying every clip.

@@ -745,6 +745,9 @@ class ClipManager {
     /** @brief The number of arrangement clips, without copying them. */
     size_t getArrangementClipCount() const;
 
+    /** @brief Arrangement clip ids in ascending order, without copying the clips. */
+    std::vector<ClipId> getArrangementClipIds() const;
+
     /**
      * @brief Get all session clips (scene-based)
      */
@@ -1006,6 +1009,26 @@ class ClipManager {
         BatchScope& operator=(const BatchScope&) = delete;
     };
 
+    /// The clip and link-group ids one command allocated the last time it ran.
+    struct IdReplay {
+        std::vector<ClipId> clipIds;
+        std::vector<int> linkGroupIds;
+    };
+
+    /// Wraps a command's execute(): ids allocated inside are recorded in @p ids,
+    /// and a later run is handed the same ids while they are free. Later history
+    /// steps name clips by id, so a redo must bring a clip back under its own.
+    class ScopedIdReplay {
+      public:
+        explicit ScopedIdReplay(IdReplay& ids);
+        ~ScopedIdReplay();
+        ScopedIdReplay(const ScopedIdReplay&) = delete;
+        ScopedIdReplay& operator=(const ScopedIdReplay&) = delete;
+
+      private:
+        IdReplay* ids_ = nullptr;  // null when an outer scope is already recording
+    };
+
     /// Test-only guard for model assertions that must not drive engine/UI listeners.
     class ScopedListenerMuteForTests {
       public:
@@ -1133,6 +1156,13 @@ class ClipManager {
     int nextClipId_ = 1;
     int nextLinkGroupId_ = 1;
     int nextStackOrder_ = 1;
+
+    // The open ScopedIdReplay: what to hand out again, and what this run used.
+    const IdReplay* idReplaySource_ = nullptr;
+    IdReplay idReplayUsed_;
+
+    ClipId allocateClipId();
+    int allocateLinkGroupId();
     ClipId selectedClipId_ = INVALID_CLIP_ID;
     ClipId lastTriggeredSessionClipId_ = INVALID_CLIP_ID;
 

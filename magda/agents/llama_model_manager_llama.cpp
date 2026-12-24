@@ -12,8 +12,11 @@
 #include <ggml-backend.h>
 #include <llama.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -165,6 +168,15 @@ LlamaModelManager::InferenceResult LlamaModelManager::infer(const InferenceReque
         }
     }
     tokens.resize(static_cast<size_t>(nTokens));
+
+    // llama_decode aborts the process on a batch over n_batch, so an oversized prompt ends here.
+    const auto room = static_cast<int64_t>(std::min(llama_n_ctx(ctx_), llama_n_batch(ctx_)));
+    if (nTokens >= room) {
+        result.error = "The request is too long for the local model (" + std::to_string(nTokens) +
+                       " tokens, context " + std::to_string(room) +
+                       "). Shorten it or send less project context.";
+        return result;
+    }
 
     // Create sampler chain
     auto samplerParams = llama_sampler_chain_default_params();

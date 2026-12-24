@@ -392,16 +392,18 @@ void AIPanelComponent::paint(juce::Graphics& g) {
     g.setColour(ActiveTheme::getColour(ActiveTheme::BORDER));
     g.drawRect(getLocalBounds(), 1);
 
-    // Faust MCP status light: dot at the left of the top strip. Grey when
-    // disabled, green when enabled (brighter once actually connected).
+    // Faust MCP status light: dot at the left of the top strip. Grey when disabled, amber
+    // where it cannot start, green when enabled (brighter once actually connected).
     if (mcpStripVisible_ && !mcpStripBounds_.isEmpty()) {
         const float r = 6.0f;
         const float cx = static_cast<float>(mcpStripBounds_.getX()) + r * 0.5f + 2.0f;
         const auto cy = static_cast<float>(mcpStripBounds_.getCentreY());
         const auto dot = !mcpEnabled_
                              ? ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.3f)
-                             : (mcpRunning_ ? juce::Colours::limegreen
-                                            : juce::Colours::limegreen.withAlpha(0.7f));
+                             : !magda::MCPClient::canStartServers
+                                   ? ActiveTheme::getColour(ActiveTheme::STATUS_WARNING)
+                                   : (mcpRunning_ ? juce::Colours::limegreen
+                                                  : juce::Colours::limegreen.withAlpha(0.7f));
         g.setColour(dot);
         g.fillEllipse(cx - r * 0.5f, cy - r * 0.5f, r, r);
     }
@@ -436,6 +438,10 @@ void AIPanelComponent::updateMcpStatus() {
     if (!mcpEnabled_) {
         text = "Faust MCP off";
         colour = ActiveTheme::getColour(ActiveTheme::TEXT_PRIMARY).withAlpha(0.5f);
+    } else if (!magda::MCPClient::canStartServers) {
+        // Enabled in settings, but nothing can start it here: green would promise a check.
+        text = "Faust MCP unavailable on Windows";
+        colour = ActiveTheme::getColour(ActiveTheme::STATUS_WARNING);
     } else if (mcpRunning_) {
         text = "Faust MCP connected";
         colour = juce::Colours::limegreen;

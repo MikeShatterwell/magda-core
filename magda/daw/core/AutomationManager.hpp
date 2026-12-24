@@ -522,9 +522,15 @@ class AutomationManager : public TrackManagerListener {
      * @brief Insert a lane at a specific index (used by undo after delete)
      *
      * Out-of-range indices clamp to the end, matching restoreLane's push_back
-     * semantics. Fires lanesChanged so listeners rebuild.
+     * semantics. Fires lanesChanged so listeners rebuild. False, with nothing
+     * inserted, when the target already has a lane: one target has one lane.
      */
-    void insertLaneAt(AutomationLaneInfo& lane, size_t index);
+    bool insertLaneAt(AutomationLaneInfo& lane, size_t index);
+
+    /// Put a removed point back unchanged, id included, so history steps that name it
+    /// still find it. False when the lane or clip is gone or the id is already there.
+    bool restorePoint(AutomationLaneId laneId, const AutomationPoint& point);
+    bool restorePointInClip(AutomationClipId clipId, const AutomationPoint& point);
 
     /**
      * @brief Restore a clip from deserialized data (project load)
@@ -538,6 +544,13 @@ class AutomationManager : public TrackManagerListener {
      * @brief Update ID counters to avoid collisions after restoring lanes/clips
      */
     void refreshIdCountersFromLanes();
+
+    /// Take the lanes @p gone accepts out of the project and keep them aside: a
+    /// lane leaves with the track, device or rack it automates.
+    void detachLanes(const std::function<bool(const AutomationTarget&)>& gone);
+    /// Put the detached lanes @p back accepts where they stood, ids and clips intact.
+    void reattachLanes(const std::function<bool(const AutomationTarget&)>& back);
+    void discardDetachedLanes();
 
     // ========================================================================
     // TrackManagerListener - Updates automation when faders move
@@ -591,6 +604,14 @@ class AutomationManager : public TrackManagerListener {
 
     std::vector<AutomationLaneInfo> lanes_;
     std::vector<AutomationClipInfo> clips_;
+
+    struct DetachedLane {
+        AutomationLaneInfo lane;
+        size_t index = 0;
+        std::vector<AutomationClipInfo> clips;
+    };
+    std::vector<DetachedLane> detachedLanes_;
+
     juce::ListenerList<AutomationManagerListener> listeners_;
 
     bool playbackActive_ = false;

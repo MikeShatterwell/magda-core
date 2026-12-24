@@ -20,6 +20,7 @@
 #include "../../interaction/TouchErase.hpp"
 #include "../../utils/SelectionPolicy.hpp"
 #include "../../windows/CommandIDs.hpp"
+#include "MenuNotes.hpp"
 #include "MidiEditTool.hpp"
 #include "MidiEditorKey.hpp"
 #include "PhaseMarker.hpp"
@@ -55,6 +56,11 @@ double timelineLengthBeats(const ClipInfo& clip, double bpm) {
 
 double timelineEndBeats(const ClipInfo& clip, double bpm) {
     return clip.getEndBeats(bpm);
+}
+
+/// Menu ids that act on the notes the menu was opened on: all but Paste and the note defaults.
+bool menuItemActsOnNotes(int result) {
+    return result != 11 && result < 100;
 }
 }  // namespace
 
@@ -734,31 +740,37 @@ void PianoRollGridComponent::showGridContextMenu() {
         menu.addItem(14, "Legato", selectedIndices.size() >= 2);
         menu.addItem(15, "Slice...", !selectedIndices.empty());
 
-        menu.showMenuAsync(juce::PopupMenu::Options(), [this,
-                                                        indices = std::move(selectedIndices),
+        menu.showMenuAsync(juce::PopupMenu::Options(), [safe = juce::Component::SafePointer(this),
+                                                        this,
+                                                        notes = MenuNotes(clipId_, selectedIndices),
                                                         gridRes =
                                                             gridResolutionBeats_](int result) {
-            if (result == 0)
+            if (result == 0 || safe == nullptr)
+                return;
+            // The clip and notes the menu was opened on, not whatever is in the editor by now.
+            const ClipId clipId = notes.clipId;
+            const auto indices = notes.currentIndices();
+            if (menuItemActsOnNotes(result) && indices.empty())
                 return;
             if (result == 10 && onCopyNotes)
-                onCopyNotes(clipId_, indices);
+                onCopyNotes(clipId, indices);
             else if (result == 11 && onPasteNotes)
-                onPasteNotes(clipId_);
+                onPasteNotes(clipId);
             else if (result == 12 && onDuplicateNotes)
-                onDuplicateNotes(clipId_, indices);
+                onDuplicateNotes(clipId, indices);
             else if (result == 13 && onDeleteNotes)
-                onDeleteNotes(clipId_, indices);
+                onDeleteNotes(clipId, indices);
             else if (result == 14 && onLegatoNotes)
-                onLegatoNotes(clipId_, indices);
+                onLegatoNotes(clipId, indices);
             else if (result == 15)
-                showSliceNotesPopup(clipId_, indices);
+                showSliceNotesPopup(clipId, indices);
             else if (handleDefaultNoteMenuResult(result))
                 return;
             else if (result >= 1 && result <= 3 && onQuantizeNotes) {
                 // Current Grid
                 const QuantizeMode modes[] = {QuantizeMode::StartOnly, QuantizeMode::LengthOnly,
                                               QuantizeMode::StartAndLength};
-                onQuantizeNotes(clipId_, indices, modes[result - 1], gridRes);
+                onQuantizeNotes(clipId, indices, modes[result - 1], gridRes);
             } else if (result >= 20 && result <= 61 && onQuantizeNotes) {
                 // clang-format off
                     const double gridBeats[] = {
@@ -770,7 +782,7 @@ void PianoRollGridComponent::showGridContextMenu() {
                 const QuantizeMode modes[] = {QuantizeMode::StartOnly, QuantizeMode::LengthOnly,
                                               QuantizeMode::StartAndLength};
                 int offset = result - 20;
-                onQuantizeNotes(clipId_, indices, modes[offset % 3], gridBeats[offset / 3]);
+                onQuantizeNotes(clipId, indices, modes[offset % 3], gridBeats[offset / 3]);
             }
         });
     }
@@ -2797,9 +2809,13 @@ void PianoRollGridComponent::createNoteComponents() {
                 menu.addItem(15, "Slice...", !selectedIndices.empty());
 
                 menu.showMenuAsync(
-                    juce::PopupMenu::Options(), [this, clipId, indices = std::move(selectedIndices),
+                    juce::PopupMenu::Options(), [safe = juce::Component::SafePointer(this), this,
+                                                 clipId, notes = MenuNotes(clipId, selectedIndices),
                                                  gridRes = gridResolutionBeats_](int result) {
-                        if (result == 0)
+                        if (result == 0 || safe == nullptr)
+                            return;
+                        const auto indices = notes.currentIndices();
+                        if (menuItemActsOnNotes(result) && indices.empty())
                             return;
                         if (result == 10 && onCopyNotes)
                             onCopyNotes(clipId, indices);
@@ -3510,9 +3526,12 @@ bool PianoRollGridComponent::handleExpressionMouseDown(const juce::MouseEvent& e
         juce::PopupMenu menu;
         menu.addItem(1, "Clear Pitch Glide");
         menu.showMenuAsync(juce::PopupMenu::Options(),
-                           [this, clipId = hit->clipId, noteIndex = hit->noteIndex](int result) {
-                               if (result == 1 && onPitchExpressionChanged)
-                                   onPitchExpressionChanged(clipId, noteIndex, {});
+                           [safe = juce::Component::SafePointer(this), this,
+                            note = MenuNotes(hit->clipId, {hit->noteIndex})](int result) {
+                               if (result != 1 || safe == nullptr || !onPitchExpressionChanged)
+                                   return;
+                               for (const size_t noteIndex : note.currentIndices())
+                                   onPitchExpressionChanged(note.clipId, noteIndex, {});
                            });
         return true;
     }

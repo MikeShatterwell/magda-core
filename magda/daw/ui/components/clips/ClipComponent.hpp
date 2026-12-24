@@ -113,6 +113,9 @@ class ClipComponent : public juce::Component,
     void clearDragging() {
         isDragging_ = false;
     }
+    /// Ends a drag whose release will never arrive, putting the previewed
+    /// clips back as they were at mouse-down. True if a drag was in flight.
+    bool cancelDrag();
 
     // Callbacks
     std::function<void(ClipId, double)> onClipMoved;          // clipId, newStartTime

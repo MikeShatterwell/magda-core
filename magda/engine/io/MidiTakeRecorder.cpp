@@ -120,11 +120,14 @@ bool isMpeTake(std::span<const RecordedMidiEvent> events) {
  */
 class PassWalk {
   public:
-    /// @p beatOf gives the take-relative beat of a take position. An event up
-    /// to @p leadIn samples before the take opens is placed on its first beat.
-    /// An @p mpe take keeps a member channel's wheel on the notes held there.
-    PassWalk(std::span<const std::int64_t> edges, std::function<double(std::int64_t)> beatOf,
-             std::int64_t leadIn, bool mpe)
+    /// @p beatOf gives the beat of a take position read inside a pass: each
+    /// wrap puts the timeline back at the loop start, so a position has a beat
+    /// only against the pass it is in. An event up to @p leadIn samples before
+    /// the take opens is placed on its first beat. An @p mpe take keeps a
+    /// member channel's wheel on the notes held there.
+    using BeatOf = std::function<double(std::size_t pass, std::int64_t sample)>;
+
+    PassWalk(std::span<const std::int64_t> edges, BeatOf beatOf, std::int64_t leadIn, bool mpe)
         : edges_(edges),
           beatOf_(std::move(beatOf)),
           leadIn_(leadIn),
@@ -134,7 +137,7 @@ class PassWalk {
         passStart_.reserve(takes_.size());
 
         for (std::size_t pass = 0; pass < takes_.size(); ++pass)
-            passStart_.push_back(beatOf_(edges_[pass]));
+            passStart_.push_back(beatOf_(pass, edges_[pass]));
     }
 
     void add(const RecordedMidiEvent& event);
@@ -149,7 +152,7 @@ class PassWalk {
 
   private:
     double beatIn(std::size_t pass, std::int64_t sample) const {
-        return beatOf_(sample) - passStart_[pass];
+        return beatOf_(pass, sample) - passStart_[pass];
     }
 
     void closeNote(std::size_t pass, std::uint32_t entry, std::int64_t endSample);
@@ -160,7 +163,7 @@ class PassWalk {
     void mark(int channel, std::int64_t sample, std::vector<Point> HeldNote::*lane, Point point);
 
     std::span<const std::int64_t> edges_;
-    std::function<double(std::int64_t)> beatOf_;
+    BeatOf beatOf_;
     std::int64_t leadIn_ = 0;
     bool mpe_ = false;
     std::vector<double> passStart_;
@@ -454,6 +457,7 @@ void MidiTakeRecorder::capture(const BlockInfo& block, bool countingIn, const Lo
         openPass(block, loop);
     }
 
+    noteLoopEntry(block, loop);
     write(block, 0, block.numSamples);
     publish(block);
     arrivals_ += block.numSamples;
@@ -530,6 +534,7 @@ void MidiTakeRecorder::start(const BlockInfo& block, const LoopRange& loop, int 
 
     passOrigin_ = 0;
     passOriginBeat_ = startBeat_;
+    passOriginSeconds_ = startSeconds_;
     preview_.open(startBeat_);
 
     const auto beats = block.beats.end - block.beats.start;
@@ -583,6 +588,20 @@ void MidiTakeRecorder::writeLeadIn(const BlockInfo& block, int from) {
         preview(metadata.getMessage(), 0.0);
 }
 
+void MidiTakeRecorder::noteLoopEntry(const BlockInfo& block, const LoopRange& loop) {
+    if (startedAtLoopStart_ || numBoundaries_ > 0 || !loop.valid())
+        return;
+
+    if (block.beats.start >= loop.startBeat || block.beats.end < loop.startBeat)
+        return;
+
+    // Only noted. Whether it is a pass start is settled in finish(), by a wrap
+    // having followed: a take that never loops is one clip from where it began.
+    const auto offset = std::llround(block.offsetForBeat(loop.startBeat));
+    loopEntry_ = arrivals_ + std::clamp<std::int64_t>(offset, 0, block.numSamples);
+    loopEntryBeat_ = loop.startBeat;
+}
+
 void MidiTakeRecorder::openPass(const BlockInfo& block, const LoopRange& loop) {
     loopStartBeat_ = loop.startBeat;
     loopEndBeat_ = loop.endBeat;
@@ -595,12 +614,14 @@ void MidiTakeRecorder::openPass(const BlockInfo& block, const LoopRange& loop) {
         return;
     }
 
+    passSeconds_[numBoundaries_] = block.seconds.start;
     boundaries_[numBoundaries_++] = arrivals_;
 
     // The pass the tap draws is the pass the clip will be, so it opens on the
     // boundary that was taken: a pass end the take could not hold is two passes
     // run together for the preview as well.
     passOrigin_ = arrivals_;
+    passOriginSeconds_ = block.seconds.start;
     passOriginBeat_ = liveBeatAt(block, arrivals_);
 
     preview_.open(block.beats.start);
@@ -742,10 +763,15 @@ void MidiTakeRecorder::preview(const juce::MidiMessage& message, double beat) {
 }
 
 double MidiTakeRecorder::timeAt(std::int64_t sample) const {
-    if (sampleRate_ <= 0.0)
-        return startSeconds_;
+    return timeAt(sample, 0, startSeconds_);
+}
 
-    return startSeconds_ + (static_cast<double>(sample) / sampleRate_);
+double MidiTakeRecorder::timeAt(std::int64_t sample, std::int64_t origin,
+                                double originSeconds) const {
+    if (sampleRate_ <= 0.0)
+        return originSeconds;
+
+    return originSeconds + (static_cast<double>(sample - origin) / sampleRate_);
 }
 
 double MidiTakeRecorder::beatAt(const TempoMap& tempo, double moment) const {
@@ -753,10 +779,14 @@ double MidiTakeRecorder::beatAt(const TempoMap& tempo, double moment) const {
 }
 
 std::vector<MidiTake> MidiTakeRecorder::passesFrom(const TempoMap& tempo,
-                                                   std::span<const std::int64_t> edges) {
+                                                   std::span<const std::int64_t> edges,
+                                                   std::span<const double> opens) {
     PassWalk walk(
-        edges, [&](std::int64_t sample) { return beatAt(tempo, timeAt(sample)); }, leadInSamples_,
-        isMpeTake(sink_.events()));
+        edges,
+        [&](std::size_t pass, std::int64_t sample) {
+            return beatAt(tempo, timeAt(sample, edges[pass], opens[pass]));
+        },
+        leadInSamples_, isMpeTake(sink_.events()));
 
     for (const auto& event : sink_.events())
         walk.add(event);
@@ -785,17 +815,46 @@ RecordedMidiTake MidiTakeRecorder::finish(const TempoMap& tempo) {
 
     // Pass edges in the take's own positions: it opens at zero, every wrap
     // closes one, and the last block closes the last.
+    // Beside each, the timeline second its pass opens on (the last has none).
     std::vector<std::int64_t> edges;
-    edges.reserve(numBoundaries_ + 2);
-    edges.push_back(0);
+    std::vector<double> opens;
+    edges.reserve(numBoundaries_ + 3);
+    opens.reserve(numBoundaries_ + 3);
+
+    // A pass of no length is not a pass: the edge that closes it opens the next.
+    const auto edge = [&](std::int64_t sample, double seconds) {
+        if (!edges.empty() && sample <= edges.back()) {
+            opens.back() = seconds;
+            return;
+        }
+
+        edges.push_back(sample);
+        opens.push_back(seconds);
+    };
+
+    edge(0, startSeconds_);
+
+    // A take that rolled into the loop from before it played the loop through
+    // once before the first wrap: from the loop start on, that is a pass. Only
+    // once a pass end was reached, as placeClip: before that it is one clip.
+    auto leadIn = !startedAtLoopStart_;
+
+    if (leadIn && numBoundaries_ > 0 && end_ > boundaries_[0] && loopEntry_ >= 0 &&
+        loopEntry_ < boundaries_[0] &&
+        std::abs(loopEntryBeat_ - loopStartBeat_) <= kLoopStartTolerance) {
+        if (loopEntry_ > 0)
+            edge(loopEntry_, timeAt(loopEntry_));
+        else
+            leadIn = false;
+    }
 
     for (std::size_t at = 0; at < numBoundaries_; ++at)
-        edges.push_back(std::max(boundaries_[at], edges.back()));
+        edge(boundaries_[at], passSeconds_[at]);
 
-    edges.push_back(std::max(end_, edges.back()));
-
-    // A pass of no length is not a pass.
-    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+    if (end_ > edges.back()) {
+        edges.push_back(end_);
+        opens.push_back(0.0);
+    }
 
     if (edges.size() < 2) {
         placeClip(tempo, result_);
@@ -804,11 +863,13 @@ RecordedMidiTake MidiTakeRecorder::finish(const TempoMap& tempo) {
 
     // A first pass that did not begin on the loop start is a lead-in: MidiTake
     // has no offset of its own, so it cannot share the clip start.
-    if (edges.size() > 2 && !startedAtLoopStart_)
+    if (edges.size() > 2 && leadIn) {
         edges.erase(edges.begin());
+        opens.erase(opens.begin());
+    }
 
     const auto numPasses = edges.size() - 1;
-    auto takes = passesFrom(tempo, edges);
+    auto takes = passesFrom(tempo, edges, opens);
 
     std::vector<std::int64_t> lengths;
     lengths.reserve(numPasses);

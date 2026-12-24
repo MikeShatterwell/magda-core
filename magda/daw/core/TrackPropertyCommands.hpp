@@ -4,7 +4,9 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <utility>
+#include <vector>
 
 #include "TrackManager.hpp"
 #include "UndoManager.hpp"
@@ -356,7 +358,8 @@ class GroupTracksCommand : public UndoableCommand {
         : trackIds_(std::move(trackIds)), name_(std::move(name)) {}
 
     void execute() override {
-        groupId_ = TrackManager::getInstance().groupTracks(trackIds_, name_);
+        // A redo asks for the id the first run made, so later steps still name the group.
+        groupId_ = TrackManager::getInstance().groupTracks(trackIds_, name_, groupId_);
     }
     void undo() override {
         if (groupId_ != INVALID_TRACK_ID)
@@ -376,25 +379,43 @@ class GroupTracksCommand : public UndoableCommand {
 };
 
 /**
- * @brief Command for ungrouping a group track. Undo re-groups the children.
+ * @brief Command for ungrouping a group track. Undo puts the same group back:
+ * its id, devices, mix and colour, around the same children, however many.
  */
 class UngroupTrackCommand : public UndoableCommand {
   public:
     explicit UngroupTrackCommand(TrackId groupId) : ungroupTarget_(groupId) {
-        if (const auto* group = TrackManager::getInstance().getTrack(groupId)) {
-            name_ = group->name;
+        if (const auto* group = TrackManager::getInstance().getTrack(groupId))
             children_ = group->childIds;
-        }
     }
 
     void execute() override {
-        TrackManager::getInstance().ungroupTrack(ungroupTarget_);
+        auto& tracks = TrackManager::getInstance();
+        group_.reset();
+        const auto* group = tracks.getTrack(ungroupTarget_);
+        if (group == nullptr || !group->isGroup() || group->childIds.empty())
+            return;
+
+        // Before ungrouping, which deletes the group and reroutes what pointed at it.
+        group_ = *group;
+        position_ = tracks.restorePositionOf(ungroupTarget_);
+        routing_ = tracks.externalRoutingInto({ungroupTarget_});
+        childOutputs_.clear();
+        for (auto childId : group->childIds)
+            if (const auto* child = tracks.getTrack(childId))
+                childOutputs_.emplace_back(childId, child->audioOutputDevice);
+
+        tracks.ungroupTrack(ungroupTarget_);
     }
     void undo() override {
-        if (children_.size() >= 2) {
-            // Re-group the children; track the new group so redo ungroups it.
-            ungroupTarget_ = TrackManager::getInstance().groupTracks(children_, name_);
-        }
+        if (!group_)
+            return;
+        auto& tracks = TrackManager::getInstance();
+        TrackManager::BatchScope batch;
+        tracks.restoreGroupTrack(*group_, position_);
+        tracks.restoreExternalRouting(routing_);
+        for (const auto& [childId, output] : childOutputs_)
+            tracks.setTrackAudioOutput(childId, output);
     }
     juce::String getDescription() const override {
         return "Ungroup Track";
@@ -407,8 +428,11 @@ class UngroupTrackCommand : public UndoableCommand {
 
   private:
     TrackId ungroupTarget_;
-    juce::String name_;
     std::vector<TrackId> children_;
+    std::optional<TrackInfo> group_;
+    TrackRestorePosition position_;
+    ExternalTrackRouting routing_;
+    std::vector<std::pair<TrackId, juce::String>> childOutputs_;
 };
 
 /**

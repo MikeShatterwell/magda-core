@@ -2809,10 +2809,20 @@ class PathsPage : public juce::Component {
         const juce::Component::SafePointer<PathsPage> self(this);
         juce::Thread::launch([self, presetsRoot]() {
             auto& ctx = magda::media::MediaDbContext::getInstance();
-            magda::media::PresetDbIndexer indexer(ctx.db());
-            const auto stats = indexer.indexAll(presetsRoot);
+            magda::media::PresetDbIndexer::Stats stats;
+            juce::String error;
+            try {
+                // Its own connection: SQLite is built so one may not be used from two threads.
+                magda::media::MediaDatabase bgDb(ctx.dbPath());
+                magda::media::PresetDbIndexer indexer(bgDb);
+                stats = indexer.indexAll(presetsRoot);
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
             ctx.bumpMediaRevision();
-            juce::MessageManager::callAsync([self, stats]() {
+            juce::MessageManager::callAsync([self, stats, error]() {
+                if (error.isNotEmpty())
+                    juce::Logger::writeToLog("[indexPresets] failed: " + error);
                 if (auto* page = self.getComponent()) {
                     page->indexPresetsButton_.setEnabled(true);
                     page->indexPresetsButton_.setButtonText("Index presets");

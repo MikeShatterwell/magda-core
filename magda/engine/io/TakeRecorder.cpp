@@ -22,9 +22,14 @@ RenderContext fileContext(const RenderContext& context, const TakeRecorderSettin
             .numChannels = takeChannels(settings)};
 }
 
-RecordStreamSettings queueFor(const TakeRecorderSettings& settings) {
+RecordStreamSettings queueFor(const TakeRecorderSettings& settings, const RenderContext& context) {
     auto queue = settings.stream;
     queue.numChannels = takeChannels(settings);
+
+    // Capped at a minute of 384 kHz, which keeps the count an int.
+    const auto wanted = std::max(0.0, settings.queueSeconds * context.sampleRate);
+    const auto timed = std::min(wanted, 23040000.0);
+    queue.capacitySamples = std::max(queue.capacitySamples, static_cast<int>(std::ceil(timed)));
     return queue;
 }
 
@@ -46,7 +51,7 @@ TakeRecorder::TakeRecorder(const LiveInputFeed& feed, const RenderContext& conte
     : settings_(std::move(settings)),
       input_(feed, settings_.channels, settings_.latencySamples),
       sink_(settings_.directory, settings_.name, settings_.file, fileContext(context, settings_)),
-      stream_(sink_, queueFor(settings_)),
+      stream_(sink_, queueFor(settings_, context)),
       tap_(tap) {
     scratch_.setSize(takeChannels(settings_), std::max(1, context.maxBlockSize), false, true,
                      false);
@@ -96,6 +101,7 @@ void TakeRecorder::capture(const BlockInfo& block, bool countingIn, const LoopRa
         openPass(block, loop);
     }
 
+    noteLoopEntry(block, loop);
     write(block, 0, block.numSamples);
 
     // Timeline the take has covered, which is what a pass boundary is counted
@@ -184,6 +190,20 @@ void TakeRecorder::start(const BlockInfo& block, const LoopRange& loop, int from
         written_ += padded;
         captured_.store(written_, std::memory_order_relaxed);
     }
+}
+
+void TakeRecorder::noteLoopEntry(const BlockInfo& block, const LoopRange& loop) {
+    if (startedAtLoopStart_ || firstBoundary_ >= 0 || !loop.valid())
+        return;
+
+    if (block.beats.start >= loop.startBeat || block.beats.end < loop.startBeat)
+        return;
+
+    // Only noted. Whether it is a pass start is settled in finish(), by a wrap
+    // having followed: a boundary named here would cut a take that never loops.
+    const auto offset = std::llround(block.offsetForBeat(loop.startBeat));
+    loopEntry_ = arrivals_ + std::clamp<std::int64_t>(offset, 0, block.numSamples);
+    loopEntryBeat_ = loop.startBeat;
 }
 
 void TakeRecorder::openPass(const BlockInfo& block, const LoopRange& loop) {
@@ -359,18 +379,36 @@ RecordedTake TakeRecorder::finish() {
 
     auto passes = sink_.passes();
 
+    auto stored = std::int64_t{0};
+    for (const auto& pass : passes)
+        stored += pass.samples;
+
+    result_.samplesUnwritten = std::max<std::int64_t>(0, written_ - stored);
+
     // A first pass that did not begin on the loop start is a lead-in: with no
     // offset of its own it cannot share the clip start the others do, and a
     // wrap having happened at all is what makes it a lead-in rather than the
     // whole recording.
     auto headPadding = static_cast<std::int64_t>(pad_.getNumSamples());
 
-    if (passes.size() > 1 && !startedAtLoopStart_) {
-        passes.front().file.deleteFile();
-        passes = passes.subspan(1);
+    // A take that rolled into the loop from before it played the loop through
+    // once in that first file: from the loop start on, it is a pass.
+    const auto enteredLoop =
+        loopEntry_ >= 0 && std::abs(loopEntryBeat_ - loopStartBeat_) <= kLoopStartTolerance;
 
-        // The padding went with the pass it was at the head of.
-        headPadding = 0;
+    if (passes.size() > 1 && !startedAtLoopStart_) {
+        if (enteredLoop && (loopEntry_ == 0 || sink_.cutLeadIn(loopEntry_))) {
+            passes = sink_.passes();
+        } else {
+            // A run of the loop that could not be cut out stays on disk.
+            if (!enteredLoop)
+                passes.front().file.deleteFile();
+
+            passes = passes.subspan(1);
+
+            // The padding went with the pass it was at the head of.
+            headPadding = 0;
+        }
     }
 
     if (!passes.empty()) {

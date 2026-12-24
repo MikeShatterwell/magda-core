@@ -600,6 +600,10 @@ class ProjectManager {
     int undoableMutationDepth_ = 0;
     std::uint64_t mutationRevision_ = 0;
     std::uint64_t projectGeneration_ = 0;
+    /// A temp media folder a save could not empty, and the project it belongs to: the next
+    /// save of that project tries the move again.
+    juce::File unmovedMediaDir_;
+    std::uint64_t unmovedMediaGeneration_ = 0;
     bool interactiveRecoveryAllowedForCurrentOpen_ = true;
 
     /// Held rather than inherited, and made only when autosave starts: a
@@ -670,9 +674,10 @@ class ProjectManager {
 
     /**
      * @brief Migrate media files from old directory to new, updating clip paths
+     * @return How many files of a temp media folder could not be moved and stay in it.
      */
-    static void migrateMediaFiles(const juce::File& oldDir, const juce::File& newDir,
-                                  MediaTransfer transfer);
+    static int migrateMediaFiles(const juce::File& oldDir, const juce::File& newDir,
+                                 MediaTransfer transfer);
 
     /**
      * @brief Fold the media roots retired by #2170 into the surviving three.
