@@ -35,6 +35,7 @@ impl Workspace {
         self.page = page;
         self.slots.back = None;
         self.rack.panel = Default::default();
+        self.kit.open = false;
         self.rebuild = true;
         self.scroll = 0;
         self.timeline_ui.wheel_remainder = 0.;
@@ -179,6 +180,7 @@ impl Workspace {
                 self.rebuild = true;
             }
             Devices if self.rack.panel.open => self.panel_scroll(step(dy).signum()),
+            Devices if self.kit.open => self.kit_wheel(x as i32, step(dy)),
             Devices if side => {
                 self.side_scroll =
                     (self.side_scroll + step(dy)).clamp(0, (self.rack_count() as i32 - 1).max(0))
@@ -264,6 +266,14 @@ impl Workspace {
     }
     fn key(&mut self, e: &V) -> V {
         let key = s(&e["key"]).to_lowercase();
+        if self.kit_shown()
+            && self.editing.is_none()
+            && self.context.is_none()
+            && self.route.is_null()
+            && let Some(reply) = self.kit_key(e, &key)
+        {
+            return reply;
+        }
         if key == "escape"
             && self.page == Arrange
             && self.tool() != 0
@@ -838,6 +848,9 @@ impl Workspace {
         }
         match kind {
             "key" => return self.key(e),
+            "drop" if self.kit_shown() && self.editing.is_none() && self.context.is_none() => {
+                return self.kit_drop(e);
+            }
             "drop"
                 if self.page == Devices
                     && self.rack.panel.map.open
@@ -894,6 +907,9 @@ impl Workspace {
                     self.nav.drag = Some((x, y, yes(&e["shift"])));
                     self.notes.free = yes(&e["ctrl"]);
                     if self.roll_drag(x, y, yes(&e["shift"])) {
+                        return V::Null;
+                    }
+                    if self.kit_shown() && self.kit_drag(x, y, yes(&e["shift"])) {
                         return V::Null;
                     }
                 }
@@ -961,7 +977,9 @@ impl Workspace {
                         }
                         return V::Null;
                     }
-                    if what == "param" && (self.rack.panel.open || self.page != Devices) {
+                    if what == "param"
+                        && (self.rack.panel.open || self.kit.open || self.page != Devices)
+                    {
                         self.rack.panel.draft = self
                             .drag_value(k as usize, (x - p.x) - (y - p.y), yes(&e["shift"]))
                             .map(|v| (k as usize, v));
@@ -1154,6 +1172,9 @@ impl Workspace {
                 let edge = self.edge(what, k, x);
                 self.press = Some(self.pressed(target, edge, e));
                 self.roll_down(x, y, false);
+                if self.kit_shown() {
+                    self.kit_down();
+                }
                 self.grab_playhead(yes(&e["shift"]));
             }
             "up" => {
@@ -1607,6 +1628,7 @@ impl Workspace {
                 let value = self.mix_drag(&p, x, y, shift);
                 return op("workspace.mix", json!({(field):value}));
             }
+            _ if what.starts_with("kit") => return self.kit_release(&p, x, y, shift),
             "device" => return self.release_slot(&p, x, y),
             "track" if self.page == Arrange && (p.ctrl || shift) => {
                 self.pick_track(k, shift);
@@ -1920,6 +1942,9 @@ impl Workspace {
         }
         if what.starts_with("panel") {
             return self.panel_action(what, k as usize);
+        }
+        if what.starts_with("kit") {
+            return self.kit_action(what, k);
         }
         if what.starts_with("rack") {
             return self.rack_action(what, k as usize);
@@ -2461,6 +2486,7 @@ impl Workspace {
                 }
                 self.status = "Select a track with an instrument.".into();
             }
+            "open" if self.is_grid(d) => return self.kit_open(k as usize, None),
             "open" if d["format"] == "internal" => {
                 let from = self.page;
                 if from != Devices {
@@ -2481,6 +2507,7 @@ impl Workspace {
             "device" => {
                 self.graph = Default::default();
                 self.catalog = V::Null;
+                self.kit.open = false;
                 self.rack = Default::default();
                 self.side_scroll = 0;
                 self.slots.page = 0;

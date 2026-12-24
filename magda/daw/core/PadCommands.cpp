@@ -5,8 +5,10 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include <map>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "../engine/PluginService.hpp"
 #include "DrumGridPads.hpp"
@@ -50,6 +52,37 @@ void restoreChannelMix(const std::vector<EditPadsCommand::ChannelMix>& mixes) {
     }
 }
 
+/// Puts @p pads back. A device that stays keeps its running instance, so it is
+/// handed whatever state the snapshot gave back to it, such as its sample.
+void restorePads(const ChainNodePath& gridPath, const PadRack& pads) {
+    auto& tm = TrackManager::getInstance();
+    std::map<DeviceId, juce::String> before;
+    if (const auto* live = tm.getPads(gridPath))
+        for (const auto& chain : live->chains)
+            for (const auto& element : chain.elements)
+                if (isDevice(element))
+                    before[getDevice(element).id] = getDevice(element).pluginState;
+
+    tm.setPads(gridPath, pads);
+
+    const auto* live = tm.getPads(gridPath);
+    if (live == nullptr)
+        return;
+    std::vector<ChainNodePath> changed;
+    for (const auto& chain : live->chains)
+        for (const auto& element : chain.elements) {
+            if (!isDevice(element) || getDevice(element).format != PluginFormat::Internal)
+                continue;
+            const auto& device = getDevice(element);
+            if (const auto was = before.find(device.id);
+                was != before.end() && was->second != device.pluginState)
+                changed.push_back(
+                    TrackManager::padChainPath(gridPath, chain.id).withDevice(device.id));
+        }
+    for (const auto& path : changed)
+        PluginService::getInstance().projectAuthoredStateAt(path);
+}
+
 /// A pad's level in dB or its pan, from its channel once it has one.
 float padFaderValue(const ChainNodePath& gridPath, int padIndex,
                     SetPadFaderCommand::Target target) {
@@ -79,7 +112,7 @@ void EditPadsCommand::execute() {
     // would silently do nothing. Restoring the snapshot brings the ids back
     // with it.
     if (executed_) {
-        tm.setPads(gridPath_, padsAfter_);
+        restorePads(gridPath_, padsAfter_);
         restoreChannelMix(mixAfter_);
         return;
     }
@@ -104,7 +137,7 @@ void EditPadsCommand::undo() {
     if (!executed_)
         return;
 
-    TrackManager::getInstance().setPads(gridPath_, padsBefore_);
+    restorePads(gridPath_, padsBefore_);
     restoreChannelMix(mixBefore_);
 }
 

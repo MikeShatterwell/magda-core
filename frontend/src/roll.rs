@@ -612,7 +612,10 @@ impl Workspace {
     }
 
     /// What should be sounding now: a held key, or the note being edited.
-    fn sounding(&self) -> Vec<(i64, i64)> {
+    pub(super) fn sounding(&self) -> Vec<(i64, i64)> {
+        if self.kit_shown() {
+            return self.kit_sounding();
+        }
         if self.page != Notes {
             return vec![];
         }
@@ -666,8 +669,14 @@ impl Workspace {
     /// Tell the host when the held notes change. It keeps no other state.
     pub(super) fn hear(&mut self, response: &mut V) {
         let now = self.sounding();
-        if now != self.notes.heard.held {
-            response["audition"] = json!({"trackId":self.clip()["trackId"],"notes":now});
+        let again = std::mem::take(&mut self.kit.again) && !now.is_empty();
+        if now != self.notes.heard.held || again {
+            let track = if self.kit_shown() {
+                self.kit_track()
+            } else {
+                &self.clip()["trackId"]
+            };
+            response["audition"] = json!({"trackId":track,"notes":now,"again":again});
             if self.page == Notes {
                 self.rebuild = true;
             }
@@ -685,7 +694,8 @@ impl Workspace {
             "lane" if self.page == Arrange && self.tool() == 0 && self.on_playhead(x, 4.) => {
                 "sides"
             }
-            "stretch" => "sides",
+            "stretch" | "kitStart" | "kitEnd" => "sides",
+            "kitPad" | "kitRow" | "kitPlay" => "hand",
             "heightTrack" | "heightAuto" | "sizeBottom" => "rows",
             "sizeLeft" | "sizeRight" => "sides",
             "pitch" | "note" if self.page == Notes && self.tool() >= 2 => "cross",

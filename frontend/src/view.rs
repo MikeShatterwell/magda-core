@@ -582,6 +582,7 @@ impl Workspace {
      Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
      Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
      Devices if self.rack.panel.open=>"Double-click a control to reset it.",
+     Devices if self.kit.open=>"Click a pad, then a sample. Drag a sample onto any pad. Up and Down step through the folder.",
      Devices=>"Double-click a device to open it. Drag to reorder. Right-click for more. Delete removes it.",
      Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",
      Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
@@ -2748,6 +2749,9 @@ impl Workspace {
     fn devices(&self, b: &mut PageMarkup) {
         if self.rack.panel.open {
             return self.draw_panel(b);
+        }
+        if self.kit.open {
+            return self.draw_kit(b);
         }
         let mid = (self.w * 44 / 100).max(346);
         let right = self.w - mid - 24;

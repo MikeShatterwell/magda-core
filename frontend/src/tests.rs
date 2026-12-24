@@ -39,7 +39,7 @@ fn ui() -> Workspace {
     a.event(json!({"kind":"size","width":1280,"height":760}));
     a
 }
-fn center(a: &Workspace, name: &str) -> (i32, i32) {
+pub(super) fn center(a: &Workspace, name: &str) -> (i32, i32) {
     let k = a
         .doc
         .element_by_id(name)
@@ -49,7 +49,7 @@ fn center(a: &Workspace, name: &str) -> (i32, i32) {
     assert_eq!(a.target(p.0 as f64, p.1 as f64), name);
     p
 }
-fn gesture(a: &mut Workspace, (x, y): (i32, i32), dx: i32, dy: i32, count: i32) -> V {
+pub(super) fn gesture(a: &mut Workspace, (x, y): (i32, i32), dx: i32, dy: i32, count: i32) -> V {
     a.event(json!({"kind":"down","x":x,"y":y,"count":count}));
     if dx != 0 || dy != 0 {
         a.event(json!({"kind":"drag","x":x+dx,"y":y+dy}));
@@ -70,7 +70,7 @@ fn settle(a: &mut Workspace) {
     data["kind"] = json!("snapshot");
     a.event(data);
 }
-fn click(a: &mut Workspace, name: &str) -> V {
+pub(super) fn click(a: &mut Workspace, name: &str) -> V {
     // Views and tools open from the frame around a view, which has no buttons here.
     if a.doc.element_by_id(name).is_none()
         && matches!(
@@ -121,7 +121,7 @@ fn render_views() {
     }
     check_frame(&mut a, "SmallPage");
 }
-fn check_frame(a: &mut Workspace, name: &str) {
+pub(super) fn check_frame(a: &mut Workspace, name: &str) {
     let diagnostics = a.doc.diagnostics();
     assert!(diagnostics.is_empty(), "{:?}", diagnostics.first());
     let mut rgba = a.render().unwrap().to_vec();
@@ -951,25 +951,6 @@ fn panels_share_arrangement_geometry() {
     assert_eq!(a.page, Mix);
     assert!(a.docks.detached);
 }
-#[test]
-fn drum_grid_keeps_existing_pad_indices() {
-    let mut a = ui();
-    let mut snap = example();
-    snap["pads"] = json!([{"gridPath":snap["devices"][0]["devicePath"],"index":17,"name":"Ride","populated":true,"levelDb":-5,"muted":false,"solo":true}]);
-    a.event(snap);
-    click(&mut a, "page5");
-    click(&mut a, "device0");
-    click(&mut a, "rackTab3");
-    click(&mut a, "rackPadPage1");
-    click(&mut a, "rackPad17");
-    check_frame(&mut a, "Pads");
-    assert_eq!(
-        click(&mut a, "rackMute")["args"],
-        json!({"gridPath":a.device,"padIndex":17,"muted":true})
-    );
-    assert_eq!(click(&mut a, "rackLevel1")["args"]["levelDb"], -4.);
-}
-
 #[test]
 fn samples_preview_filter_and_insert() {
     let mut a = ui();

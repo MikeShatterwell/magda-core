@@ -9,8 +9,6 @@ pub(super) struct Rack {
     pub data: V,
     pub source: usize,
     pub param: usize,
-    pub pad: usize,
-    pub pad_page: usize,
 }
 impl Workspace {
     pub(super) fn rack_count(&self) -> usize {
@@ -22,12 +20,6 @@ impl Workspace {
             2 => rows(&self.model["tracks"]).len(),
             _ => rows(&self.params).len(),
         }
-    }
-    fn pad(&self, k: usize) -> &V {
-        rows(&self.model["pads"])
-            .iter()
-            .find(|v| v["gridPath"] == self.device && v["index"] == k)
-            .unwrap_or(&V::Null)
     }
     pub(super) fn param_value(&self, k: usize, value: f64) -> V {
         let p = &self.params[k];
@@ -51,6 +43,11 @@ impl Workspace {
         let path = &self.device;
         let mut side = json!({"ownerPath":path});
         match what {
+            "rackTab" if k == 3 => {
+                return self
+                    .selected_device()
+                    .map_or(V::Null, |i| self.kit_open(i, None));
+            }
             "rackTab" => {
                 self.side_scroll = 0;
                 self.rack.tab = k;
@@ -130,37 +127,6 @@ impl Workspace {
                         .min(n(&d["gainDbMax"]))
                 )
             }
-            "rackPadPage" => {
-                self.rack.pad_page = k;
-                self.rack.pad = k * 16;
-            }
-            "rackPad" => self.rack.pad = k,
-            "rackCreate" => {
-                return op(
-                    "pads.create",
-                    json!({"gridPath":path,"padIndex":self.rack.pad}),
-                );
-            }
-            "rackMute" | "rackSolo" | "rackBypass" | "rackLevel" | "rackPan" => {
-                let pad = self.pad(self.rack.pad);
-                let (key, value) = match what {
-                    "rackMute" => ("muted", json!(!yes(&pad["muted"]))),
-                    "rackSolo" => ("solo", json!(!yes(&pad["solo"]))),
-                    "rackBypass" => ("bypassed", json!(!yes(&pad["bypassed"]))),
-                    "rackLevel" => (
-                        "levelDb",
-                        json!((n(&pad["levelDb"]) + if k == 0 { -1. } else { 1. }).clamp(-60., 6.)),
-                    ),
-                    _ => (
-                        "pan",
-                        json!((n(&pad["pan"]) + if k == 0 { -0.05 } else { 0.05 }).clamp(-1., 1.)),
-                    ),
-                };
-                return op(
-                    "pads.update",
-                    json!({"gridPath":path,"padIndex":self.rack.pad,(key):value}),
-                );
-            }
             _ => {}
         }
         if side.as_object().unwrap().len() > 1 {
@@ -179,10 +145,10 @@ impl Workspace {
             self.device_starter(b, x, y + 50, w);
             return;
         } else {
-            let have_pads = rows(&self.model["pads"])
-                .iter()
-                .any(|v| v["gridPath"] == self.device);
-            let count = if have_pads { 4 } else { 3 };
+            let grid = self
+                .selected_device()
+                .is_some_and(|i| self.is_grid(&self.model["devices"][i]));
+            let count = if grid { 4 } else { 3 };
             let stride = (w + 4) / count;
             for (i, name) in ["Controls", "Presets", "Sidechain", "Pads"]
                 .iter()
@@ -230,86 +196,6 @@ impl Workspace {
                 );
                 y += 35;
             }
-        }
-        if tab == 3 {
-            let width = (w + 4) / 4;
-            for i in 0..4 {
-                b.button(
-                    &format!("rackPadPage{i}"),
-                    (x + i * width, y, width - 4, 26),
-                    &format!("Page {}", i + 1),
-                    self.rack.pad_page == i as usize,
-                );
-            }
-            y += 33;
-            let height = ((self.h - y - 122) / 4).clamp(25, 72);
-            for i in 0..16 {
-                let index = self.rack.pad_page * 16 + i;
-                let pad = self.pad(index);
-                let title = if s(&pad["name"]).is_empty() {
-                    format!("Note {}", index + 24)
-                } else {
-                    s(&pad["name"]).into()
-                };
-                let class = if self.rack.pad == index {
-                    "hot"
-                } else if yes(&pad["populated"]) {
-                    "lit"
-                } else {
-                    "control"
-                };
-                b.add(
-                    &format!("rackPad{index}"),
-                    class,
-                    (
-                        x + i as i32 % 4 * width,
-                        y + (3 - i as i32 / 4) * height,
-                        width - 4,
-                        height - 4,
-                    ),
-                    &title,
-                    "",
-                );
-            }
-            y += height * 4 + 5;
-            let pad = self.pad(self.rack.pad);
-            if !yes(&pad["populated"]) {
-                b.button("rackCreate", (x, y, w, 30), "Create pad chain", false);
-                return;
-            }
-            for (i, (key, title, field)) in [
-                ("rackMute", "Mute", "muted"),
-                ("rackSolo", "Solo", "solo"),
-                ("rackBypass", "Bypass", "bypassed"),
-            ]
-            .iter()
-            .enumerate()
-            {
-                b.button(
-                    key,
-                    (x + i as i32 * w / 3, y, w / 3 - 4, 28),
-                    title,
-                    yes(&pad[*field]),
-                );
-            }
-            for (i, (key, label)) in [
-                ("rackLevel", format!("{:.1} dB", n(&pad["levelDb"]))),
-                ("rackPan", format!("Pan {:.0}", 100. * n(&pad["pan"]))),
-            ]
-            .iter()
-            .enumerate()
-            {
-                let l = x + i as i32 * w / 2;
-                b.button(&format!("{key}0"), (l, y + 35, 28, 28), "-", false);
-                b.text("control", (l + 30, y + 35, w / 2 - 64, 28), label);
-                b.button(
-                    &format!("{key}1"),
-                    (l + w / 2 - 32, y + 35, 28, 28),
-                    "+",
-                    false,
-                );
-            }
-            return;
         }
         if tab == 2 {
             let kinds = rows(&d["supportedTypes"]);

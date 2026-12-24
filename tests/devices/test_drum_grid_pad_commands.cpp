@@ -7,6 +7,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include "TestAudioEngine.hpp"
 #include "magda/daw/core/ClipManager.hpp"
 #include "magda/daw/core/ControlTarget.hpp"
 #include "magda/daw/core/DrumGridPads.hpp"
@@ -17,6 +18,7 @@
 #include "magda/daw/core/TrackCommands.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/core/UndoManager.hpp"
+#include "magda/daw/engine/PluginService.hpp"
 
 using namespace magda;
 
@@ -704,6 +706,60 @@ TEST_CASE("A pad edit is one undo step", "[drumgrid][pads][commands][undo]") {
     REQUIRE(undo.redo());
     CHECK(tm.getPadChannel(gridPath, padIndex)->muted);
     CHECK(getDevice(tm.getPad(gridPath, padIndex)->elements[0]).id == voiceId);
+}
+
+namespace {
+/// Records which devices the model's state was handed to.
+class ProjectingEngine final : public magda::test::TestAudioEngine, public PluginStateProvider {
+  public:
+    std::shared_ptr<daw::audio::MagdaDevice> renderedDevice(const ChainNodePath&) const override {
+        return nullptr;
+    }
+    void projectAuthoredStateAt(const ChainNodePath& path) override {
+        projected.push_back(path);
+    }
+    void captureAllPluginStates() override {}
+    void capturePluginStateAt(const ChainNodePath&) override {}
+    void applyPluginStateAt(const ChainNodePath&) override {}
+
+    std::vector<ChainNodePath> projected;
+};
+}  // namespace
+
+TEST_CASE("Undoing a pad edit hands a kept device its old state",
+          "[drumgrid][pads][commands][undo]") {
+    resetState();
+    auto& tm = TrackManager::getInstance();
+    auto& undo = UndoManager::getInstance();
+    const auto trackId = tm.createTrack("Drums");
+    const auto gridPath =
+        ChainNodePath::topLevelDevice(trackId, tm.addDeviceToTrack(trackId, drumGridDevice()));
+    tm.setPadDevice(gridPath, 0, padVoice("Kick"));
+    tm.setPadDevice(gridPath, 1, padVoice("Snare"));
+    const auto* pad = tm.getPad(gridPath, 0);
+    REQUIRE(pad != nullptr);
+    const auto voice = TrackManager::padChainPath(gridPath, pad->id)
+                           .withDevice(getDevice(pad->elements.front()).id);
+    const auto original = tm.getDeviceInChainByPath(voice)->pluginState;
+
+    ProjectingEngine engine;
+    auto* const previous = tm.getAudioEngine();
+    tm.setAudioEngine(&engine);
+    editPads(gridPath, "Change Pad Sample",
+             [&] { tm.getDeviceInChainByPath(voice)->pluginState = "changed"; });
+
+    engine.projected.clear();
+    REQUIRE(undo.undo());
+    CHECK(tm.getDeviceInChainByPath(voice)->pluginState == original);
+    // Only the device that changed: the snare is left ringing.
+    REQUIRE(engine.projected.size() == 1);
+    CHECK(engine.projected.front() == voice);
+
+    engine.projected.clear();
+    REQUIRE(undo.redo());
+    CHECK(tm.getDeviceInChainByPath(voice)->pluginState == "changed");
+    CHECK(engine.projected.size() == 1);
+    tm.setAudioEngine(previous);
 }
 
 TEST_CASE("A pad device resolves through the generic path lookup", "[drumgrid][pads][commands]") {

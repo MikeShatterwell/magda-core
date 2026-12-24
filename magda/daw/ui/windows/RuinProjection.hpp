@@ -120,8 +120,8 @@ struct Shared {
     juce::var graph, lanes, automationClips;
     Topics::Stamp clipsAt, devicesAt, automationAt;
     std::map<juce::String, juce::String> pictures;
-    bool pendingPeaks = false, clipsDue = false, devicesDue = false;
-    double peaksAt = 0;
+    bool pendingPeaks = false, pendingPads = false, clipsDue = false, devicesDue = false;
+    double peaksAt = 0, padsAt = 0;
     std::uint64_t build = 0, devicesBuild = 0;
     // Set when the model changed with no revision or topic to show for it.
     bool stale = true;
@@ -168,6 +168,14 @@ struct Shared {
             return false;
         peaksAt = now;
         clipsDue = true;
+        return true;
+    }
+    // Pad files a time-boxed pass left unread are read on a later one.
+    bool retryPads(double now) {
+        if (!pendingPads || devicesDue || now - padsAt < 1000.0)
+            return false;
+        padsAt = now;
+        devicesDue = true;
         return true;
     }
 

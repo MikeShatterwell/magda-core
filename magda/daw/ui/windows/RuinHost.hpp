@@ -41,6 +41,7 @@
 #include "RuinMaster.hpp"
 #include "RuinMedia.hpp"
 #include "RuinModels.hpp"
+#include "RuinPads.hpp"
 #include "RuinParameters.hpp"
 #include "RuinPattern.hpp"
 #include "RuinPlugins.hpp"
@@ -379,6 +380,7 @@ class RuinHost final : public juce::Component,
     ruin_sampler::Map samplerMap;
     // Guards pattern edits against the device rows of the shared projection.
     std::shared_ptr<ruin_pattern::Editor> patterns = std::make_shared<ruin_pattern::Editor>();
+    std::shared_ptr<ruin_pads::Samples> padSamples = std::make_shared<ruin_pads::Samples>();
     ruin_access::Tree accessibility;
     bool accessibilityDirty = true;
     int accessibilityTick = 0;
@@ -786,7 +788,8 @@ class RuinHost final : public juce::Component,
         const TrackId track =
             wanted["trackId"].isInt() ? static_cast<int>(wanted["trackId"]) : INVALID_TRACK_ID;
         std::erase_if(heldNotes, [&](int pitch) {
-            if (track == heldTrack && notes.contains(pitch))
+            // A pad struck again starts over.
+            if (track == heldTrack && notes.contains(pitch) && !wanted["again"])
                 return false;
             tracks.previewNote(heldTrack, pitch, 0, false);
             return true;
@@ -857,6 +860,7 @@ class RuinHost final : public juce::Component,
             view->viewRevision = viewRevision;
             view->projection = projection;
             view->patterns = patterns;
+            view->padSamples = padSamples;
             view->models = models;
             view->scanner = scanner;
             view->plugins = plugins;
@@ -1467,6 +1471,19 @@ class RuinHost final : public juce::Component,
             refreshWorkspace();
             return;
         }
+        if (op == "workspace.pad") {
+            stopPreview();
+            juce::String error;
+            {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                error = ruin_pads::setSample(action["args"]);
+            }
+            if (error.isNotEmpty())
+                ruin_prompts::toast(error, 3500);
+            ++*viewRevision;
+            refreshWorkspace();
+            return;
+        }
         if (op == "workspace.curve") {
             auto result = message("reply");
             auto& out = *result.getDynamicObject();
@@ -2018,6 +2035,8 @@ class RuinHost final : public juce::Component,
             const auto graph = h::devicesList(api, {}, context).value;
             ruin_sampler::Map::flag(graph["devices"]);
             patterns->annotate(graph["devices"]);
+            shared.pendingPads = !padSamples->annotate(graph["devices"], graph["pads"]);
+            shared.padsAt = juce::Time::getMillisecondCounterHiRes();
             if (const auto* devices = graph["devices"].getArray())
                 for (auto device : *devices)
                     if (device["format"].toString() != "internal")
@@ -2235,6 +2254,8 @@ class RuinHost final : public juce::Component,
         songFocus = ruin_song::current.focus;
         if (pulse)
             projection->retryPeaks(now);
+        if (pulse)
+            projection->retryPads(now);
         // Another view may already have built this revision. Then this one only takes it.
         if (!projection->current(rev, *viewRevision, songFocus) || shownBuild != projection->build)
             displayed.reset();

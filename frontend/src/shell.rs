@@ -100,7 +100,9 @@ impl Workspace {
                 }
                 return true;
             }
-            "chain" | "slotFull" | "slotPresets" | "slotMods" | "slotPads" => !here(DEVICES),
+            "chain" | "slotFull" | "slotPresets" | "slotMods" | "slotPads" | "kitLane" => {
+                !here(DEVICES)
+            }
             "fold" | "expandLane" => !here(AUTOMATION),
             "songScope" | "agentLocate" | "agentJump" | "dockShow" | "dockManager" => {
                 !here(ARRANGE)
@@ -875,7 +877,7 @@ impl Shell {
                 };
                 let to = match what {
                     "open" | "chain" | "slotFull" | "slotPresets" | "slotMods" | "slotPads"
-                    | "device" => DEVICES,
+                    | "kitLane" | "device" => DEVICES,
                     "fold" | "expandLane" => AUTOMATION,
                     "songScope" | "agentLocate" | "agentJump" | "dockShow" => ARRANGE,
                     "studioTools" if !matches!(self.focus, ARRANGE | NOTES) => ARRANGE,
@@ -1416,7 +1418,12 @@ impl Shell {
             }
             k => {
                 let library = matches!(k, "library" | "preview" | "indexProgress")
-                    .then(|| self.fed.iter().find(|k| self.panes[k].library.open))
+                    .then(|| {
+                        let open = |of: &dyn Fn(&Workspace) -> bool| {
+                            self.fed.iter().find(|k| of(&self.panes[k]))
+                        };
+                        open(&|p| p.library.open).or_else(|| open(&|p| p.kit.open))
+                    })
                     .flatten()
                     .map(|k| Some(*k));
                 let name = match k {
