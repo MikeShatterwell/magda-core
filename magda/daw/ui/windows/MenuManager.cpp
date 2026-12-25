@@ -502,7 +502,6 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
         case 6:  // Help
         {
             menu.addItem(OpenManual, tr("menu.help.manual"), true, false);
-            menu.addItem(CheckForUpdates, trEllipsis("menu.help.check_updates"), true, false);
             menu.addSeparator();
             menu.addItem(
                 About,
@@ -662,8 +661,6 @@ juce::PopupMenu MenuManager::getMenuForIndex(int topLevelMenuIndex,
                                     return G::info;
                                 case OpenManual:
                                     return G::book;
-                                case CheckForUpdates:
-                                    return G::refresh;
                                 case Record:
                                     return {G::record, true};
                                 case ToggleLoop:
@@ -1037,10 +1034,6 @@ void MenuManager::menuItemSelected(int menuItemID, int topLevelMenuIndex) {
         case OpenManual:
             if (callbacks_.onOpenManual)
                 callbacks_.onOpenManual();
-            break;
-        case CheckForUpdates:
-            if (callbacks_.onCheckForUpdates)
-                callbacks_.onCheckForUpdates();
             break;
         case About:
             if (callbacks_.onAbout)

@@ -39,7 +39,6 @@
 #include "core/StringTable.hpp"
 #include "core/TrackManager.hpp"
 #include "core/UIScale.hpp"
-#include "core/UpdateChecker.hpp"
 #include "core/controllers/ControllerActivation.hpp"
 #include "core/controllers/ControllerProfileRegistry.hpp"
 #include "engine/AudioEngine.hpp"
@@ -615,29 +614,6 @@ class MagdaDAWApplication : public JUCEApplication {
         if (isSamurai(cmdLine))
             juce::MessageManager::callAsync([] { magda::SamuraiPanel::show(); });
         juce::Logger::writeToLog("=== MAGDA is ready! ===");
-
-        // Silent GitHub release check. Rate-limited to once per 24h via
-        // Config; never blocks startup and only surfaces UI when an update
-        // is actually available.
-        if (magda::UpdateChecker::shouldAutoCheck()) {
-            magda::UpdateChecker::checkAsync([](const magda::UpdateChecker::Result& r) {
-                if (!r.success) {
-                    juce::Logger::writeToLog("UpdateChecker: " + r.errorMessage);
-                    return;
-                }
-                magda::UpdateChecker::markChecked();
-                if (!r.updateAvailable)
-                    return;
-                magda::ruin_prompts::confirm(
-                    juce::AlertWindow::InfoIcon, "MAGDA " + r.latestVersion + " available",
-                    "A new version of MAGDA is available (" + r.latestVersion +
-                        "). You're running " + r.currentVersion + ".",
-                    "View release", "Later", [url = r.releaseUrl](int result) {
-                        if (result == 1 && url.isNotEmpty())
-                            juce::URL(url).launchInDefaultBrowser();
-                    });
-            });
-        }
     }
 
     void shutdown() override {

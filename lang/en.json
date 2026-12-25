@@ -78,7 +78,6 @@
     "window.zoom": "Zoom",
     "window.bring_to_front": "Bring All to Front",
     "help.manual": "Online Manual",
-    "help.check_updates": "Check for Updates",
     "help.about": "About {0}"
   },
   "transport": {
@@ -211,11 +210,6 @@
     "error.save_failed": "Failed to save project:",
     "error.export_failed": "Failed to export project:",
     "error.export_no_edit": "Cannot export: no Edit loaded",
-    "updates.title": "Check for Updates",
-    "updates.up_to_date": "You're running the latest version of {1} ({0}).",
-    "updates.available_body": "A new version of {2} is available: {0} (current: {1}).",
-    "updates.view_release": "View release",
-    "updates.error": "Could not check for updates: {0}",
     "done": "Done"
   },
   "about": {

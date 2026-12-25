@@ -54,7 +54,7 @@ The config file stays here even if you move MAGDA's **Data** folder in [Settings
 
 ### What gets reset
 
-Deleting `config.json` wipes every user setting: audio device selection, recent projects, browser favourites, AI provider and model settings, keyboard shortcuts, UI language, custom track-colour palette, panel layout, and the "check for updates" state. Your projects (`.mgd` files) and any audio you've rendered are untouched.
+Deleting `config.json` wipes every user setting: audio device selection, recent projects, browser favourites, AI provider and model settings, keyboard shortcuts, UI language, custom track-colour palette, and panel layout. Your projects (`.mgd` files) and any audio you've rendered are untouched.
 
 On Windows, the uninstaller offers to remove **Settings, logs and caches** (the `%APPDATA%\MAGDA` folder), ticked by default. It keeps `Documents\MAGDA`, where your presets, renders and themes live.
 

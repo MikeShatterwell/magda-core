@@ -9,7 +9,6 @@
 
 #include "../../core/ClipCommands.hpp"
 #include "../../core/ClipManager.hpp"
-#include "../../core/UpdateChecker.hpp"
 #include "../dialogs/AboutDialog.hpp"
 #include "../dialogs/ExportAudioDialog.hpp"
 #include "../dialogs/ExportMidiDialog.hpp"
@@ -1449,37 +1448,6 @@ void MainWindow::setupMenuCallbacks() {
 
     callbacks.onOpenManual = []() {
         juce::URL("https://docs.magda.land/").launchInDefaultBrowser();
-    };
-
-    callbacks.onCheckForUpdates = []() {
-        UpdateChecker::checkAsync([](const UpdateChecker::Result& r) {
-            if (!r.success) {
-                ruin_prompts::alert(
-                    juce::AlertWindow::WarningIcon, tr("dialogs.updates.title"),
-                    tr("dialogs.updates.error").replace("{0}", r.errorMessage));
-                return;
-            }
-            UpdateChecker::markChecked();
-            if (r.updateAvailable) {
-                ruin_prompts::confirm(
-                    juce::AlertWindow::InfoIcon, tr("dialogs.updates.title"),
-                    tr("dialogs.updates.available_body")
-                        .replace("{0}", r.latestVersion)
-                        .replace("{1}", r.currentVersion)
-                        .replace("{2}", magda::technicalText(magda::TechnicalTextToken::Magda)),
-                    tr("dialogs.updates.view_release"), tr("dialogs.cancel"),
-                    [url = r.releaseUrl](int result) {
-                        if (result == 1 && url.isNotEmpty())
-                            juce::URL(url).launchInDefaultBrowser();
-                    });
-            } else {
-                ruin_prompts::alert(
-                    juce::AlertWindow::InfoIcon, tr("dialogs.updates.title"),
-                    tr("dialogs.updates.up_to_date")
-                        .replace("{0}", r.currentVersion)
-                        .replace("{1}", magda::technicalText(magda::TechnicalTextToken::Magda)));
-            }
-        });
     };
 
     callbacks.onAbout = [this]() {

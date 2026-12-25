@@ -657,20 +657,6 @@ class Config {
         browserFavorites = paths;
     }
 
-    // Auto-update check
-    bool getAutoCheckUpdates() const {
-        return autoCheckUpdates;
-    }
-    void setAutoCheckUpdates(bool enabled) {
-        autoCheckUpdates = enabled;
-    }
-    int64_t getLastUpdateCheckTimestamp() const {
-        return lastUpdateCheckTimestamp;
-    }
-    void setLastUpdateCheckTimestamp(int64_t ms) {
-        lastUpdateCheckTimestamp = ms;
-    }
-
     // Remote API (issue #1856). Off by default: starting a listener is not
     // something a DAW should do because it was installed, even on loopback.
     //
@@ -1978,10 +1964,6 @@ class Config {
 
     // External sample editor executable/application path.
     std::string externalAudioEditorPath;
-
-    // Auto-update check
-    bool autoCheckUpdates = true;          // Check GitHub for newer releases on startup
-    int64_t lastUpdateCheckTimestamp = 0;  // ms since epoch; rate-limit at 24h
 
     // Remote API (#1856). The bearer token is deliberately absent: it is
     // generated per run and written to a file only the user can read, so it

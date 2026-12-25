@@ -69,7 +69,6 @@ set(TEST_SOURCES
     agents/test_openai_url.cpp
     agents/test_llm_tool_calls.cpp
     agents/test_generic_sound_design_parameters.cpp
-    project/test_update_checker.cpp
     project/test_project_version_migration.cpp
     devices/test_plugin_loading.cpp
     devices/test_plugin_format.cpp

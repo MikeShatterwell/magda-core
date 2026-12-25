@@ -78,7 +78,6 @@
     "window.zoom": "缩放",
     "window.bring_to_front": "全部前置",
     "help.manual": "在线手册",
-    "help.check_updates": "检查更新",
     "help.about": "关于 {0}"
   },
   "transport": {
@@ -210,11 +209,6 @@
     "error.save_failed": "保存工程失败：",
     "error.export_failed": "导出工程失败：",
     "error.export_no_edit": "无法导出：未读取到编辑",
-    "updates.title": "检查更新",
-    "updates.up_to_date": "您正在运行最新版本的{1}（{0}）。",
-    "updates.available_body": "有新版本的{2}可用：{0}（当前：{1}）。",
-    "updates.view_release": "查看版本发布",
-    "updates.error": "无法检查更新：{0}",
     "done": "完成"
   },
   "about": {
