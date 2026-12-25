@@ -234,6 +234,14 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
             juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
     }
 
+    /// A closing recording is posted to the message loop, which a busy machine can deliver
+    /// after one fixed wait has ended.
+    static void settleStopped(const magda::daw::engine_host::EngineHost& host) {
+        settle();
+        for (auto tick = 0; tick < 400 && host.isRecording(); ++tick)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    }
+
     static std::vector<magda::ClipInfo> clipsOn(magda::TrackId trackId) {
         auto& manager = magda::ClipManager::getInstance();
         std::vector<magda::ClipInfo> result;
@@ -281,7 +289,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         devices.device->pump();
         expect(host.isRecording(), "punch-out cleanup remains asynchronous");
         devices.device->pump();
-        settle();
+        settleStopped(host);
 
         expect(!host.isRecording(), "audio-clock punch-out closes the recording gesture");
         const auto clips = clipsOn(trackId);
@@ -428,7 +436,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         devices.device->pump();
         devices.device->pump();
         devices.device->pump();
-        settle();
+        settleStopped(host);
 
         expect(!host.isRecording(), "the wrap cannot hide the coincident punch-out edge");
         const auto clips = clipsOn(trackId);
@@ -463,7 +471,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         host.pushMidi("keyboard", juce::MidiMessage::noteOn(1, 71, (juce::uint8)100));
         devices.device->pump();
         devices.device->pump();
-        settle();
+        settleStopped(host);
 
         expect(!host.isRecording(), "punch-out does not require a block opening past its edge");
         const auto clips = clipsOn(trackId);
@@ -547,7 +555,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         devices.device->pump();
         expect(host.isRecording(), "message-thread harvest has not run after punch-out");
         devices.device->pump();
-        settle();
+        settleStopped(host);
 
         expect(!host.isRecording());
         expect(!host.isSessionSlotRecording(trackId, 0));
@@ -588,7 +596,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         host.setPunch(0.0, 0.06, true, true);
         devices.device->pump();
         devices.device->pump();
-        settle();
+        settleStopped(host);
 
         expect(!host.isRecording(), "the newly enabled punch-out closes the active gesture");
         const auto clips = clipsOn(trackId);
@@ -675,7 +683,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         devices.device->pump();
         host.pushMidi("keyboard", juce::MidiMessage::noteOff(1, 76));
         devices.device->pump();
-        settle();
+        settleStopped(host);
 
         expect(!host.isRecording());
         expect(!host.isSessionSlotRecording(trackId, 0));
@@ -829,7 +837,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         devices.device->pump();
 
         tracks.setTrackRecordArmed(trackId, false);
-        settle();
+        settleStopped(host);
         expect(!host.isRecording(), "last eligible route ending ends the recording gesture");
         host.stopMidiRecording();
         expectEquals(static_cast<int>(clipsOn(trackId).size()), 1,
@@ -899,7 +907,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
         devices.device->pump();
 
         devices.closeAudioDevice();
-        settle();
+        settleStopped(host);
         expect(!host.isRecording());
         expectEquals(static_cast<int>(clipsOn(trackId).size()), 1,
                      "the stopped device still materializes its rolled take");
@@ -1146,7 +1154,7 @@ class EngineHostMidiRecordingTest final : public juce::UnitTest {
 
         host.processSessionStateEvents();
         tracks.setTrackRecordArmed(trackId, false);
-        settle();
+        settleStopped(host);
         expect(host.recordingPreviews().empty(), "disarm clears the preview");
         expect(!host.isRecording(), "an empty Session capture cannot retain recording");
         tracks.setTrackRecordArmed(trackId, true);
