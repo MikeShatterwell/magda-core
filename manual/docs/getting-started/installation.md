@@ -27,10 +27,6 @@ Download the latest release from the [GitHub Releases](https://github.com/Concep
 
 Each file has a `.sha256` file beside it, for checking the download.
 
-### Updates
-
-MAGDA checks the GitHub releases feed at most once every 24 hours on launch and shows a dialog only if a newer version is available. You can also run the check from **Help > Check for Updates…**. A pre-release build, such as a beta, is also told about newer pre-releases. No telemetry is sent.
-
 ## Building from Source
 
 MAGDA is built with CMake and requires a C++23 compiler. See the [README](https://github.com/Conceptual-Machines/magda-core#building) for full build instructions.

@@ -78,7 +78,6 @@
     "window.zoom": "Масштаб",
     "window.bring_to_front": "Все окна на передний план",
     "help.manual": "Мануал",
-    "help.check_updates": "Проверить наличие обновлений",
     "help.about": "О приложении {0}"
   },
   "transport": {
@@ -210,11 +209,6 @@
     "error.save_failed": "Не удалось сохранить проект:",
     "error.export_failed": "Не удалось экспортировать проект:",
     "error.export_no_edit": "Невозможно экспортировать: проект не загружен",
-    "updates.title": "Проверить наличие обновлений",
-    "updates.up_to_date": "Вы используете последнюю версию {1} ({0}).",
-    "updates.available_body": "Доступна новая версия {2}: {0} (текущая: {1}).",
-    "updates.view_release": "Релиз",
-    "updates.error": "Не удалось проверить наличие обновлений: {0}",
     "done": "Готово"
   },
   "about": {

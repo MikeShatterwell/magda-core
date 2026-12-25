@@ -405,11 +405,6 @@ juce::var Config::toVar() const {
         favArray.add(toJuceString(f));
     root->setProperty("browserFavorites", favArray);
 
-    // Auto-update check
-    root->setProperty("autoCheckUpdates", autoCheckUpdates);
-    root->setProperty("lastUpdateCheckTimestamp",
-                      static_cast<juce::int64>(lastUpdateCheckTimestamp));
-
     // Remote API — nested "remoteApi" object. No token here by design; it is
     // generated per run into a file only the user can read.
     {
@@ -1067,12 +1062,6 @@ void Config::fromVar(const juce::var& parsed) {
     mediaDbDir = getString("mediaDbDir", mediaDbDir);
     externalAudioEditorPath = getString("externalAudioEditorPath", externalAudioEditorPath);
     browserFavorites = getStringArray("browserFavorites");
-
-    // Auto-update check
-    autoCheckUpdates = getBool("autoCheckUpdates", autoCheckUpdates);
-    if (obj->hasProperty("lastUpdateCheckTimestamp"))
-        lastUpdateCheckTimestamp = static_cast<int64_t>(
-            static_cast<juce::int64>(obj->getProperty("lastUpdateCheckTimestamp")));
 
     // Remote API — absent means the defaults, which leave the listener off.
     if (obj->hasProperty("remoteApi")) {

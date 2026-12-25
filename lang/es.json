@@ -78,7 +78,6 @@
     "window.zoom": "Acercar",
     "window.bring_to_front": "Traer todo al frente",
     "help.manual": "Manual en línea",
-    "help.check_updates": "Buscar actualizaciones",
     "help.about": "Acerca de {0}"
   },
   "transport": {
@@ -210,11 +209,6 @@
     "error.save_failed": "Error al guardar el proyecto:",
     "error.export_failed": "Error al exportar el proyecto:",
     "error.export_no_edit": "No se puede exportar: no cargada.",
-    "updates.title": "Buscar actualizaciones",
-    "updates.up_to_date": "Estás ejecutando la última versión de {1} ({0}).",
-    "updates.available_body": "Una nueva versión de {2} está disponible: {0} (actual: {1}).",
-    "updates.view_release": "Ver lanzamiento",
-    "updates.error": "No se pudo comprobar las actualizaciones: {0}",
     "done": "Listo"
   },
   "about": {

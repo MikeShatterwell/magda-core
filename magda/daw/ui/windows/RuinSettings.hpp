@@ -158,7 +158,6 @@ inline Value preferences(Config& c, const Value& edits = {}, bool apply = false)
     RUIN_PREF(BrowserFilterAudio, flag);
     RUIN_PREF(BrowserFilterMidi, flag);
     RUIN_PREF(BrowserFilterPreset, flag);
-    RUIN_PREF(AutoCheckUpdates, flag);
     RUIN_PREF(ShowLeftPanel, flag);
     RUIN_PREF(ShowRightPanel, flag);
     RUIN_PREF(ShowBottomPanel, flag);

@@ -40,7 +40,6 @@ const FIELDS: &[&[Field]] = &[
         ("DefaultZoomViewBars", "Initial view in bars", 4, 128, 1),
         ("ZoomInSensitivity", "Zoom in sensitivity", 5, 100, 1),
         ("ZoomOutSensitivity", "Zoom out sensitivity", 5, 100, 1),
-        ("AutoCheckUpdates", "Check for updates", 0, 0, 0),
     ],
     &[
         ("AutoCrossfadeByDefault", "Automatic crossfades", 0, 0, 0),

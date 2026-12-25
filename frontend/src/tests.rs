@@ -820,7 +820,7 @@ fn preferences_use_drafts_and_block_background_shortcuts() {
     let mut a = ui();
     click(&mut a, "page6");
     assert_eq!(click(&mut a, "cmd24576")["args"]["mode"], "general");
-    a.event(json!({"kind":"preferences","mode":"general","values":{"AutoSaveEnabled":true,"AutoSaveIntervalSeconds":60,"FollowPlayhead":false,"StopUpdatesPlayhead":true,"DefaultZoomViewBars":32,"ZoomInSensitivity":25,"ZoomOutSensitivity":25,"AutoCheckUpdates":true}}));
+    a.event(json!({"kind":"preferences","mode":"general","values":{"AutoSaveEnabled":true,"AutoSaveIntervalSeconds":60,"FollowPlayhead":false,"StopUpdatesPlayhead":true,"DefaultZoomViewBars":32,"ZoomInSensitivity":25,"ZoomOutSensitivity":25}}));
     check_frame(&mut a, "Preferences");
     click(&mut a, "prefValue0");
     click(&mut a, "prefPlus1");

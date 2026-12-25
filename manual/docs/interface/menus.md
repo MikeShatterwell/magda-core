@@ -115,11 +115,4 @@ Each track has a checkbox for each view: **Live**, **Arrange** and **Mix**. The 
 | Item | Description |
 |------|-------------|
 | Online Manual | Open this manual in the browser |
-| Check for Updates… | Ask GitHub whether a newer MAGDA release is available |
 | About MAGDA | Show version and credits |
-
-### Check for Updates
-
-**Help > Check for Updates…** asks the MAGDA GitHub releases feed whether a newer version is available, and tells you either way. MAGDA also runs the same check silently on launch, at most once every 24 hours, and only shows a dialog if a newer version is found. No telemetry is sent — the check is a plain public-releases request and carries no identifying information.
-
-A stable release is told only about newer stable releases. A pre-release, such as a beta, is also told about newer pre-releases, so `1.0.0-beta.1` offers `1.0.0-beta.2` as well as `1.0.0`.
