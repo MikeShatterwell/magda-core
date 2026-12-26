@@ -252,6 +252,18 @@ pub(super) struct Canvas<'a> {
     pub w: i32,
     pub h: i32,
 }
+impl<'a> Canvas<'a> {
+    /// Over a picture of its own.
+    pub fn over(frame: &'a mut [u8], w: i32, h: i32) -> Self {
+        let stride = w as usize * 4;
+        Self {
+            frame,
+            stride,
+            w,
+            h,
+        }
+    }
+}
 impl Canvas<'_> {
     pub fn ground(&mut self, grid: bool) {
         for y in 0..self.h {

@@ -274,6 +274,9 @@ impl Workspace {
     }
     fn key(&mut self, e: &V) -> V {
         let key = s(&e["key"]).to_lowercase();
+        if let Some(reply) = self.score_key(e, &key) {
+            return reply;
+        }
         if self.kit_shown()
             && self.editing.is_none()
             && self.context.is_none()
@@ -650,6 +653,9 @@ impl Workspace {
             self.rebuild |= near != self.notes.near;
             self.notes.near = near;
         }
+        if matches!(kind, "move" | "leave") && (self.score_shown() || self.score.near.is_some()) {
+            self.score_hover((kind == "move").then_some((x, y)));
+        }
         if kind == "move" {
             let target = self.target(x, y);
             if self.nav.hover != target {
@@ -925,6 +931,9 @@ impl Workspace {
                 }
             }
             "wheel" if self.context.is_none() && self.press.is_none() && self.editing.is_none() => {
+                if let Some(reply) = self.score_wheel(e) {
+                    return reply;
+                }
                 if !yes(&e["ctrl"])
                     && !yes(&e["alt"])
                     && self.route.is_null()
@@ -947,7 +956,8 @@ impl Workspace {
                     if self.roll_drag(x, y, yes(&e["shift"])) {
                         return V::Null;
                     }
-                    if self.stone_shown() && (self.shop_drag(x, y) || self.stone_drag(x))
+                    if self.stone_shown()
+                        && (self.shop_drag(x, y) || self.score_drag(x, y) || self.stone_drag(x))
                         || self.kit_shown() && self.kit_drag(x, y, yes(&e["shift"]))
                     {
                         return V::Null;
@@ -1160,6 +1170,9 @@ impl Workspace {
                 self.drop_drafts();
                 if yes(&e["right"]) {
                     self.press = None;
+                    if let Some(reply) = self.score_erase(x, y) {
+                        return reply;
+                    }
                     self.slots.menu = None;
                     self.knob = None;
                     if self.editing.is_none() {
@@ -1255,6 +1268,7 @@ impl Workspace {
                 }
                 if self.stone_shown() {
                     self.stone_drag(x);
+                    self.score_down(e);
                 }
                 self.grab_playhead(yes(&e["shift"]));
             }
@@ -1333,6 +1347,9 @@ impl Workspace {
         }
         let (what, k) = split(&p.target);
         if let Some(reply) = self.roll_up(&p) {
+            return reply;
+        }
+        if let Some(reply) = self.score_up(&p) {
             return reply;
         }
         if self.shop.open
@@ -1769,6 +1786,7 @@ impl Workspace {
         self.notes.draft = None;
         self.notes.brush = None;
         self.notes.erased.clear();
+        self.score_reset();
         self.timeline_ui.draft = None;
         self.timeline_ui.scrub = None;
         self.nav.drag = None;
@@ -2063,6 +2081,12 @@ impl Workspace {
         }
         if what.starts_with("shop") {
             return self.shop_action(what, k as usize);
+        }
+        if what.starts_with("score") {
+            return self.score_action(what);
+        }
+        if what.starts_with("blend") {
+            return self.blend_action(what, k as usize);
         }
         if what.starts_with("riff") {
             return self.riff_action(what, k);

@@ -63,7 +63,6 @@ pub(super) struct Machine {
 }
 impl Default for Machine {
     fn default() -> Self {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         Self {
             open: false,
             playing: false,
@@ -78,7 +77,7 @@ impl Default for Machine {
             at: 0,
             recent: vec![],
             pick: None,
-            dice: Dice(now.map_or(1, |v| v.as_nanos() as u64)),
+            dice: Default::default(),
             device: V::Null,
             keys: vec![],
             sent: V::Null,
@@ -623,9 +622,10 @@ impl Workspace {
                 m.open = !m.open;
                 self.rack.panel.plain = false;
                 self.rack.panel.map.open = false;
+                self.score.open &= !m.open;
                 if m.open && self.shop.open {
                     // Its own action closes the recorder's side too.
-                    let reply = self.shop_action("shopOpen", 0);
+                    let reply = self.shop_action("shopLeave", 0);
                     self.riffs.open = true;
                     return reply;
                 }
@@ -970,15 +970,14 @@ impl Workspace {
                     let seconds = n.long * 60. / a.riff_bpm();
                     (seconds / (s.sound.end - s.sound.start)).min(1.) as f32
                 };
-                forge::Ingot {
-                    at: (n.at / riff.beats) as f32,
-                    long: (n.long / riff.beats) as f32,
-                    step: n.step,
+                let ingot = forge::Ingot {
                     ink: stone.map_or(forge::EMBER, |s| s.ink),
                     peaks: st.shapes.get(n.stone).map(|s| s.peaks),
                     share: stone.map_or(1., heard),
                     chosen: m.pick == Some(i),
-                }
+                };
+                let part = |v: f64| (v / riff.beats) as f32;
+                (part(n.at), part(n.long), n.step, ingot)
             };
             let bars: Vec<_> = riff.notes.iter().enumerate().map(bar).collect();
             let steps = if riff.style == riffs::TRIPLETS { 3 } else { 4 };

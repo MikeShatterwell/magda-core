@@ -11,6 +11,7 @@ use std::{
 mod agent_projects;
 mod arrangement;
 mod automation;
+mod blend;
 mod board;
 mod buses;
 mod chain;
@@ -58,6 +59,9 @@ mod roll;
 mod sampler;
 mod samples;
 mod scales;
+mod score;
+#[cfg(test)]
+mod score_tests;
 mod session;
 mod shell;
 mod slots;
@@ -237,6 +241,7 @@ pub struct Workspace {
     stones: stones::Stones,
     riffs: riff_page::Machine,
     shop: workshop::Shop,
+    score: score::Score,
     modulation: modulation::Modulation,
     plugins: plugins::Plugins,
     parameter_draft: parameters::Parameters,
@@ -333,6 +338,7 @@ impl Workspace {
             stones: Default::default(),
             riffs: Default::default(),
             shop: Default::default(),
+            score: Default::default(),
             modulation: Default::default(),
             plugins: Default::default(),
             parameter_draft: Default::default(),
@@ -913,6 +919,7 @@ impl Workspace {
                 let beat = stone[2].as_f64();
                 self.stone_tick(at.unwrap_or(-1.), zone);
                 self.riff_tick(beat.unwrap_or(-1.));
+                self.score_tick();
                 if data["isolation"].is_array() && self.isolation != data["isolation"] {
                     self.isolation = data["isolation"].take();
                     self.rebuild = true;

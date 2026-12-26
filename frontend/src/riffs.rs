@@ -75,6 +75,12 @@ const NUMERALS: [&str; 9] = ["II", "III", "IV", "V", "VI", "VII", "VIII", "IX", 
 
 /// Repeats exactly from its seed.
 pub(super) struct Dice(pub u64);
+impl Default for Dice {
+    fn default() -> Self {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Self(now.map_or(1, |v| v.as_nanos() as u64))
+    }
+}
 impl Dice {
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);

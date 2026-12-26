@@ -4,7 +4,7 @@ use super::*;
 use stones::{Bounds, Sound};
 use view::PageMarkup;
 
-const FULL: usize = 127;
+pub(super) const FULL: usize = 127;
 
 #[derive(Default)]
 pub(super) struct Shop {
@@ -20,6 +20,7 @@ pub(super) struct Shop {
     pub gap: Option<usize>,
     naming: V,
     note: String,
+    pub blend: blend::Blend,
 }
 impl Shop {
     pub fn receive(&mut self, data: V) {
@@ -29,6 +30,24 @@ impl Shop {
         }
         self.open &= !yes(&data["inserted"]);
         self.data = data;
+    }
+    /// Say something over the stones.
+    pub fn say(&mut self, text: &str) -> V {
+        self.note = text.into();
+        V::Null
+    }
+    /// The file, age and name of each recording to combine. A sub that belongs to another
+    /// recording is left out.
+    pub fn known(&self) -> Vec<(String, i64, String)> {
+        let list = self.library();
+        let sub = |v: &V| {
+            let own = s(&v[0]).strip_suffix(" Sub.wav");
+            own.is_some_and(|w| list.iter().any(|v| s(&v[0]) == format!("{w}.wav")))
+        };
+        let shown = list.iter().filter(|v| !sub(v));
+        shown
+            .map(|v| (s(&v[0]).into(), id(&v[5]), s(&v[1]).into()))
+            .collect()
     }
     fn active(&self) -> bool {
         yes(&self.data["recording"]) || yes(&self.data["processing"])
@@ -60,7 +79,7 @@ impl Shop {
 
 /// A sound in a new arrangement: one the instrument has, or one from a recording.
 #[derive(Clone)]
-enum Part {
+pub(super) enum Part {
     Held(usize),
     New(Sound),
 }
@@ -78,6 +97,10 @@ fn share(i: usize, count: usize) -> (usize, usize) {
 
 impl Workspace {
     fn arrange(&mut self, parts: Vec<Part>, pick: usize) -> V {
+        self.arrange_as(parts, pick, true)
+    }
+    /// Give the instrument these sounds. Notes `follow` theirs, or else keep their velocities.
+    pub(super) fn arrange_as(&mut self, parts: Vec<Part>, pick: usize, follow: bool) -> V {
         let st = &self.stones;
         let note = if st.keyed {
             "Each sound has its own key here. Arrange a monolith that velocity plays."
@@ -109,7 +132,7 @@ impl Workspace {
         // Notes follow their sound. Those of a removed one go to its nearest neighbour.
         let velocities: Vec<_> = (0..=FULL)
             .map(|v| {
-                let Some((k, far)) = st.by_velocity[v] else {
+                let Some((k, far)) = st.by_velocity[v].filter(|_| follow) else {
                     return v;
                 };
                 let (to, far) = match place[k] {
@@ -140,7 +163,7 @@ impl Workspace {
         (0..self.stones.list.len()).map(Part::Held).collect()
     }
     /// Put library sounds before stone `at`.
-    fn add_sounds(&mut self, new: Vec<Sound>, at: usize) -> V {
+    pub(super) fn add_sounds(&mut self, new: Vec<Sound>, at: usize) -> V {
         let mut parts = self.held();
         let at = at.min(parts.len());
         parts.splice(at..at, new.into_iter().map(Part::New));
@@ -201,6 +224,11 @@ impl Workspace {
         if !self.shop.open || y >= l.wall.1 {
             return false;
         }
+        if self.shop.blend.open {
+            self.shop.blend.scroll(by);
+            self.rebuild = true;
+            return true;
+        }
         let at = if x < l.right.0 {
             &mut self.shop.takes
         } else {
@@ -228,9 +256,14 @@ impl Workspace {
         let stone = self.stones.list.get(pick);
         let wav = self.shop.data["wav"].clone();
         match what {
-            "shopOpen" => {
-                self.shop.open = !self.shop.open;
+            "shopOpen" if self.shop.open && self.shop.blend.open && !self.shop.data.is_null() => {
+                self.shop.blend.open = false;
+            }
+            "shopOpen" | "shopLeave" => {
+                self.shop.open = what == "shopOpen" && !self.shop.open;
+                self.shop.blend.open &= self.shop.open;
                 self.riffs.open &= !self.shop.open;
+                self.score.open &= !self.shop.open;
                 self.rack.panel.plain = false;
                 self.rack.panel.map.open = false;
                 return recorder(if self.shop.open { "library" } else { "leave" }, V::Null);
@@ -360,8 +393,12 @@ impl Workspace {
     }
     pub(super) fn draw_shop(&self, b: &mut PageMarkup) {
         let l = self.stone_layout();
-        self.draw_takes(b, l.left);
-        self.draw_sounds(b, l.right);
+        if self.shop.blend.open {
+            self.draw_blend(b);
+        } else {
+            self.draw_takes(b, l.left);
+            self.draw_sounds(b, l.right);
+        }
         self.draw_order(b, l.wall);
     }
     fn draw_takes(&self, b: &mut PageMarkup, (x, y, w, h): Bounds) {

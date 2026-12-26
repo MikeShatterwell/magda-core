@@ -303,10 +303,10 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .waveWell { background:#0d1520; border-radius:5px; }
 
 /* The Monolith face and its recorder. Iron keeps its own colours in every theme. */
-.forge { justify-content:center; border-radius:4px; font-weight:600; font-size:12px; color:#e9ddcb; background:linear-gradient(180deg,#38322f,#292422); border:1px solid #4d4541; border-top-color:#695f59; }
+.forge { justify-content:center; border-radius:5px; box-shadow:0 1px 2px #00000080; font-weight:600; font-size:12px; color:#e9ddcb; background:linear-gradient(180deg,#38322f,#292422); border:1px solid #4d4541; border-top-color:#695f59; }
 .forge:hover { background:linear-gradient(180deg,#4c4038,#352a25); border-color:#d9743f; color:#fff4e2; }
 .forge:active { background:#8c3717; color:#fff4e2; }
-.forge.on { background:linear-gradient(180deg,#a3401a,#6b2811); border-color:#e8703a; border-top-color:#ffa274; color:#fff0da; }
+.forge.on { background:linear-gradient(180deg,#a3401a,#6b2811); border-color:#e8703a; border-top-color:#ffa274; color:#fff0da; box-shadow:0 0 9px #ff6a2a55; }
 .forge.on:hover { background:linear-gradient(180deg,#bd4d20,#7d3015); }
 .forgePage { justify-content:center; font-size:13px; font-weight:700; color:#a3968a; border-bottom:2px solid #ff7a3c00; border-radius:4px 4px 0 0; }
 .forgePage:hover { color:#fff4e2; background:#ff8a4e14; }
@@ -335,4 +335,14 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .shopTile:hover { border-color:#ff8a4e; }
 .shopTile.on { border-color:#ff7a3c; background:#3b1e13; }
 .shopName { color:#f2e6d3; font-size:11px; font-weight:600; }
+.scoreName { font-size:10px; font-weight:700; color:#fff8ec; }
+#scoreNow { background:#ffecc8; box-shadow:0 0 8px 1px #ff8a4e; pointer-events:none; }
+.scoreBox { background:#ff9a6224; border:1px solid #ffb27a; }
+.blendTake { background:#151110; border:1px solid #3a332f; border-radius:6px; }
+.blendTake.on { background:#1f1613; border-color:#7a4a33; }
+.blendName { padding:0 8px; border-radius:5px; font-size:12px; font-weight:700; color:#f2e6d3; }
+.blendName:hover { background:#ff8a4e1f; }
+.blendChip { justify-content:center; border-radius:12px; font-size:10px; font-weight:750; letter-spacing:1px; background:#231d1a; border:1px solid #4a423e; }
+.blendChip:hover { border-color:#ffb27a; }
+.stoneTag { justify-content:center; background:#1a1310; border-radius:5px; color:#fff4e2; font-size:12px; font-weight:700; }
 .stoneNote { color:#b3a698; font-size:12px; }
