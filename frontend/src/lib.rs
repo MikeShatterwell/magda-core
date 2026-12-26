@@ -72,6 +72,7 @@ mod studio;
 mod tests;
 mod thumbnails;
 mod timeline;
+mod velocity;
 mod view;
 mod visuals;
 mod wave;
@@ -710,6 +711,7 @@ impl Workspace {
         let streaming = (data["kind"] == "snapshot" && self.concurrent(&data))
             || (data["kind"] == "tick" && (self.activity.is_object() || data["live"].is_object()));
         let telemetry = matches!(s(&data["kind"]), "snapshot" | "tick");
+        let press = matches!(s(&data["kind"]), "down" | "key" | "blur");
         let mut response = V::Null;
         match s(&data["kind"]) {
             "accessibility" => return self.accessibility(),
@@ -1169,7 +1171,24 @@ impl Workspace {
                 }
                 self.rebuild = true;
             }
-            _ => response = self.interact(&data),
+            _ => {
+                let undo = data["kind"] == "key"
+                    && yes(&data["ctrl"])
+                    && !yes(&data["shift"])
+                    && data["key"] == "z";
+                if undo && self.turning() {
+                    // Undo in the middle of a spin takes back the spin.
+                    self.notes.turn = None;
+                    self.rebuild = true;
+                } else {
+                    response = self.interact(&data);
+                }
+            }
+        }
+        if telemetry && response.is_null() {
+            response = self.turn_tick();
+        } else if press && response.is_null() {
+            response = self.settle_turn();
         }
         // A live drag that ended without its release asks the host for the old value.
         if let Some(held) = &self.gesture

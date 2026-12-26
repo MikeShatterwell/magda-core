@@ -24,6 +24,11 @@ pub(super) struct NoteEditor {
     pub erased: BTreeSet<i64>,
     /// The last deletion, and whether it was seen to land. Undo selects it again.
     pub deleted: Option<(i64, BTreeSet<i64>, bool)>,
+    pub turn: Option<velocity::Turn>,
+    /// Wheel travel that has not made a whole step yet.
+    pub wheel: f64,
+    /// The note the pointer is near in the Velocity lane.
+    pub near: Option<i64>,
 }
 fn note_ids(clip: &V) -> impl Iterator<Item = i64> + '_ {
     rows(&clip["midiEvents"])

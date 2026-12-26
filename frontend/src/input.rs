@@ -645,6 +645,11 @@ impl Workspace {
         {
             self.show_bars();
         }
+        if matches!(kind, "move" | "leave") && self.page == Notes {
+            let near = (kind == "move").then(|| self.velocity_near(x, y)).flatten();
+            self.rebuild |= near != self.notes.near;
+            self.notes.near = near;
+        }
         if kind == "move" {
             let target = self.target(x, y);
             if self.nav.hover != target {
@@ -920,6 +925,15 @@ impl Workspace {
                 }
             }
             "wheel" if self.context.is_none() && self.press.is_none() && self.editing.is_none() => {
+                if !yes(&e["ctrl"])
+                    && !yes(&e["alt"])
+                    && self.route.is_null()
+                    && let Some(k) = self.velocity_near(x, y)
+                {
+                    let by = self.wheel_steps(e) * if yes(&e["shift"]) { 10 } else { 1 };
+                    self.notes.near = Some(k);
+                    return self.turn_velocity(self.clip, k, by);
+                }
                 self.wheel(e)
             }
             "move" | "drag" => {

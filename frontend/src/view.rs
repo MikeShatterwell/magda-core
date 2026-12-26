@@ -2034,9 +2034,14 @@ impl Workspace {
         for (i, e) in events.iter().enumerate() {
             let x = self.at(n(&e["beat"])) as i32;
             let notes = self.expression == 0;
-            let value = n(&e[if notes { "velocity" } else { "value" }]);
-            let top = level(value);
             let k = id(&e["id"]);
+            let value = if notes {
+                self.velocity_of(self.clip, e) as f64
+            } else {
+                n(&e["value"])
+            };
+            let top = level(value);
+            let near = notes && self.notes.near == Some(k);
             let chosen = notes && self.notes.selected.contains(&k);
             if !notes {
                 // A controller holds its value until the next event.
@@ -2056,7 +2061,20 @@ impl Workspace {
                 velocity_ink(if notes { value } else { 100. })
             };
             if notes {
-                b.add("", "nohit", (x, top, 3, y + h - 3 - top), "", &ink);
+                let (bar, w) = if near { (x - 1, 5) } else { (x, 3) };
+                b.add("", "nohit", (bar, top, w, y + h - 3 - top), "", &ink);
+                // The note under the pointer is always numbered, the others where they have room.
+                let clear = |o: &V| (self.at(n(&o["beat"])) as i32 - x).abs() >= 26;
+                let room = events.get(i + 1).is_none_or(|o| clear(o))
+                    && (i == 0 || events.get(i - 1).is_none_or(|o| clear(o)));
+                if near || room {
+                    let up = if top - y >= 20 { top - 18 } else { top + 5 };
+                    b.text(
+                        if near { "laneValue near" } else { "laneValue" },
+                        (x + 5, up, 30, 14),
+                        &(value as i64).to_string(),
+                    );
+                }
             }
             b.add(
                 &format!("value{k}"),

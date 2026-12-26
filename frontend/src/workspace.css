@@ -46,6 +46,8 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .guide { background:#1a2635; }
 .guide.mid { background:#28384c; }
 .laneScale { justify-content:flex-end; color:#71849d; font-size:9px; font-variant-numeric:tabular-nums; pointer-events:none; }
+.laneValue { color:#8fa3bd; font-size:10px; font-variant-numeric:tabular-nums; pointer-events:none; }
+.laneValue.near { color:#fff3dc; font-size:13px; font-weight:700; }
 .laneNow { font-size:14px; font-weight:650; font-variant-numeric:tabular-nums; }
 .home { background:#1a2f38; }
 .barred { background:#0b111a; }

@@ -4445,6 +4445,64 @@ fn notes_split_join_slice_and_stretch() {
 }
 
 #[test]
+fn the_wheel_turns_one_velocity_or_the_selection() {
+    let mut a = roll();
+    let note = |a: &Workspace, i: usize| {
+        let notes = rows(&a.clip()["midiEvents"]);
+        let e = notes.iter().filter(|e| e["type"] == "note").nth(i).unwrap();
+        (id(&e["id"]), a.at(n(&e["beat"])) as i32, id(&e["velocity"]))
+    };
+    let y = a.h - 60;
+    let rest = |a: &mut Workspace| {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        a.event(json!({"kind":"tick","transport":a.transport,"meters":a.meters}))
+    };
+    let turn = |a: &mut Workspace, x: i32, dy: f64, shift: bool| {
+        a.event(json!({"kind":"wheel","x":x,"y":y,"dx":0,"dy":dy,"shift":shift}))
+    };
+    // Near the bar is enough, and nothing is written until the wheel rests.
+    let (k, x, v) = note(&a, 1);
+    let top = a.top;
+    for _ in 0..3 {
+        assert!(turn(&mut a, x + 6, 0.234, false)["op"].is_null());
+    }
+    turn(&mut a, x + 6, -0.234, false);
+    let e = find(&a.clip()["midiEvents"], k).clone();
+    assert_eq!((a.velocity_of(a.clip, &e), a.top), (v + 2, top));
+    let q = rest(&mut a);
+    assert_eq!(q["op"], "clips.updateMidiEvents");
+    let events = rows(&q["args"]["events"]);
+    assert_eq!((events.len(), id(&events[0]["id"])), (1, k));
+    assert_eq!(id(&events[0]["velocity"]), v + 2);
+    confirm(&mut a, |e| {
+        for e in e.iter_mut().filter(|e| id(&e["id"]) == k) {
+            e["velocity"] = json!(v + 2);
+        }
+    });
+    assert!(rest(&mut a)["op"].is_null() && a.notes.turn.is_none());
+    // Shift is ten steps, small trackpad moves add up, and a selection turns together.
+    let (second, _, w) = note(&a, 2);
+    a.notes.selected = [k, second].into();
+    turn(&mut a, x, -0.234, true);
+    for _ in 0..3 {
+        turn(&mut a, x, -0.05, false);
+    }
+    let q = rest(&mut a);
+    let events = rows(&q["args"]["events"]);
+    assert_eq!(events.len(), 2);
+    assert_eq!(id(&events[0]["velocity"]), v + 2 - 11);
+    assert_eq!(id(&events[1]["velocity"]), w - 11);
+    // Undo during a spin takes the spin back.
+    a.notes.turn = None;
+    turn(&mut a, x, 0.234, false);
+    let q = a.event(json!({"kind":"key","key":"z","ctrl":true}));
+    assert!(q["op"].is_null() && a.notes.turn.is_none());
+    // Above the lane the wheel still scrolls.
+    a.event(json!({"kind":"wheel","x":x,"y":a.grid_top()+40,"dy":0.234,"dx":0}));
+    assert!(a.notes.turn.is_none());
+}
+
+#[test]
 fn a_velocity_sweep_draws_a_ramp() {
     let mut a = roll();
     let y =
