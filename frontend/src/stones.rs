@@ -601,6 +601,7 @@ impl Workspace {
         match self.nav.hover.as_str() {
             "stoneWall" => self.stones.over.map(|i| self.stones.said(i)),
             "riffRoll" => self.riff_hint(self.nav.mouse.0 as f64),
+            "riffTitle" => Some("Drag to a track in Arrange".into()),
             _ => None,
         }
     }

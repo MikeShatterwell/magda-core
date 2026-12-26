@@ -8,7 +8,7 @@ pub(super) fn split(t: &str) -> (&str, i64) {
         t[i..].split('_').next().unwrap_or("").parse().unwrap_or(-1),
     )
 }
-fn place(t: i64, b: f64) -> V {
+pub(super) fn place(t: i64, b: f64) -> V {
     json!({"view":"arrangement","trackId":t,"startBeat":b})
 }
 pub(super) fn select(track: Option<i64>, clip: Option<i64>) -> V {
@@ -1241,9 +1241,6 @@ impl Workspace {
                 }
                 if self.stone_shown() {
                     self.stone_drag(x);
-                    if self.press.as_ref().is_some_and(|p| p.target == "riffRoll") {
-                        self.riff_press(x);
-                    }
                 }
                 self.grab_playhead(yes(&e["shift"]));
             }
@@ -1264,6 +1261,10 @@ impl Workspace {
                     self.roll_drag(x, y, yes(&e["shift"]));
                 }
                 if let Some(p) = self.press.take() {
+                    // On release, so that dragging the riff away picks nothing.
+                    if p.target == "riffRoll" && self.target(x, y) == p.target {
+                        self.riff_press(x);
+                    }
                     self.status.clear();
                     self.rebuild = true;
                     // Moving the playhead edits nothing, so no change can outdate it.

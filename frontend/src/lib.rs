@@ -880,6 +880,7 @@ impl Workspace {
                 self.press = None;
             }
             "act" => response = self.action(s(&data["name"])),
+            "riffDrop" => response = self.riff_drop(id(&data["track"]), n(&data["beat"])),
             "refresh" => {}
             "agentError" => self.project_error(s(&data["error"])),
             "agentLocate" => {

@@ -485,6 +485,21 @@ impl Workspace {
 
 /// `None` is the frame around the windows.
 type Region = Option<usize>;
+/// A riff on its way from Monolith to a track.
+struct Carry {
+    from: Region,
+    x: i32,
+    y: i32,
+    /// Its length once it has left its place.
+    beats: Option<f64>,
+    land: Option<Landing>,
+}
+#[derive(Clone, Copy, PartialEq)]
+struct Landing {
+    track: i64,
+    beat: f64,
+    tint: Bounds,
+}
 struct Grab {
     name: String,
     x: i32,
@@ -521,6 +536,7 @@ pub struct Shell {
     press: Option<Region>,
     grab: Option<Grab>,
     drop: Option<Drop>,
+    carry: Option<Carry>,
     maximized: Region,
     /// A window whose dialog borrows the whole frame.
     dialog: Region,
@@ -586,6 +602,7 @@ impl Shell {
             press: None,
             grab: None,
             drop: None,
+            carry: None,
             maximized: None,
             dialog: None,
             behind: vec![],
@@ -1011,6 +1028,12 @@ impl Shell {
         if self.grab.is_some() && matches!(kind.as_str(), "drag" | "move" | "up") {
             return self.drag(&kind, x, y, out);
         }
+        if self.carry.is_some()
+            && matches!(kind.as_str(), "drag" | "move" | "up")
+            && self.carried(&kind, x, y, out)
+        {
+            return;
+        }
         let region = match (&self.press, kind.as_str()) {
             (Some(held), "drag" | "up") => *held,
             _ => self.region(x, y),
@@ -1057,6 +1080,16 @@ impl Shell {
             _ => {}
         }
         self.point(region, data, out);
+        if kind == "down" {
+            let held = self.press == Some(region) && self.at(region).riff_held();
+            self.carry = held.then_some(Carry {
+                from: region,
+                x,
+                y,
+                beats: None,
+                land: None,
+            });
+        }
         // A right press only holds the pointer when it began a stroke.
         if kind == "down" && self.press.is_none() && self.at(region).press.is_some() {
             self.press = Some(region);
@@ -1068,6 +1101,57 @@ impl Shell {
                 out.data["pointer"] = json!(shape);
             }
         }
+    }
+    /// Move a pressed riff. False leaves the event to the window, as for a click.
+    fn carried(&mut self, kind: &str, x: i32, y: i32, out: &mut Reply) -> bool {
+        let Some(mut carry) = self.carry.take() else {
+            return false;
+        };
+        if carry.beats.is_none() {
+            if kind == "up" {
+                return false;
+            }
+            if (x - carry.x).abs() + (y - carry.y).abs() <= 6 {
+                self.carry = Some(carry);
+                return false;
+            }
+            self.press = None;
+            carry.beats = self.at(carry.from).riff_lift();
+            // The window's own press ends here, away from every button.
+            self.send(carry.from, json!({"kind":"up","x":-1,"y":-1}), out);
+            if carry.beats.is_none() {
+                return true;
+            }
+        }
+        let over = self.region(x, y);
+        let (dx, dy) = self.local(over);
+        let land = self
+            .at(over)
+            .riff_land(
+                f64::from(x - dx),
+                f64::from(y - dy),
+                carry.beats.unwrap_or(4.),
+            )
+            .map(|(track, beat, (l, t, w, h))| Landing {
+                track,
+                beat,
+                tint: (l + dx, t + dy, w, h),
+            });
+        if land != carry.land || kind == "up" {
+            self.all = true;
+            out.data["paint"] = json!(true);
+        }
+        carry.land = land;
+        if kind != "up" {
+            self.carry = Some(carry);
+        } else if let Some(Landing { track, beat, .. }) = land {
+            let data = json!({"kind":"riffDrop","track":track,"beat":beat});
+            self.send(carry.from, data, out);
+        } else if !self.visible().iter().any(|v| v.0 == ARRANGE) {
+            self.at(carry.from).riff_nowhere();
+            self.send(carry.from, json!({"kind":"refresh"}), out);
+        }
+        true
     }
     fn drag(&mut self, kind: &str, x: i32, y: i32, out: &mut Reply) {
         let Some(mut grab) = self.grab.take() else {
@@ -1196,8 +1280,10 @@ impl Shell {
 
     fn keyboard(&mut self, data: V, out: &mut Reply) {
         let key = s(&data["key"]).to_lowercase();
-        if self.grab.is_some() && key == "escape" {
+        let carried = self.carry.as_ref().is_some_and(|c| c.beats.is_some());
+        if (self.grab.is_some() || carried) && key == "escape" {
             self.grab = None;
+            self.carry = None;
             self.drop = None;
             self.all = true;
             out.data["paint"] = json!(true);
@@ -1367,6 +1453,7 @@ impl Shell {
                 out.data["scale"] = json!(FRAME_SCALE);
                 self.grab = None;
                 self.drop = None;
+                self.carry = None;
                 self.press = None;
                 self.all = true;
                 self.send(None, data.clone(), &mut out);
@@ -1400,7 +1487,7 @@ impl Shell {
             "leave" | "blur" => {
                 self.hover = None;
                 self.press = None;
-                if self.grab.take().is_some() {
+                if self.grab.take().is_some() | self.carry.take().is_some() {
                     self.drop = None;
                     self.all = true;
                     out.data["paint"] = json!(true);
@@ -1562,6 +1649,7 @@ impl Shell {
             || over
             || self.dialog.is_some()
             || self.drop.is_some()
+            || self.carry.as_ref().is_some_and(|c| c.land.is_some())
             || self.frame.len() != size;
         if whole {
             self.frame.clone_from(&self.chrome.frame);
@@ -1619,6 +1707,9 @@ impl Shell {
         if let Some(drop) = self.drop {
             tint(&mut self.frame, w, h, drop.tint);
         }
+        if let Some(land) = self.carry.as_ref().and_then(|c| c.land) {
+            tint(&mut self.frame, w, h, land.tint);
+        }
         self.all = false;
         (self.frame.len() == size).then_some(&self.frame)
     }
@@ -1636,6 +1727,7 @@ impl Shell {
             return None;
         }
         (self.press, self.grab, self.drop, self.all) = (None, None, None, true);
+        self.carry = None;
         self.fed.retain(|k| self.panes.contains_key(k));
         self.dialog = self.dialog.filter(|k| self.fed.contains(k));
         for w in std::iter::once(&mut self.chrome).chain(self.panes.values_mut()) {

@@ -707,3 +707,70 @@ fn a_docked_monolith_shows_its_library_in_its_own_window() {
     assert!(a.chrome.recorder.visible());
     assert!(!a.at(Some(DEVICES)).recorder.visible());
 }
+
+#[test]
+fn a_riff_dragged_onto_a_track_becomes_a_clip_there() {
+    use crate::stones_tests::{monolith, params, project, recording};
+    let wav = std::env::var("MAGDA_MONOLITH_WAV").unwrap_or_else(|_| recording("dragged"));
+    let mut a = Shell::new();
+    a.event(project(monolith(&wav)));
+    a.event(json!({"kind":"size","width":1900,"height":1000}));
+    a.tree = Some(Node::Split {
+        across: false,
+        at: 0.45,
+        a: Box::new(board::leaf(&[ARRANGE])),
+        b: Box::new(board::leaf(&[DEVICES])),
+    });
+    a.event(json!({"kind":"refresh"}));
+    a.event(json!({"kind":"act","name":"open0"}));
+    a.event(params());
+    for _ in 0..500 {
+        a.event(json!({"kind":"tick","transport":{"positionBeats":0.0},"stone":-1.0}));
+        if a.at(Some(DEVICES)).stones.ready() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    click(&mut a, Some(DEVICES), "riffOpen");
+    // A click on the roll still picks a note.
+    let roll = spot(&mut a, Some(DEVICES), "riffRoll");
+    let line = |a: &mut Shell| a.at(Some(DEVICES)).riff_line();
+    let plain = line(&mut a);
+    drag(&mut a, roll, roll, 1);
+    let picked = line(&mut a);
+    assert_ne!(picked, plain);
+
+    let (dx, dy) = a.local(Some(ARRANGE));
+    let lanes = a.at(Some(ARRANGE));
+    let row = lanes.row_layout().list[1];
+    let track = id(&lanes.model["tracks"][row.track.unwrap()]["id"]);
+    let to = (lanes.at(8.) as i32 + dx + 2, row.y + dy + row.h / 2);
+    a.event(json!({"kind":"down","x":roll.0,"y":roll.1,"count":1}));
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1}));
+    save(&mut a, "RiffDrag");
+    let put = a.event(json!({"kind":"up","x":to.0,"y":to.1}));
+    assert_eq!(put["op"], "batch.apply");
+    let place = &put["args"]["steps"][0]["params"]["placement"];
+    assert_eq!(id(&place["trackId"]), track);
+    assert_eq!(n(&place["startBeat"]), 8.);
+    save(&mut a, "RiffDropped");
+    // Escape, or letting go off the lanes, makes no clip.
+    let title = spot(&mut a, Some(DEVICES), "riffTitle");
+    a.event(json!({"kind":"down","x":title.0,"y":title.1,"count":1}));
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1}));
+    assert!(a.carry.as_ref().unwrap().land.is_some());
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert!(a.event(json!({"kind":"up","x":to.0,"y":to.1}))["op"].is_null());
+    assert!(drag(&mut a, title, (title.0 + 90, title.1), 1)["op"].is_null());
+    assert!(a.carry.is_none());
+    // The chord track and buses take no MIDI clip.
+    let lanes = a.at(Some(ARRANGE));
+    lanes.model["tracks"][row.track.unwrap()]["type"] = json!("aux");
+    assert!(drag(&mut a, title, to, 1)["op"].is_null());
+    // With no timeline in view, the page says what to do.
+    a.maximized = Some(DEVICES);
+    a.event(json!({"kind":"refresh"}));
+    let title = spot(&mut a, Some(DEVICES), "riffTitle");
+    drag(&mut a, title, (title.0 + 90, title.1), 1);
+    assert!(line(&mut a).starts_with("Show Arrange"));
+}

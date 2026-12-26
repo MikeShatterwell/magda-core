@@ -396,7 +396,59 @@ impl Workspace {
         Some((at, (at / bar).round() as i64 + 1))
     }
     fn riff_put(&mut self) -> V {
-        let (Some((at, bar)), Some(riff)) = (self.riff_bar(), self.riffs.riff()) else {
+        let Some((at, _)) = self.riff_bar() else {
+            return V::Null;
+        };
+        self.riff_drop(id(self.stone_track()), at)
+    }
+    /// Whether the press is on something that drags as a clip.
+    pub(super) fn riff_held(&self) -> bool {
+        let held = self.press.as_ref().map(|p| input::split(&p.target).0);
+        matches!(held, Some("riffRoll" | "riffTitle" | "riffRow"))
+    }
+    /// Turn the press into a drag, and answer how many beats it carries.
+    pub(super) fn riff_lift(&mut self) -> Option<f64> {
+        let press = self.press.take()?;
+        self.nav.drag = None;
+        if let ("riffRow", k) = input::split(&press.target) {
+            self.riff_recall(k.max(0) as usize);
+        }
+        self.riffs.note.clear();
+        self.rebuild = true;
+        Some(self.riffs.riff()?.beats)
+    }
+    pub(super) fn riff_nowhere(&mut self) {
+        self.riffs.note = "Show Arrange beside this window to drop riffs on it.".into();
+        self.rebuild = true;
+    }
+    /// Where a clip let go here would start, and the area it would cover.
+    pub(super) fn riff_land(&self, x: f64, y: f64, beats: f64) -> Option<(i64, f64, Bounds)> {
+        let (left, end) = (self.left(), self.end());
+        if self.page != Arrange
+            || self.editing.is_some()
+            || x < f64::from(left)
+            || x >= f64::from(end)
+            || y < f64::from(view::GRID)
+            || y >= f64::from(self.bottom())
+        {
+            return None;
+        }
+        let row = self.row_layout().at(y).filter(|r| r.lane.is_none())?;
+        let track = &self.model["tracks"][row.track?];
+        // Groups, buses and the chord track hold no MIDI clips.
+        if !matches!(track["type"].as_str(), None | Some("audio" | "multi_out")) {
+            return None;
+        }
+        let beat = self.snap(self.beat(x));
+        let from = (self.at(beat) as i32).clamp(left, end - 2);
+        let to = (self.at(beat + beats) as i32).clamp(from + 2, end);
+        let top = row.y.max(view::GRID);
+        let floor = (row.y + row.h).min(self.bottom());
+        Some((id(&track["id"]), beat, (from, top, to - from, floor - top)))
+    }
+    /// Put the riff in a new clip on a track.
+    pub(super) fn riff_drop(&mut self, track: i64, at: f64) -> V {
+        let Some(riff) = self.riffs.riff() else {
             return V::Null;
         };
         let note = |(beat, long, key, velocity): (f64, f64, i64, i64)| json!({"type":"note","note":key,"velocity":velocity,"beat":beat,"lengthBeats":long});
@@ -407,11 +459,22 @@ impl Workspace {
         let made = json!({"$ref":"0.id"});
         let steps = json!([
             {"method":"clips.createMidi","params":{"lengthBeats":riff.beats,
-                "placement":{"view":"arrangement","trackId":self.stone_track(),"startBeat":at}}},
+                "placement":input::place(track, at)}},
             {"method":"clips.update","params":{"clipId":made,"name":riff.name}},
             {"method":"clips.addMidiEvents","params":{"clipId":made,"events":events}},
         ]);
-        self.riffs.note = format!("Put in a clip at bar {bar}.");
+        let bar = (at / self.bar() + 1e-6).floor();
+        let beat = at - bar * self.bar();
+        let mut note = format!("Put in a clip at bar {}", bar + 1.);
+        if beat > 1e-3 {
+            note += &format!(", beat {}", (beat * 100.).round() / 100. + 1.);
+        }
+        if track != id(self.stone_track()) {
+            // Velocity picks the sound only on this instrument.
+            note += ". Its sounds are on the Monolith's own track";
+        }
+        self.riffs.note = note + ".";
+        self.rebuild = true;
         // The song plays it from here.
         self.riffs.playing = false;
         op("batch.apply", json!({"steps":steps}))
@@ -484,7 +547,8 @@ impl Workspace {
     }
     pub(super) fn riff_hint(&self, x: f64) -> Option<String> {
         let k = self.riff_under(x)?;
-        Some(self.stones.said(self.riffs.riff()?.notes[k].stone))
+        let said = self.stones.said(self.riffs.riff()?.notes[k].stone);
+        Some(format!("{said}  /  Drag the riff to a track in Arrange"))
     }
     /// Pick the note pressed in the roll, or let go of it.
     pub(super) fn riff_press(&mut self, x: f64) {
@@ -753,6 +817,24 @@ impl Workspace {
             b.add(&format!("riffHold{i}"), class, area, name, small);
         }
     }
+    /// What the page says under the riff's name.
+    pub(super) fn riff_line(&self) -> String {
+        let m = &self.riffs;
+        let Some(riff) = m.riff() else {
+            return String::new();
+        };
+        match m.pick.and_then(|k| riff.notes.get(k)) {
+            _ if !m.note.is_empty() => m.note.clone(),
+            Some(n) => format!("{}.  Press a stone to swap it.", self.stones.said(n.stone)),
+            None => {
+                let bars = (riff.beats / 4.).round();
+                let style = &STYLES[riff.style];
+                let s = if bars == 1. { "" } else { "s" };
+                let about = style.about.to_lowercase();
+                format!("{bars} bar{s}  \u{00b7}  {}: {about}", style.name)
+            }
+        }
+    }
     fn draw_phrase(&self, b: &mut PageMarkup, (x, y, w, h): Bounds) {
         let m = &self.riffs;
         let (l, wide) = (x + 14, w - 28);
@@ -761,12 +843,17 @@ impl Workspace {
             b.text("stoneNote", (l + 12, y, wide - 24, h), text);
             return;
         };
-        let title = "color:#f2e6d3;font-size:18px;font-weight:750;pointer-events:none";
+        let title = "color:#f2e6d3;font-size:18px;font-weight:750;padding-left:19px";
         let ends = if wide > 330 { 146 } else { 122 };
         let half = (ends - 5) / 2;
         let r = l + wide - 10;
         let area = (l + 12, y + 8, wide - ends - 28, 24);
-        b.add("", "", area, &riff.name, title);
+        b.add("riffTitle", "", area, &riff.name, title);
+        // The grip that says it can be dragged.
+        for i in 0..3 {
+            let line = (l + 12, y + 15 + i * 4, 11, 2);
+            b.add("", "", line, "", "background:#a8794f;pointer-events:none");
+        }
         let small = "font-size:11px";
         b.add(
             "riffKeep",
@@ -778,17 +865,7 @@ impl Workspace {
         let text = format!("Kept {}", m.kept.len());
         let class = if m.listing { "forge on" } else { "forge" };
         b.add("riffList", class, (r - half, y + 9, half, 22), &text, small);
-        let line = match m.pick.and_then(|k| riff.notes.get(k)) {
-            _ if !m.note.is_empty() => m.note.clone(),
-            Some(n) => format!("{}.  Press a stone to swap it.", self.stones.said(n.stone)),
-            None => {
-                let bars = (riff.beats / 4.).round();
-                let style = &STYLES[riff.style];
-                let s = if bars == 1. { "" } else { "s" };
-                let about = style.about.to_lowercase();
-                format!("{bars} bar{s}  \u{00b7}  {}: {about}", style.name)
-            }
-        };
+        let line = self.riff_line();
         b.text("stoneNote", (l + 12, y + 33, wide - 24, 18), &line);
         let floor = y + h - 36;
         let area = (l, y + 56, wide, floor - y - 64);
