@@ -3,7 +3,7 @@
 //! and a note's velocity or key picks one.
 use super::*;
 use forge::Block;
-use monolith_scan::{BARS, Scan, Shape};
+use monolith_scan::{BANDS, BARS, Scan, Shape};
 use ruin::image::Image;
 use std::{
     cell::RefCell,
@@ -119,6 +119,8 @@ pub(super) struct Stones {
     /// The sound the sampler is playing, and how far through it is.
     now: Option<(usize, f32)>,
     glow: f32,
+    /// What the sound does to the big stone.
+    pub pulse: runes::Pulse,
     until: Option<Instant>,
     /// Notes selected in the piano roll that this device plays.
     pub chosen: usize,
@@ -250,6 +252,7 @@ impl Stones {
             peaks: [0.; BARS],
             level: 0.,
             bright: 0.,
+            tones: [[0.; BANDS]; BARS],
         };
         self.shapes = own
             .into_iter()
@@ -262,6 +265,17 @@ impl Stones {
             .fold(1e-4, f32::max);
         for v in self.shapes.iter_mut().flat_map(|s| &mut s.peaks) {
             *v = (*v / top).sqrt();
+        }
+        // Each band against its own loudest moment, so the quiet highs show as well.
+        let tones = || self.shapes.iter().flat_map(|s| &s.tones);
+        let tops: [f32; BANDS] =
+            std::array::from_fn(|k| tones().map(|t| t[k]).fold(1e-5, f32::max));
+        let most = tops.iter().fold(0f32, |a, b| a.max(*b));
+        for tone in self.shapes.iter_mut().flat_map(|s| &mut s.tones) {
+            for (v, top) in tone.iter_mut().zip(tops) {
+                let quiet = 20. * (*v / top.max(most * 0.03)).max(1e-6).log10();
+                *v = (1. + quiet / 27.).clamp(0., 1.);
+            }
         }
     }
     /// Read the sounds not read yet, one batch at a time.
@@ -607,6 +621,8 @@ impl Workspace {
         self.visuals.dirty |= now != st.now || glow != st.glow;
         (st.now, st.glow) = (now, glow);
         let i = st.shown();
+        let tones = st.shapes.get(i).map(|s| &s.tones);
+        self.visuals.dirty |= st.pulse.beat(i, now, loud, tones);
         if i == before || i >= st.list.len() {
             return;
         }
@@ -1313,7 +1329,7 @@ impl Workspace {
             let st = &a.stones;
             if let (Some(slab), Some(stone)) = (&st.slab, st.list.get(st.shown())) {
                 let through = st.now.map_or(0., |v| v.1);
-                slab.paint(c, stone.ink, st.glow, through);
+                slab.paint(c, stone.ink, st.glow, through, &st.pulse);
             }
         });
         self.paint_over("stoneWave", (0, 0, 0, 0), |a, c| {

@@ -80,7 +80,7 @@ fn tick(a: &mut Workspace, at: f64, peak: f64) -> V {
 }
 /// Wait for the thread that reads the recording.
 pub(super) fn settle(a: &mut Workspace) {
-    for _ in 0..500 {
+    for _ in 0..6000 {
         tick(a, -1., 0.);
         if a.stones.ready() {
             return;
@@ -227,6 +227,36 @@ fn a_stone_goes_to_the_notes_selected_in_the_piano_roll() {
     assert!(rows(&click(&mut a, "stoneGive")["args"]["events"]).len() == 2);
 }
 
+#[test]
+fn runes_light_in_the_column_of_the_band_that_sounds() {
+    let wav = recording("runes");
+    let mut a = open(monolith(&wav), 1280, 760);
+    settle(&mut a);
+    let rest = |a: &mut Workspace| (0..200).for_each(|_| drop(tick(a, -1., 0.)));
+    let play = |a: &mut Workspace, i: usize| {
+        for k in 0..40 {
+            tick(a, (i as f64 + 0.1 + k as f64 * 0.005) * EACH, 0.9);
+        }
+        (a.stones.pulse.light(1), a.stones.pulse.light(6))
+    };
+    rest(&mut a);
+    let still = (a.stones.pulse.light(1), a.stones.pulse.light(6));
+    let (low, high) = play(&mut a, 0);
+    assert!(
+        low > high * 2. && low > still.0 * 3.,
+        "{low} {high} {still:?}"
+    );
+    let (low, high) = play(&mut a, COUNT - 1);
+    assert!(high > low * 2., "{low} {high}");
+    // Silence puts the fire out, and the picture then stays as it is.
+    rest(&mut a);
+    assert!(a.stones.pulse.ring.is_none() && a.stones.pulse.deep == 0.);
+    a.visuals.dirty = false;
+    tick(&mut a, -1., 0.);
+    assert!(!a.visuals.dirty);
+    let _ = std::fs::remove_file(wav);
+}
+
 /// Draw a real recording: set MAGDA_MONOLITH to the folder and name, without an extension.
 #[test]
 fn a_real_recording_can_be_looked_at() {
@@ -265,6 +295,22 @@ fn a_real_recording_can_be_looked_at() {
             start.elapsed()
         );
         check_frame(&mut a, &format!("{name}Playing"));
+        // The same sound from its start, a sixtieth of a second at a time.
+        let (from, to) = (n(&slice[1]), n(&slice[2]));
+        let peaks = a.stones.shapes[slices.len() * 2 / 3].peaks;
+        tick(&mut a, -1., 0.);
+        for k in 0..64 {
+            let at = k as f64 / 60.;
+            let far = (at / (to - from)).min(0.999);
+            tick(
+                &mut a,
+                from + far * (to - from),
+                peaks[(far * 96.) as usize].powi(2) as f64,
+            );
+            if [3, 9, 18, 36, 60].contains(&k) {
+                check_frame(&mut a, &format!("{name}Beat{k:02}"));
+            }
+        }
         a.stones.chosen = 0;
         tick(&mut a, -1., 0.);
         let own = (0..60).rev().find(|i| {

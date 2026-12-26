@@ -12,12 +12,16 @@ use std::{
 };
 
 pub(super) const BARS: usize = 96;
+pub(super) const BANDS: usize = 8;
+/// How loud each band is over a sound, from its start to its end.
+pub(super) type Tones = [[f32; BANDS]; BARS];
 /// What one sound looks like. Everything runs from 0 to 1, with peaks as recorded.
 #[derive(Clone)]
 pub(super) struct Shape {
     pub peaks: [f32; BARS],
     pub level: f32,
     pub bright: f32,
+    pub tones: Tones,
 }
 pub(super) struct Scan {
     stop: Arc<AtomicBool>,
@@ -63,6 +67,32 @@ impl Drop for Scan {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// Splits a sound into bands a little over an octave apart.
+struct Filters([[f32; 5]; BANDS]);
+impl Filters {
+    fn new(rate: f64) -> Self {
+        Self(std::array::from_fn(|k| {
+            let hertz = (48. * 2.13f64.powi(k as i32)).min(rate * 0.45);
+            let g = (std::f64::consts::PI * hertz / rate).tan();
+            let a = 1. / (1. + g * (g + 1.1));
+            [a as f32, (g * a) as f32, (g * g * a) as f32, 0., 0.]
+        }))
+    }
+    fn power(&mut self, v: f32) -> [f32; BANDS] {
+        std::array::from_fn(|k| {
+            let [a, b, c, one, two] = &mut self.0[k];
+            let rest = v - *two;
+            let middle = *a * *one + *b * rest;
+            let low = *two + *b * *one + *c * rest;
+            // Too small to hear, and slow to compute with.
+            let clean = |v: f32| if v.abs() < 1e-15 { 0. } else { v };
+            *one = clean(2. * middle - *one);
+            *two = clean(2. * low - *two);
+            middle * middle
+        })
     }
 }
 
@@ -130,6 +160,8 @@ fn shapes(spans: &[(String, f64, f64)], stop: &AtomicBool) -> Option<Vec<Shape>>
         file.seek(SeekFrom::Start(from + first * frame as u64))
             .ok()?;
         let mut peaks = [0f32; BARS];
+        let mut tones = [[0f32; BANDS]; BARS];
+        let mut filters = Filters::new(rate);
         let (mut power, mut rise, mut last, mut i) = (0f64, 0f64, 0f32, 0u64);
         while i < total {
             if stop.load(Ordering::Relaxed) {
@@ -140,8 +172,11 @@ fn shapes(spans: &[(String, f64, f64)], stop: &AtomicBool) -> Option<Vec<Shape>>
             for f in part.chunks_exact(frame) {
                 let v = f.chunks_exact(width).map(read).sum::<f32>() / channels as f32;
                 let v = if v.is_finite() { v } else { 0. };
-                let bar = &mut peaks[(i * BARS as u64 / total) as usize];
-                *bar = bar.max(v.abs());
+                let at = (i * BARS as u64 / total) as usize;
+                peaks[at] = peaks[at].max(v.abs());
+                for (sum, power) in tones[at].iter_mut().zip(filters.power(v)) {
+                    *sum += power;
+                }
                 power += (v * v) as f64;
                 rise += ((v - last) * (v - last)) as f64;
                 last = v;
@@ -151,8 +186,13 @@ fn shapes(spans: &[(String, f64, f64)], stop: &AtomicBool) -> Option<Vec<Shape>>
         let rms = (power / total.max(1) as f64).sqrt();
         // How fast the wave moves for its size stands for its centre frequency.
         let hertz = (rise / power.max(1e-12)).sqrt() * rate / std::f64::consts::TAU;
+        let each = (total as f32 / BARS as f32).max(1.);
+        for v in tones.iter_mut().flatten() {
+            *v = (*v / each).sqrt();
+        }
         list.push(Shape {
             peaks,
+            tones,
             level: ((20. * rms.max(1e-6).log10() + 36.) / 30.).clamp(0., 1.) as f32,
             bright: ((hertz.max(1.) / 150.).log2() / 5.5).clamp(0., 1.) as f32,
         });

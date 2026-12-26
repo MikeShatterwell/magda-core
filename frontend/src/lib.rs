@@ -56,6 +56,7 @@ mod recent;
 mod riff_page;
 mod riffs;
 mod roll;
+mod runes;
 mod sampler;
 mod samples;
 mod scales;

@@ -2,6 +2,7 @@
 //! The Monolith face's pictures: iron plates, forged dials and stones lit by the sound.
 use super::*;
 use ruin::image::Image;
+use runes::{Carving, Pulse};
 use std::sync::{Arc, OnceLock};
 use visuals::{Canvas, Ink, mix, sample};
 
@@ -213,10 +214,11 @@ pub(super) fn plates(w: i32, h: i32, list: &[Bounds], mark: Bounds) -> Option<Ar
 pub(super) struct Slab {
     w: i32,
     h: i32,
-    light: Vec<[f32; 8]>,
+    light: Vec<[f32; 9]>,
+    runes: Carving,
 }
 impl Slab {
-    const SIZE: (i32, i32) = (640, 660);
+    const SIZE: (i32, i32) = (896, 924);
     pub fn fit(w: i32, h: i32) -> Self {
         static LAYERS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
         let files = LAYERS.get_or_init(|| {
@@ -231,7 +233,7 @@ impl Slab {
         });
         let (sw, sh) = Self::SIZE;
         let scale = sh as f32 / h.max(1) as f32;
-        let mut light = vec![[0.; 8]; (w * h).max(0) as usize];
+        let mut light = vec![[0.; 9]; (w * h).max(0) as usize];
         let steps = (scale.ceil() as i32).clamp(1, 5);
         for (i, out) in light.iter_mut().enumerate() {
             let (x, y) = (i as i32 % w, i as i32 / w);
@@ -243,42 +245,47 @@ impl Slab {
                     continue;
                 }
                 // The scene is wider than its picture, so its sides sink into the dark.
-                let fade = (u.min(sw as f32 - u) / 90.).min(1.);
+                let fade = (u.min(sw as f32 - u) / 125.).min(1.);
                 let fade = fade * fade * (3. - 2. * fade);
                 let at = ((v as i32 * sw + u as i32) * 4) as usize;
                 for (n, value) in out.iter_mut().enumerate() {
                     let v = files.get(n / 3).map_or(0, |f| f[at + n % 3]) as f32 / 254.;
-                    // Every layer but the outline is stored as a square root.
-                    let v = if n == 7 { v } else { v * v };
+                    // The lights are stored as square roots, the two outlines are not.
+                    let v = if n >= 7 { v } else { v * v };
                     *value += v * fade / (steps * steps) as f32;
                 }
             }
         }
-        Self { w, h, light }
+        Self {
+            w,
+            h,
+            light,
+            runes: Carving::fit(w, h),
+        }
     }
     pub fn is(&self, w: i32, h: i32) -> bool {
         (self.w, self.h) == (w, h)
     }
-    /// `glow` is how loud it is. The runes light up as far as `through` the sound is.
-    pub fn paint(&self, c: &mut Canvas, ink: Ink, glow: f32, through: f32) {
+    /// `glow` is how loud it is. The crack burns up to `through` the sound.
+    pub fn paint(&self, c: &mut Canvas, ink: Ink, glow: f32, through: f32, pulse: &Pulse) {
         if !self.is(c.w, c.h) {
             return;
         }
         // Scoped, so every thread is gone before the host could unload this DLL.
         std::thread::scope(|scope| {
             for (top, mut band) in c.bands(4) {
-                scope.spawn(move || self.band(&mut band, top, ink, glow, through));
+                scope.spawn(move || self.band(&mut band, top, ink, (glow, through), pulse));
             }
         });
         if glow > 0. {
-            self.sparks(c, ink, glow, through);
+            self.sparks(c, ink, glow, pulse.drift);
         }
     }
     /// Embers that rise with the sound.
-    fn sparks(&self, c: &mut Canvas, ink: Ink, glow: f32, through: f32) {
+    fn sparks(&self, c: &mut Canvas, ink: Ink, glow: f32, drift: f32) {
         for i in 0..46 {
             let (a, b, v) = (grain(i, 11), grain(i, 29), grain(i, 53));
-            let rise = (b + through * (0.7 + v * 1.6)).fract();
+            let rise = (b + drift * (0.7 + v * 1.6)).fract();
             let sway = (rise * 9. + a * 6.3).sin() * 0.02;
             let x = (0.5 + (a - 0.5) * (0.42 + rise * 0.4) + sway) * c.w as f32;
             let y = (0.97 - rise * 0.9) * c.h as f32;
@@ -295,31 +302,56 @@ impl Slab {
             }
         }
     }
-    fn band(&self, c: &mut Canvas, top: i32, ink: Ink, glow: f32, through: f32) {
+    fn band(&self, c: &mut Canvas, top: i32, ink: Ink, (glow, through): (f32, f32), pulse: &Pulse) {
         let fire = ink.map(|v| (v / 255.).powf(2.2));
-        let heat = 0.95 + 1.6 * glow;
+        let deep = pulse.deep;
         let high = self.h as f32;
         let (cx, cy) = (c.w as f32 * 0.5, high * 0.52);
         for row in 0..c.h {
             let y = top + row;
-            let up = 1. - (y as f32 / high - 0.22) / 0.72;
-            let rune = 0.42 + 0.35 * glow + 2.6 * ((through - up) * 14.).clamp(0., 1.);
+            // The crack runs from the ground at 0 to the crown at 1.
+            let up = 1. - (y as f32 / high - 0.12) / 0.82;
+            let burnt = ((through - up) * 14.).clamp(0., 1.);
+            let front = (1. - (through - up).abs() * 7.).max(0.);
+            let lively = glow.min(1.);
+            let seam = 0.75 + (burnt * 1.3 + front * front * 2.4) * lively + deep * 1.1;
+            let heat = 0.45 + 0.5 * glow + 1.1 * deep;
             for x in 0..c.w {
-                let [key, left, right, back, core, floor, runes, solid] =
+                let [key, left, right, back, core, floor, vein, face, solid] =
                     self.light[(y * c.w + x) as usize];
                 let (dx, dy) = ((x as f32 - cx) / high, (y as f32 - cy) / high);
                 let haze = 1. / (1. + (dx * dx * 2.2 + dy * dy) * 7.);
-                let haze = haze * haze * (0.02 + 0.12 * glow) * (1. - solid);
+                let haze = haze * haze * (0.02 + 0.10 * glow + 0.06 * deep) * (1. - solid);
                 let edge = 0.5 * left + 0.35 * right + back * (0.9 + glow);
-                let white = core * heat * 0.32;
-                let own = haze + edge * 0.7 + core * heat + floor * (0.4 + glow) + runes * rune;
+                let mut bare = key * 0.85 + left * 0.42 + right * 0.34;
+                let lava = vein * seam;
+                let mut own = haze + edge * 0.7 + (core - vein).max(0.) * heat * 1.5 + lava;
+                own += floor * (0.35 + glow * 0.7 + deep * 0.9);
+                let mut white = lava * (0.16 + 0.5 * front * lively + 0.3 * deep);
+                if face > 0.
+                    && let Some(([cut, lip, halo], lit)) =
+                        self.runes.at(pulse, x as usize, y as usize)
+                {
+                    bare *= 1. - 0.8 * cut * face;
+                    bare += lip * face * (key * 0.9 + 0.012);
+                    own += (cut * lit * 2.6 + halo * lit * lit * 0.42 + lip * lit * 0.4) * face;
+                    white += cut * lit.powi(3) * 0.9 * face;
+                }
+                if let Some((from, power)) = pulse.ring {
+                    // A shockwave lights the stone it crosses, with a sharp front.
+                    let behind = from - self.runes.reach(c.w, x, y);
+                    let wave = if behind < 0. {
+                        (1. + behind / 0.03).max(0.)
+                    } else {
+                        (1. - behind / 0.34).max(0.).powi(3)
+                    };
+                    own += wave * power * (key * 1.5 + (left + right) * 0.5 + 0.015);
+                }
                 let speck = (grain(x, y) - 0.5) * 3.;
                 let stone = [0.30, 0.31, 0.34];
                 let ink: Ink = std::array::from_fn(|i| {
-                    film(
-                        stone[i] * (key * 0.85 + left * 0.42 + right * 0.34)
-                            + (fire[i] * own + white + [0.0011, 0.0009, 0.0008][i]),
-                    ) + speck
+                    film(stone[i] * bare + (fire[i] * own + white + [0.0011, 0.0009, 0.0008][i]))
+                        + speck
                 });
                 c.set(x, row, ink.map(|v| v.clamp(0., 255.)));
             }
