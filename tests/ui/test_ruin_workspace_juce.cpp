@@ -581,6 +581,20 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             expectEquals(ruin_sampler::recording(one).root, 41);
             ruin_settings::put(name, "start", 1.5);
             expect(ruin_stones::label(name).isNotEmpty());
+            ruin_settings::put(name, "start", 1.0);
+            ruin_settings::put(name, "star", true);
+            expectEquals(ruin_stones::label(name), juce::String());
+            expect(bool(ruin_sampler::recording(one).sounds[1][3]));
+            expect(!bool(ruin_sampler::recording(one).sounds[0][3]));
+            expectEquals(ruin_sampler::recording(one).sounds[1][0].toString(),
+                         juce::String("metal Gate"));
+
+            const auto riff = ruin_sampler::riff(
+                juce::JSON::parse(R"({"beats":4,"notes":[[0,0.5,41,7],[2.5,1,44,90]]})"));
+            expect(riff && riff->notes.size() == 2 && riff->notes[1].velocity == 90);
+            for (const auto* bad : {R"({"beats":4,"notes":[]})", R"({"beats":4,"notes":[[4,1,41,7]]})",
+                                    R"({"beats":4,"notes":[[0,1,41,0]]})", R"({"beats":0,"notes":[[0,1,41,7]]})"})
+                expect(!ruin_sampler::riff(juce::JSON::parse(bad)));
             auto hide = ruin_settings::object();
             ruin_settings::put(hide, "wav", one.getFullPathName());
             ruin_settings::put(hide, "hidden", true);

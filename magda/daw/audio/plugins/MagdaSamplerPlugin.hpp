@@ -17,6 +17,7 @@
 #include "devices/faust/effects/FilterEngines.hpp"
 #include "plugins/MagdaDevice.hpp"
 #include "plugins/sampler/SamplerEngine.hpp"
+#include "plugins/sampler/SamplerRiff.hpp"
 #include "plugins/sampler/SamplerVoice.hpp"
 #include "plugins/sampler/SamplerZones.hpp"
 
@@ -199,6 +200,14 @@ class MagdaSamplerPlugin : public MagdaDevice {
         return engine_.playbackZone();
     }
 
+    /// A phrase to loop without a clip. The document never holds it.
+    SamplerRiffPlayer& riff() {
+        return riff_;
+    }
+    const SamplerRiffPlayer& riff() const {
+        return riff_;
+    }
+
   private:
     //==============================================================================
     /// The voices' settings from this block's parameters.
@@ -211,6 +220,7 @@ class MagdaSamplerPlugin : public MagdaDevice {
     void restoreRootZone(const sdk::StateNode& state);
 
     SamplerEngine engine_;
+    SamplerRiffPlayer riff_;
     double sampleRate = 44100.0;
 
     // Normalised slot values. The audio thread reads them every block while the

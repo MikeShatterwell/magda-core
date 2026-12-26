@@ -494,10 +494,10 @@ SamplerVoiceSettings MagdaSamplerPlugin::voiceSettings() const {
 void MagdaSamplerPlugin::process(DeviceProcessContext& context) {
     auto audio = juceAudio(context);
     const int numSamples = context.numSamples();
+    const auto* midi = riff_.process(context, sampleRate);
     const std::optional<DeviceMidiInput> in =
-        context.midiIn != nullptr
-            ? std::optional<DeviceMidiInput>(std::in_place, *context.midiIn, sampleRate)
-            : std::nullopt;
+        midi != nullptr ? std::optional<DeviceMidiInput>(std::in_place, *midi, sampleRate)
+                        : std::nullopt;
 
     engine_.process(audio, in ? &*in : nullptr, numSamples, [this] { return voiceSettings(); });
     audio.applyGain(0, numSamples, juce::Decibels::decibelsToGain(displayValue(kLevel)));

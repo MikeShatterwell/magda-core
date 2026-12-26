@@ -141,7 +141,7 @@ inline juce::String arrange(const juce::var& args) {
 }
 
 /// Changes the list beside a recording: its own name, the name of the sound at @p args start,
-/// or whether the library shows it. The audio and the file names stay as other songs know them.
+/// whether that sound is starred, or whether the library shows the recording. The audio and the file names stay as other songs know them.
 inline juce::String label(const juce::var& args) {
     const auto wav = args["wav"].toString();
     if (!juce::File::isAbsolutePath(wav))
@@ -155,7 +155,7 @@ inline juce::String label(const juce::var& args) {
     const auto name = args["name"].toString().trim().substring(0, 120);
     if (args.hasProperty("hidden")) {
         own->setProperty("hidden", bool(args["hidden"]));
-    } else if (name.isEmpty()) {
+    } else if (name.isEmpty() && !args.hasProperty("star")) {
         return "Enter a name.";
     } else if (args.hasProperty("start")) {
         const double start = args["start"];
@@ -164,7 +164,10 @@ inline juce::String label(const juce::var& args) {
         });
         if (sound == sounds->end() || !sound->getDynamicObject())
             return "This sound is not listed with its recording.";
-        sound->getDynamicObject()->setProperty("name", name);
+        if (args.hasProperty("star"))
+            sound->getDynamicObject()->setProperty("star", bool(args["star"]));
+        else
+            sound->getDynamicObject()->setProperty("name", name);
     } else {
         own->setProperty("name", name);
     }

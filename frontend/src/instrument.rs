@@ -184,6 +184,9 @@ impl Workspace {
             "panelClose" if self.shop.open && self.stone_shown() => {
                 return self.shop_action("shopOpen", 0);
             }
+            "panelClose" if self.riffs.open && self.stone_shown() => {
+                self.riffs.open = false;
+            }
             "panelClose" if self.rack.panel.plain && self.stone_open() => {
                 self.rack.panel.plain = false;
                 self.side_scroll = 0;

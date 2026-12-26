@@ -180,7 +180,10 @@ impl Workspace {
                 self.rebuild = true;
             }
             Devices if self.stone_shown() => {
-                if !self.shop_wheel(x as i32, n(&e["y"]) as i32, step(dy)) {
+                let y = n(&e["y"]);
+                if !self.shop_wheel(x as i32, y as i32, step(dy))
+                    && !self.riff_wheel(x, y, step(dy))
+                {
                     self.stone_step(step(dy).signum() as i64);
                 }
             }
@@ -650,6 +653,11 @@ impl Workspace {
                 self.nav.mouse = (x as i32, y as i32);
             }
             self.nav.shape = self.point_shape(x, y);
+            if self.stone_shown() {
+                // The name follows the pointer from stone to stone.
+                self.nav.mouse = (x as i32, y as i32);
+                self.stone_hover(x);
+            }
         }
         if self.notices.data.is_object() {
             match kind {
@@ -1233,6 +1241,9 @@ impl Workspace {
                 }
                 if self.stone_shown() {
                     self.stone_drag(x);
+                    if self.press.as_ref().is_some_and(|p| p.target == "riffRoll") {
+                        self.riff_press(x);
+                    }
                 }
                 self.grab_playhead(yes(&e["shift"]));
             }
@@ -2037,6 +2048,9 @@ impl Workspace {
         }
         if what.starts_with("shop") {
             return self.shop_action(what, k as usize);
+        }
+        if what.starts_with("riff") {
+            return self.riff_action(what, k);
         }
         if what.starts_with("stone") {
             return self.stone_action(what, k as usize);

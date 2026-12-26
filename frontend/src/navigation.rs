@@ -327,7 +327,8 @@ impl Workspace {
             self.doc.set_attr(k, "style", Some(&style));
         }
         if let Some(k) = self.doc.element_by_id("hint") {
-            if self.nav.hover_ticks >= 12
+            let stone = self.stone_hint().filter(|_| self.stone_shown());
+            if (self.nav.hover_ticks >= 12 || stone.is_some())
                 && self.press.is_none()
                 && !self.nav.hover.is_empty()
                 && self.model["preferences"]["ShowTooltips"] != false
@@ -336,6 +337,7 @@ impl Workspace {
                         Some("Drag to resize / Double-click to reset".into())
                     }
                     "point" | "localpoint" => self.point_hint(),
+                    _ if stone.is_some() => stone,
                     _ => self
                         .nav
                         .items

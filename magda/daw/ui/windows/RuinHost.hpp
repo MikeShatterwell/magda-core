@@ -387,6 +387,7 @@ class RuinHost final : public juce::Component,
     ruin_sampler::Map samplerMap;
     /// The monolith in view, whose playing position goes out with every frame.
     juce::var stoneWatch;
+    ruin_sampler::Riffs riffs;
     // Guards pattern edits against the device rows of the shared projection.
     std::shared_ptr<ruin_pattern::Editor> patterns = std::make_shared<ruin_pattern::Editor>();
     ruin_access::Tree accessibility;
@@ -836,6 +837,7 @@ class RuinHost final : public juce::Component,
     void visibilityChanged() override {
         if (!isShowing()) {
             audition({});
+            riffs.stop();
             stopPreview();
             if (auto* stream = remote::LiveEdits::active)
                 stream->editing.erase(this);
@@ -1427,6 +1429,8 @@ class RuinHost final : public juce::Component,
         }
         if (action.hasProperty("stoneWatch"))
             stoneWatch = action["stoneWatch"];
+        if (action.hasProperty("riff"))
+            riffs.set(action["riff"]);
         if (!floating && action["dock"].isObject()) {
             const auto file = dockFile();
             if (file.getParentDirectory().createDirectory().failed() ||
@@ -2422,6 +2426,7 @@ class RuinHost final : public juce::Component,
         obj.setProperty("mix", masterState());
         if (stoneWatch.isObject())
             obj.setProperty("stone", ruin_sampler::position(stoneWatch));
+        riffs.refresh();
         obj.setProperty("meters", h::metersRead(api, {}, context).value);
         if (snapshot || (pulse && sessionVisible && ++sessionTick >= 5)) {
             sessionTick = 0;
@@ -2696,6 +2701,7 @@ class RuinHost final : public juce::Component,
     ~RuinHost() override {
         drag.cancel(service);
         audition({});
+        riffs.stop();
         cancelDetection();
         frameClock.stop();
         if (auto* stream = remote::LiveEdits::active) {

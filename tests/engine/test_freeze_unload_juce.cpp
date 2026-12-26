@@ -13,6 +13,7 @@
 #include <stdexcept>
 
 #include "JuceTestStateGuard.hpp"
+#include "magda/daw/audio/plugins/MagdaSamplerPlugin.hpp"
 #include "magda/daw/audio/plugins/compiled/MagdaChorusCompiledPlugin.hpp"
 #include "magda/daw/core/TrackManager.hpp"
 #include "magda/daw/engine/host/EngineHost.hpp"
@@ -226,12 +227,14 @@ class PumpDevice final : public juce::AudioIODevice {
         return 0;
     }
 
+    float peak = 0;
     void pump() {
         if (callback_ == nullptr)
             return;
         std::array<float, 480> left{}, right{};
         float* outputs[] = {left.data(), right.data()};
         callback_->audioDeviceIOCallbackWithContext(nullptr, 0, outputs, 2, 480, {});
+        peak = std::max(peak, juce::FloatVectorOperations::findMaximum(left.data(), 480));
     }
 
   private:
@@ -347,6 +350,7 @@ class FreezeUnloadTest final : public juce::UnitTest {
         magda::test::runWithCleanJuceState([this] { onlyWhatTheFileHoldsIsReleased(); });
         magda::test::runWithCleanJuceState([this] { chainFrozenFollowsTheOutputRoute(); });
         magda::test::runWithCleanJuceState([this] { renderedDevicesMoveOnlyWithAPublish(); });
+        magda::test::runWithCleanJuceState([this] { riffSoundsWhileStopped(); });
     }
 
   private:
@@ -598,6 +602,68 @@ class FreezeUnloadTest final : public juce::UnitTest {
         settle(engineHost, device);
         expect(engineHost.publishCount() > published, "Adding a device does");
         expect(engineHost.renderedDevice(secondPath) != nullptr, "And the new one is found");
+
+        engineHost.stop();
+        devices.closeAudioDevice();
+    }
+
+    void riffSoundsWhileStopped() {
+        beginTest("A riff on a sampler sounds while the song is stopped, and stops when told");
+        using Sampler = magda::daw::audio::MagdaSamplerPlugin;
+        auto& tracks = magda::TrackManager::getInstance();
+        const auto trackId = tracks.createTrack("Monolith");
+        auto info = chorus(1);
+        info.name = "Sampler";
+        info.pluginId = Sampler::xmlTypeName;
+        info.deviceType = magda::DeviceType::Instrument;
+        info.isInstrument = true;
+        tracks.getTrack(trackId)->chain.fxChainElements.emplace_back(info);
+
+        PumpManager devices;
+        Host engineHost;
+        if (!start(engineHost, devices))
+            return;
+        auto& device = *devices.device;
+        settle(engineHost, device);
+        const auto live = std::dynamic_pointer_cast<Sampler>(
+            engineHost.renderedDevice(magda::ChainNodePath::topLevelDevice(trackId, 1)));
+        expect(live != nullptr);
+        if (!live)
+            return;
+
+        juce::TemporaryFile file(".wav");
+        {
+            juce::AudioBuffer<float> tone(2, 48000);
+            for (int i = 0; i < tone.getNumSamples(); ++i)
+                for (int c = 0; c < 2; ++c)
+                    tone.setSample(c, i, 0.5f * std::sin(float(i) * 0.05f));
+            juce::WavAudioFormat wav;
+            std::unique_ptr<juce::OutputStream> stream =
+                std::make_unique<juce::FileOutputStream>(file.getFile());
+            auto writer = wav.createWriterFor(stream, juce::AudioFormatWriterOptions()
+                                                          .withSampleRate(48000.0)
+                                                          .withNumChannels(2)
+                                                          .withBitsPerSample(16));
+            writer->writeFromAudioSampleBuffer(tone, 0, tone.getNumSamples());
+        }
+        live->loadSample(file.getFile());
+        const auto peak = [&](int blocks) {
+            device.peak = 0;
+            for (int i = 0; i < blocks; ++i)
+                device.pump();
+            return device.peak;
+        };
+        expect(peak(50) == 0.0f, "Nothing sounds yet");
+        auto riff = std::make_shared<magda::daw::audio::SamplerRiff>();
+        riff->beats = 1;
+        riff->notes = {{0, 0.5, 60, 100}};
+        live->riff().set(riff, true);
+        expect(peak(50) > 0.05f, "The riff sounds");
+        expect(live->riff().position() >= 0);
+        expect(peak(200) > 0.05f, "And goes on");
+        live->riff().set({}, false);
+        peak(200);
+        expect(peak(50) == 0.0f, "Silent again");
 
         engineHost.stop();
         devices.closeAudioDevice();

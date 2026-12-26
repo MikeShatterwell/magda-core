@@ -60,7 +60,7 @@ inline constexpr double kNear = 0.001;
 /// What the JSON file beside a recording says about it.
 struct Recording {
     juce::Time changed;
-    /// [name, start, end] of each sound, in seconds, or nothing for any other JSON file.
+    /// [name, start, end, starred] of each sound, in seconds, or nothing for any other JSON file.
     juce::var sounds;
     juce::String name;
     double seconds = 0;
@@ -86,7 +86,7 @@ inline const Recording& recording(const juce::File& wav) {
     if (const auto* list = map["slices"].getArray())
         for (const auto& s : *list)
             if (double(s["end"]) > double(s["start"]))
-                rows.add(juce::Array<juce::var>{s["name"], s["start"], s["end"]});
+                rows.add(juce::Array<juce::var>{s["name"], s["start"], s["end"], bool(s["star"])});
     if (rows.isEmpty())
         return entry;
     entry.sounds = rows;
@@ -118,16 +118,18 @@ inline juce::var monolith(const std::vector<Zone>& zones, float velocityStart) {
         const double end = z.region.end > 0 ? z.region.end : double(list->getLast()[2]);
         spans.add(juce::Array<juce::var>{z.zones.keyLow, z.rootNote, z.zones.velocityLow,
                                          z.zones.velocityHigh, start, end});
-        juce::var name;
+        juce::var name, star = false;
         for (const auto& s : *list) {
             const double from = s[1], to = s[2];
             if (zones.size() == 1 && from < end - kNear && to > start + kNear)
-                sounds.add(juce::Array<juce::var>{s[0], from, to, place->second});
-            else if (from <= start + kNear && to > start + kNear)
+                sounds.add(juce::Array<juce::var>{s[0], from, to, place->second, s[3]});
+            else if (from <= start + kNear && to > start + kNear) {
                 name = s[0];
+                star = s[3];
+            }
         }
         if (zones.size() > 1)
-            sounds.add(juce::Array<juce::var>{name, start, end, place->second});
+            sounds.add(juce::Array<juce::var>{name, start, end, place->second, star});
     }
     if (sounds.isEmpty())
         return {};
@@ -138,18 +140,72 @@ inline juce::var monolith(const std::vector<Zone>& zones, float velocityStart) {
     v->setProperty("zones", spans);
     return juce::var(v);
 }
-/// Where the sampler at @p device is, as [seconds into its recording, zone], or -1 when silent.
-inline juce::var position(const juce::var& device) {
+inline std::shared_ptr<daw::audio::MagdaSamplerPlugin> live(const juce::var& device) {
     const auto path = remote::toChainNodePath(remote::devicePathFromJson(device));
     auto* engine = TrackManager::getInstance().getAudioEngine();
     if (!path || !engine)
-        return -1;
-    const auto live = engine->renderedDevice(*path);
-    const auto* sampler = dynamic_cast<const daw::audio::MagdaSamplerPlugin*>(live.get());
-    if (!sampler || sampler->getPlaybackZone() < 0)
-        return -1;
-    return juce::Array<juce::var>{sampler->getPlaybackPosition(), sampler->getPlaybackZone()};
+        return {};
+    return std::dynamic_pointer_cast<daw::audio::MagdaSamplerPlugin>(engine->renderedDevice(*path));
 }
+/// Where the sampler at @p device is, as [seconds into its recording, zone, beats into its riff],
+/// each below 0 when there is none.
+inline juce::var position(const juce::var& device) {
+    const auto sampler = live(device);
+    if (!sampler)
+        return -1;
+    const int zone = sampler->getPlaybackZone();
+    return juce::Array<juce::var>{zone < 0 ? -1.0 : sampler->getPlaybackPosition(), zone,
+                                  sampler->riff().position()};
+}
+/// The riff in @p value, whose notes are [start, length, key, velocity], or null when it has none.
+inline std::shared_ptr<const daw::audio::SamplerRiff> riff(const juce::var& value) {
+    using Riff = daw::audio::SamplerRiff;
+    const auto* rows = value["notes"].getArray();
+    auto made = std::make_shared<Riff>();
+    made->beats = value["beats"];
+    if (!rows || rows->isEmpty() || rows->size() > Riff::kMaxNotes ||
+        !(made->beats >= 1 && made->beats <= 256))
+        return {};
+    for (const auto& row : *rows) {
+        const Riff::Note note{row[0], row[1], row[2], row[3]};
+        if (!(note.start >= 0 && note.start < made->beats && note.length > 0 &&
+              note.length <= made->beats) ||
+            note.note < 0 || note.note > 127 || note.velocity < 1 || note.velocity > 127)
+            return {};
+        made->notes.push_back(note);
+    }
+    return made;
+}
+/// Keeps one riff looping on one sampler, also after the engine rebuilds it.
+class Riffs {
+    juce::var device;
+    std::shared_ptr<const daw::audio::SamplerRiff> playing;
+
+  public:
+    void set(const juce::var& wanted) {
+        auto next = wanted.isObject() ? riff(wanted) : nullptr;
+        if (playing && (!next || wanted["devicePath"] != device))
+            stop();
+        if (!next)
+            return;
+        playing = std::move(next);
+        device = wanted["devicePath"];
+        if (const auto sampler = live(device))
+            sampler->riff().set(playing, wanted["restart"]);
+    }
+    void stop() {
+        if (const auto sampler = playing ? live(device) : nullptr)
+            sampler->riff().set({}, false);
+        playing = {};
+        device = juce::var();
+    }
+    void refresh() {
+        if (!playing)
+            return;
+        if (const auto sampler = live(device); sampler && sampler->riff().wanted() != playing)
+            sampler->riff().set(playing, false);
+    }
+};
 
 class Map {
     std::optional<ChainNodePath> current;

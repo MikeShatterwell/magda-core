@@ -227,5 +227,11 @@ fn a_real_recording_can_be_looked_at() {
             start.elapsed()
         );
         check_frame(&mut a, &format!("{name}Playing"));
+        a.action("riffOpen");
+        a.event(json!({"kind":"refresh"}));
+        click(&mut a, "riffPlay");
+        let riff = json!([n(&slice[1]) * 0.4 + n(&slice[2]) * 0.6, 0, 5.1]);
+        a.event(json!({"kind":"tick","transport":{"positionBeats":1.0},"stone":riff}));
+        check_frame(&mut a, &format!("{name}Riffs"));
     }
 }

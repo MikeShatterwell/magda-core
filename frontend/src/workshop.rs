@@ -230,6 +230,7 @@ impl Workspace {
         match what {
             "shopOpen" => {
                 self.shop.open = !self.shop.open;
+                self.riffs.open &= !self.shop.open;
                 self.rack.panel.plain = false;
                 self.rack.panel.map.open = false;
                 return recorder(if self.shop.open { "library" } else { "leave" }, V::Null);

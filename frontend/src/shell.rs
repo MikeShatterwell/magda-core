@@ -727,7 +727,7 @@ impl Shell {
         }
         out.flags |= reply.get("soundVisible").is_some();
         out.edits |= reply.get("editingTracks").is_some();
-        for key in ["focus", "startup", "credits", "audition"] {
+        for key in ["focus", "startup", "credits", "audition", "riff"] {
             if let Some(v) = reply.get(key).filter(|v| !v.is_null()) {
                 out.data[key] = v.clone();
             }

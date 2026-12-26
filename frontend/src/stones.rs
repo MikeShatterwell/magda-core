@@ -45,10 +45,12 @@ pub(super) struct Stone {
     name: String,
     pub family: String,
     raw: String,
-    ink: Ink,
+    pub ink: Ink,
+    /// Marked as a favourite beside its recording.
+    pub star: bool,
     pub sound: Sound,
     /// The note that plays it, unless the current settings leave it out.
-    note: Option<(i64, i64)>,
+    pub note: Option<(i64, i64)>,
 }
 impl Stone {
     /// The whole name, as it is typed.
@@ -89,7 +91,7 @@ pub(super) fn titled(raw: &str, i: usize) -> (String, String) {
 pub(super) struct Stones {
     device: V,
     pub list: Vec<Stone>,
-    families: Vec<String>,
+    pub families: Vec<String>,
     /// The sound each velocity picks and how far into it that starts, from 0 to 1.
     pub by_velocity: Vec<Option<(usize, f64)>>,
     pub keyed: bool,
@@ -99,7 +101,7 @@ pub(super) struct Stones {
     pub seen: HashMap<Key, Option<Shape>>,
     /// The sound to pick once the instrument has been rearranged.
     pub want: Option<Sound>,
-    shapes: Vec<Shape>,
+    pub shapes: Vec<Shape>,
     scan: Option<(Vec<Key>, Scan)>,
     pub pick: usize,
     /// The sound the sampler is playing, and how far through it is.
@@ -112,6 +114,12 @@ pub(super) struct Stones {
     slab: Option<forge::Slab>,
     /// The sounds the clips on its track already play.
     used: Vec<bool>,
+    /// The sounds the riff page may use, while it is open.
+    lit: Option<Vec<bool>>,
+    /// The sound that Similar started from, and how many it has shown.
+    alike: Option<(usize, usize)>,
+    /// The sound under the pointer.
+    over: Option<usize>,
     /// The wall with nothing playing, kept until something on it changes.
     wall: RefCell<Vec<u8>>,
 }
@@ -139,6 +147,7 @@ impl Stones {
                     family,
                     raw: s(&v[0]).into(),
                     ink: forge::INKS[k % forge::INKS.len()],
+                    star: yes(&v[4]),
                     sound: Sound {
                         wav: s(&wav[0]).into(),
                         stamp: id(&wav[1]),
@@ -279,6 +288,30 @@ impl Stones {
         }
         text
     }
+    /// A sound in a few words: what plays it, its family and its name.
+    pub fn said(&self, i: usize) -> String {
+        let Some(s) = self.list.get(i) else {
+            return String::new();
+        };
+        let family = s.family.to_uppercase();
+        let gap = if family.is_empty() { "" } else { " " };
+        format!("{}  {family}{gap}{}", self.number(i), s.name)
+    }
+    /// The other sounds, from the most to the least like this one: in how they move, how
+    /// loud and how bright they are.
+    fn like(&self, i: usize) -> Vec<usize> {
+        let own = &self.shapes[i];
+        let far = |k: &usize| {
+            let v = &self.shapes[*k];
+            let moves = own.peaks.iter().zip(&v.peaks);
+            let moves = moves.map(|(a, b)| (a - b).powi(2)).sum::<f32>() / BARS as f32;
+            moves.sqrt() + (own.level - v.level).abs() * 0.7 + (own.bright - v.bright).abs() * 1.4
+        };
+        let reach = |k: &usize| *k != i && self.list[*k].note.is_some();
+        let mut list: Vec<_> = (0..self.shapes.len()).filter(reach).collect();
+        list.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        list
+    }
     /// Velocity stays on one sound because it does not move the start.
     fn still(&self) -> bool {
         !self.keyed
@@ -290,14 +323,14 @@ impl Stones {
 pub(super) struct Layout {
     head: Bounds,
     pub left: Bounds,
-    slab: Bounds,
+    pub slab: Bounds,
     pub right: Bounds,
     pub wall: Bounds,
 }
 fn shrink((x, y, w, h): Bounds, by: i32) -> Bounds {
     (x + by, y + by, w - by * 2, h - by * 2)
 }
-fn css(ink: Ink) -> String {
+pub(super) fn css(ink: Ink) -> String {
     let [r, g, b] = ink.map(|v| v as u8);
     format!("#{r:02x}{g:02x}{b:02x}")
 }
@@ -326,7 +359,7 @@ fn plays(target: &str) -> bool {
 }
 
 impl Workspace {
-    fn stone_device(&self) -> Option<(usize, &V)> {
+    pub(super) fn stone_device(&self) -> Option<(usize, &V)> {
         rows(&self.model["devices"])
             .iter()
             .enumerate()
@@ -366,6 +399,18 @@ impl Workspace {
                 wall: (8, top + mid + 7, w, wall),
             };
         }
+        if self.riffs.open {
+            let wall = (body * 31 / 100).clamp(94, 240);
+            let mid = body - wall - 7;
+            let side = (w * 27 / 100).clamp(200, 370);
+            return Layout {
+                head: (8, 100, w, 43),
+                left: (8, top, side, mid),
+                slab: (15 + side, top, w - side * 2 - 14, mid),
+                right: (8 + w - side, top, side, mid),
+                wall: (8, top + mid + 7, w, wall),
+            };
+        }
         let wall = (body * 37 / 100).clamp(98, 260);
         let mid = body - wall - 7;
         let slab = (mid * 104 / 100).clamp(130, (self.w * 2 / 5).max(130));
@@ -400,8 +445,15 @@ impl Workspace {
             };
         }
         self.stones.read(&d);
-        self.stones.used = self.stones_used();
         self.stones.picture();
+        self.riff_sync();
+        let writing = self.riffs.open;
+        self.stones.used = if writing {
+            self.riff_used()
+        } else {
+            self.stones_used()
+        };
+        self.stones.lit = writing.then(|| self.riff_lit());
         self.stone_scan();
         let l = self.stone_layout();
         let plates: Vec<_> = [l.head, l.left, l.slab, l.right, l.wall]
@@ -415,7 +467,7 @@ impl Workspace {
                 forge::plates(self.w, self.h - 127, &plates, mark).map(|image| (plates, image));
         }
         let (_, _, w, h) = shrink(l.slab, 3);
-        if w > 0 && h > 0 && self.stones.slab.as_ref().is_none_or(|s| !s.is(w, h)) {
+        if !writing && w > 0 && h > 0 && self.stones.slab.as_ref().is_none_or(|s| !s.is(w, h)) {
             self.stones.slab = Some(forge::Slab::fit(w, h));
         }
     }
@@ -503,9 +555,17 @@ impl Workspace {
     fn stone_choose(&mut self, i: usize) {
         if i < self.stones.list.len() && self.stones.pick != i {
             self.stones.pick = i;
+            self.stones.alike = None;
             // The key stays the same, so a held note has to start over to change its sound.
             self.kit.again = true;
             self.rebuild = true;
+        }
+    }
+    /// Show a sound, and play it unless a riff is playing.
+    pub(super) fn stone_show(&mut self, i: usize) {
+        self.stone_choose(i);
+        if !self.riffs.playing {
+            self.stones.until = Some(Instant::now() + TASTE);
         }
     }
     fn stone_under(&self, x: f64) -> Option<usize> {
@@ -525,8 +585,24 @@ impl Workspace {
             && let Some(i) = self.stone_under(x)
         {
             self.stone_choose(i);
+            self.riff_give(i);
         }
         true
+    }
+    /// Follow the pointer over the wall.
+    pub(super) fn stone_hover(&mut self, x: f64) {
+        let on = self.nav.hover == "stoneWall";
+        let over = on.then(|| self.stone_under(x)).flatten();
+        self.visuals.dirty |= over != self.stones.over;
+        self.stones.over = over;
+    }
+    /// The name of what is under the pointer, for the stones and the notes of a riff.
+    pub(super) fn stone_hint(&self) -> Option<String> {
+        match self.nav.hover.as_str() {
+            "stoneWall" => self.stones.over.map(|i| self.stones.said(i)),
+            "riffRoll" => self.riff_hint(self.nav.mouse.0 as f64),
+            _ => None,
+        }
     }
     pub(super) fn stone_sounding(&self) -> Vec<(i64, i64)> {
         let held = self.press.as_ref().is_some_and(|p| plays(&p.target));
@@ -556,6 +632,23 @@ impl Workspace {
             "stoneFamily" => {
                 self.stone_choose(k);
                 self.stones.until = Some(Instant::now() + TASTE);
+            }
+            "stoneAlike" if !self.stones.shapes.is_empty() => {
+                let (from, seen) = self.stones.alike.unwrap_or((self.stones.pick, 0));
+                // Past the dozen nearest, likeness means little.
+                let list = self.stones.like(from);
+                if let Some(next) = list.get(seen % list.len().clamp(1, 12)) {
+                    self.stone_choose(*next);
+                    self.stones.until = Some(Instant::now() + TASTE);
+                    self.stones.alike = Some((from, seen + 1));
+                }
+            }
+            "stoneStar" => {
+                if let Some(stone) = self.stones.list.get(self.stones.pick) {
+                    let Sound { wav, start, .. } = &stone.sound;
+                    let args = json!({"mode":"label","wav":wav,"start":start,"star":!stone.star});
+                    return op("workspace.stones", args);
+                }
             }
             "stoneControls" => self.rack.panel.plain = true,
             "stoneScan" => {
@@ -619,6 +712,7 @@ impl Workspace {
         let mut r = x + w - 10;
         for (name, label, wide, on) in [
             ("shopOpen".into(), "Library", 70, self.shop.open),
+            ("riffOpen".into(), "Riffs", 58, self.riffs.open),
             (format!("bypass{idx}"), "Bypass", 64, yes(&d["bypassed"])),
             ("modOpen".into(), "Mods", 54, false),
             ("zoneOpen".into(), "Map", 50, false),
@@ -651,6 +745,11 @@ impl Workspace {
             self.draw_shop(b);
             return;
         }
+        if self.riffs.open {
+            self.draw_riffs(b);
+            self.draw_wall(b, l.wall);
+            return;
+        }
         self.draw_stone(b, l.left);
         b.add("stoneSlab", "stoneArt", shrink(l.slab, 3), "", "");
         self.draw_forged_dials(b, l.right);
@@ -665,7 +764,28 @@ impl Workspace {
         let (l, r) = (x + 26, x + w - 26);
         let floor = y + h - 38;
         let cap = if st.keyed { "KEY" } else { "VELOCITY" };
-        b.add("", "forgeCap nohit", (l, y + 7, w - 52, 15), cap, "");
+        b.add("", "forgeCap nohit", (l, y + 7, w - 176, 15), cap, "");
+        // They act on the picked sound, which is not the one shown while another plays.
+        let star = st.list[st.pick].star;
+        for (name, label, left, wide, on) in [
+            ("stoneAlike", "Similar", r - 58, 58, false),
+            (
+                "stoneStar",
+                if star { "Starred" } else { "Star" },
+                r - 118,
+                55,
+                star,
+            ),
+        ] {
+            let class = if on { "forge on" } else { "forge" };
+            b.add(
+                name,
+                class,
+                (left, y + 6, wide, 19),
+                label,
+                "font-size:10px",
+            );
+        }
         let (nw, nh) = self.number_size();
         write!(b.html, "<img class='nohit' src='stoneNumber.png' style='position:absolute;left:{}px;top:{}px;width:{nw}px;height:{nh}px'>", l - 4, y + 23).unwrap();
         let tx = l + nw + 6;
@@ -857,7 +977,11 @@ impl Workspace {
                 peaks: peaks(a, i),
                 chosen: st.pick == i,
                 used: st.used.get(i) == Some(&true),
-                reach: st.list[i].note.is_some(),
+                star: st.list[i].star,
+                reach: match &st.lit {
+                    Some(lit) => lit.get(i) == Some(&true),
+                    None => st.list[i].note.is_some(),
+                },
                 at,
             };
             let count = st.list.len();
@@ -872,12 +996,18 @@ impl Workspace {
             if let Some((i, far)) = st.now.filter(|v| v.0 < count) {
                 forge::block(c, &block(i, Some(far)), (i, count), st.glow);
             }
+            if let Some(i) = st.over.filter(|i| *i < count && a.press.is_none()) {
+                forge::lift(c, st.list[i].ink, i, count);
+            }
             if let Some(i) = a.shop.gap {
                 forge::gap(c, i, count);
             }
         });
         if self.shop.open {
             self.shade_shop();
+        }
+        if self.riffs.open {
+            self.shade_riffs();
         }
     }
 }
