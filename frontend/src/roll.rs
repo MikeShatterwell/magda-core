@@ -625,6 +625,9 @@ impl Workspace {
         if self.kit_shown() {
             return self.kit_sounding();
         }
+        if self.stone_shown() {
+            return self.stone_sounding();
+        }
         if self.page != Notes {
             return vec![];
         }
@@ -682,6 +685,8 @@ impl Workspace {
         if now != self.notes.heard.held || again {
             let track = if self.kit_shown() {
                 self.kit_track()
+            } else if self.stone_shown() {
+                self.stone_track()
             } else {
                 &self.clip()["trackId"]
             };
@@ -704,7 +709,7 @@ impl Workspace {
                 "sides"
             }
             "stretch" | "kitStart" | "kitEnd" => "sides",
-            "kitPad" | "kitRow" | "kitPlay" => "hand",
+            "kitPad" | "kitRow" | "kitPlay" | "stoneWall" | "stoneSlab" | "stoneWave" => "hand",
             "heightTrack" | "heightAuto" | "sizeBottom" => "rows",
             "sizeLeft" | "sizeRight" => "sides",
             "pitch" | "note" if self.page == Notes && self.tool() >= 2 => "cross",

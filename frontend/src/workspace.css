@@ -299,3 +299,22 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .fileRow:hover { background:#1d2b3d; }
 .fileRow.sel { background:#20443f; }
 .waveWell { background:#0d1520; border-radius:5px; }
+
+/* The Monolith face and its recorder. Iron keeps its own colours in every theme. */
+.forge { justify-content:center; border-radius:3px; font-weight:650; font-size:12px; color:#f2e6d3; background:linear-gradient(180deg,#3d3734,#262120); border:1px solid #6b6462; border-top-color:#8d847f; }
+.forge:hover { background:linear-gradient(180deg,#57493f,#372a24); border-color:#ff8a4e; color:#fff4e2; }
+.forge:active { background:#8c3717; color:#fff4e2; }
+.forge.on { background:linear-gradient(180deg,#8a3517,#56200f); border-color:#ff7a3c; color:#ffe9cf; }
+.forge.on:hover { background:linear-gradient(180deg,#b0451d,#702a13); }
+.forgeCap { color:#a3968a; font-size:10px; font-weight:700; letter-spacing:2px; }
+.forgeText { justify-content:center; font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
+.forgeCell { border-radius:4px; }
+.forgeCell:hover { background:#ff8a4e14; }
+.forgeTab { justify-content:center; font-weight:750; letter-spacing:1px; }
+.forgeTab:hover { background:#ff8a4e22; }
+.stoneArt { background:#0b0908; }
+.forgeSheet { background:linear-gradient(180deg,#2e2927,#1a1716); border:2px solid #6b6462; border-radius:4px; }
+.forgeTitle { color:#f2e6d3; font-size:20px; font-weight:750; letter-spacing:1px; }
+.forgeLine { color:#f2e6d3; font-size:14px; font-weight:650; }
+.forgeGrid { background:#6b6462; pointer-events:none; }
+.stoneNote { color:#b3a698; font-size:12px; }

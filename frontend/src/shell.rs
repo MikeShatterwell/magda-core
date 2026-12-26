@@ -884,6 +884,7 @@ impl Shell {
                     "open" | "chain" | "slotFull" | "slotPresets" | "slotMods" | "slotPads"
                     | "kitLane" | "device" => DEVICES,
                     "fold" | "expandLane" => AUTOMATION,
+                    "giveStone" => NOTES,
                     "songScope" | "agentLocate" | "agentJump" | "dockShow" => ARRANGE,
                     "studioTools" if !matches!(self.focus, ARRANGE | NOTES) => ARRANGE,
                     _ if code > 0 => ARRANGE,
@@ -1462,8 +1463,23 @@ impl Shell {
         if let Some(k) = acted {
             self.share_device(k);
         }
+        self.share_notes();
         self.settle(&mut out);
         self.finish(out)
+    }
+    /// Tell an open monolith how many notes the piano roll has selected for it.
+    fn share_notes(&mut self) {
+        let Some(device) = self.panes.get(&DEVICES).filter(|p| p.stone_shown()) else {
+            return;
+        };
+        let roll = self.panes.get(&NOTES).filter(|_| self.fed.contains(&NOTES));
+        let count = roll.map_or(0, |p| p.stone_picked(device.stone_track()));
+        if device.stones.chosen != count
+            && let Some(device) = self.panes.get_mut(&DEVICES)
+        {
+            device.stones.chosen = count;
+            device.rebuild = true;
+        }
     }
     fn finish(&mut self, mut out: Reply) -> V {
         let live = |f: &dyn Fn(&Workspace) -> bool| self.fed.iter().any(|k| f(&self.panes[k]));
@@ -1480,6 +1496,9 @@ impl Shell {
             out.data["sessionVisible"] = json!(session);
             out.data["consoleVisible"] = json!(self.chrome.console.data.is_object());
             out.data["flowWatch"] = watch.unwrap_or(V::Null);
+            let stones = self.fed.contains(&DEVICES);
+            let stones = stones.then(|| self.panes[&DEVICES].stone_watch());
+            out.data["stoneWatch"] = stones.unwrap_or(V::Null);
         }
         if out.edits {
             let mut ids = self.chrome.edit_tracks();

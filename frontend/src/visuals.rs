@@ -276,6 +276,37 @@ impl Canvas<'_> {
             }
         }
     }
+    /// Split into rows for several threads, each with the row it starts at.
+    pub fn bands(&mut self, count: i32) -> Vec<(i32, Canvas<'_>)> {
+        let (tall, stride) = ((self.h / count).max(1), self.stride);
+        let (w, h) = (self.w, self.h);
+        let parts = self.frame.chunks_mut(tall as usize * stride);
+        let starts = (0..h).step_by(tall as usize);
+        starts
+            .zip(parts)
+            .map(|(top, frame)| {
+                let h = tall.min(h - top);
+                let part = Canvas {
+                    frame,
+                    stride,
+                    w,
+                    h,
+                };
+                (top, part)
+            })
+            .collect()
+    }
+    pub fn copy(&self) -> Vec<u8> {
+        let wide = self.w as usize * 4;
+        let rows = (0..self.h as usize).map(|y| &self.frame[y * self.stride..][..wide]);
+        rows.flatten().copied().collect()
+    }
+    pub fn put(&mut self, pixels: &[u8]) {
+        let wide = self.w as usize * 4;
+        for (y, row) in pixels.chunks_exact(wide).enumerate() {
+            self.frame[y * self.stride..][..wide].copy_from_slice(row);
+        }
+    }
     #[inline]
     pub fn set(&mut self, x: i32, y: i32, ink: Ink) {
         let idx = y as usize * self.stride + x as usize * 4;
@@ -325,7 +356,12 @@ impl Workspace {
     }
     /// Shaders paint over the finished document, so whatever floats above a
     /// panel is put back afterwards. A dialog in front stops the panel.
-    fn paint_over(&mut self, name: &str, inset: Bounds, draw: impl FnOnce(&Self, &mut Canvas)) {
+    pub(super) fn paint_over(
+        &mut self,
+        name: &str,
+        inset: Bounds,
+        draw: impl FnOnce(&Self, &mut Canvas),
+    ) {
         let Some((x, y, w, h)) = self.area(name) else {
             return;
         };
@@ -403,12 +439,17 @@ impl Workspace {
                 });
             }
         }
+        if self.stone_shown() {
+            self.shade_stones();
+        }
     }
 }
 
 fn touches(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     a.2 > 0 && a.3 > 0 && a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
+/// The group of a dial drawn as iron.
+pub(super) const FORGED: usize = 7;
 pub(super) struct Dial {
     pub key: String,
     pub x: i32,
@@ -529,6 +570,10 @@ impl Workspace {
                 w,
                 h: w,
             };
+            if d.group == FORGED {
+                forge::dial(&mut c, d.value);
+                continue;
+            }
             let ink = [
                 MINT,
                 ICE,

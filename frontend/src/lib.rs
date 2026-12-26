@@ -23,6 +23,7 @@ mod curves;
 mod devices;
 mod docks;
 mod flow;
+mod forge;
 mod gain;
 mod gallery;
 mod graph;
@@ -38,6 +39,7 @@ mod loading;
 mod models;
 mod modulation;
 mod monolith;
+mod monolith_scan;
 mod music;
 mod navigation;
 mod notes;
@@ -60,6 +62,9 @@ mod slots;
 mod sound;
 mod source;
 mod startup;
+mod stones;
+#[cfg(test)]
+mod stones_tests;
 mod studio;
 #[cfg(test)]
 mod tests;
@@ -223,6 +228,7 @@ pub struct Workspace {
     console: console::Console,
     recent: recent::Recent,
     recorder: monolith::Recorder,
+    stones: stones::Stones,
     modulation: modulation::Modulation,
     plugins: plugins::Plugins,
     parameter_draft: parameters::Parameters,
@@ -316,6 +322,7 @@ impl Workspace {
             console: Default::default(),
             recent: Default::default(),
             recorder: Default::default(),
+            stones: Default::default(),
             modulation: Default::default(),
             plugins: Default::default(),
             parameter_draft: Default::default(),
@@ -884,6 +891,8 @@ impl Workspace {
                     && (self.meters["tracks"] != data["meters"]["tracks"]
                         || self.page == Mix && self.meters["master"] != data["meters"]["master"]);
                 self.meters = data["meters"].take();
+                let stone = data["stone"].as_f64().unwrap_or(-1.);
+                self.stone_tick(stone);
                 if data["isolation"].is_array() && self.isolation != data["isolation"] {
                     self.isolation = data["isolation"].take();
                     self.rebuild = true;
@@ -1183,12 +1192,14 @@ impl Workspace {
             let update_live = self.rebuild || telemetry;
             if self.rebuild {
                 self.refresh_gallery();
+                self.stone_sync();
                 let page = self.page_markup();
                 response["consoleVisible"] = json!(self.console.data.is_object());
                 response["sessionVisible"] = json!(self.page == Session);
                 response["soundVisible"] = json!(self.page == Sound);
                 response["loadsVisible"] = json!(self.sound.loads);
                 response["flowWatch"] = self.flow_watch();
+                response["stoneWatch"] = self.stone_watch();
                 if !streaming
                     || !self.nav.current.as_ref().is_some_and(|name| {
                         let before = self.nav.items.iter().find(|(key, _)| key == name);
@@ -1208,6 +1219,7 @@ impl Workspace {
                     self.doc.set_image(&format!("clip{index}.png"), image);
                 }
                 self.refresh_flow();
+                self.stone_attach();
                 self.update_loading();
                 if self.catalog.is_array() {
                     self.gallery.pictures.attach(&mut self.doc, "editor");

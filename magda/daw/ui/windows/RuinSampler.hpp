@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../../api/remote_handlers.hpp"
+#include "../../audio/plugins/MagdaSamplerPlugin.hpp"
 #include "../../audio/sampling/SamplerModelEdits.hpp"
 #include "../../core/SamplerDevices.hpp"
 #include "../../core/TrackManager.hpp"
+#include "../../engine/AudioEngine.hpp"
 
 namespace magda::ruin_sampler {
 using Zone = daw::audio::SamplerZoneSettings;
@@ -52,6 +54,70 @@ inline std::optional<Zone> edited(Zone z, const juce::var& value) {
     return z;
 }
 
+/// The sounds listed beside a monolith recording, as [name, start, end] in seconds.
+inline juce::var slices(const juce::File& wav) {
+    struct Listing {
+        juce::Time changed;
+        juce::var rows;
+    };
+    static std::map<juce::String, Listing> known;
+    const auto file = wav.withFileExtension("json");
+    const auto changed = file.getLastModificationTime();
+    if (changed == juce::Time())
+        return {};
+    auto& listing = known[file.getFullPathName()];
+    if (listing.changed != changed) {
+        listing = {changed, {}};
+        juce::Array<juce::var> rows;
+        // Any sample may have an unrelated JSON file next to it.
+        const auto map =
+            file.getSize() < 4 << 20 ? juce::JSON::parse(file.loadFileAsString()) : juce::var();
+        if (const auto* list = map["slices"].getArray())
+            for (const auto& s : *list)
+                if (double(s["end"]) > double(s["start"]))
+                    rows.add(juce::Array<juce::var>{s["name"], s["start"], s["end"]});
+        if (!rows.isEmpty())
+            listing.rows = rows;
+    }
+    return listing.rows;
+}
+/// What the Monolith face needs, or nothing unless every zone plays one sliced recording.
+inline juce::var monolith(const std::vector<Zone>& zones, float velocityStart) {
+    if (zones.empty() || zones.front().source.isEmpty() ||
+        !juce::File::isAbsolutePath(zones.front().source))
+        return {};
+    juce::Array<juce::var> spans;
+    const juce::File wav(zones.front().source);
+    const auto sounds = slices(wav);
+    if (!sounds.isArray())
+        return {};
+    for (const auto& z : zones) {
+        if (z.source != zones.front().source)
+            return {};
+        const double end = z.region.end > 0 ? z.region.end : double(sounds[sounds.size() - 1][2]);
+        spans.add(juce::Array<juce::var>{z.zones.keyLow, z.rootNote, z.zones.velocityLow,
+                                         z.zones.velocityHigh, z.region.start, end});
+    }
+    auto* v = new juce::DynamicObject();
+    v->setProperty("wav", wav.getFullPathName());
+    v->setProperty("name", wav.getFileNameWithoutExtension());
+    v->setProperty("stamp", wav.getLastModificationTime().toMilliseconds());
+    v->setProperty("scan", velocityStart);
+    v->setProperty("slices", sounds);
+    v->setProperty("zones", spans);
+    return juce::var(v);
+}
+/// Where the sampler at @p device is in its recording, in seconds, or -1 when it is silent.
+inline double position(const juce::var& device) {
+    const auto path = remote::toChainNodePath(remote::devicePathFromJson(device));
+    auto* engine = TrackManager::getInstance().getAudioEngine();
+    if (!path || !engine)
+        return -1;
+    const auto live = engine->renderedDevice(*path);
+    const auto* sampler = dynamic_cast<const daw::audio::MagdaSamplerPlugin*>(live.get());
+    return sampler && sampler->getPlaybackZone() >= 0 ? sampler->getPlaybackPosition() : -1;
+}
+
 class Map {
     std::optional<ChainNodePath> current;
     std::vector<Zone> shown;
@@ -67,8 +133,17 @@ class Map {
             for (auto& entry : *list) {
                 auto path =
                     remote::toChainNodePath(remote::devicePathFromJson(entry["devicePath"]));
-                if (path && supported(*path))
-                    entry.getDynamicObject()->setProperty("sampler", true);
+                if (!path || !supported(*path))
+                    continue;
+                auto& row = *entry.getDynamicObject();
+                row.setProperty("sampler", true);
+                const auto* device = TrackManager::getInstance().getDeviceInChainByPath(*path);
+                const auto* scan =
+                    device->findParameterByIndex(daw::audio::MagdaSamplerPlugin::kVelStart);
+                const auto face =
+                    monolith(sampler_edits::zones(*path), scan ? scan->currentValue : 0.0f);
+                if (face.isObject())
+                    row.setProperty("monolith", face);
             }
     }
     // The open sample map belongs to this view, so its zones go on a copy of the shared row.

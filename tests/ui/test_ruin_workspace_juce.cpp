@@ -17,6 +17,7 @@
 #include "magda/daw/ui/windows/RuinProjection.hpp"
 #include "magda/daw/ui/windows/RuinExplore.hpp"
 #include "magda/daw/ui/windows/RuinFlow.hpp"
+#include "magda/daw/audio/plugins/DeviceCatalogParameters.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
 #include "magda/daw/ui/windows/RuinScan.hpp"
 #include "magda/daw/ui/windows/RuinSlip.hpp"
@@ -424,6 +425,52 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             v->setProperty("high", 40);
             v->setProperty("soft", 0);
             expect(!magda::ruin_sampler::edited(z, value));
+        }
+        beginTest("A sampler is a monolith when every zone plays one recording with listed slices");
+        {
+            using namespace magda;
+            using namespace magda::ruin_sampler;
+            juce::TemporaryFile temp(".wav");
+            const auto wav = temp.getFile();
+            const auto list = wav.withFileExtension("json");
+            wav.replaceWithText("RIFF");
+            Zone z;
+            z.source = wav.getFullPathName();
+            z.rootNote = 41;
+            expect(!monolith({z}, 1).isObject());
+            list.replaceWithText(R"({"slices":[{"name":"001_growl A","start":0.0,"end":1.5},
+                {"name":"002_growl B","start":1.5,"end":4.0}]})");
+            const auto face = monolith({z}, 1);
+            expectEquals(face["slices"].size(), 2);
+            expectEquals(face["slices"][1][0].toString(), juce::String("002_growl B"));
+            // A zone without an end plays to the end of the recording.
+            expectEquals(double(face["zones"][0][5]), 4.0);
+            expectEquals(int(face["zones"][0][1]), 41);
+            auto other = z;
+            other.source = "C:/Samples/Kick.wav";
+            expect(!monolith({z, other}, 1).isObject());
+            expect(!monolith({}, 1).isObject());
+            // The same through a sampler on a track, as the device rows report it.
+            auto& tm = TrackManager::getInstance();
+            const auto track = tm.createTrack("Monolith", TrackType::Media);
+            auto sampler = padSamplerDevice(wav.getFullPathName(), 41);
+            daw::audio::applyDeviceDeclaration(sampler);
+            if (auto* p = sampler.findParameterByIndex(daw::audio::MagdaSamplerPlugin::kVelStart))
+                p->currentValue = 1.0f;
+            const auto path =
+                ChainNodePath::topLevelDevice(track, tm.addDeviceToTrack(track, sampler));
+            auto row = ruin_settings::object();
+            ruin_settings::put(row, "devicePath", remote::toJson(remote::makeDevicePathDto(path)));
+            Map::flag(juce::Array<juce::var>{row});
+            expectEquals(double(row["monolith"]["scan"]), 1.0);
+            expectEquals(int(row["monolith"]["zones"][0][1]), 41);
+            expectEquals(int(row["monolith"]["zones"][0][3]), 127);
+            expectEquals(row["monolith"]["slices"].size(), 2);
+            // Nothing renders it here, so it is silent.
+            expectEquals(position(row["devicePath"]), -1.0);
+            tm.deleteTrack(track);
+            list.deleteFile();
+            expect(!monolith({z}, 1).isObject());
         }
         beginTest("Screen reader actions preserve the document revision and ignore mouse input");
         {

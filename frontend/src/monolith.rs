@@ -94,6 +94,9 @@ impl Recorder {
             .map_or(V::Null, Self::slice)
     }
     pub fn draw(&self, b: &mut PageMarkup, width: i32, height: i32) {
+        let forge = |b: &mut PageMarkup, name: &str, area, label: &str, on: bool| {
+            b.add(name, if on { "forge on" } else { "forge" }, area, label, "");
+        };
         b.controls.clear();
         let d = &self.data;
         let w = (width - 72).min(826);
@@ -110,11 +113,18 @@ impl Recorder {
             "",
             (0, 0, width, height),
             "",
-            "background:#050a13dc",
+            "background:#080504dc",
         );
-        b.add("monoBody", "sheet", (x - 16, y - 7, w + 32, h + 14), "", "");
-        b.text("sheetTitle", (x, y + 1, w - 250, 33), "Monolith Recorder");
-        b.button(
+        b.add(
+            "monoBody",
+            "sheet forgeSheet",
+            (x - 16, y - 7, w + 32, h + 14),
+            "",
+            "",
+        );
+        b.text("forgeTitle", (x, y + 1, w - 250, 33), "Monolith Recorder");
+        forge(
+            b,
             "monoHide",
             (r - 82, y + 4, 82, 28),
             if self.active() { "Hide" } else { "Close" },
@@ -129,7 +139,7 @@ impl Recorder {
             if rec || busy || self.confirm {
                 "danger"
             } else {
-                "control"
+                "forge"
             },
             (r - 239, y + 4, 148, 28),
             if rec {
@@ -155,13 +165,13 @@ impl Recorder {
             let xx = x + i as i32 * cell;
             b.add(
                 if busy { "" } else { button },
-                if busy { "muted" } else { "control" },
+                if busy { "stoneNote" } else { "forge" },
                 (xx, y + 43, cell - 6, 28),
                 &format!("{label}   {}", s(&d[*field])),
                 "",
             );
         }
-        b.text("title", (x, y + 76, w, 27), s(&d["status"]));
+        b.text("forgeLine", (x, y + 76, w, 27), s(&d["status"]));
         let top = y + 111;
         let bottom = floor - 136;
         let height = bottom - top;
@@ -170,7 +180,7 @@ impl Recorder {
             "",
             (x, top, w, height),
             "",
-            "background:#0b121d;border-radius:6px",
+            "background:#0b0908;border:1px solid #4a423e",
         );
         let at = |u: f64| x + (u.clamp(0., 1.) * w as f64).round() as i32;
         let current = id(&d["selected"]) as usize;
@@ -181,7 +191,7 @@ impl Recorder {
                 "nohit",
                 (l, top, at(n(&part[1])) - l, height),
                 "",
-                "background:#1c4746",
+                "background:#4a1c0c",
             );
             for (i, p) in rows(&d["peaks"]).iter().enumerate() {
                 let len = ((height - 20) as f64 * n(p).clamp(0., 1.)).round().max(2.) as i32;
@@ -196,14 +206,14 @@ impl Recorder {
                         len,
                     ),
                     "",
-                    "background:#74e8ce",
+                    "background:linear-gradient(180deg,#ff7a3c,#ffd9a0,#ff7a3c)",
                 );
             }
             let mut last = -1;
             for part in slices {
                 let u = at(n(&part[0]));
                 if u != last {
-                    b.rect("grid", (u, top, 1, height));
+                    b.rect("forgeGrid", (u, top, 1, height));
                     last = u
                 }
             }
@@ -213,31 +223,34 @@ impl Recorder {
                     "nohit",
                     (at(n(&d["playhead"])), top, 2, height),
                     "",
-                    "background:#ffae77",
+                    "background:#fff0d8",
                 );
             }
             let yy = bottom + 6;
-            b.button("monoPrevious", (x, yy, 32, 28), "<", false);
+            forge(b, "monoPrevious", (x, yy, 32, 28), "<", false);
             b.text(
-                "title",
+                "forgeLine",
                 (x + 41, yy, 97, 28),
                 &format!("{} / {}", current + 1, slices.len()),
             );
-            b.button("monoNext", (x + 138, yy, 32, 28), ">", false);
-            b.button(
+            forge(b, "monoNext", (x + 138, yy, 32, 28), ">", false);
+            forge(
+                b,
                 "monoListen",
                 (x + 177, yy, 84, 28),
                 if yes(&d["playing"]) { "Stop" } else { "Listen" },
                 yes(&d["playing"]),
             );
-            b.button(
+            forge(
+                b,
                 "monoMap",
                 (x + 268, yy, w - 389, 28),
                 s(&d["mapping"]),
                 false,
             );
-            b.button("monoRootBack", (r - 115, yy, 24, 28), "<", false);
-            b.button(
+            forge(b, "monoRootBack", (r - 115, yy, 24, 28), "<", false);
+            forge(
+                b,
                 "monoRoot",
                 (r - 86, yy, 86, 28),
                 &format!(
@@ -249,7 +262,7 @@ impl Recorder {
             );
         } else {
             b.text(
-                "muted",
+                "stoneNote",
                 (x + 18, top, w - 36, height),
                 if rec {
                     "Recording the stereo master. Hide this panel to keep working."
@@ -260,10 +273,11 @@ impl Recorder {
                 },
             );
         }
-        b.text("muted", (x, floor - 97, w, 25), s(&d["hint"]));
+        b.text("stoneNote", (x, floor - 97, w, 25), s(&d["hint"]));
         if !self.active() && id(&d["takes"]) > 0 {
-            b.button("monoBack", (x, floor - 69, 33, 28), "<", false);
-            b.button(
+            forge(b, "monoBack", (x, floor - 69, 33, 28), "<", false);
+            forge(
+                b,
                 "monoHistory",
                 (x + 39, floor - 69, w - 241, 28),
                 if s(&d["history"]).is_empty() {
@@ -275,7 +289,8 @@ impl Recorder {
             );
         }
         if yes(&d["reveal"]) {
-            b.button(
+            forge(
+                b,
                 "monoReveal",
                 (r - 194, floor - 69, 94, 28),
                 "Show WAV",
@@ -283,13 +298,20 @@ impl Recorder {
             );
         }
         if yes(&d["raw"]) {
-            b.button("monoRaw", (r - 94, floor - 69, 94, 28), "Raw take", false);
+            forge(
+                b,
+                "monoRaw",
+                (r - 94, floor - 69, 94, 28),
+                "Raw take",
+                false,
+            );
         }
         if yes(&d["rebuild"]) {
-            b.button("monoRebuild", (x, floor - 34, 108, 29), "Rebuild", false);
+            forge(b, "monoRebuild", (x, floor - 34, 108, 29), "Rebuild", false);
         }
         if yes(&d["insert"]) {
-            b.button(
+            forge(
+                b,
                 "monoInsert",
                 (r - 188, floor - 34, 188, 29),
                 "Add sampler track",

@@ -380,6 +380,8 @@ class RuinHost final : public juce::Component,
     }
     ruin_controllers::Session controllers;
     ruin_sampler::Map samplerMap;
+    /// The monolith in view, whose playing position goes out with every frame.
+    juce::var stoneWatch;
     // Guards pattern edits against the device rows of the shared projection.
     std::shared_ptr<ruin_pattern::Editor> patterns = std::make_shared<ruin_pattern::Editor>();
     ruin_access::Tree accessibility;
@@ -1418,6 +1420,8 @@ class RuinHost final : public juce::Component,
             if (flow)
                 flow->watch(watch);
         }
+        if (action.hasProperty("stoneWatch"))
+            stoneWatch = action["stoneWatch"];
         if (!floating && action["dock"].isObject()) {
             const auto file = dockFile();
             if (file.getParentDirectory().createDirectory().failed() ||
@@ -2392,6 +2396,8 @@ class RuinHost final : public juce::Component,
                                tempo->beatToTime(static_cast<double>(transport["positionBeats"])));
         obj.setProperty("transport", transport);
         obj.setProperty("mix", masterState());
+        if (stoneWatch.isObject())
+            obj.setProperty("stone", ruin_sampler::position(stoneWatch));
         obj.setProperty("meters", h::metersRead(api, {}, context).value);
         if (snapshot || (pulse && sessionVisible && ++sessionTick >= 5)) {
             sessionTick = 0;

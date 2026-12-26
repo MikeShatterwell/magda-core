@@ -631,3 +631,39 @@ fn measure_dock_frames() {
         println!("full repaint {:.2} ms", at.elapsed().as_secs_f64() * 50.);
     }
 }
+
+#[test]
+fn a_monolith_gives_its_sound_to_notes_selected_in_another_window() {
+    use crate::stones_tests::{monolith, params, project};
+    let mut a = Shell::new();
+    let path = std::env::var("MAGDA_MONOLITH_WAV").unwrap_or("missing.wav".into());
+    a.event(project(monolith(&path)));
+    a.event(json!({"kind":"size","width":1900,"height":1000}));
+    a.tree = Some(Node::Split {
+        across: false,
+        at: 0.38,
+        a: Box::new(board::leaf(&[NOTES])),
+        b: Box::new(board::leaf(&[DEVICES])),
+    });
+    a.event(json!({"kind":"refresh"}));
+    let shown = a.event(json!({"kind":"act","name":"open0"}));
+    assert_eq!(shown["op"], "devices.listParameters");
+    let ready = a.event(params());
+    assert_eq!(ready["stoneWatch"]["topLevelDeviceId"], 1);
+    let roll = a.at(Some(NOTES));
+    assert_eq!(roll.clip, 12);
+    roll.notes.selected.extend([2, 5, 6]);
+    a.event(json!({"kind":"tick","transport":{"positionBeats":0.0},"stone":-1.0}));
+    save(&mut a, "DockedMonolith");
+    click(&mut a, Some(DEVICES), "stoneNext");
+    let give = click(&mut a, Some(DEVICES), "stoneGive");
+    assert_eq!(give["op"], "clips.updateMidiEvents");
+    let events = rows(&give["args"]["events"]);
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|e| e["velocity"] == 2));
+    // Holding a stone sounds it through its own track.
+    let (x, y) = spot(&mut a, Some(DEVICES), "stoneWall");
+    let down = a.event(json!({"kind":"down","x":x,"y":y,"count":1}));
+    assert_eq!(down["audition"]["trackId"], 0);
+    assert_eq!(down["audition"]["notes"][0][0], 41);
+}

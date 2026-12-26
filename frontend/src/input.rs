@@ -179,6 +179,7 @@ impl Workspace {
                 self.zone_action(if dy > 0. { "zonePrev" } else { "zoneNext" }, 0);
                 self.rebuild = true;
             }
+            Devices if self.stone_shown() => self.stone_step(step(dy).signum() as i64),
             Devices if self.rack.panel.open => self.panel_scroll(step(dy).signum()),
             Devices if self.kit.open => self.kit_wheel(x as i32, step(dy)),
             Devices if side => {
@@ -273,6 +274,17 @@ impl Workspace {
             && let Some(reply) = self.kit_key(e, &key)
         {
             return reply;
+        }
+        if matches!(key.trim_start_matches("cursor "), "left" | "right")
+            && self.stone_shown()
+            && self.editing.is_none()
+            && self.context.is_none()
+            && self.route.is_null()
+            && self.press.is_none()
+            && self.nav.current.is_none()
+        {
+            self.stone_step(if key.ends_with("left") { -1 } else { 1 });
+            return V::Null;
         }
         if key == "escape"
             && self.page == Arrange
@@ -909,7 +921,9 @@ impl Workspace {
                     if self.roll_drag(x, y, yes(&e["shift"])) {
                         return V::Null;
                     }
-                    if self.kit_shown() && self.kit_drag(x, y, yes(&e["shift"])) {
+                    if self.stone_shown() && self.stone_drag(x)
+                        || self.kit_shown() && self.kit_drag(x, y, yes(&e["shift"]))
+                    {
                         return V::Null;
                     }
                 }
@@ -1212,6 +1226,9 @@ impl Workspace {
                 self.roll_down(x, y, false);
                 if self.kit_shown() {
                     self.kit_down();
+                }
+                if self.stone_shown() {
+                    self.stone_drag(x);
                 }
                 self.grab_playhead(yes(&e["shift"]));
             }
@@ -2005,6 +2022,12 @@ impl Workspace {
         }
         if what.starts_with("panel") {
             return self.panel_action(what, k as usize);
+        }
+        if what == "giveStone" {
+            return self.give_stone(k);
+        }
+        if what.starts_with("stone") {
+            return self.stone_action(what, k as usize);
         }
         if what.starts_with("kit") {
             return self.kit_action(what, k);

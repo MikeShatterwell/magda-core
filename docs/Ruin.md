@@ -104,6 +104,8 @@ In Samples, open Media index and choose Metadata to edit family, shape, tempo, k
 
 Internal step sequencers have a Pattern view. Drag up or down for mono pitch or poly velocity. Double-click a step to toggle the gate. Select a note to set its pitch or velocity. Randomize requires confirmation. Copy MIDI uses the clip clipboard. Convolution devices use Load IR to select a file through Samples.
 
+A sampler that plays a recording from the Monolith Recorder, or any WAV with a JSON file of slices beside it, opens as Monolith. Each sound is a stone, coloured by the first word of its name. The crack in it is its waveform, and louder and brighter sounds stand taller. A diamond marks the sounds that clips on the track already use. Press or drag along the stones to hear them, or use the left and right arrows. The large number is the velocity (or key) that plays the sound. With notes selected in Piano Roll, Give sets their velocity to it. All controls and Map keep the ordinary sampler pages. The art is in `frontend/art/monolith`.
+
 In the sampler instrument view, Map opens a key and velocity editor. Drag a zone to move its root and ranges, drag its edges to trim, or click a field for precise values. Drop a file onto a key to add a zone. Click the source name to preview a replacement in Samples. Changing a range keeps the source and markers.
 
 ### Appearance

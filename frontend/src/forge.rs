@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Monolith face's pictures: iron plates, forged dials and stones lit by the sound.
+use super::*;
+use ruin::image::Image;
+use std::sync::{Arc, OnceLock};
+use visuals::{Canvas, Ink, mix, sample};
+
+type Bounds = (i32, i32, i32, i32);
+pub(super) const EMBER: Ink = [255., 90., 32.];
+const CREAM: Ink = [242., 230., 211.];
+/// One colour for each family of sounds, in the order the recording introduces them.
+pub(super) const INKS: [Ink; 8] = [
+    EMBER,
+    [255., 186., 58.],
+    [170., 226., 60.],
+    [126., 186., 255.],
+    [255., 60., 92.],
+    [184., 124., 255.],
+    [58., 226., 206.],
+    [240., 214., 176.],
+];
+/// Texture that never moves between frames.
+fn grain(x: i32, y: i32) -> f32 {
+    let mut v = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca6b);
+    v = (v ^ (v >> 15)).wrapping_mul(0x2c1b_3c6d);
+    ((v ^ (v >> 13)) & 0xffff) as f32 / 65535.
+}
+/// Light to a screen value. Bright light bends towards white instead of clipping.
+fn film(v: f32) -> f32 {
+    static CURVE: OnceLock<Vec<f32>> = OnceLock::new();
+    let curve = CURVE.get_or_init(|| {
+        // Indexed by the square root, which keeps the steps in the shadows invisible.
+        let level = |i: i32| 1. - (-(i as f32 / 1023.).powi(2) * 4.).exp();
+        (0..1024).map(|i| 255. * level(i).powf(1. / 2.2)).collect()
+    });
+    let at = (v.max(0.) * 0.25).sqrt().min(0.9999) * 1023.;
+    let (i, t) = (at as usize, at.fract());
+    curve[i] + (curve[i + 1] - curve[i]) * t
+}
+
+struct Letters(Vec<u8>);
+impl Letters {
+    const WIDE: i32 = 640;
+    fn get() -> &'static Self {
+        static PAGE: OnceLock<Letters> = OnceLock::new();
+        PAGE.get_or_init(|| {
+            let image = Image::decode(include_bytes!("../art/monolith/letters.png"));
+            let red = |i: Image| i.rgba(0).chunks_exact(4).map(|p| p[0]).collect();
+            Letters(image.map(red).unwrap_or_default())
+        })
+    }
+    /// How much ink covers a square `size` wide at this place.
+    fn cover(&self, x: f32, y: f32, size: f32) -> f32 {
+        let steps = (size.ceil() as i32).clamp(1, 4);
+        let mut sum = 0.;
+        for j in 0..steps {
+            for i in 0..steps {
+                let at = |v: f32, k: i32| (v + (k as f32 + 0.5) / steps as f32 * size) as i32;
+                let (px, py) = (at(x, i), at(y, j));
+                if (0..Self::WIDE).contains(&px) && py >= 0 {
+                    let v = self.0.get((py * Self::WIDE + px) as usize);
+                    sum += *v.unwrap_or(&0) as f32;
+                }
+            }
+        }
+        sum / (steps * steps) as f32 / 255.
+    }
+}
+
+fn image(w: i32, h: i32, pixels: Vec<u8>) -> Option<Arc<Image>> {
+    Image::from_rgba8(w as u32, h as u32, pixels)
+        .ok()
+        .map(Arc::new)
+}
+/// A velocity or key number, forged, with its own glow.
+pub(super) fn number(text: &str, (w, h): (i32, i32), ink: Ink) -> Option<Arc<Image>> {
+    let letters = Letters::get();
+    let scale = 96. / h.max(1) as f32;
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    let digits: Vec<_> = text.bytes().filter(u8::is_ascii_digit).collect();
+    let cover = |x: f32, y: f32, size: f32| {
+        // The digits sit in cells wider than they are.
+        let u = x * scale / 52.;
+        let Some(d) = digits.get(u as usize).filter(|_| u >= 0.) else {
+            return 0.;
+        };
+        let left = (d - b'0') as f32 * 64. + 6.;
+        letters.cover(left + u.fract() * 52., 64. + y * scale, size * scale)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy) = (x as f32, y as f32);
+            let a = cover(fx, fy, 1.);
+            let mut glow = 0f32;
+            for (dx, dy) in [
+                (-3., 0.),
+                (3., 0.),
+                (0., -3.),
+                (0., 3.),
+                (2., 2.),
+                (-2., -2.),
+            ] {
+                glow += cover(fx + dx, fy + dy, 2.) / 6.;
+            }
+            let lit = (cover(fx, fy + 1., 1.) - cover(fx, fy - 1., 1.)).max(0.);
+            let t = fy / h as f32;
+            let face = mix(mix(CREAM, ink, 0.12 + t * 0.7), [255.; 3], lit * 0.7);
+            let c = mix(ink, face, a);
+            pixels.extend(c.map(|v| v as u8));
+            pixels.push((255. * a.max(glow * 0.42)) as u8);
+        }
+    }
+    image(w, h, pixels)
+}
+
+/// Iron plates with heat in the gaps between them, and the wordmark on the first.
+pub(super) fn plates(w: i32, h: i32, list: &[Bounds], mark: Bounds) -> Option<Arc<Image>> {
+    const CUT: i32 = 9;
+    let mut pixels = vec![0; (w * h * 4) as usize];
+    let mut put = |x: i32, y: i32, c: Ink| {
+        let i = ((y * w + x) * 4) as usize;
+        pixels[i..i + 3].copy_from_slice(&c.map(|v| v.clamp(0., 255.) as u8));
+        pixels[i + 3] = 255;
+    };
+    // Pixels inside a plate, or their distance out of the nearest one.
+    let inside = |&(l, t, pw, ph): &Bounds, x: i32, y: i32| {
+        let (a, b) = ((x - l).min(l + pw - 1 - x), (y - t).min(t + ph - 1 - y));
+        a.min(b).min(a + b - CUT)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let found = list
+                .iter()
+                .map(|p| (inside(p, x, y), p))
+                .max_by_key(|v| v.0);
+            let Some((depth, plate)) = found else {
+                continue;
+            };
+            let noise = grain(x, y) - 0.5;
+            if depth < 0 {
+                let near = (1. + depth as f32 / 7.).max(0.);
+                put(x, y, mix([11., 9., 8.], EMBER, 0.05 + near * near * 0.5));
+                continue;
+            }
+            let t = (y - plate.1) as f32 / plate.3 as f32;
+            // Long horizontal scratches, as from a coarse wheel.
+            let brushed = grain(x / 23 + y * 7, y) - 0.5;
+            let mut c = mix([45., 41., 38.], [27., 24., 23.], t.sqrt());
+            c = c.map(|v| v + brushed * 5. + noise * 5.);
+            if depth < 2 {
+                let up = (y - plate.1).min(x - plate.0) < CUT;
+                let edge = if up {
+                    [122., 112., 105.]
+                } else {
+                    [62., 55., 51.]
+                };
+                c = mix(c, edge, if depth == 0 { 0.9 } else { 0.35 });
+            }
+            put(x, y, c);
+        }
+    }
+    for &(l, t, pw, ph) in list {
+        for (cx, cy) in [
+            (l + 14, t + 14),
+            (l + pw - 15, t + 14),
+            (l + 14, t + ph - 15),
+            (l + pw - 15, t + ph - 15),
+        ] {
+            // A low plate has no room for bolts beside its controls.
+            if ph < 60 {
+                continue;
+            }
+            for y in -4..=4 {
+                for x in -4..=4 {
+                    let r = ((x * x + y * y) as f32).sqrt();
+                    if r <= 4.3 {
+                        let light = 0.5 - (x + y) as f32 * 0.11;
+                        let c = mix([20., 17., 16.], [134., 123., 114.], light);
+                        put(cx + x, cy + y, if r > 3.3 { [13., 11., 10.] } else { c });
+                    }
+                }
+            }
+        }
+    }
+    let letters = Letters::get();
+    let scale = 64. / mark.3.max(1) as f32;
+    for y in 0..mark.3 {
+        for x in 0..mark.2 {
+            let (u, v) = (x as f32 * scale, y as f32 * scale);
+            if u >= 244. || mark.0 + x >= w || mark.1 + y >= h {
+                break;
+            }
+            let row = |v: f32| {
+                if (0. ..64.).contains(&v) {
+                    letters.cover(u, v, scale)
+                } else {
+                    0.
+                }
+            };
+            let (a, above) = (row(v), row(v - 1.6 * scale));
+            let i = (((mark.1 + y) * w + mark.0 + x) * 4) as usize;
+            let under: Ink = std::array::from_fn(|k| pixels[i + k] as f32);
+            let shadow = mix(under, [6., 4., 3.], above * 0.8);
+            let metal = mix(CREAM, EMBER, (v / 64.).powi(2) * 0.9);
+            let c = mix(shadow, metal, a);
+            pixels[i..i + 3].copy_from_slice(&c.map(|v| v as u8));
+        }
+    }
+    image(w, h, pixels)
+}
+
+/// The obelisk's separate lights, already at the size they are shown.
+pub(super) struct Slab {
+    w: i32,
+    h: i32,
+    light: Vec<[f32; 8]>,
+}
+impl Slab {
+    const SIZE: (i32, i32) = (640, 660);
+    pub fn fit(w: i32, h: i32) -> Self {
+        static LAYERS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+        let files = LAYERS.get_or_init(|| {
+            [
+                &include_bytes!("../art/monolith/slab0.png")[..],
+                include_bytes!("../art/monolith/slab1.png"),
+                include_bytes!("../art/monolith/slab2.png"),
+            ]
+            .into_iter()
+            .filter_map(|b| Some(Image::decode(b).ok()?.rgba(0).to_vec()))
+            .collect()
+        });
+        let (sw, sh) = Self::SIZE;
+        let scale = sh as f32 / h.max(1) as f32;
+        let mut light = vec![[0.; 8]; (w * h).max(0) as usize];
+        let steps = (scale.ceil() as i32).clamp(1, 5);
+        for (i, out) in light.iter_mut().enumerate() {
+            let (x, y) = (i as i32 % w, i as i32 / w);
+            for k in 0..steps * steps {
+                let part = |k: i32| (k as f32 + 0.5) / steps as f32;
+                let u = (x as f32 + part(k % steps) - w as f32 / 2.) * scale + sw as f32 / 2.;
+                let v = (y as f32 + part(k / steps)) * scale;
+                if u < 0. || u >= sw as f32 || v >= sh as f32 {
+                    continue;
+                }
+                // The scene is wider than its picture, so its sides sink into the dark.
+                let fade = (u.min(sw as f32 - u) / 90.).min(1.);
+                let fade = fade * fade * (3. - 2. * fade);
+                let at = ((v as i32 * sw + u as i32) * 4) as usize;
+                for (n, value) in out.iter_mut().enumerate() {
+                    let v = files.get(n / 3).map_or(0, |f| f[at + n % 3]) as f32 / 254.;
+                    // Every layer but the outline is stored as a square root.
+                    let v = if n == 7 { v } else { v * v };
+                    *value += v * fade / (steps * steps) as f32;
+                }
+            }
+        }
+        Self { w, h, light }
+    }
+    pub fn is(&self, w: i32, h: i32) -> bool {
+        (self.w, self.h) == (w, h)
+    }
+    /// `glow` is how loud it is. The runes light up as far as `through` the sound is.
+    pub fn paint(&self, c: &mut Canvas, ink: Ink, glow: f32, through: f32) {
+        if !self.is(c.w, c.h) {
+            return;
+        }
+        // Scoped, so every thread is gone before the host could unload this DLL.
+        std::thread::scope(|scope| {
+            for (top, mut band) in c.bands(4) {
+                scope.spawn(move || self.band(&mut band, top, ink, glow, through));
+            }
+        });
+    }
+    fn band(&self, c: &mut Canvas, top: i32, ink: Ink, glow: f32, through: f32) {
+        let fire = ink.map(|v| (v / 255.).powf(2.2));
+        let heat = 0.62 + 1.7 * glow;
+        let high = self.h as f32;
+        let (cx, cy) = (c.w as f32 * 0.5, high * 0.52);
+        for row in 0..c.h {
+            let y = top + row;
+            let up = 1. - (y as f32 / high - 0.22) / 0.72;
+            let rune = 0.2 + 0.35 * glow + 2.6 * ((through - up) * 14.).clamp(0., 1.);
+            for x in 0..c.w {
+                let [key, left, right, back, core, floor, runes, solid] =
+                    self.light[(y * c.w + x) as usize];
+                let (dx, dy) = ((x as f32 - cx) / high, (y as f32 - cy) / high);
+                let haze = 1. / (1. + (dx * dx * 2.2 + dy * dy) * 7.);
+                let haze = haze * haze * (0.02 + 0.12 * glow) * (1. - solid);
+                let edge = 0.5 * left + 0.35 * right + back * (0.9 + glow);
+                let white = core * heat * 0.32;
+                let own = haze + edge * 0.7 + core * heat + floor * (0.4 + glow) + runes * rune;
+                let speck = (grain(x, y) - 0.5) * 3.;
+                let stone = [0.30, 0.31, 0.34];
+                let ink: Ink = std::array::from_fn(|i| {
+                    film(
+                        stone[i] * (key * 0.62 + left * 0.3 + right * 0.24)
+                            + (fire[i] * own + white + [0.0011, 0.0009, 0.0008][i]),
+                    ) + speck
+                });
+                c.set(x, row, ink.map(|v| v.clamp(0., 255.)));
+            }
+        }
+    }
+}
+
+fn hollow(c: &mut Canvas) {
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let rim = x.min(y).min(c.w - 1 - x).min(c.h - 1 - y);
+            let shade = if rim == 0 {
+                4.
+            } else {
+                12. + 5. * y as f32 / c.h as f32
+            };
+            let v = shade + grain(x, y) * 2.5;
+            c.set(x, y, [v + 2., v, v - 1.]);
+        }
+    }
+}
+/// One sound from its start on the left to its end on the right.
+pub(super) fn wave(c: &mut Canvas, peaks: &[f32; 96], ink: Ink, at: Option<f32>) {
+    hollow(c);
+    let middle = (c.h - 1) as f32 / 2.;
+    let left = 6;
+    let span = (c.w - left * 2).max(1);
+    for x in 0..span {
+        let u = x as f32 / span as f32;
+        let played = at.is_some_and(|p| u <= p);
+        let tall = (sample(peaks, u).clamp(0., 1.) * (middle - 5.)).max(0.6);
+        let hot = mix(ink, [255., 240., 214.], if played { 0.55 } else { 0. });
+        for y in 0..c.h {
+            let d = (y as f32 - middle).abs() - tall;
+            let a = if d < 0. {
+                0.45 + 0.5 * (1. + d / tall)
+            } else {
+                (1. - d).max(0.) * 0.8 + 0.2 * (1. - d / 7.).max(0.).powi(2)
+            };
+            c.blend(left + x, y, hot, a * if played { 1. } else { 0.78 });
+        }
+    }
+    if let Some(p) = at {
+        let x = left as f32 + p * span as f32;
+        for y in 1..c.h - 1 {
+            for i in -5..=5 {
+                let a = (1. - (i as f32).abs() / 5.).powi(3);
+                c.blend(x as i32 + i, y, [255., 236., 205.], a);
+            }
+        }
+    }
+}
+pub(super) struct Block {
+    pub ink: Ink,
+    /// 0 to 1.
+    pub tall: f32,
+    pub peaks: Option<[f32; 96]>,
+    pub chosen: bool,
+    pub used: bool,
+    pub reach: bool,
+    /// How far through it the sampler is.
+    pub at: Option<f32>,
+}
+/// Where stone `i` of `count` stands, as its left edge and width.
+pub(super) fn plot(w: i32, count: usize, i: usize) -> (f32, f32) {
+    let pitch = (w as f32 / count.max(1) as f32).min(92.);
+    let left = (w as f32 - pitch * count as f32) / 2.;
+    (left + pitch * i as f32, pitch)
+}
+/// All the sounds as standing stones.
+pub(super) fn wall(c: &mut Canvas, blocks: &[Block]) {
+    hollow(c);
+    for (i, b) in blocks.iter().enumerate() {
+        block(c, b, (i, blocks.len()), 0.);
+    }
+}
+/// One stone of `count`. The crack in it is its waveform, with the start at the foot.
+pub(super) fn block(c: &mut Canvas, b: &Block, (i, count): (usize, usize), glow: f32) {
+    let ground = c.h - 9;
+    let (l, pitch) = plot(c.w, count, i);
+    let gap = (pitch * 0.12).clamp(0.8, 6.);
+    let (l, r) = (l + gap * 0.5, l + pitch - gap * 0.5);
+    let half = (r - l) / 2.;
+    let high = b.tall * (ground - 6) as f32;
+    let lean = grain(i as i32, 7) * 0.5 - 0.25;
+    let live = b.at.is_some();
+    let power = if live {
+        1. + glow
+    } else if b.chosen {
+        1.
+    } else if b.reach {
+        0.42
+    } else {
+        0.08
+    };
+    if live || b.chosen {
+        // Its light falls on the wall behind and on its neighbours.
+        let far = (half * 2.).max(26.) * if live { 1.4 + glow } else { 1. };
+        for y in 1..c.h - 1 {
+            for x in (l - far) as i32..(r + far) as i32 {
+                let d = (l - x as f32).max(x as f32 - r).max(0.) / far;
+                let top = ground as f32 - high - y as f32;
+                let d = d.hypot(top.max(0.) / far);
+                c.blend(
+                    x,
+                    y,
+                    b.ink,
+                    0.24 * power.min(1.6) * (1. - d).max(0.).powi(2),
+                );
+            }
+        }
+    }
+    for x in l.floor() as i32..r.ceil() as i32 {
+        let fx = x as f32 + 0.5;
+        let cover = (fx + 0.5 - l).min(r + 0.5 - fx).clamp(0., 1.);
+        let u = (fx - l) / (half * 2.);
+        let side = ((u - 0.5 - lean) * 2.).abs();
+        let top = ground as f32 - high + side * (half * 0.9).min(high * 0.3);
+        for y in top.max(1.) as i32..ground {
+            let fy = y as f32 + 0.5;
+            let edge = cover * (fy + 0.5 - top).clamp(0., 1.);
+            let up = (ground as f32 - fy) / high.max(1.);
+            let light = 0.55 + 0.75 * (1. - u) * (0.35 + 0.65 * up);
+            let rough = (grain(x / 2 + i as i32 * 31, y / 3) - 0.5) * 9.;
+            let mut stone: Ink = [47., 44., 43.].map(|v| v * light + rough);
+            if u < 0.16 || fy - top < 1.6 {
+                stone = mix(stone, [150., 140., 132.], 0.4);
+            }
+            c.blend(x, y, stone.map(|v| v.max(0.)), edge);
+            // Embers at the foot tell one family from the next.
+            c.blend(x, y, b.ink, edge * 0.34 * power.min(1.) * (1. - up).powi(3));
+            // The crack stops short of the tip, so the stone keeps its outline.
+            let along = up / 0.86;
+            let peak = b.peaks.as_ref().map_or(0.2, |p| sample(p, along));
+            let wide = (peak * peak * half * 0.62).max(0.3);
+            let d = (fx - (l + r) / 2.).abs() - wide;
+            let crack = (0.5 - d).clamp(0., 1.) + 0.3 * (1. - d.max(0.) / 3.).max(0.);
+            let hot = b.at.is_some_and(|p| along <= p) || b.chosen && !live;
+            let ink = mix(b.ink, [255., 238., 210.], if hot { 0.5 } else { 0. });
+            let room = ((1. - along) * 9.).clamp(0., 1.);
+            c.blend(
+                x,
+                y,
+                ink,
+                edge * room * (crack * (0.2 + power * 0.8)).min(1.),
+            );
+        }
+    }
+    if b.used {
+        let x = ((l + r) / 2.) as i32;
+        for dy in 0i32..5 {
+            let wide = 2 - (dy - 2).abs();
+            for dx in -wide..=wide {
+                c.blend(x + dx, ground + 2 + dy, CREAM, 0.95);
+            }
+        }
+    }
+}
+
+/// An iron knob in a ring of notches that heat up as it turns.
+pub(super) fn dial(c: &mut Canvas, value: f32) {
+    use std::f32::consts::PI;
+    let radius = c.w as f32 * 0.5;
+    let sweep = 1.5 * PI;
+    let angle = (value - 0.5) * sweep;
+    let (sin, cos) = angle.sin_cos();
+    let count = 27.;
+    for y in 0..c.h {
+        let dy = (y as f32 + 0.5 - radius) / radius;
+        for x in 0..c.w {
+            let dx = (x as f32 + 0.5 - radius) / radius;
+            let r = dx.hypot(dy);
+            if r > 1. {
+                continue;
+            }
+            let edge = |d: f32| (0.5 - d * radius).clamp(0., 1.);
+            let theta = dx.atan2(-dy);
+            if theta.abs() <= sweep * 0.5 + 0.09 {
+                let slot = (theta / sweep + 0.5) * (count - 1.);
+                let mark = slot.round().clamp(0., count - 1.);
+                let off = (slot - mark).abs() * sweep / (count - 1.) * r;
+                let notch = edge(off - 0.026) * edge((r - 0.89).abs() - 0.085);
+                let lit = mark / (count - 1.) <= value + 0.001 && value > 0.001;
+                if lit {
+                    c.blend(x, y, EMBER, 0.22 * (1. - (r - 0.89).abs() * 5.).max(0.));
+                    let hot = mix(EMBER, [255., 196., 110.], mark / (count - 1.) * 0.7);
+                    c.blend(x, y, hot, notch);
+                } else {
+                    c.blend(x, y, [88., 79., 73.], notch * 0.85);
+                }
+            }
+            if r < 0.8 {
+                // Eight worn flats around the rim.
+                let flat = ((theta * 4.).cos() * 0.5 + 0.5) * 0.035;
+                let light = (0.5 - dy * 0.55 - dx * 0.4).clamp(0., 1.);
+                c.blend(x, y, [6., 5., 4.], edge(r - 0.76) * 0.9);
+                let rim = mix([30., 26., 24.], [156., 144., 134.], light);
+                c.blend(x, y, rim, edge(r - 0.71 + flat));
+                let turned = grain((r * 40.) as i32, 3) * 9.;
+                let cap = mix([26., 23., 22.], [86., 79., 74.], light * 0.8);
+                c.blend(x, y, cap.map(|v| v + turned), edge(r - 0.58));
+                let along = dx * sin - dy * cos;
+                let across = dx * cos + dy * sin;
+                let end = along - along.clamp(0.2, 0.56);
+                let d = across.hypot(end);
+                c.blend(x, y, EMBER, 0.5 * (1. - d / 0.17).max(0.).powi(2));
+                c.blend(x, y, [255., 226., 180.], edge(d - 0.04));
+            }
+        }
+    }
+}

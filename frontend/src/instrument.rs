@@ -5,6 +5,8 @@ use view::PageMarkup;
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
+    /// Every control as a list, for a device with a face of its own.
+    pub plain: bool,
     pub map: sampler::Map,
     pub seq: pattern::Sequencer,
     pub section: usize,
@@ -179,6 +181,10 @@ impl Workspace {
         self.rebuild = true;
         self.rack.panel.draft = None;
         match key {
+            "panelClose" if self.rack.panel.plain && self.stone_open() => {
+                self.rack.panel.plain = false;
+                self.side_scroll = 0;
+            }
             "panelClose" => {
                 if let Some(page) = self.slots.back.take() {
                     self.switch(page);
@@ -234,12 +240,16 @@ impl Workspace {
         else {
             return;
         };
+        if self.stone_shown() {
+            self.draw_stones(b);
+            return;
+        }
         let r = self.w - 14;
         let compact = self.w < 850;
         b.button(
             "panelClose",
             (14, 106, 88, 30),
-            if self.slots.back.is_some() {
+            if self.slots.back.is_some() || self.stone_open() {
                 "Back"
             } else {
                 "Chain"
