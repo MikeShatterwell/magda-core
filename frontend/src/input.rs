@@ -179,7 +179,11 @@ impl Workspace {
                 self.zone_action(if dy > 0. { "zonePrev" } else { "zoneNext" }, 0);
                 self.rebuild = true;
             }
-            Devices if self.stone_shown() => self.stone_step(step(dy).signum() as i64),
+            Devices if self.stone_shown() => {
+                if !self.shop_wheel(x as i32, n(&e["y"]) as i32, step(dy)) {
+                    self.stone_step(step(dy).signum() as i64);
+                }
+            }
             Devices if self.rack.panel.open => self.panel_scroll(step(dy).signum()),
             Devices if self.kit.open => self.kit_wheel(x as i32, step(dy)),
             Devices if side => {
@@ -921,7 +925,7 @@ impl Workspace {
                     if self.roll_drag(x, y, yes(&e["shift"])) {
                         return V::Null;
                     }
-                    if self.stone_shown() && self.stone_drag(x)
+                    if self.stone_shown() && (self.shop_drag(x, y) || self.stone_drag(x))
                         || self.kit_shown() && self.kit_drag(x, y, yes(&e["shift"]))
                     {
                         return V::Null;
@@ -1303,6 +1307,11 @@ impl Workspace {
         }
         let (what, k) = split(&p.target);
         if let Some(reply) = self.roll_up(&p) {
+            return reply;
+        }
+        if self.shop.open
+            && let Some(reply) = self.shop_drop(&p.target)
+        {
             return reply;
         }
         let b = self.snap(self.beat(x));
@@ -2026,6 +2035,9 @@ impl Workspace {
         if what == "giveStone" {
             return self.give_stone(k);
         }
+        if what.starts_with("shop") {
+            return self.shop_action(what, k as usize);
+        }
         if what.starts_with("stone") {
             return self.stone_action(what, k as usize);
         }
@@ -2472,6 +2484,10 @@ impl Workspace {
                             self.status = "Enter a valid step value.".into();
                         }
                         return result;
+                    }
+                    Some("Sound name" | "Recording name") => {
+                        let name = q.to_string();
+                        return self.shop_named(&name);
                     }
                     Some("Sample zone value") => {
                         let cmd = self.zone_submit(q);

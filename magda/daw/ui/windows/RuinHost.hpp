@@ -26,6 +26,7 @@
 #include "AppShortcuts.hpp"
 #include "MainWindow.hpp"
 #include "MonolithRecorder.hpp"
+#include "RuinStones.hpp"
 #include "PluginThumbnails.hpp"
 #include "../../project/AutosaveActivity.hpp"
 #include "RuinAccessibility.hpp"
@@ -115,20 +116,24 @@ class RuinHost final : public juce::Component,
     int spectraTick = 0, loadTick = 0;
     std::unique_ptr<MonolithRecorder> recorder;
     bool recorderVisible = false, recorderPolling = false;
+    /// A Monolith instrument is showing its library, which the recorder serves.
+    bool libraryOpen = false;
     int recorderTick = 0;
     void monolith(const juce::var& args) {
         const auto mode = args["mode"].toString();
         if (floating) {
-            ruin_prompts::toast("Open Monolith Recorder in the main window.", 3000);
+            ruin_prompts::toast("Record and open the Monolith library in the main window.", 3000);
             return;
         }
-        if (mode == "open") {
+        if (mode == "open" || mode == "library") {
             if (!recorder)
                 recorder = std::make_unique<MonolithRecorder>();
-            recorderVisible = true;
+            (mode == "open" ? recorderVisible : libraryOpen) = true;
         }
-        if (!recorder || (!recorderVisible && mode != "poll"))
+        if (!recorder || (!recorderVisible && !libraryOpen && mode != "poll"))
             return;
+        if (mode == "leave")
+            libraryOpen = false;
         if (mode == "hide")
             recorderVisible = false;
         juce::var data;
@@ -138,7 +143,7 @@ class RuinHost final : public juce::Component,
                 stopPreview();
             data = recorder->workspace(args);
             if (bool(data["inserted"]))
-                recorderVisible = false;
+                recorderVisible = libraryOpen = false;
             recorderPolling = recorder->needsPoll();
             data.getDynamicObject()->setProperty("visible", recorderVisible);
         }
@@ -1500,7 +1505,8 @@ class RuinHost final : public juce::Component,
         if (op == "workspace.monolith") {
             const auto& args = action["args"];
             const auto mode = args["mode"].toString();
-            if (mode != "hide" && mode != "stop" &&
+            const bool changes = !args["inline"] || mode == "insert";
+            if (changes && mode != "hide" && mode != "stop" &&
                 (displayed != service.currentRevision() ||
                  displayed !=
                      static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"])))) {
@@ -1536,6 +1542,24 @@ class RuinHost final : public juce::Component,
             if (!ok)
                 ruin_prompts::toast(
                     "Could not update this sample map. Check the file and current zones.", 3500);
+            ++*viewRevision;
+            refreshWorkspace();
+            return;
+        }
+        if (op == "workspace.stones") {
+            const auto& args = action["args"];
+            const bool naming = args["mode"] == "label";
+            juce::String error = "Project changed. Try again.";
+            if (naming || shown(action)) {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                error = naming ? ruin_stones::label(args) : ruin_stones::arrange(args);
+            }
+            if (error.isNotEmpty())
+                ruin_prompts::toast(error, 3500);
+            // Names are kept beside the recording, so the project has no change to show for one.
+            projection->stale = true;
+            if (naming && libraryOpen)
+                monolith(ruin_settings::object());
             ++*viewRevision;
             refreshWorkspace();
             return;

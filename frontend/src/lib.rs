@@ -73,6 +73,9 @@ mod timeline;
 mod view;
 mod visuals;
 mod wave;
+mod workshop;
+#[cfg(test)]
+mod workshop_tests;
 
 fn rows(v: &V) -> &[V] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
@@ -229,6 +232,7 @@ pub struct Workspace {
     recent: recent::Recent,
     recorder: monolith::Recorder,
     stones: stones::Stones,
+    shop: workshop::Shop,
     modulation: modulation::Modulation,
     plugins: plugins::Plugins,
     parameter_draft: parameters::Parameters,
@@ -323,6 +327,7 @@ impl Workspace {
             recent: Default::default(),
             recorder: Default::default(),
             stones: Default::default(),
+            shop: Default::default(),
             modulation: Default::default(),
             plugins: Default::default(),
             parameter_draft: Default::default(),
@@ -792,8 +797,12 @@ impl Workspace {
                 if yes(&data["inserted"]) {
                     self.switch(Devices);
                 }
-                self.recorder.receive(data);
-                self.rebuild = true;
+                // A docked instrument has the library, and the main window has the dialog.
+                self.rebuild |= !self.pane() || self.shop.open;
+                self.shop.receive(data.clone());
+                if !self.pane() {
+                    self.recorder.receive(data);
+                }
             }
             "recent" => {
                 self.recent.receive(data);
@@ -891,8 +900,10 @@ impl Workspace {
                     && (self.meters["tracks"] != data["meters"]["tracks"]
                         || self.page == Mix && self.meters["master"] != data["meters"]["master"]);
                 self.meters = data["meters"].take();
-                let stone = data["stone"].as_f64().unwrap_or(-1.);
-                self.stone_tick(stone);
+                let stone = &data["stone"];
+                let at = stone[0].as_f64().or(stone.as_f64());
+                let zone = stone[1].as_u64().map(|v| v as usize);
+                self.stone_tick(at.unwrap_or(-1.), zone);
                 if data["isolation"].is_array() && self.isolation != data["isolation"] {
                     self.isolation = data["isolation"].take();
                     self.rebuild = true;

@@ -181,6 +181,9 @@ impl Workspace {
         self.rebuild = true;
         self.rack.panel.draft = None;
         match key {
+            "panelClose" if self.shop.open && self.stone_shown() => {
+                return self.shop_action("shopOpen", 0);
+            }
             "panelClose" if self.rack.panel.plain && self.stone_open() => {
                 self.rack.panel.plain = false;
                 self.side_scroll = 0;
@@ -291,6 +294,10 @@ impl Workspace {
         }
         if sampler {
             b.button("zoneOpen", (r - 85, 145, 85, 28), "Map", false);
+        }
+        if yes(&d["empty"]) {
+            let area = (231, self.h - 68, 140, 27);
+            b.button("shopOpen", area, "Monolith library", false);
         }
         b.button(
             "panelFilter",

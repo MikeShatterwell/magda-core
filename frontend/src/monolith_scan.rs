@@ -12,7 +12,7 @@ use std::{
 };
 
 pub(super) const BARS: usize = 96;
-/// What one sound looks like. Everything runs from 0 to 1.
+/// What one sound looks like. Everything runs from 0 to 1, with peaks as recorded.
 #[derive(Clone)]
 pub(super) struct Shape {
     pub peaks: [f32; BARS],
@@ -21,20 +21,29 @@ pub(super) struct Shape {
 }
 pub(super) struct Scan {
     stop: Arc<AtomicBool>,
-    reply: Receiver<Vec<Shape>>,
+    reply: Receiver<Vec<Option<Shape>>>,
     thread: Option<JoinHandle<()>>,
 }
 impl Scan {
-    pub fn start(path: String, spans: Vec<(f64, f64)>) -> Option<Self> {
+    /// Read spans in seconds, sorted by file. One that cannot be read answers nothing.
+    pub fn start(jobs: Vec<(String, f64, f64)>) -> Option<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let (out, reply) = mpsc::channel();
         let quit = stop.clone();
         let thread = thread::Builder::new()
             .name("MAGDA monolith".into())
             .spawn(move || {
-                if let Some(list) = shapes(&path, &spans, &quit) {
-                    let _ = out.send(list);
+                let mut list = Vec::with_capacity(jobs.len());
+                for part in jobs.chunk_by(|a, b| a.0 == b.0) {
+                    match shapes(part, &quit) {
+                        Some(found) => list.extend(found.into_iter().map(Some)),
+                        None => list.resize(list.len() + part.len(), None),
+                    }
+                    if quit.load(Ordering::Relaxed) {
+                        return;
+                    }
                 }
+                let _ = out.send(list);
             })
             .ok()?;
         Some(Self {
@@ -43,7 +52,7 @@ impl Scan {
             thread: Some(thread),
         })
     }
-    pub fn poll(&self) -> Option<Vec<Shape>> {
+    pub fn poll(&self) -> Option<Vec<Option<Shape>>> {
         self.reply.try_recv().ok()
     }
 }
@@ -97,9 +106,9 @@ fn open(file: &mut File) -> Option<Wave> {
         file.seek(SeekFrom::Start(at + size + size % 2)).ok()?;
     }
 }
-/// Outline, loudness and brightness of each span, in seconds, of a WAV file.
-fn shapes(path: &str, spans: &[(f64, f64)], stop: &AtomicBool) -> Option<Vec<Shape>> {
-    let mut file = File::open(path).ok()?;
+/// Outline, loudness and brightness of each span of one WAV file.
+fn shapes(spans: &[(String, f64, f64)], stop: &AtomicBool) -> Option<Vec<Shape>> {
+    let mut file = File::open(&spans.first()?.0).ok()?;
     let Wave {
         channels,
         rate,
@@ -115,7 +124,7 @@ fn shapes(path: &str, spans: &[(f64, f64)], stop: &AtomicBool) -> Option<Vec<Sha
     };
     let mut list = Vec::with_capacity(spans.len());
     let mut bytes = vec![0; frame * 8192];
-    for &(start, end) in spans {
+    for &(_, start, end) in spans {
         let first = ((start * rate) as u64).min(count);
         let total = ((end * rate) as u64).min(count).saturating_sub(first);
         file.seek(SeekFrom::Start(from + first * frame as u64))
@@ -147,11 +156,6 @@ fn shapes(path: &str, spans: &[(f64, f64)], stop: &AtomicBool) -> Option<Vec<Sha
             level: ((20. * rms.max(1e-6).log10() + 36.) / 30.).clamp(0., 1.) as f32,
             bright: ((hertz.max(1.) / 150.).log2() / 5.5).clamp(0., 1.) as f32,
         });
-    }
-    let all = list.iter().flat_map(|s| s.peaks);
-    let top = all.fold(1e-4, f32::max);
-    for v in list.iter_mut().flat_map(|s| &mut s.peaks) {
-        *v = (*v / top).sqrt();
     }
     Some(list)
 }

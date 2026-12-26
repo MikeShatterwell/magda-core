@@ -19,6 +19,7 @@
 #include "magda/daw/ui/windows/RuinFlow.hpp"
 #include "magda/daw/audio/plugins/DeviceCatalogParameters.hpp"
 #include "magda/daw/ui/windows/RuinSampler.hpp"
+#include "magda/daw/ui/windows/RuinStones.hpp"
 #include "magda/daw/ui/windows/RuinScan.hpp"
 #include "magda/daw/ui/windows/RuinSlip.hpp"
 #include "magda/daw/ui/windows/RuinSong.hpp"
@@ -467,10 +468,128 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             expectEquals(int(row["monolith"]["zones"][0][3]), 127);
             expectEquals(row["monolith"]["slices"].size(), 2);
             // Nothing renders it here, so it is silent.
-            expectEquals(position(row["devicePath"]), -1.0);
+            expectEquals(double(position(row["devicePath"])), -1.0);
             tm.deleteTrack(track);
             list.deleteFile();
             expect(!monolith({z}, 1).isObject());
+        }
+        beginTest("Arranging a monolith keeps every note on its sound and undoes in one step");
+        {
+            using namespace magda;
+            using S = daw::audio::MagdaSamplerPlugin;
+            juce::TemporaryFile first(".wav"), second(".wav");
+            const auto one = first.getFile(), two = second.getFile();
+            one.replaceWithText("RIFF");
+            two.replaceWithText("RIFF");
+            one.withFileExtension("json").replaceWithText(R"({"name":"One","rootNote":41,"slices":[
+                {"name":"001_growl A","start":0.0,"end":1.0},{"name":"002_growl B","start":1.0,"end":2.0}]})");
+            two.withFileExtension("json").replaceWithText(R"({"name":"Two","rootNote":38,"seconds":9,
+                "slices":[{"name":"slice_0001","start":3.0,"end":4.5}]})");
+            auto& tm = TrackManager::getInstance();
+            auto& clips = ClipManager::getInstance();
+            auto& undo = UndoManager::getInstance();
+            const auto track = tm.createTrack("Arrange", TrackType::Media);
+            auto sampler = padSamplerDevice(one.getFullPathName(), 41);
+            daw::audio::applyDeviceDeclaration(sampler);
+            sampler.findParameterByIndex(S::kSampleEnd)->currentValue = 2.0f;
+            sampler.findParameterByIndex(S::kVelStart)->currentValue = 1.0f;
+            const auto path =
+                ChainNodePath::topLevelDevice(track, tm.addDeviceToTrack(track, sampler));
+            const auto clip = clips.createMidiClip(track, 0, 4, ClipView::Arrangement);
+            for (int velocity : {1, 64, 100}) {
+                MidiNote note;
+                note.velocity = velocity;
+                clips.addMidiNote(clip, note);
+            }
+            const auto velocities = [&] {
+                juce::String text;
+                for (const auto& note : clips.getClip(clip)->midiNotes)
+                    text << note.velocity << " ";
+                return text;
+            };
+            const auto before = sampler_edits::zones(path);
+            // The second sound goes first and one from another recording goes last.
+            juce::Array<juce::var> moved;
+            for (int v = 0; v < 128; ++v)
+                moved.add(v >= 64 ? 1 : v > 0 ? 43 : 0);
+            juce::Array<juce::var> sounds{
+                juce::Array<juce::var>{0, one.getFullPathName(), 1.0, 2.0, 1, 42},
+                juce::Array<juce::var>{0, one.getFullPathName(), 0.0, 1.0, 43, 84},
+                juce::Array<juce::var>{-1, two.getFullPathName(), 3.0, 4.5, 85, 127}};
+            auto args = ruin_settings::object();
+            ruin_settings::put(args, "devicePath", remote::toJson(remote::makeDevicePathDto(path)));
+            ruin_settings::put(args, "sounds", sounds);
+            ruin_settings::put(args, "velocities", moved);
+            expectEquals(ruin_stones::arrange(args), juce::String());
+            const auto after = sampler_edits::zones(path);
+            expectEquals(int(after.size()), 3);
+            expectEquals(after[2].rootNote, 38);
+            expectEquals(after[2].region.start, 3.0);
+            expectEquals(after[1].zones.velocityLow, 43);
+            expectEquals(velocities(), juce::String("43 1 1 "));
+            // Each zone is a sound now, whichever recording it plays.
+            const auto face = ruin_sampler::monolith(after, 1);
+            expectEquals(face["slices"].size(), 3);
+            expectEquals(face["slices"][0][0].toString(), juce::String("002_growl B"));
+            expectEquals(face["slices"][2][0].toString(), juce::String("slice_0001"));
+            expectEquals(face["wavs"][int(face["slices"][2][3])][2].toString(),
+                         juce::String("Two"));
+            expect(undo.undo());
+            expect(sampler_edits::zones(path) == before);
+            expectEquals(velocities(), juce::String("1 64 100 "));
+            expect(undo.redo());
+            expect(sampler_edits::zones(path) == after);
+            expectEquals(velocities(), juce::String("43 1 1 "));
+            // Nothing changes when a recording is gone or a sound is not in the instrument.
+            sounds.getReference(2).getArray()->set(1, "C:/Missing.wav");
+            ruin_settings::put(args, "sounds", sounds);
+            expect(ruin_stones::arrange(args).isNotEmpty());
+            sounds.getReference(0).getArray()->set(0, 9);
+            ruin_settings::put(args, "sounds", sounds);
+            expect(ruin_stones::arrange(args).isNotEmpty());
+            expect(sampler_edits::zones(path) == after);
+
+            // An empty sampler is set up to play like a monolith.
+            const auto blank = padSamplerDevice({}, 60);
+            auto fresh = blank;
+            daw::audio::applyDeviceDeclaration(fresh);
+            const auto own = ChainNodePath::topLevelDevice(track, tm.addDeviceToTrack(track, fresh));
+            auto row = ruin_settings::object();
+            ruin_settings::put(row, "devicePath", remote::toJson(remote::makeDevicePathDto(own)));
+            ruin_sampler::Map::flag(juce::Array<juce::var>{row});
+            expect(bool(row["empty"]) && !row["monolith"].isObject());
+            ruin_settings::put(args, "devicePath", row["devicePath"]);
+            sounds.clear();
+            sounds.add(juce::Array<juce::var>{-1, two.getFullPathName(), 3.0, 4.5, 1, 127});
+            ruin_settings::put(args, "sounds", sounds);
+            expectEquals(ruin_stones::arrange(args), juce::String());
+            const auto* device = tm.getDeviceInChainByPath(own);
+            expectEquals(device->findParameterByIndex(S::kVelAmount)->currentValue, 0.0f);
+            expectEquals(sampler_edits::zones(own).front().region.end, 4.5);
+            expect(undo.undo());
+            device = tm.getDeviceInChainByPath(own);
+            expect(device->findParameterByIndex(S::kVelAmount)->currentValue > 0);
+
+            // Names and hiding live beside the recording, and its other details stay.
+            auto name = ruin_settings::object();
+            ruin_settings::put(name, "wav", one.getFullPathName());
+            ruin_settings::put(name, "name", " metal Gate ");
+            ruin_settings::put(name, "start", 1.0);
+            expectEquals(ruin_stones::label(name), juce::String());
+            expectEquals(ruin_sampler::recording(one).sounds[1][0].toString(),
+                         juce::String("metal Gate"));
+            expectEquals(ruin_sampler::recording(one).root, 41);
+            ruin_settings::put(name, "start", 1.5);
+            expect(ruin_stones::label(name).isNotEmpty());
+            auto hide = ruin_settings::object();
+            ruin_settings::put(hide, "wav", one.getFullPathName());
+            ruin_settings::put(hide, "hidden", true);
+            expectEquals(ruin_stones::label(hide), juce::String());
+            expect(ruin_sampler::recording(one).hidden);
+            expect(one.existsAsFile());
+            tm.deleteTrack(track);
+            one.withFileExtension("json").deleteFile();
+            two.withFileExtension("json").deleteFile();
         }
         beginTest("Screen reader actions preserve the document revision and ignore mouse input");
         {
@@ -1435,6 +1554,15 @@ class RustDesktopTest final : public juce::UnitTest {
             expect(!bool(act("insert")["inserted"]));
             expect(!bool(act("stop")["recording"]));
             expect(!recorder.needsPoll());
+            // The instrument's library lists every take and opens one by its file.
+            const auto takes = act("library")["library"];
+            expect(takes.isArray());
+            if (takes.size() > 1) {
+                req.getDynamicObject()->setProperty("wav", takes[1][0]);
+                const auto picked = act("library");
+                expectEquals(picked["wav"].toString(), takes[1][0].toString());
+                expectEquals(picked["sounds"].size(), int(takes[1][2]));
+            }
         }
         beginTest("Modulation curves preserve handles and sample the engine evaluator");
         {

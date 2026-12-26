@@ -7,6 +7,7 @@ use monolith_scan::{BARS, Scan, Shape};
 use ruin::image::Image;
 use std::{
     cell::RefCell,
+    collections::HashMap,
     fmt::Write,
     sync::Arc,
     time::{Duration, Instant},
@@ -14,28 +15,69 @@ use std::{
 use view::PageMarkup;
 use visuals::Ink;
 
-type Bounds = (i32, i32, i32, i32);
+pub(super) type Bounds = (i32, i32, i32, i32);
 /// Slices start on a sample and velocities on a 127th, so they agree only this closely.
 const NEAR: f64 = 0.006;
 const TASTE: Duration = Duration::from_millis(450);
 
+/// Which sound of which recording.
+#[derive(Clone)]
+pub(super) struct Sound {
+    pub wav: String,
+    pub stamp: i64,
+    pub start: f64,
+    pub end: f64,
+}
+/// A sound's file, the file's age, and its span in microseconds.
+pub(super) type Key = (String, i64, i64, i64);
+impl Sound {
+    pub fn key(&self) -> Key {
+        let micros = |v: f64| (v * 1e6).round() as i64;
+        let wav = self.wav.clone();
+        (wav, self.stamp, micros(self.start), micros(self.end))
+    }
+    pub fn same(&self, other: &Self) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 0.001;
+        self.wav == other.wav && near(self.start, other.start) && near(self.end, other.end)
+    }
+}
 pub(super) struct Stone {
     name: String,
-    family: String,
+    pub family: String,
+    raw: String,
     ink: Ink,
-    start: f64,
-    end: f64,
+    pub sound: Sound,
     /// The note that plays it, unless the current settings leave it out.
     note: Option<(i64, i64)>,
 }
+impl Stone {
+    /// The whole name, as it is typed.
+    pub fn title(&self) -> String {
+        if self.family.is_empty() {
+            self.name.clone()
+        } else {
+            unnumbered(&self.raw).into()
+        }
+    }
+}
+/// The recorder may put a sound's place and an underscore before its name.
+fn unnumbered(raw: &str) -> &str {
+    let text = raw.trim_start_matches(|c: char| c.is_ascii_digit());
+    text.strip_prefix('_').unwrap_or(raw).trim()
+}
 /// "001_growl BA  Basilisk b4" is the growl called "BA Basilisk b4".
-fn titled(raw: &str, i: usize) -> (String, String) {
-    let text = raw.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '_' | ' '));
+pub(super) fn titled(raw: &str, i: usize) -> (String, String) {
+    let text = unnumbered(raw);
     let mut words = text.split_whitespace();
     let family = words.next().unwrap_or_default().to_lowercase();
     let rest = words.collect::<Vec<_>>().join(" ");
     if family.is_empty() || family.starts_with("slice") {
-        (String::new(), format!("Slice {}", i + 1))
+        // An unnamed slice keeps its number in the recording wherever it is moved to.
+        let own = text.trim_start_matches(|c: char| !c.is_ascii_digit());
+        (
+            String::new(),
+            format!("Slice {}", own.parse().unwrap_or(i + 1)),
+        )
     } else if rest.is_empty() {
         (String::new(), text.into())
     } else {
@@ -45,14 +87,21 @@ fn titled(raw: &str, i: usize) -> (String, String) {
 
 #[derive(Default)]
 pub(super) struct Stones {
-    source: String,
-    list: Vec<Stone>,
-    /// The sound each velocity picks.
-    by_velocity: Vec<Option<usize>>,
-    keyed: bool,
+    device: V,
+    pub list: Vec<Stone>,
+    families: Vec<String>,
+    /// The sound each velocity picks and how far into it that starts, from 0 to 1.
+    pub by_velocity: Vec<Option<(usize, f64)>>,
+    pub keyed: bool,
+    /// Every sound has a zone of its own.
+    pub each: bool,
+    /// Every sound read so far, or nothing for one that could not be.
+    pub seen: HashMap<Key, Option<Shape>>,
+    /// The sound to pick once the instrument has been rearranged.
+    pub want: Option<Sound>,
     shapes: Vec<Shape>,
-    scan: Option<Scan>,
-    pick: usize,
+    scan: Option<(Vec<Key>, Scan)>,
+    pub pick: usize,
     /// The sound the sampler is playing, and how far through it is.
     now: Option<(usize, f32)>,
     glow: f32,
@@ -70,7 +119,10 @@ impl Stones {
     fn read(&mut self, d: &V) {
         let zones = rows(&d["zones"]);
         let scan = n(&d["scan"]);
+        let keys = |list: &[Stone]| list.iter().map(|s| s.sound.key()).collect::<Vec<_>>();
+        let before = keys(&self.list);
         let mut families: Vec<String> = vec![];
+        self.each = zones.len() > 1;
         self.list = rows(&d["slices"])
             .iter()
             .enumerate()
@@ -81,28 +133,43 @@ impl Stones {
                     families.push(family.clone());
                     families.len() - 1
                 });
+                let wav = &d["wavs"][id(&v[3]) as usize];
                 Stone {
                     name,
                     family,
+                    raw: s(&v[0]).into(),
                     ink: forge::INKS[k % forge::INKS.len()],
-                    start: n(&v[1]),
-                    end: n(&v[2]),
+                    sound: Sound {
+                        wav: s(&wav[0]).into(),
+                        stamp: id(&wav[1]),
+                        start: n(&v[1]),
+                        end: n(&v[2]),
+                    },
                     note: None,
                 }
             })
             .collect();
+        self.families = families;
         let at = |list: &[Stone], time: f64| {
-            let near = list.iter().rposition(|s| s.start <= time + NEAR)?;
-            (time < list[near].end + NEAR).then_some(near)
+            let near = list.iter().rposition(|s| s.sound.start <= time + NEAR)?;
+            let Sound { start, end, .. } = list[near].sound;
+            let far = (time - start) / (end - start);
+            let far = if time - start < NEAR { 0. } else { far };
+            (time < end + NEAR).then_some((near, far))
         };
         self.keyed = zones.iter().any(|z| z[0] != zones[0][0]);
         self.by_velocity = vec![None; 128];
-        for z in zones {
+        for (own, z) in zones.iter().enumerate() {
             let (soft, hard) = (id(&z[2]).clamp(1, 127), id(&z[3]).clamp(1, 127));
             let (start, end) = (n(&z[4]), n(&z[5]));
             for v in soft..=hard {
                 let far = scan * (v - soft) as f64 / (hard - soft + 1) as f64;
-                let Some(i) = at(&self.list, start + far * (end - start)) else {
+                let found = if self.each {
+                    (own < self.list.len()).then_some((own, far))
+                } else {
+                    at(&self.list, start + far * (end - start))
+                };
+                let Some((i, far)) = found else {
                     continue;
                 };
                 let note = if self.keyed {
@@ -112,11 +179,74 @@ impl Stones {
                 };
                 self.list[i].note.get_or_insert(note);
                 if !self.keyed {
-                    self.by_velocity[v as usize].get_or_insert(i);
+                    self.by_velocity[v as usize].get_or_insert((i, far));
                 }
             }
         }
+        if keys(&self.list) != before
+            && let Some(want) = self.want.take()
+            && let Some(i) = self.list.iter().position(|s| s.sound.same(&want))
+        {
+            self.pick = i;
+        }
         self.pick = self.pick.min(self.list.len().saturating_sub(1));
+    }
+    pub fn ink(&self, family: &str, i: usize) -> Ink {
+        let known = self.families.iter().position(|f| f == family);
+        let other =
+            || family.bytes().map(usize::from).sum::<usize>() + i * usize::from(family.is_empty());
+        forge::INKS[known.unwrap_or_else(other) % forge::INKS.len()]
+    }
+    /// Take the pictures of the listed sounds once every one of them has been read.
+    fn picture(&mut self) {
+        let own: Option<Vec<_>> = self
+            .list
+            .iter()
+            .map(|s| self.seen.get(&s.sound.key()))
+            .collect();
+        self.shapes.clear();
+        self.wall.take();
+        let Some(own) = own.filter(|v| v.iter().any(|s| s.is_some())) else {
+            return;
+        };
+        let blank = Shape {
+            peaks: [0.; BARS],
+            level: 0.,
+            bright: 0.,
+        };
+        self.shapes = own
+            .into_iter()
+            .map(|s| s.clone().unwrap_or(blank.clone()))
+            .collect();
+        let top = self
+            .shapes
+            .iter()
+            .flat_map(|s| s.peaks)
+            .fold(1e-4, f32::max);
+        for v in self.shapes.iter_mut().flat_map(|s| &mut s.peaks) {
+            *v = (*v / top).sqrt();
+        }
+    }
+    /// Read the sounds not read yet, one batch at a time.
+    fn read_new(&mut self, more: Vec<Sound>) {
+        if self.scan.is_some() {
+            return;
+        }
+        let mut keys: Vec<_> = self
+            .list
+            .iter()
+            .map(|s| &s.sound)
+            .chain(&more)
+            .map(Sound::key)
+            .collect();
+        keys.retain(|k| !k.0.is_empty() && !self.seen.contains_key(k));
+        keys.sort();
+        keys.dedup();
+        if !keys.is_empty() {
+            let spans = |k: &Key| (k.0.clone(), k.2 as f64 / 1e6, k.3 as f64 / 1e6);
+            let jobs = keys.iter().map(spans).collect();
+            self.scan = Scan::start(jobs).map(|scan| (keys, scan));
+        }
     }
     /// The sound to show: the one playing, or else the one picked.
     fn shown(&self) -> usize {
@@ -143,7 +273,7 @@ impl Stones {
         if !text.is_empty() {
             text.push_str("  \u{00b7}  ");
         }
-        write!(text, "{:.2} s", s.end - s.start).unwrap();
+        write!(text, "{:.2} s", s.sound.end - s.sound.start).unwrap();
         if s.note.is_none() {
             text.push_str("  \u{00b7}  no note reaches it");
         }
@@ -157,12 +287,12 @@ impl Stones {
     }
 }
 
-struct Layout {
+pub(super) struct Layout {
     head: Bounds,
-    left: Bounds,
+    pub left: Bounds,
     slab: Bounds,
-    right: Bounds,
-    wall: Bounds,
+    pub right: Bounds,
+    pub wall: Bounds,
 }
 fn shrink((x, y, w, h): Bounds, by: i32) -> Bounds {
     (x + by, y + by, w - by * 2, h - by * 2)
@@ -200,7 +330,8 @@ impl Workspace {
         rows(&self.model["devices"])
             .iter()
             .enumerate()
-            .find(|(_, d)| d["devicePath"] == self.device && d["monolith"].is_object())
+            .find(|(_, d)| d["devicePath"] == self.device)
+            .filter(|(_, d)| d["monolith"].is_object() || self.shop.open && yes(&d["empty"]))
     }
     /// Whether the open device is a monolith, whichever of its pages is in view.
     pub(super) fn stone_open(&self) -> bool {
@@ -221,9 +352,20 @@ impl Workspace {
     pub(super) fn stone_track(&self) -> &V {
         self.stone_device().map_or(&V::Null, |(_, d)| &d["trackId"])
     }
-    fn stone_layout(&self) -> Layout {
+    pub(super) fn stone_layout(&self) -> Layout {
         let (top, w) = (150, self.w - 16);
         let body = self.h - 35 - top;
+        if self.shop.open {
+            let wall = (body * 30 / 100).clamp(94, 210);
+            let (mid, side) = (body - wall - 7, (w * 36 / 100).min(430));
+            return Layout {
+                head: (8, 100, w, 43),
+                left: (8, top, side, mid),
+                slab: (0, 0, 0, 0),
+                right: (15 + side, top, w - side - 7, mid),
+                wall: (8, top + mid + 7, w, wall),
+            };
+        }
         let wall = (body * 37 / 100).clamp(98, 260);
         let mid = body - wall - 7;
         let slab = (mid * 104 / 100).clamp(130, (self.w * 2 / 5).max(130));
@@ -246,28 +388,27 @@ impl Workspace {
         let Some(d) = self.stone_device().map(|(_, d)| d["monolith"].clone()) else {
             return;
         };
-        let source = format!("{} {}", s(&d["wav"]), d["stamp"]);
-        let new = self.stones.source != source;
-        if new {
+        if self.stones.device != self.device {
             self.stones = Stones {
-                source,
+                device: self.device.clone(),
                 chosen: self.stones.chosen,
                 iron: self.stones.iron.take(),
                 slab: self.stones.slab.take(),
+                seen: std::mem::take(&mut self.stones.seen),
+                scan: self.stones.scan.take(),
                 ..Default::default()
             };
         }
         self.stones.read(&d);
         self.stones.used = self.stones_used();
-        self.stones.wall.take();
-        if new {
-            let spans = self.stones.list.iter().map(|s| (s.start, s.end)).collect();
-            self.stones.scan = Scan::start(s(&d["wav"]).into(), spans);
-        }
+        self.stones.picture();
+        self.stone_scan();
         let l = self.stone_layout();
         let plates: Vec<_> = [l.head, l.left, l.slab, l.right, l.wall]
+            .into_iter()
+            .filter(|p| p.2 > 0)
             .map(|(x, y, w, h)| (x, y - 96, w, h))
-            .into();
+            .collect();
         if self.stones.iron.as_ref().is_none_or(|v| v.0 != plates) {
             let mark = (l.head.0 + 82, 11, 124, 31);
             self.stones.iron =
@@ -277,6 +418,14 @@ impl Workspace {
         if w > 0 && h > 0 && self.stones.slab.as_ref().is_none_or(|s| !s.is(w, h)) {
             self.stones.slab = Some(forge::Slab::fit(w, h));
         }
+    }
+    fn stone_scan(&mut self) {
+        let more = if self.shop.open {
+            self.shop.sounds()
+        } else {
+            vec![]
+        };
+        self.stones.read_new(more);
     }
     /// Give a new document its pictures.
     pub(super) fn stone_attach(&mut self) {
@@ -303,14 +452,16 @@ impl Workspace {
         }
     }
     /// Take the sampler's position in seconds, below 0 when it is silent.
-    pub(super) fn stone_tick(&mut self, position: f64) {
+    /// `zone` is the zone it plays, when the host names one.
+    pub(super) fn stone_tick(&mut self, position: f64, zone: Option<usize>) {
         if !self.stone_shown() {
             return;
         }
-        if let Some(shapes) = self.stones.scan.as_ref().and_then(Scan::poll) {
-            self.stones.shapes = shapes;
-            self.stones.scan = None;
-            self.stones.wall.take();
+        if let Some(shapes) = self.stones.scan.as_ref().and_then(|v| v.1.poll()) {
+            let keys = self.stones.scan.take().map_or(vec![], |v| v.0);
+            self.stones.seen.extend(keys.into_iter().zip(shapes));
+            self.stones.picture();
+            self.stone_scan();
             self.visuals.dirty = true;
         }
         let track = self.stone_track();
@@ -319,9 +470,12 @@ impl Workspace {
             .find(|m| m["trackId"] == *track);
         let peak = meter.map_or(0., |m| n(&m["peakL"]).max(n(&m["peakR"])));
         let st = &mut self.stones;
+        let own = zone.filter(|i| st.each && *i < st.list.len());
         let playing = |list: &[Stone]| {
-            let i = list.iter().rposition(|s| s.start <= position + 0.001)?;
-            let far = (position - list[i].start) / (list[i].end - list[i].start).max(0.001);
+            let before = || list.iter().rposition(|s| s.sound.start <= position + 0.001);
+            let i = own.or_else(before)?;
+            let Sound { start, end, .. } = list[i].sound;
+            let far = (position - start) / (end - start).max(0.001);
             Some((i, far.clamp(0., 1.) as f32))
         };
         let now = playing(&st.list).filter(|_| position >= 0.);
@@ -367,6 +521,7 @@ impl Workspace {
             return false;
         };
         if p.target == "stoneWall"
+            && !(self.shop.open && self.nav.drag.is_some())
             && let Some(i) = self.stone_under(x)
         {
             self.stone_choose(i);
@@ -375,6 +530,9 @@ impl Workspace {
     }
     pub(super) fn stone_sounding(&self) -> Vec<(i64, i64)> {
         let held = self.press.as_ref().is_some_and(|p| plays(&p.target));
+        if held && self.shop.gap.is_some() {
+            return vec![];
+        }
         if !held && self.stones.until.is_none_or(|t| Instant::now() >= t) {
             return vec![];
         }
@@ -460,6 +618,7 @@ impl Workspace {
         b.add("panelClose", "forge", (x + 10, y + 8, 60, 27), back, "");
         let mut r = x + w - 10;
         for (name, label, wide, on) in [
+            ("shopOpen".into(), "Library", 70, self.shop.open),
             (format!("bypass{idx}"), "Bypass", 64, yes(&d["bypassed"])),
             ("modOpen".into(), "Mods", 54, false),
             ("zoneOpen".into(), "Map", 50, false),
@@ -470,19 +629,27 @@ impl Workspace {
             r -= wide + 6;
         }
         let m = &d["monolith"];
-        if self.w >= 850 {
+        if self.w >= 920 && m.is_object() {
+            let title = match rows(&m["wavs"]) {
+                [one] => s(&one[2]).to_string(),
+                many => format!("{} recordings", many.len()),
+            };
             b.add(
                 "",
                 "nohit",
                 (x + 222, y + 8, r - x - 236, 27),
                 &format!(
                     "{}  \u{00b7}  {} sounds  \u{00b7}  Root {}",
-                    s(&m["name"]),
+                    title,
                     st.list.len(),
                     sampler::note(id(&m["zones"][0][1]))
                 ),
                 "color:#b3a698;font-size:12px",
             );
+        }
+        if self.shop.open {
+            self.draw_shop(b);
+            return;
         }
         self.draw_stone(b, l.left);
         b.add("stoneSlab", "stoneArt", shrink(l.slab, 3), "", "");
@@ -652,7 +819,7 @@ impl Workspace {
                     st.list.iter().position(hit)
                 } else {
                     let v = id(&e["velocity"]).clamp(0, 127) as usize;
-                    st.by_velocity.get(v).copied().flatten()
+                    st.by_velocity.get(v).copied().flatten().map(|v| v.0)
                 };
                 if let Some(i) = found {
                     used[i] = true;
@@ -705,6 +872,12 @@ impl Workspace {
             if let Some((i, far)) = st.now.filter(|v| v.0 < count) {
                 forge::block(c, &block(i, Some(far)), (i, count), st.glow);
             }
+            if let Some(i) = a.shop.gap {
+                forge::gap(c, i, count);
+            }
         });
+        if self.shop.open {
+            self.shade_shop();
+        }
     }
 }

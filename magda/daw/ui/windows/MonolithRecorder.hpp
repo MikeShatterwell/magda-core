@@ -14,6 +14,7 @@
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
 #include "engine/AudioEngine.hpp"
+#include "RuinSampler.hpp"
 
 namespace magda {
 
@@ -643,6 +644,9 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         };
         if (action == "open" && !processing && !recording && !take.existsAsFile())
             scan(output);
+        // The Monolith instrument shows every take at once and picks one by its file.
+        if (action == "library" && !processing && !recording)
+            scan(args["wav"].toString().isEmpty() ? output : juce::File(args["wav"].toString()));
         if (action == "hide")
             stopPreview();
         if (action == "record" && !recording && !processing)
@@ -681,6 +685,19 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
                 addTrack();
                 openChain = {};
             }
+        }
+        juce::Array<juce::var> takes;
+        for (const auto& file : files) {
+            const auto& about = ruin_sampler::recording(file);
+            if (about.sounds.isArray())
+                takes.add(juce::Array<juce::var>{file.getFullPathName(), about.name,
+                                                 about.sounds.size(), about.seconds, about.hidden,
+                                                 file.getLastModificationTime().toMilliseconds()});
+        }
+        o.setProperty("library", takes);
+        if (ready()) {
+            o.setProperty("wav", output.getFullPathName());
+            o.setProperty("sounds", ruin_sampler::recording(output).sounds);
         }
         o.setProperty("recording", recording);
         o.setProperty("processing", processing);

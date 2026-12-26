@@ -224,6 +224,7 @@ impl Workspace {
             Some("Marker name") => {
                 find(&self.model["markers"], self.marker) == find(&next["markers"], self.marker)
             }
+            Some("Sound name" | "Recording name") => true,
             Some("New track" | "Search" | "Commands" | "Controller number (0 - 127)") => true,
             _ => false,
         }

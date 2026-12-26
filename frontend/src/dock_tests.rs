@@ -667,3 +667,43 @@ fn a_monolith_gives_its_sound_to_notes_selected_in_another_window() {
     assert_eq!(down["audition"]["trackId"], 0);
     assert_eq!(down["audition"]["notes"][0][0], 41);
 }
+
+#[test]
+fn a_docked_monolith_shows_its_library_in_its_own_window() {
+    use crate::stones_tests::{monolith, params, project};
+    let mut a = Shell::new();
+    a.event(project(monolith("missing.wav")));
+    a.event(json!({"kind":"size","width":1900,"height":1000}));
+    a.tree = Some(Node::Split {
+        across: false,
+        at: 0.38,
+        a: Box::new(board::leaf(&[NOTES])),
+        b: Box::new(board::leaf(&[DEVICES])),
+    });
+    a.event(json!({"kind":"refresh"}));
+    a.event(json!({"kind":"act","name":"open0"}));
+    a.event(params());
+    let ask = click(&mut a, Some(DEVICES), "shopOpen");
+    assert_eq!(ask["args"]["mode"], "library");
+    let mut take = json!({"kind":"monolith","visible":false,"insert":true,"recording":true,
+        "status":"Recording   0:03  /  5:00","gap":"200 ms","gate":"-48 dB","pitch":"C",
+        "library":[["C:/Jam.wav","Jam",1,2.0,false,5]]});
+    a.event(take.clone());
+    // The toolbar shows the recording too, for when the instrument is out of view.
+    assert!(a.chrome.recorder.active() && !a.chrome.recorder.visible());
+    let stop = click(&mut a, Some(DEVICES), "shopRecord");
+    assert_eq!(stop["args"]["mode"], "stop");
+    take["recording"] = json!(false);
+    take["wav"] = json!("C:/Jam.wav");
+    take["sounds"] = json!([["slice_0001", 0.0, 2.0]]);
+    a.event(take.clone());
+    save(&mut a, "DockedMonolithLibrary");
+    let add = click(&mut a, Some(DEVICES), "shopAdd0");
+    assert_eq!(add["op"], "workspace.stones");
+    assert_eq!(rows(&add["args"]["sounds"]).len(), 25);
+    // The recorder's own dialog stays in the main window.
+    take["visible"] = json!(true);
+    a.event(take);
+    assert!(a.chrome.recorder.visible());
+    assert!(!a.at(Some(DEVICES)).recorder.visible());
+}

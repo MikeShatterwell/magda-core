@@ -455,6 +455,18 @@ pub(super) fn block(c: &mut Canvas, b: &Block, (i, count): (usize, usize), glow:
     }
 }
 
+/// Where a stone being dragged would stand.
+pub(super) fn gap(c: &mut Canvas, i: usize, count: usize) {
+    let middle = plot(c.w, count, i).0;
+    for y in 2..c.h - 2 {
+        for x in (middle - 9.) as i32..=(middle + 9.) as i32 {
+            let d = (x as f32 + 0.5 - middle).abs();
+            let a = (2. - d).clamp(0., 1.) + 0.4 * (1. - d / 9.).max(0.).powi(2);
+            c.blend(x, y, [255., 226., 170.], a.min(1.));
+        }
+    }
+}
+
 /// An iron knob in a ring of notches that heat up as it turns.
 pub(super) fn dial(c: &mut Canvas, value: f32) {
     use std::f32::consts::PI;

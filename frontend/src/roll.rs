@@ -709,7 +709,8 @@ impl Workspace {
                 "sides"
             }
             "stretch" | "kitStart" | "kitEnd" => "sides",
-            "kitPad" | "kitRow" | "kitPlay" | "stoneWall" | "stoneSlab" | "stoneWave" => "hand",
+            "kitPad" | "kitRow" | "kitPlay" | "stoneWall" | "stoneSlab" | "stoneWave"
+            | "shopSound" | "shopWave" => "hand",
             "heightTrack" | "heightAuto" | "sizeBottom" => "rows",
             "sizeLeft" | "sizeRight" => "sides",
             "pitch" | "note" if self.page == Notes && self.tool() >= 2 => "cross",

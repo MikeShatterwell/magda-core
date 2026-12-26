@@ -3,10 +3,10 @@ use super::tests::{center, check_frame, click, example, gesture};
 use super::*;
 use std::time::Duration;
 
-const COUNT: usize = 24;
-const EACH: f64 = 0.05;
+pub(super) const COUNT: usize = 24;
+pub(super) const EACH: f64 = 0.05;
 /// A short 16-bit recording of rising tones, one to a slice.
-fn recording(name: &str) -> String {
+pub(super) fn recording(name: &str) -> String {
     let rate = 48000.;
     let mut data = vec![];
     for i in 0..COUNT {
@@ -33,11 +33,11 @@ pub(super) fn monolith(wav: &str) -> V {
         .map(|i| {
             let family = ["growl", "metal", "reese"][i * 3 / COUNT];
             let at = i as f64 * EACH;
-            json!([format!("{:03}_{family} Test {i}", i + 1), at, at + EACH])
+            json!([format!("{:03}_{family} Test {i}", i + 1), at, at + EACH, 0])
         })
         .collect();
     let end = COUNT as f64 * EACH;
-    json!({"wav":wav,"stamp":1,"name":"Test","scan":1.0,"slices":slices,"zones":[[0,41,1,COUNT,0.0,end]]})
+    json!({"wavs":[[wav,1,"Test"]],"scan":1.0,"slices":slices,"zones":[[0,41,1,COUNT,0.0,end]]})
 }
 pub(super) fn params() -> V {
     let row = |(i, (name, now, unit)): (usize, (&str, f64, &str))| {
@@ -67,7 +67,7 @@ pub(super) fn project(data: V) -> V {
     model["devices"][0] = json!({"trackId":0,"name":"Monolith","format":"internal","sampler":true,"instrument":true,"devicePath":{"trackId":0,"topLevelDeviceId":1},"monolith":data});
     model
 }
-fn open(data: V, w: i32, h: i32) -> Workspace {
+pub(super) fn open(data: V, w: i32, h: i32) -> Workspace {
     let mut a = Workspace::new();
     a.event(project(data));
     a.event(json!({"kind":"size","width":w,"height":h}));
@@ -79,7 +79,7 @@ fn tick(a: &mut Workspace, at: f64, peak: f64) -> V {
     a.event(json!({"kind":"tick","transport":{"positionBeats":1.0,"playing":true},"stone":at,"meters":{"tracks":[{"trackId":0,"peakL":peak,"peakR":peak}]}}))
 }
 /// Wait for the thread that reads the recording.
-fn settle(a: &mut Workspace) {
+pub(super) fn settle(a: &mut Workspace) {
     for _ in 0..500 {
         tick(a, -1., 0.);
         if a.stones.ready() {
@@ -199,9 +199,9 @@ fn a_real_recording_can_be_looked_at() {
     let map: V = serde_json::from_str(&text).unwrap();
     let slices: Vec<_> = rows(&map["slices"])
         .iter()
-        .map(|v| json!([v["name"], v["start"], v["end"]]))
+        .map(|v| json!([v["name"], v["start"], v["end"], 0]))
         .collect();
-    let data = json!({"wav":map["wav"],"stamp":1,"name":map["name"],"scan":1.0,"slices":slices,
+    let data = json!({"wavs":[[map["wav"],1,map["name"]]],"scan":1.0,"slices":slices,
         "zones":[[0,map["rootNote"],1,127,0.0,map["seconds"]]]});
     for (w, h, name) in [
         (1280, 760, "RealMonolith"),

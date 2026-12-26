@@ -1433,6 +1433,11 @@ impl Shell {
                 }
             }
             k if FRAME_KINDS.contains(&k) || k == "themeChoices" => {
+                if k == "monolith" && self.panes.contains_key(&DEVICES) {
+                    let mut own = data.clone();
+                    own["visible"] = json!(false);
+                    self.send(Some(DEVICES), own, &mut out);
+                }
                 self.send(None, data, &mut out);
             }
             k => {

@@ -54,68 +54,101 @@ inline std::optional<Zone> edited(Zone z, const juce::var& value) {
     return z;
 }
 
-/// The sounds listed beside a monolith recording, as [name, start, end] in seconds.
-inline juce::var slices(const juce::File& wav) {
-    struct Listing {
-        juce::Time changed;
-        juce::var rows;
-    };
-    static std::map<juce::String, Listing> known;
+/// Slice maps are rounded to the microsecond, so equal times agree only this closely.
+inline constexpr double kNear = 0.001;
+
+/// What the JSON file beside a recording says about it.
+struct Recording {
+    juce::Time changed;
+    /// [name, start, end] of each sound, in seconds, or nothing for any other JSON file.
+    juce::var sounds;
+    juce::String name;
+    double seconds = 0;
+    int root = 60;
+    bool hidden = false;
+};
+inline std::map<juce::String, Recording>& recordings() {
+    static std::map<juce::String, Recording> known;
+    return known;
+}
+inline const Recording& recording(const juce::File& wav) {
     const auto file = wav.withFileExtension("json");
     const auto changed = file.getLastModificationTime();
-    if (changed == juce::Time())
-        return {};
-    auto& listing = known[file.getFullPathName()];
-    if (listing.changed != changed) {
-        listing = {changed, {}};
-        juce::Array<juce::var> rows;
-        // Any sample may have an unrelated JSON file next to it.
-        const auto map =
-            file.getSize() < 4 << 20 ? juce::JSON::parse(file.loadFileAsString()) : juce::var();
-        if (const auto* list = map["slices"].getArray())
-            for (const auto& s : *list)
-                if (double(s["end"]) > double(s["start"]))
-                    rows.add(juce::Array<juce::var>{s["name"], s["start"], s["end"]});
-        if (!rows.isEmpty())
-            listing.rows = rows;
-    }
-    return listing.rows;
+    auto& entry = recordings()[file.getFullPathName()];
+    if (changed == juce::Time() || entry.changed != changed)
+        entry = {};
+    if (changed == juce::Time() || entry.changed == changed)
+        return entry;
+    entry.changed = changed;
+    const auto map =
+        file.getSize() < 4 << 20 ? juce::JSON::parse(file.loadFileAsString()) : juce::var();
+    juce::Array<juce::var> rows;
+    if (const auto* list = map["slices"].getArray())
+        for (const auto& s : *list)
+            if (double(s["end"]) > double(s["start"]))
+                rows.add(juce::Array<juce::var>{s["name"], s["start"], s["end"]});
+    if (rows.isEmpty())
+        return entry;
+    entry.sounds = rows;
+    entry.name = map.getProperty("name", wav.getFileNameWithoutExtension()).toString();
+    entry.seconds = map.getProperty("seconds", rows.getLast()[2]);
+    entry.root = juce::jlimit(0, 127, int(map.getProperty("rootNote", 60)));
+    entry.hidden = map["hidden"];
+    return entry;
 }
-/// What the Monolith face needs, or nothing unless every zone plays one sliced recording.
+/// What the Monolith face needs, or nothing unless every zone plays a sliced recording.
+/// Several zones are a sound each. One zone holds every sound it runs through.
 inline juce::var monolith(const std::vector<Zone>& zones, float velocityStart) {
-    if (zones.empty() || zones.front().source.isEmpty() ||
-        !juce::File::isAbsolutePath(zones.front().source))
-        return {};
-    juce::Array<juce::var> spans;
-    const juce::File wav(zones.front().source);
-    const auto sounds = slices(wav);
-    if (!sounds.isArray())
-        return {};
+    juce::Array<juce::var> spans, sounds, wavs;
+    std::map<juce::String, int> index;
     for (const auto& z : zones) {
-        if (z.source != zones.front().source)
+        if (z.source.isEmpty() || !juce::File::isAbsolutePath(z.source))
             return {};
-        const double end = z.region.end > 0 ? z.region.end : double(sounds[sounds.size() - 1][2]);
+        const juce::File wav(z.source);
+        const auto& map = recording(wav);
+        const auto* list = map.sounds.getArray();
+        if (!list)
+            return {};
+        const auto [place, added] = index.try_emplace(z.source, wavs.size());
+        if (added)
+            wavs.add(juce::Array<juce::var>{wav.getFullPathName(),
+                                            wav.getLastModificationTime().toMilliseconds(),
+                                            map.name});
+        const double start = z.region.start;
+        const double end = z.region.end > 0 ? z.region.end : double(list->getLast()[2]);
         spans.add(juce::Array<juce::var>{z.zones.keyLow, z.rootNote, z.zones.velocityLow,
-                                         z.zones.velocityHigh, z.region.start, end});
+                                         z.zones.velocityHigh, start, end});
+        juce::var name;
+        for (const auto& s : *list) {
+            const double from = s[1], to = s[2];
+            if (zones.size() == 1 && from < end - kNear && to > start + kNear)
+                sounds.add(juce::Array<juce::var>{s[0], from, to, place->second});
+            else if (from <= start + kNear && to > start + kNear)
+                name = s[0];
+        }
+        if (zones.size() > 1)
+            sounds.add(juce::Array<juce::var>{name, start, end, place->second});
     }
+    if (sounds.isEmpty())
+        return {};
     auto* v = new juce::DynamicObject();
-    v->setProperty("wav", wav.getFullPathName());
-    v->setProperty("name", wav.getFileNameWithoutExtension());
-    v->setProperty("stamp", wav.getLastModificationTime().toMilliseconds());
+    v->setProperty("wavs", wavs);
     v->setProperty("scan", velocityStart);
     v->setProperty("slices", sounds);
     v->setProperty("zones", spans);
     return juce::var(v);
 }
-/// Where the sampler at @p device is in its recording, in seconds, or -1 when it is silent.
-inline double position(const juce::var& device) {
+/// Where the sampler at @p device is, as [seconds into its recording, zone], or -1 when silent.
+inline juce::var position(const juce::var& device) {
     const auto path = remote::toChainNodePath(remote::devicePathFromJson(device));
     auto* engine = TrackManager::getInstance().getAudioEngine();
     if (!path || !engine)
         return -1;
     const auto live = engine->renderedDevice(*path);
     const auto* sampler = dynamic_cast<const daw::audio::MagdaSamplerPlugin*>(live.get());
-    return sampler && sampler->getPlaybackZone() >= 0 ? sampler->getPlaybackPosition() : -1;
+    if (!sampler || sampler->getPlaybackZone() < 0)
+        return -1;
+    return juce::Array<juce::var>{sampler->getPlaybackPosition(), sampler->getPlaybackZone()};
 }
 
 class Map {
@@ -140,8 +173,10 @@ class Map {
                 const auto* device = TrackManager::getInstance().getDeviceInChainByPath(*path);
                 const auto* scan =
                     device->findParameterByIndex(daw::audio::MagdaSamplerPlugin::kVelStart);
-                const auto face =
-                    monolith(sampler_edits::zones(*path), scan ? scan->currentValue : 0.0f);
+                const auto zones = sampler_edits::zones(*path);
+                if (std::ranges::all_of(zones, [](const Zone& z) { return z.source.isEmpty(); }))
+                    row.setProperty("empty", true);
+                const auto face = monolith(zones, scan ? scan->currentValue : 0.0f);
                 if (face.isObject())
                     row.setProperty("monolith", face);
             }
