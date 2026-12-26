@@ -14,6 +14,13 @@ const REACH: [(&str, i32); 4] = [("root", 0), ("5 semis", 5), ("7 semis", 7), ("
 const KEYS: [&str; 12] = [
     "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
 ];
+/// What a heading says about the lights under it. None lit means all of them.
+fn lights(count: usize) -> String {
+    match count {
+        0 => "any".into(),
+        n => format!("{n} lit"),
+    }
+}
 const HOLDS: [&str; 3] = ["Rhythm", "Notes", "Sounds"];
 
 /// A riff kept on disk. Its sounds are named, because another monolith lists them elsewhere.
@@ -596,7 +603,7 @@ impl Workspace {
             _ => cycle(&mut l.space, &SPACE.map(|v| v.1), by),
         }
         m.trail.truncate(m.at + 1);
-        m.note = "Next and Vary follow this.".into();
+        m.note = "The next riff follows this.".into();
     }
     /// Other sounds on the same rhythm and tune, without starting over.
     fn riff_redeal(&mut self) {
@@ -676,6 +683,10 @@ impl Workspace {
                     self.riff_redeal();
                 }
             }
+            "riffReset" => {
+                (m.limits, m.key) = Default::default();
+                m.trail.truncate(m.at + 1);
+            }
             "riffHold" if i < 3 => {
                 m.hold[i] = !m.hold[i];
                 m.trail.truncate(m.at + 1);
@@ -708,10 +719,13 @@ impl Workspace {
         let m = &self.riffs;
         let (l, wide) = (x + 14, w - 28);
         // Seven rows of buttons and two headings share the plate.
-        let row = ((h - 62) / 7).clamp(20, 54);
-        let button = (row - 5).clamp(16, 38);
+        let row = ((h - 62) / 7).clamp(20, 41);
+        let button = (row - 5).clamp(16, 34);
         let cell = (wide + 5) / 3;
-        b.text("forgeCap", (l + 12, y + 7, wide - 24, 15), "STYLE");
+        b.text("forgeCap", (l + 2, y + 9, wide - 4, 15), "STYLE");
+        let right = "justify-content:flex-end;font-size:11px";
+        let area = (l + 80, y + 8, wide - 82, 16);
+        b.add("", "stoneNote nohit", area, &lights(m.styles.len()), right);
         for (i, style) in STYLES.iter().enumerate() {
             let (col, band) = ((i % 3) as i32, (i / 3) as i32);
             let on = m.styles.contains(&i);
@@ -721,7 +735,7 @@ impl Workspace {
             b.add(&name, class, area, style.name, "font-size:11px");
         }
         let top = y + 27 + row * 3 + 4;
-        b.text("forgeCap", (l + 12, top, wide - 24, 15), "ASK FOR");
+        b.text("forgeCap", (l + 2, top, wide - 70, 15), "ASK FOR");
         let q = &m.limits;
         let key = m.key.map_or("recorded", |k| KEYS[k as usize]);
         let scale = q.scale.map_or("any", |k| SCALES[k].0);
@@ -735,6 +749,10 @@ impl Workspace {
             ("Ringing", named(q.ring, &RING), q.ring.is_some()),
             ("Gaps", named(q.space, &SPACE), q.space.is_some()),
         ];
+        if asks.iter().any(|a| a.2) {
+            let area = (l + wide - 52, top - 2, 52, 18);
+            b.add("riffReset", "forge", area, "Reset", "font-size:10px");
+        }
         let half = (wide + 5) / 2;
         for (i, (name, value, on)) in asks.iter().enumerate() {
             let (col, band) = ((i % 2) as i32, (i / 2) as i32);
@@ -743,13 +761,19 @@ impl Workspace {
             let area = (l + col * half, top + 19 + band * row, span, button);
             let class = if *on { "forge on" } else { "forge" };
             let size = if half < 110 { 10 } else { 11 };
-            b.add(
-                &format!("riffAsk{i}"),
-                class,
-                area,
-                &format!("{name}: {value}"),
-                &format!("font-size:{size}px"),
-            );
+            let key = format!("riffAsk{i}");
+            b.add(&key, class, area, "", "");
+            b.controls.push((key, format!("{name}: {value}")));
+            // The question on the left, its answer on the right.
+            let area = (area.0 + 8, area.1, area.2 - 16, area.3);
+            let inks = if *on {
+                ["#ffd9bd", "#fff4e2"]
+            } else {
+                ["#a3968a", "#d8ccba"]
+            };
+            let [ask, answer] = inks.map(|v| format!("color:{v};font-size:{size}px"));
+            b.add("", "nohit", area, name, &ask);
+            b.add("", "nohit forgeAsk", area, value, &answer);
         }
     }
     fn draw_choice(&self, b: &mut PageMarkup, (x, y, w, h): Bounds) {
@@ -761,12 +785,12 @@ impl Workspace {
         // A tall plate lists every way to change sounds. A low one steps through them.
         let list = h - 80 > (bands + 7) * 24;
         let modes = if list { CHANGES.len() as i32 } else { 1 };
-        let row = ((h - 86) / (bands + modes + 1)).clamp(19, 46);
-        let button = (row - 5).clamp(16, 38);
+        let row = ((h - 86) / (bands + modes + 1)).clamp(19, 39);
+        let button = (row - 5).clamp(16, 34);
         let small = "font-size:11px";
         b.text(
             "forgeCap",
-            (l + 12, y + 7, wide - 24, 15),
+            (l + 2, y + 9, wide - 4, 15),
             "THE SOUND CHANGES",
         );
         let mut top = y + 27;
@@ -774,7 +798,8 @@ impl Workspace {
             for (i, (name, about)) in CHANGES.iter().enumerate() {
                 let class = if m.change == i { "forge on" } else { "forge" };
                 let key = format!("riffMode{i}");
-                b.add(&key, class, (l, top, wide, button), about, small);
+                let text = if wide < 300 { name } else { about };
+                b.add(&key, class, (l, top, wide, button), text, small);
                 b.controls.push((key, (*name).into()));
                 top += row;
             }
@@ -783,7 +808,11 @@ impl Workspace {
             b.add("riffChange", "forge", area, CHANGES[m.change].0, small);
             top += row;
         }
-        b.text("forgeCap", (l + 12, top + 2, wide - 24, 15), "FROM");
+        b.text("forgeCap", (l + 2, top + 2, wide - 4, 15), "SOUNDS FROM");
+        let right = "justify-content:flex-end;font-size:11px";
+        let area = (l + 130, top + 1, wide - 132, 16);
+        let own = lights(m.families.len());
+        b.add("", "stoneNote nohit", area, &own, right);
         top += 20;
         let cell = (wide + 4) / cols;
         let area = |i: i32| {
@@ -808,7 +837,7 @@ impl Workspace {
         let size = "font-size:10px";
         b.add("riffStars", class, area(count - 1), "Starred", size);
         top += bands * row;
-        b.text("forgeCap", (l + 12, top + 2, wide - 24, 15), "NEXT KEEPS");
+        b.text("forgeCap", (l + 2, top + 2, wide - 4, 15), "NEW RIFF KEEPS");
         top += 20;
         let cell = (wide + 5) / 3;
         for (i, name) in HOLDS.iter().enumerate() {
@@ -881,13 +910,16 @@ impl Workspace {
             None => String::new(),
         };
         let play = if m.playing { "Stop" } else { "Play" };
+        // After going back, it returns before it writes anything new.
+        let ahead = m.at + 1 < m.trail.len();
+        let next = if ahead { "Next" } else { "New riff" };
         // Each button and its share of the width.
         let row = [
-            ("riffPlay", play, 58),
+            ("riffPlay", play, 52),
             ("riffPrev", "<", 28),
-            ("riffNext", "Next", 50),
+            ("riffNext", next, 64),
             ("riffVary", "Vary", 46),
-            ("riffDeal", if long { "New sounds" } else { "Sounds" }, 60),
+            ("riffDeal", if long { "New sounds" } else { "Sounds" }, 66),
             ("riffPut", &bar, if long { 130 } else { 72 }),
         ];
         let share: i32 = row.iter().map(|v| v.2).sum();
@@ -896,7 +928,7 @@ impl Workspace {
         let mut at = l + 14;
         for (name, label, part) in row {
             let size = room * part / share;
-            let class = if name == "riffPlay" {
+            let class = if matches!(name, "riffPlay" | "riffNext") {
                 "forge on"
             } else {
                 "forge"

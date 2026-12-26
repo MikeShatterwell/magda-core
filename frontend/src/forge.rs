@@ -143,14 +143,15 @@ pub(super) fn plates(w: i32, h: i32, list: &[Bounds], mark: Bounds) -> Option<Ar
             let noise = grain(x, y) - 0.5;
             if depth < 0 {
                 let near = (1. + depth as f32 / 7.).max(0.);
-                put(x, y, mix([11., 9., 8.], EMBER, 0.05 + near * near * 0.5));
+                put(x, y, mix([10., 8., 8.], EMBER, 0.03 + near * near * 0.42));
                 continue;
             }
             let t = (y - plate.1) as f32 / plate.3 as f32;
-            // Long horizontal scratches, as from a coarse wheel.
-            let brushed = grain(x / 23 + y * 7, y) - 0.5;
-            let mut c = mix([45., 41., 38.], [27., 24., 23.], t.sqrt());
-            c = c.map(|v| v + brushed * 5. + noise * 5.);
+            // Smooth cast iron, lit from above and darker towards its edges.
+            let u = (x - plate.0) as f32 / plate.2 as f32 * 2. - 1.;
+            let mut c = mix([43., 39., 37.], [23., 21., 21.], t.sqrt());
+            let shade = 1.05 - 0.2 * u * u;
+            c = c.map(|v| v * shade + noise * 2.4);
             if depth < 2 {
                 let up = (y - plate.1).min(x - plate.0) < CUT;
                 let edge = if up {
@@ -158,32 +159,9 @@ pub(super) fn plates(w: i32, h: i32, list: &[Bounds], mark: Bounds) -> Option<Ar
                 } else {
                     [62., 55., 51.]
                 };
-                c = mix(c, edge, if depth == 0 { 0.9 } else { 0.35 });
+                c = mix(c, edge, if depth == 0 { 0.75 } else { 0.18 });
             }
             put(x, y, c);
-        }
-    }
-    for &(l, t, pw, ph) in list {
-        for (cx, cy) in [
-            (l + 14, t + 14),
-            (l + pw - 15, t + 14),
-            (l + 14, t + ph - 15),
-            (l + pw - 15, t + ph - 15),
-        ] {
-            // A low plate has no room for bolts beside its controls.
-            if ph < 60 {
-                continue;
-            }
-            for y in -4..=4 {
-                for x in -4..=4 {
-                    let r = ((x * x + y * y) as f32).sqrt();
-                    if r <= 4.3 {
-                        let light = 0.5 - (x + y) as f32 * 0.11;
-                        let c = mix([20., 17., 16.], [134., 123., 114.], light);
-                        put(cx + x, cy + y, if r > 3.3 { [13., 11., 10.] } else { c });
-                    }
-                }
-            }
         }
     }
     let letters = Letters::get();
@@ -277,13 +255,13 @@ impl Slab {
     }
     fn band(&self, c: &mut Canvas, top: i32, ink: Ink, glow: f32, through: f32) {
         let fire = ink.map(|v| (v / 255.).powf(2.2));
-        let heat = 0.62 + 1.7 * glow;
+        let heat = 0.95 + 1.6 * glow;
         let high = self.h as f32;
         let (cx, cy) = (c.w as f32 * 0.5, high * 0.52);
         for row in 0..c.h {
             let y = top + row;
             let up = 1. - (y as f32 / high - 0.22) / 0.72;
-            let rune = 0.2 + 0.35 * glow + 2.6 * ((through - up) * 14.).clamp(0., 1.);
+            let rune = 0.42 + 0.35 * glow + 2.6 * ((through - up) * 14.).clamp(0., 1.);
             for x in 0..c.w {
                 let [key, left, right, back, core, floor, runes, solid] =
                     self.light[(y * c.w + x) as usize];
@@ -297,7 +275,7 @@ impl Slab {
                 let stone = [0.30, 0.31, 0.34];
                 let ink: Ink = std::array::from_fn(|i| {
                     film(
-                        stone[i] * (key * 0.62 + left * 0.3 + right * 0.24)
+                        stone[i] * (key * 0.85 + left * 0.42 + right * 0.34)
                             + (fire[i] * own + white + [0.0011, 0.0009, 0.0008][i]),
                     ) + speck
                 });
@@ -392,9 +370,9 @@ pub(super) fn block(c: &mut Canvas, b: &Block, (i, count): (usize, usize), glow:
     } else if b.chosen {
         1.
     } else if b.reach {
-        0.42
+        0.62
     } else {
-        0.08
+        0.06
     };
     if live || b.chosen {
         // Its light falls on the wall behind and on its neighbours.

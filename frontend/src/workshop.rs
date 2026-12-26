@@ -475,7 +475,22 @@ impl Workspace {
             format!("{} sounds", list.len())
         };
         let text = format!("{}  \u{00b7}  {range}", s(&shop.current()[1]));
-        b.text("shopHead", (l + 8, y + 6, wide - 16, 20), &text);
+        b.text("shopHead", (l + 2, y + 6, wide - 4, 20), &text);
+        if wide > 600 {
+            let text = "Press to hear. Add, or drag to the stones below.";
+            let look = "justify-content:flex-end;font-size:11px";
+            let area = (l + 300, y + 6, wide - 304, 20);
+            b.add("", "stoneNote nohit", area, text, look);
+        }
+        let all = list.len().div_ceil(cols);
+        if all > bands {
+            // How far down the list these are.
+            let track = bands as i32 * high - 5;
+            let long = (track * bands as i32 / all as i32).max(18);
+            let at = (track - long) * row as i32 / (all - bands) as i32;
+            b.rect("forgeRail nohit", (x + w - 8, y + 30, 3, track));
+            b.rect("forgeRail on nohit", (x + w - 8, y + 30 + at, 3, long));
+        }
         let sounds = shop.sounds();
         let cell = wide / cols as i32;
         for i in from..to {
@@ -490,16 +505,10 @@ impl Workspace {
             let (name, area) = (format!("shopSound{i}"), (x + 2, y, cell - 4, high - 5));
             b.add(&name, class, area, "", "");
             let (family, title) = stones::titled(s(&list[i][0]), i);
-            let title = format!("{family} {title}");
-            b.controls.push((name, title.trim().into()));
+            let whole = format!("{family} {title}");
+            b.controls.push((name, whole.trim().into()));
             let size = cell - 48;
-            b.add(
-                "",
-                "nohit shopName",
-                (x + 8, y + 2, size, 19),
-                title.trim(),
-                "",
-            );
+            b.add("", "nohit shopName", (x + 8, y + 2, size, 19), &title, "");
             b.add(
                 &format!("shopAdd{i}"),
                 if held { "forge on" } else { "forge" },
@@ -550,7 +559,7 @@ impl Workspace {
             ),
             None => "This instrument is empty. Add sounds from a recording.".into(),
         };
-        b.text("shopHead", (l + 8, y + 6, left - l - 14, 21), &text);
+        b.text("shopHead", (l + 2, y + 6, left - l - 8, 21), &text);
         b.add("stoneWall", "stoneArt", (l, y + 31, w - 24, h - 40), "", "");
     }
     pub(super) fn shade_shop(&mut self) {

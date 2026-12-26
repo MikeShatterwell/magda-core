@@ -123,8 +123,46 @@ fn a_monolith_opens_as_stones_that_play_the_velocity_they_stand_for() {
     assert_eq!(tick(&mut a, 17.5 * EACH, 0.6)["paint"], true);
     check_frame(&mut a, "MonolithPlaying");
     assert_eq!(a.stones.showing(), 17);
+    // A second press on the lit family brings every stone back.
+    click(&mut a, "stoneFamily8");
     assert_eq!(center(&a, "stoneWall"), wall);
     std::fs::remove_file(wav).unwrap();
+}
+
+#[test]
+fn the_wall_can_show_one_family_or_the_favourites() {
+    let mut data = monolith("missing.wav");
+    for i in [3, 20] {
+        let slice = data["slices"][i].as_array_mut().unwrap();
+        slice.push(json!(true));
+    }
+    let mut a = open(data, 1280, 760);
+    click(&mut a, "stoneFamily8");
+    assert_eq!(a.stones.stands(), (8..16).collect::<Vec<_>>());
+    // The first stone on the wall is now the first of its family.
+    let (x, y, w, _) = a.area("stoneWall").unwrap();
+    let edge = |i| (x as f32 + forge::plot(w, 8, i).0) as i32 + 9;
+    let down = a.event(json!({"kind":"down","x":edge(2),"y":y+20,"count":1}));
+    assert_eq!(down["audition"]["notes"], json!([[41, 11]]));
+    a.event(json!({"kind":"up","x":edge(2),"y":y+20}));
+    // The arrows stay among the stones on show.
+    click(&mut a, "stoneView1");
+    assert_eq!(a.stones.stands(), [3, 20]);
+    click(&mut a, "stoneNext");
+    assert_eq!(a.stones.pick, 20);
+    click(&mut a, "stoneNext");
+    assert_eq!(a.stones.pick, 20);
+    click(&mut a, "stonePrev");
+    assert_eq!(a.stones.pick, 3);
+    // Choosing a sound that is not on the wall shows them all again.
+    a.stone_show(9);
+    assert_eq!(a.stones.stands().len(), COUNT);
+    // The library arranges every sound, whatever the wall showed before.
+    click(&mut a, "stoneView1");
+    click(&mut a, "shopOpen");
+    assert_eq!(a.stones.stands().len(), COUNT);
+    click(&mut a, "stonePage");
+    assert_eq!(a.stones.stands().len(), 2);
 }
 
 #[test]
@@ -227,6 +265,14 @@ fn a_real_recording_can_be_looked_at() {
             start.elapsed()
         );
         check_frame(&mut a, &format!("{name}Playing"));
+        a.stones.chosen = 0;
+        tick(&mut a, -1., 0.);
+        let own = (0..60).rev().find(|i| {
+            let name = format!("stoneFamily{i}");
+            a.doc.element_by_id(&name).is_some()
+        });
+        click(&mut a, &format!("stoneFamily{}", own.unwrap()));
+        check_frame(&mut a, &format!("{name}Family"));
         a.action("riffOpen");
         a.event(json!({"kind":"refresh"}));
         click(&mut a, "riffPlay");
