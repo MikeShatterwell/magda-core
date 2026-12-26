@@ -101,6 +101,7 @@ class DrumGridClipContent : public MidiEditorContent, private juce::Timer {
 
     // Override velocity lane methods
     void updateVelocityLane() final;
+    void onLaneNotesPicked(magda::ClipId clipId, const std::vector<size_t>& indices) final;
 
     // Live MIDI note monitor hooks (plumbing lives in MidiEditorContent):
     // highlight the played pad row and scroll it into view.

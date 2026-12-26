@@ -192,3 +192,11 @@ TEST_CASE("computeRampVelocities - with curve", "[velocity_lane]") {
     // Midpoint different due to curve
     REQUIRE(curved[1] > linear[1]);
 }
+
+TEST_CASE("repeatPattern - runs, back and forth, and clamping", "[velocity_lane]") {
+    REQUIRE(repeatPattern({40}, 3) == std::vector<int>{40, 40, 40});
+    REQUIRE(repeatPattern({40, 90}, 5) == std::vector<int>{40, 90, 40, 90, 40});
+    REQUIRE(repeatPattern({1, 2, 3}, 2) == std::vector<int>{1, 2});
+    REQUIRE(repeatPattern({0, 200}, 2) == std::vector<int>{1, 127});
+    REQUIRE(repeatPattern({}, 4).empty());
+}

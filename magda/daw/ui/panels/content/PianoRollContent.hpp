@@ -190,6 +190,7 @@ class PianoRollContent : public MidiEditorContent,
     // Override velocity lane methods
     void updateVelocityLane() override;
     void onVelocityEdited() override;
+    void onLaneNotesPicked(magda::ClipId clipId, const std::vector<size_t>& indices) override;
 
     // Layout constants (PianoRoll-specific)
     static constexpr int SIDEBAR_WIDTH = magda::EditorRail::kWidth;

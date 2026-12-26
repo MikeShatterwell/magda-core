@@ -18,6 +18,7 @@
 #include "core/ClipOperations.hpp"
 #include "core/ClipPropertyCommands.hpp"
 #include "core/MidiNoteCommands.hpp"
+#include "core/SelectionManager.hpp"
 #include "core/TrackManager.hpp"
 #include "core/UndoManager.hpp"
 #include "engine/AudioEngine.hpp"
@@ -1066,6 +1067,16 @@ void MidiEditorContent::onVelocityEdited() {
     }
 }
 
+void MidiEditorContent::onLaneNotesPicked(magda::ClipId clipId,
+                                          const std::vector<size_t>& indices) {
+    auto& selection = magda::SelectionManager::getInstance();
+    if (indices.empty())
+        selection.clearNoteSelection();
+    else
+        selection.selectNotes(clipId, indices);
+    setVelocityLaneSelectedNotes(indices);
+}
+
 void MidiEditorContent::setVelocityLaneSelectedNotes(const std::vector<size_t>& indices) {
     if (velocityLane_) {
         velocityLane_->setSelectedNoteIndices(indices);
@@ -1088,6 +1099,9 @@ void MidiEditorContent::setupMidiDrawer() {
     // Wire velocity callbacks through the drawer's velocity lane
     auto* velLane = midiDrawer_->getVelocityLane();
     if (velLane) {
+        velLane->onNotesPicked = [this](magda::ClipId clipId, const std::vector<size_t>& indices) {
+            onLaneNotesPicked(clipId, indices);
+        };
         velLane->onVelocityChanged = [this](magda::ClipId clipId, size_t noteIndex,
                                             int newVelocity) {
             auto cmd =

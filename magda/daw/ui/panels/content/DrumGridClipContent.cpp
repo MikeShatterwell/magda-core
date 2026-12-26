@@ -42,6 +42,7 @@
 #include "ui/components/pianoroll/NoteComponent.hpp"
 #include "ui/components/pianoroll/NoteGridHost.hpp"
 #include "ui/components/pianoroll/VelocityLaneComponent.hpp"
+#include "ui/components/pianoroll/VelocityEdits.hpp"
 #include "ui/components/pianoroll/VelocityReadout.hpp"
 #include "ui/components/timeline/PlayheadStyle.hpp"
 #include "ui/components/timeline/TimeRuler.hpp"
@@ -199,6 +200,11 @@ class DrumGridClipGrid : public juce::Component,
     std::function<void(magda::ClipId, std::vector<size_t>)> onDeleteNotes;
     std::function<void(double)> onEditCursorSet;
     std::function<void(int, float)> onVerticalZoomRequested;
+
+    void selectOnly(const std::vector<size_t>& indices) {
+        for (auto& nc : noteComponents_)
+            nc->setSelected(std::ranges::contains(indices, nc->getNoteIndex()));
+    }
 
     // Refresh note components from clip data
     void refreshNotes() {
@@ -1004,6 +1010,9 @@ class DrumGridClipGrid : public juce::Component,
         menu.addItem(12, "Duplicate", hasSelection);
         menu.addItem(13, "Delete", hasSelection);
         menu.addItem(15, "Slice...", hasSelection);
+        juce::PopupMenu velocities;
+        magda::velocity_edits::addMenuItems(velocities, selectedIndices.size());
+        menu.addSubMenu("Velocity", velocities, hasSelection);
         menu.addSeparator();
         addDefaultNoteMenuItems(menu);
         menu.addSeparator();
@@ -1061,7 +1070,8 @@ class DrumGridClipGrid : public juce::Component,
                     onDeleteNotes(clipId_, indices);
                 else if (result == 15)
                     magda::showSliceNotesPopup(clipId_, indices);
-                else if (handleDefaultNoteMenuResult(result))
+                else if (magda::velocity_edits::handleMenuResult(result, clipId_, indices) ||
+                         handleDefaultNoteMenuResult(result))
                     return;
                 else if (result >= 1 && result <= 3 && onQuantizeNotes) {
                     const magda::QuantizeMode modes[] = {magda::QuantizeMode::StartOnly,
@@ -1092,6 +1102,9 @@ class DrumGridClipGrid : public juce::Component,
 
     bool keyPressed(const juce::KeyPress& key) override {
         if (magda::EditToolState::midiEditor().handleKeyPressed(key))
+            return true;
+
+        if (magda::velocity_edits::handleKey(key, clipId_, selectedNoteIndices()))
             return true;
 
         // Arrow up/down: move selected notes by semitone (or octave with Shift)
@@ -1655,6 +1668,9 @@ class DrumGridClipGrid : public juce::Component,
                 menu.addItem(12, "Duplicate", hasSelection);
                 menu.addItem(13, "Delete", hasSelection);
                 menu.addItem(15, "Slice...", hasSelection);
+                juce::PopupMenu velocities;
+                magda::velocity_edits::addMenuItems(velocities, selectedIndices.size());
+                menu.addSubMenu("Velocity", velocities, hasSelection);
                 menu.addSeparator();
                 addDefaultNoteMenuItems(menu);
                 menu.addSeparator();
@@ -1712,7 +1728,9 @@ class DrumGridClipGrid : public juce::Component,
                             onDeleteNotes(clipId_, indices);
                         else if (result == 15)
                             magda::showSliceNotesPopup(clipId_, indices);
-                        else if (handleDefaultNoteMenuResult(result))
+                        else if (magda::velocity_edits::handleMenuResult(result, clipId_,
+                                                                         indices) ||
+                                 handleDefaultNoteMenuResult(result))
                             return;
                         else if (result >= 1 && result <= 3 && onQuantizeNotes) {
                             const magda::QuantizeMode modes[] = {
@@ -3056,6 +3074,15 @@ void DrumGridClipContent::applyOverlayTracks() {
 // ============================================================================
 // Drawing helpers
 // ============================================================================
+
+void DrumGridClipContent::onLaneNotesPicked(magda::ClipId clipId,
+                                            const std::vector<size_t>& indices) {
+    MidiEditorContent::onLaneNotesPicked(clipId, indices);
+    if (gridComponent_) {
+        gridComponent_->selectOnly(indices);
+        gridComponent_->grabKeyboardFocus();
+    }
+}
 
 void DrumGridClipContent::updateVelocityLane() {
     if (!midiDrawer_)

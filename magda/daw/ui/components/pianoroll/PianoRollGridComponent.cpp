@@ -25,6 +25,7 @@
 #include "MidiEditorKey.hpp"
 #include "PhaseMarker.hpp"
 #include "PitchFoldMap.hpp"
+#include "VelocityEdits.hpp"
 #include "VelocityReadout.hpp"
 #include "core/ChordAnnotationCommands.hpp"
 #include "core/ClipManager.hpp"
@@ -692,6 +693,9 @@ void PianoRollGridComponent::showGridContextMenu() {
         menu.addItem(11, "Paste", ClipManager::getInstance().hasNotesInClipboard());
         menu.addItem(12, "Duplicate", hasSelection);
         menu.addItem(13, "Delete", hasSelection);
+        juce::PopupMenu velocities;
+        velocity_edits::addMenuItems(velocities, selectedIndices.size());
+        menu.addSubMenu("Velocity", velocities, hasSelection);
         menu.addSeparator();
         addDefaultNoteMenuItems(menu);
         menu.addSeparator();
@@ -764,7 +768,8 @@ void PianoRollGridComponent::showGridContextMenu() {
                 onLegatoNotes(clipId, indices);
             else if (result == 15)
                 showSliceNotesPopup(clipId, indices);
-            else if (handleDefaultNoteMenuResult(result))
+            else if (velocity_edits::handleMenuResult(result, clipId, indices) ||
+                     handleDefaultNoteMenuResult(result))
                 return;
             else if (result >= 1 && result <= 3 && onQuantizeNotes) {
                 // Current Grid
@@ -1347,6 +1352,9 @@ bool PianoRollGridComponent::keyPressed(const juce::KeyPress& key) {
     if (QwertyMidiKeyboard::claimsKey(key))
         return false;
     if (EditToolState::midiEditor().handleKeyPressed(key))
+        return true;
+
+    if (velocity_edits::handleKey(key, clipId_, selectedNoteIndicesForClip(clipId_)))
         return true;
 
     // Handle pending chord confirmation/cancellation
@@ -2764,6 +2772,9 @@ void PianoRollGridComponent::createNoteComponents() {
                 menu.addItem(11, "Paste", ClipManager::getInstance().hasNotesInClipboard());
                 menu.addItem(12, "Duplicate", hasSelection);
                 menu.addItem(13, "Delete", hasSelection);
+                juce::PopupMenu velocities;
+                velocity_edits::addMenuItems(velocities, selectedIndices.size());
+                menu.addSubMenu("Velocity", velocities, hasSelection);
                 menu.addSeparator();
                 addDefaultNoteMenuItems(menu);
                 menu.addSeparator();
@@ -2829,7 +2840,8 @@ void PianoRollGridComponent::createNoteComponents() {
                             onLegatoNotes(clipId, indices);
                         else if (result == 15)
                             showSliceNotesPopup(clipId, indices);
-                        else if (handleDefaultNoteMenuResult(result))
+                        else if (velocity_edits::handleMenuResult(result, clipId, indices) ||
+                                 handleDefaultNoteMenuResult(result))
                             return;
                         else if (result >= 1 && result <= 3 && onQuantizeNotes) {
                             const QuantizeMode modes[] = {QuantizeMode::StartOnly,

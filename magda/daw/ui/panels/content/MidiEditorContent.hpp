@@ -312,6 +312,8 @@ class MidiEditorContent : public PanelContent,
     void setupVelocityLane();
     virtual void updateVelocityLane();
     virtual void onVelocityEdited();
+    /** @brief Notes picked with Ctrl in the velocity lane; empty clears the selection. */
+    virtual void onLaneNotesPicked(magda::ClipId clipId, const std::vector<size_t>& indices);
     void setVelocityLaneSelectedNotes(const std::vector<size_t>& indices);
 
     // --- MIDI drawer methods (stacked lanes: velocity + CC + pitchbend) ---

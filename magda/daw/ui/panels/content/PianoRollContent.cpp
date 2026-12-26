@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -338,8 +339,16 @@ PianoRollContent::PianoRollContent() {
     applyOverlayTracks();
 
     setupMidiDrawer();
-    if (auto* velocity = midiDrawer_->getVelocityLane())
+    if (auto* velocity = midiDrawer_->getVelocityLane()) {
         velocity->setScaleAware(true);
+        velocity->onVelocityAudition = [this](magda::ClipId clipId, size_t noteIndex) {
+            const auto* clip = magda::ClipManager::getInstance().getClip(clipId);
+            if (clip && noteIndex < clip->midiNotes.size()) {
+                const auto& note = clip->midiNotes[noteIndex];
+                auditionNoteOnce(clipId, note.noteNumber, note.velocity, note.lengthBeats);
+            }
+        };
+    }
 
     // Register as SelectionManager listener (PianoRoll-specific)
     magda::SelectionManager::getInstance().addListener(this);
@@ -2173,6 +2182,9 @@ void PianoRollContent::auditionNoteOnce(magda::ClipId clipId, int noteNumber, in
         return;
 
     const auto trackId = clip->trackId;
+    // A repeated audition owns the note: an earlier one's note-off must not cut it short.
+    static std::map<std::pair<magda::TrackId, int>, int> latest;
+    const int turn = ++latest[{trackId, noteNumber}];
     magda::TrackManager::getInstance().previewNote(trackId, noteNumber, velocity, true);
 
     double bpm = 120.0;
@@ -2183,8 +2195,9 @@ void PianoRollContent::auditionNoteOnce(magda::ClipId clipId, int noteNumber, in
 
     // Capture only PODs + the engine singleton so the note-off is safe (and never
     // sticks) even if this panel is destroyed before the timer fires.
-    juce::Timer::callAfterDelay(durationMs, [trackId, noteNumber]() {
-        magda::TrackManager::getInstance().previewNote(trackId, noteNumber, 0, false);
+    juce::Timer::callAfterDelay(durationMs, [trackId, noteNumber, turn]() {
+        if (latest[{trackId, noteNumber}] == turn)
+            magda::TrackManager::getInstance().previewNote(trackId, noteNumber, 0, false);
     });
 }
 
@@ -2319,6 +2332,14 @@ void PianoRollContent::onVelocityEdited() {
     // Also refresh grid component (PianoRoll-specific)
     if (gridComponent_) {
         gridComponent_->refreshNotes();
+    }
+}
+
+void PianoRollContent::onLaneNotesPicked(magda::ClipId clipId, const std::vector<size_t>& indices) {
+    MidiEditorContent::onLaneNotesPicked(clipId, indices);
+    if (gridComponent_) {
+        gridComponent_->syncSelectionFromManager();
+        gridComponent_->grabKeyboardFocus();  // so Alt+C, Alt+V and Delete act on the notes
     }
 }
 

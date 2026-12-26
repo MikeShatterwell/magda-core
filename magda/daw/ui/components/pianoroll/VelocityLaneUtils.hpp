@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <vector>
 
 namespace magda::velocity_lane {
@@ -73,6 +74,17 @@ inline std::vector<int> computeRampVelocities(const std::vector<double>& sortedB
         result.push_back(interpolateVelocity(t, startVel, endVel, curveAmount));
     }
 
+    return result;
+}
+
+/// @p pattern repeated to @p count values, each a playable velocity.
+inline std::vector<int> repeatPattern(const std::vector<int>& pattern, std::size_t count) {
+    std::vector<int> result;
+    if (pattern.empty())
+        return result;
+    result.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+        result.push_back(std::clamp(pattern[i % pattern.size()], 1, 127));
     return result;
 }
 

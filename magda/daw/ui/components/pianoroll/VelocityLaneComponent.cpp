@@ -10,6 +10,8 @@
 #include "../../themes/ActiveTheme.hpp"
 #include "../../themes/FontManager.hpp"
 #include "MidiEditorKey.hpp"
+#include "NoteComponent.hpp"
+#include "VelocityEdits.hpp"
 #include "VelocityLaneUtils.hpp"
 #include "core/ClipInfo.hpp"
 #include "core/ClipManager.hpp"
@@ -30,6 +32,7 @@ VelocityLaneComponent::VelocityLaneComponent() {
 void VelocityLaneComponent::setClip(ClipId clipId) {
     if (clipId_ != clipId) {
         clipId_ = clipId;
+        hoveredNote_ = auditionNote_ = SIZE_MAX;
         repaint();
     }
 }
@@ -420,6 +423,18 @@ void VelocityLaneComponent::paint(juce::Graphics& g) {
         }
     }
 
+    drawVelocityNumbers(g);
+
+    if (isPicking_) {
+        const auto left = juce::jmin(pickStart_.x, pickEnd_.x);
+        const auto area = getLocalBounds().withX(left).withWidth(
+            juce::jmax(1, std::abs(pickEnd_.x - pickStart_.x)));
+        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.12f));
+        g.fillRect(area);
+        g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.5f));
+        g.drawRect(area);
+    }
+
     if (isLineDrawing_) {
         g.setColour(ActiveTheme::getColour(ActiveTheme::TEXT_BRIGHT).withAlpha(0.7f));
         g.drawLine(juce::Line<int>(lineStart_, lineEnd_).toFloat(), 1.5f);
@@ -548,6 +563,21 @@ void VelocityLaneComponent::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+    if (e.mods.isCommandDown() && !e.mods.isAltDown()) {
+        isPicking_ = true;
+        pickStart_ = pickEnd_ = e.getPosition();
+        repaint();
+        return;
+    }
+
+    if (e.mods.isShiftDown() && !e.mods.isAltDown()) {
+        isLevelling_ = true;
+        paintLast_ = e.getPosition();
+        levelVelocities(paintLast_);
+        repaint();
+        return;
+    }
+
     isPainting_ = true;
     paintLast_ = e.getPosition();
     paintVelocities(paintLast_, paintLast_, kPaintReach);
@@ -599,8 +629,17 @@ void VelocityLaneComponent::commitPreviewVelocities() {
     std::vector<std::pair<size_t, int>> velocities(previewVelocities_.begin(),
                                                    previewVelocities_.end());
     previewVelocities_.clear();
-    if (!velocities.empty() && onMultiVelocityChanged)
-        onMultiVelocityChanged(clipId_, velocities);
+    if (!velocities.empty() && onMultiVelocityChanged) {
+        const bool oneValue = std::ranges::all_of(velocities, [&velocities](const auto& entry) {
+            return entry.second == velocities.front().second;
+        });
+        const auto heard = std::ranges::min_element(velocities)->first;
+        onMultiVelocityChanged(clipId_, std::move(velocities));
+        if (oneValue) {
+            auditionNote_ = heard;
+            startTimer(1);
+        }
+    }
     repaint();
 }
 
@@ -626,6 +665,19 @@ void VelocityLaneComponent::mouseDrag(const juce::MouseEvent& e) {
             updateCurveHandle();
             repaint();
         }
+        return;
+    }
+
+    if (isPicking_) {
+        pickEnd_ = e.getPosition();
+        repaint();
+        return;
+    }
+
+    if (isLevelling_) {
+        levelVelocities(e.getPosition());
+        paintLast_ = e.getPosition();
+        repaint();
         return;
     }
 
@@ -678,9 +730,184 @@ void VelocityLaneComponent::mouseUp(const juce::MouseEvent& e) {
         return;
     }
 
-    if (isLineDrawing_ || isPainting_) {
-        isLineDrawing_ = isPainting_ = false;
+    if (isPicking_) {
+        isPicking_ = false;
+        finishPicking();
+        repaint();
+        return;
+    }
+
+    if (isLineDrawing_ && !e.mouseWasDraggedSinceMouseDown()) {
+        isLineDrawing_ = false;
+        previewVelocities_.clear();
+        repaint();
+        showVelocityMenu(e.x);
+        return;
+    }
+
+    if (isLineDrawing_ || isPainting_ || isLevelling_) {
+        isLineDrawing_ = isPainting_ = isLevelling_ = false;
         commitPreviewVelocities();
+    }
+}
+
+void VelocityLaneComponent::levelVelocities(juce::Point<int> to) {
+    const auto* clip = ClipManager::getInstance().getClip(clipId_);
+    if (clip == nullptr || !clip->isMidi())
+        return;
+    if (selectedNoteIndices_.size() >= 2) {
+        for (const size_t i : selectedNoteIndices_)
+            if (i < clip->midiNotes.size() && passesFilter(clip->midiNotes[i]))
+                previewVelocities_[i] = 0;
+    } else {
+        paintVelocities(paintLast_, to, kPaintReach);
+        if (previewVelocities_.empty())
+            if (const size_t i = noteUnder(to.x); i != SIZE_MAX)
+                previewVelocities_[i] = 0;
+    }
+    const int velocity = juce::jlimit(1, 127, yToVelocity(to.y));
+    for (auto& entry : previewVelocities_)
+        entry.second = velocity;
+}
+
+size_t VelocityLaneComponent::noteUnder(int x) const {
+    if (const size_t near = findNoteAtX(x); near != SIZE_MAX)
+        return near;
+    const auto* clip = ClipManager::getInstance().getClip(clipId_);
+    if (clip == nullptr || !clip->isMidi())
+        return SIZE_MAX;
+    const double beat = pixelToBeat(x) - (relativeMode_ ? 0.0 : clipStartBeats_);
+    for (size_t i = 0; i < clip->midiNotes.size(); ++i) {
+        const auto& note = clip->midiNotes[i];
+        if (passesFilter(note) && beat >= note.startBeat &&
+            beat < note.startBeat + note.lengthBeats)
+            return i;
+    }
+    return SIZE_MAX;
+}
+
+std::vector<size_t> VelocityLaneComponent::targetsFor(size_t index) const {
+    if (index == SIZE_MAX || std::ranges::contains(selectedNoteIndices_, index))
+        return selectedNoteIndices_;
+    return {index};
+}
+
+void VelocityLaneComponent::finishPicking() {
+    const auto* clip = ClipManager::getInstance().getClip(clipId_);
+    if (clip == nullptr || !clip->isMidi() || !onNotesPicked)
+        return;
+    std::vector<size_t> picked;
+    if (std::abs(pickEnd_.x - pickStart_.x) < 4) {
+        picked = selectedNoteIndices_;
+        const size_t index = noteUnder(pickStart_.x);
+        if (index == SIZE_MAX)
+            picked.clear();
+        else if (std::erase(picked, index) == 0)
+            picked.push_back(index);
+    } else {
+        const auto [left, right] = std::minmax(pickStart_.x, pickEnd_.x);
+        for (size_t i = 0; i < clip->midiNotes.size(); ++i) {
+            const auto& note = clip->midiNotes[i];
+            const int x =
+                beatToPixel(relativeMode_ ? note.startBeat : clipStartBeats_ + note.startBeat);
+            if (passesFilter(note) && x >= left - 2 && x <= right)
+                picked.push_back(i);
+        }
+    }
+    onNotesPicked(clipId_, picked);
+}
+
+void VelocityLaneComponent::showVelocityMenu(int x) {
+    const auto targets = targetsFor(noteUnder(x));
+    if (targets.empty())
+        return;
+    juce::PopupMenu menu;
+    velocity_edits::addMenuItems(menu, targets.size());
+    menu.showMenuAsync(juce::PopupMenu::Options(),
+                       [notes = MenuNotes(clipId_, targets), pitch = noteFilter_](int result) {
+                           velocity_edits::handleMenuResult(result, notes.clipId,
+                                                            notes.currentIndices(), pitch);
+                       });
+}
+
+void VelocityLaneComponent::mouseMove(const juce::MouseEvent& e) {
+    if (const size_t index = noteUnder(e.x); index != hoveredNote_) {
+        hoveredNote_ = index;
+        repaint();
+    }
+}
+
+void VelocityLaneComponent::mouseExit(const juce::MouseEvent&) {
+    if (hoveredNote_ != SIZE_MAX) {
+        hoveredNote_ = SIZE_MAX;
+        repaint();
+    }
+}
+
+void VelocityLaneComponent::mouseWheelMove(const juce::MouseEvent& e,
+                                           const juce::MouseWheelDetails& wheel) {
+    if (!isVelocityWheelGesture(e.mods)) {
+        juce::Component::mouseWheelMove(e, wheel);
+        return;
+    }
+    const float dy = wheel.isReversed ? -wheel.deltaY : wheel.deltaY;
+    const size_t index = noteUnder(e.x);
+    const auto targets = targetsFor(index);
+    if (dy == 0.0f || targets.empty())
+        return;
+    adjustMidiNoteVelocities(clipId_, targets, dy > 0.0f ? 1 : -1);
+    repaint();
+    auditionNote_ = index != SIZE_MAX ? index : targets.front();
+    startTimer(140);
+}
+
+void VelocityLaneComponent::timerCallback() {
+    stopTimer();
+    const auto* clip = ClipManager::getInstance().getClip(clipId_);
+    if (clip != nullptr && clip->isMidi() && auditionNote_ < clip->midiNotes.size() &&
+        onVelocityAudition)
+        onVelocityAudition(clipId_, auditionNote_);
+    auditionNote_ = SIZE_MAX;
+}
+
+void VelocityLaneComponent::drawVelocityNumbers(juce::Graphics& g) {
+    const auto* clip = ClipManager::getInstance().getClip(clipId_);
+    if (clip == nullptr || !clip->isMidi() || getHeight() < 40)
+        return;
+    struct Label {
+        int rank, x, velocity;
+    };
+    std::vector<Label> labels;
+    for (size_t i = 0; i < clip->midiNotes.size(); ++i) {
+        const auto& note = clip->midiNotes[i];
+        if (!passesFilter(note))
+            continue;
+        const int x =
+            beatToPixel(relativeMode_ ? note.startBeat : clipStartBeats_ + note.startBeat);
+        if (x < -kNumberWidth || x > getWidth())
+            continue;
+        const auto edited = previewVelocities_.find(i);
+        const bool isEdited = edited != previewVelocities_.end();
+        const int rank = isEdited || i == hoveredNote_                       ? 0
+                         : std::ranges::contains(selectedNoteIndices_, i) ? 1
+                                                                          : 2;
+        labels.push_back({rank, x, isEdited ? edited->second : note.velocity});
+    }
+    // The note in hand is numbered first; the rest only where they have room.
+    std::ranges::sort(labels, {}, [](const Label& l) { return std::pair(l.rank, l.x); });
+    std::vector<int> taken;
+    g.setFont(FontManager::getInstance().getUIFont(10.0f));
+    for (const auto& label : labels) {
+        if (std::ranges::any_of(taken,
+                                [&](int x) { return std::abs(x - label.x) < kNumberWidth; }))
+            continue;
+        taken.push_back(label.x);
+        const int tick = velocityToY(label.velocity);
+        const int y = tick >= 14 ? tick - 13 : tick + 3;
+        g.setColour(ActiveTheme::getColour(label.rank < 2 ? ActiveTheme::TEXT_BRIGHT
+                                                          : ActiveTheme::TEXT_SECONDARY));
+        ruin::drawText(g, juce::String(label.velocity), label.x + 3, y, kNumberWidth, 12,
+                       juce::Justification::centredLeft, false);
     }
 }
 

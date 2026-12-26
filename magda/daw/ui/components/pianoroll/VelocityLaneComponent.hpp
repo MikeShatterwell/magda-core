@@ -20,10 +20,12 @@ namespace magda {
  * Displays vertical bars representing note velocities.
  * Users can click and drag to adjust velocity values.
  */
-class VelocityLaneComponent : public juce::Component, public juce::TooltipClient {
+class VelocityLaneComponent : public juce::Component, public juce::TooltipClient, private juce::Timer {
   public:
     juce::String getTooltip() override {
-        return "Drag to paint velocities. Right-drag for a line. Alt-drag to ramp selected notes.";
+        return "Drag to paint velocities. Shift-drag sets selected notes to one value. "
+               "Ctrl-drag selects notes. Shift-wheel steps by one. Right-click for copy and "
+               "paste. Right-drag draws a line. Alt-drag ramps selected notes.";
     }
 
     VelocityLaneComponent();
@@ -75,11 +77,20 @@ class VelocityLaneComponent : public juce::Component, public juce::TooltipClient
     // Callback for batch velocity changes (Alt+drag ramp / curve)
     std::function<void(ClipId, std::vector<std::pair<size_t, int>>)> onMultiVelocityChanged;
 
+    /// Notes picked with Ctrl in the lane; empty clears the selection.
+    std::function<void(ClipId, const std::vector<size_t>&)> onNotesPicked;
+
+    /// A finished edit left one velocity to hear on this note.
+    std::function<void(ClipId, size_t noteIndex)> onVelocityAudition;
+
     // Component overrides
     void paint(juce::Graphics& g) override;
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
   private:
     ClipId clipId_ = INVALID_CLIP_ID;
@@ -161,6 +172,28 @@ class VelocityLaneComponent : public juce::Component, public juce::TooltipClient
     /** @brief Previews velocities for notes starting between two points, along the line joining them. */
     void paintVelocities(juce::Point<int> from, juce::Point<int> to, int reach);
     void commitPreviewVelocities();
+
+    // Shift-drag: one value for the selection, or for every note the drag passes.
+    bool isLevelling_ = false;
+    void levelVelocities(juce::Point<int> to);
+
+    // Ctrl-drag picks notes across the lane; a Ctrl-click toggles one.
+    bool isPicking_ = false;
+    juce::Point<int> pickStart_, pickEnd_;
+    void finishPicking();
+
+    static constexpr int kNumberWidth = 20;
+    size_t hoveredNote_ = SIZE_MAX;
+    /** @brief The note starting near x, or else the one sounding there. */
+    size_t noteUnder(int x) const;
+    /** @brief The selection when it holds this note, else this note alone. */
+    std::vector<size_t> targetsFor(size_t index) const;
+    void showVelocityMenu(int x);
+    void drawVelocityNumbers(juce::Graphics& g);
+
+    // Auditions wait for the wheel to rest, so a spin plays only where it stops.
+    size_t auditionNote_ = SIZE_MAX;
+    void timerCallback() override;
 
     // Get clip color
     juce::Colour getClipColour() const;
