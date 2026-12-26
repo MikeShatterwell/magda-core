@@ -491,14 +491,28 @@ impl Workspace {
             let k = self.doc.element_by_id(name)?;
             self.doc.element_rect(k)
         });
+        // A menu lies over the dials, so its pixels go back on top of them.
+        let menu = self.doc.element_by_id("popup");
+        let menu = menu.and_then(|k| self.doc.element_rect(k)).map(|r| {
+            let (l, t) = ((r.x as i32).max(0), (r.y as i32).max(0));
+            let end = ((r.x + r.w).ceil() as i32).min(self.w);
+            let rows = t..((r.y + r.h).ceil() as i32).min(self.h);
+            let row = |y: i32| ((y * self.w + l) * 4) as usize..((y * self.w + end) * 4) as usize;
+            let kept: Vec<_> = rows
+                .map(|y| (row(y), self.frame[row(y)].to_vec()))
+                .collect();
+            kept
+        });
         for d in &self.dials {
             let (x, y, w) = (d.x, d.y, d.size);
+            let under = self.target((x + w / 2) as f64, (y + w / 2) as f64);
+            let behind = menu.is_some() && matches!(input::split(&under).0, "dismiss" | "popup");
             if x < 0
                 || y < 0
                 || x + w > self.w
                 || y + w > self.h
                 || !d.value.is_finite()
-                || self.target((x + w / 2) as f64, (y + w / 2) as f64) != d.key
+                || under != d.key && !behind && !under.starts_with("context_")
                 || !painted.is_empty() && !painted.iter().any(|s| touches(*s, (x, y, w, w)))
                 || cards.iter().flatten().any(|r| {
                     let area = (r.x as i32, r.y as i32, r.w.ceil() as i32, r.h.ceil() as i32);
@@ -525,6 +539,9 @@ impl Workspace {
                 [164., 189., 220.],
             ][d.group];
             c.dial(d.value, ink);
+        }
+        for (at, pixels) in menu.into_iter().flatten() {
+            self.frame[at].copy_from_slice(&pixels);
         }
     }
 }

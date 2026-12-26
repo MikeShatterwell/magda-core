@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "audio/DeviceParameterList.hpp"
+#include "core/AutomationCommands.hpp"
 #include "core/AutomationInfo.hpp"
 #include "core/AutomationManager.hpp"
 #include "core/ChainNodePath.hpp"
@@ -21,13 +22,44 @@
 #include "core/TrackManager.hpp"
 
 namespace magda {
-void createTimelineAutomationClip(const ControlTarget& target, std::optional<double> liveValue) {
+AutomationReveal& automationReveal() {
+    static AutomationReveal reveal;
+    return reveal;
+}
+namespace {
+bool automationTargetExists(const ControlTarget& target) {
+    auto& tracks = TrackManager::getInstance();
+    return !target.devicePath.isPostFx() && tracks.getTrack(target.devicePath.trackId) &&
+           (target.kind != ControlTarget::Kind::PluginParam ||
+            tracks.getDeviceInChainByPath(target.devicePath));
+}
+void revealAutomation(AutomationLaneId lane, double beat) {
+    auto& reveal = automationReveal();
+    reveal = {lane, beat, reveal.count + 1};
+}
+}  // namespace
+
+AutomationLaneId showAutomationLane(const ControlTarget& target) {
+    if (!automationTargetExists(target))
+        return INVALID_AUTOMATION_LANE_ID;
+    auto& mgr = AutomationManager::getInstance();
+    if (mgr.getLaneForTarget(target) == INVALID_AUTOMATION_LANE_ID)
+        UndoManager::getInstance().executeCommand(
+            std::make_unique<CreateAutomationLaneCommand>(target, AutomationLaneType::Absolute));
+    const auto lane = mgr.getLaneForTarget(target);
+    if (lane != INVALID_AUTOMATION_LANE_ID) {
+        mgr.setLaneVisible(lane, true);
+        revealAutomation(lane, -1.0);
+    }
+    return lane;
+}
+
+AutomationClipId createTimelineAutomationClip(const ControlTarget& target,
+                                              std::optional<double> liveValue,
+                                              std::optional<AutomationSpan> fallback) {
     auto* tc = TimelineController::getCurrent();
-    if (!tc || !TrackManager::getInstance().getTrack(target.devicePath.trackId))
-        return;
-    if (target.kind == ControlTarget::Kind::PluginParam &&
-        !TrackManager::getInstance().getDeviceInChainByPath(target.devicePath))
-        return;
+    if (!tc || !automationTargetExists(target))
+        return INVALID_AUTOMATION_CLIP_ID;
 
     const auto& state = tc->getState();
     double start = state.editCursorBeats >= 0 ? state.editCursorBeats
@@ -39,10 +71,13 @@ void createTimelineAutomationClip(const ControlTarget& target, std::optional<dou
     } else if (state.loop.enabled && state.loop.isValid()) {
         start = state.loop.startBeats;
         length = state.loop.endBeats - start;
+    } else if (fallback) {
+        start = fallback->start;
+        length = fallback->length;
     }
     start = juce::jmax(0.0, start);
     if (!(length > 0))
-        return;
+        return INVALID_AUTOMATION_CLIP_ID;
 
     auto& mgr = AutomationManager::getInstance();
     const auto id = mgr.getLaneForTarget(target);
@@ -52,7 +87,8 @@ void createTimelineAutomationClip(const ControlTarget& target, std::optional<dou
             if (clip && clip->startBeats < start + length && start < clip->startBeats + clip->lengthBeats) {
                 mgr.setLaneVisible(id, true);
                 SelectionManager::getInstance().selectAutomationClip(clipId, id);
-                return;
+                revealAutomation(id, clip->startBeats);
+                return clipId;
             }
         }
     }
@@ -72,6 +108,12 @@ void createTimelineAutomationClip(const ControlTarget& target, std::optional<dou
     }
     UndoManager::getInstance().executeCommand(std::make_unique<InsertAutomationEnvelopeCommand>(
         target, start, length, juce::jlimit(0.0, 1.0, value.value_or(0.5))));
+    const auto created = SelectionManager::getInstance().getAutomationClipSelection().clipId;
+    const auto* clip = mgr.getClip(created);
+    if (!clip || clip->laneId != mgr.getLaneForTarget(target))
+        return INVALID_AUTOMATION_CLIP_ID;
+    revealAutomation(clip->laneId, clip->startBeats);
+    return created;
 }
 
 void addAutomationClipItem(juce::PopupMenu& menu, const ControlTarget& target) {

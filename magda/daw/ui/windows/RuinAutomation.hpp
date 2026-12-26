@@ -3,10 +3,13 @@
 #include <optional>
 #include <unordered_map>
 
+#include "../../api/remote_handlers.hpp"
 #include "../../core/AutomationCommands.hpp"
 #include "../../core/AutomationInfo.hpp"
 #include "../../core/AutomationManager.hpp"
+#include "../../core/ClipManager.hpp"
 #include "../../core/UndoManager.hpp"
+#include "../components/automation/AutomationMenu.hpp"
 #include "RuinSettings.hpp"
 
 namespace magda::ruin_automation {
@@ -112,5 +115,51 @@ inline bool write(const juce::var& args) {
     history.executeCommand(
         std::make_unique<SetAutomationLanePointsCommand>(id, std::move(*points)));
     return true;
+}
+/// The part of @p track a new clip covers when no range or loop says: the selected or playing
+/// clip there, else four bars from the bar at @p beat.
+inline AutomationSpan spanFor(TrackId track, double beat, double beatsPerBar) {
+    const auto& clips = ClipManager::getInstance();
+    const auto covers = [&](const ClipInfo* clip) {
+        return clip && clip->trackId == track && clip->view == ClipView::Arrangement &&
+               clip->placement.lengthBeats > 0.0;
+    };
+    const auto* clip = clips.getClip(clips.getSelectedClip());
+    if (!covers(clip)) {
+        clip = nullptr;
+        for (const auto id : clips.getClipsOnTrack(track, ClipView::Arrangement))
+            if (const auto* item = clips.getClip(id); covers(item) &&
+                                                      item->placement.startBeat <= beat &&
+                                                      beat < item->placement.endBeat())
+                clip = item;
+    }
+    if (clip)
+        return {clip->placement.startBeat, clip->placement.lengthBeats};
+    const auto bar = beatsPerBar > 0.0 ? beatsPerBar : 4.0;
+    return {std::floor(juce::jmax(0.0, beat) / bar + 1e-6) * bar, 4.0 * bar};
+}
+/// Right-click on a control: a clip for it, or its lane. Returns what to tell the user on failure.
+inline juce::String automate(const juce::var& args, double beat, double beatsPerBar) {
+    const auto kind = args["kind"].toString();
+    ControlTarget target;
+    if (kind == "plugin_param") {
+        const auto path = remote::toChainNodePath(remote::devicePathFromJson(args["devicePath"]));
+        if (!path || !args["parameterIndex"].isInt())
+            return "That control is no longer there.";
+        if (path->isPostFx())
+            return "Devices after the fader can't be automated.";
+        target = ControlTarget::pluginParam(*path, args["parameterIndex"]);
+    } else {
+        const auto track = static_cast<TrackId>(static_cast<int>(args["trackId"]));
+        target = kind == "track_pan" ? ControlTarget::trackPan(track)
+                                     : ControlTarget::trackVolume(track);
+    }
+    const bool done =
+        static_cast<bool>(args["lane"])
+            ? showAutomationLane(target) != INVALID_AUTOMATION_LANE_ID
+            : createTimelineAutomationClip(
+                  target, {}, spanFor(target.devicePath.trackId, beat, beatsPerBar)) !=
+                  INVALID_AUTOMATION_CLIP_ID;
+    return done ? juce::String() : juce::String("That control can't be automated.");
 }
 }  // namespace magda::ruin_automation

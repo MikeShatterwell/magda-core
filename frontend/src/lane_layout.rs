@@ -13,6 +13,8 @@ pub(super) struct Lanes {
     pub flipped: HashSet<i64>,
     pub menu: bool,
     pub reveal: Option<i64>,
+    /// An automation lane to bring into view, and the beat to show or -1.
+    pub show: Option<(i64, f64)>,
 }
 
 #[derive(Clone, Copy)]

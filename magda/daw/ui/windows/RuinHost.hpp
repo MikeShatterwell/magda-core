@@ -1752,6 +1752,19 @@ class RuinHost final : public juce::Component,
             refreshWorkspace();
             return;
         }
+        if (op == "workspace.automate") {
+            const auto* timeline = TimelineController::getCurrent();
+            const auto* state = timeline ? &timeline->getState() : nullptr;
+            const auto error = ruin_automation::automate(
+                action["args"], state ? state->playhead.getCurrentPositionBeats() : 0.0,
+                state ? state->tempo.beatsPerBar() : 4.0);
+            if (error.isNotEmpty())
+                ruin_prompts::toast(error, 3500);
+            ++*viewRevision;
+            invalidate();
+            refreshWorkspace();
+            return;
+        }
         if (op == "workspace.range") {
             if (shown(action)) {
                 ++*viewRevision;
@@ -2412,6 +2425,12 @@ class RuinHost final : public juce::Component,
                 obj.setProperty(key, graph[key]);
             obj.setProperty("lanes", projection->lanes);
             obj.setProperty("automationClips", projection->automationClips);
+            const auto& reveal = automationReveal();
+            auto shown = ruin_settings::object();
+            ruin_settings::put(shown, "lane", reveal.lane);
+            ruin_settings::put(shown, "beat", reveal.beat);
+            ruin_settings::put(shown, "count", reveal.count);
+            obj.setProperty("automationShown", shown);
             displayed = rev;
             shownBuild = projection->build;
             shownDevices = projection->devicesBuild;

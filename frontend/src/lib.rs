@@ -31,6 +31,7 @@ mod indexer;
 mod input;
 mod instrument;
 mod kit;
+mod knob;
 mod lane_layout;
 mod library;
 mod loading;
@@ -230,6 +231,7 @@ pub struct Workspace {
     library: library::Library,
     sounds: samples::Sounds,
     lane_menu: automation::LaneMenu,
+    knob: Option<knob::Knob>,
     folded: bool,
     marker: i64,
     marker_beat: f64,
@@ -322,6 +324,7 @@ impl Workspace {
             library: Default::default(),
             sounds: Default::default(),
             lane_menu: Default::default(),
+            knob: None,
             folded: false,
             marker: -1,
             marker_beat: 0.,
@@ -555,7 +558,15 @@ impl Workspace {
         } else if new_scope || self.model["ost"]["focus"] != data["ost"]["focus"] {
             self.song_pending = true;
         }
+        let shown = &data["automationShown"];
+        if self.model["automationShown"].is_object()
+            && shown.is_object()
+            && self.model["automationShown"]["count"] != shown["count"]
+        {
+            self.timeline_ui.lanes.show = Some((id(&shown["lane"]), n(&shown["beat"])));
+        }
         self.model = data;
+        self.show_automation();
         if self.page == Arrange
             && let Some(k) = self.timeline_ui.lanes.reveal
             && let Some(index) = rows(&self.model["tracks"])

@@ -1121,6 +1121,7 @@ impl Workspace {
                 if yes(&e["right"]) {
                     self.press = None;
                     self.slots.menu = None;
+                    self.knob = None;
                     if self.editing.is_none() {
                         let target = self.target(x, y);
                         let (what, k) = split(&target);
@@ -1138,7 +1139,11 @@ impl Workspace {
                         self.marker = -1;
                         self.notes.menu = None;
                         self.timeline_ui.lanes.menu = false;
+                        self.knob = self.knob_at(what, k);
                         match what {
+                            _ if self.knob.is_some() => {
+                                self.context = Some((x as i32, y as i32));
+                            }
                             "slot" | "fire" | "launch" if self.page == Session => {
                                 self.performance_menu(what, k, &target, x as i32, y as i32)
                             }
@@ -1516,6 +1521,9 @@ impl Workspace {
             }
             "note" => {
                 self.notes.select(k, p.ctrl && !drag, drag);
+                if !p.ctrl {
+                    self.take_note(k);
+                }
                 if drag {
                     return match self.note_draft(&p, x, y, shift) {
                         Some((events, copy)) => {
@@ -1816,8 +1824,12 @@ impl Workspace {
         self.context = None;
         self.slots.menu = None;
         self.notes.menu = None;
+        let knob = self.knob.take();
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
+        if let Some(knob) = knob.filter(|_| what.starts_with("knob")) {
+            return self.knob_action(what, knob);
+        }
         if self.hands_over(name) {
             return V::Null;
         }

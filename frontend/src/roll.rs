@@ -150,6 +150,15 @@ impl Workspace {
     fn note_length(&self) -> f64 {
         self.notes.length.unwrap_or(self.step)
     }
+    /// The next note placed copies this one's length and velocity.
+    pub(super) fn take_note(&mut self, k: i64) {
+        let e = find(&self.clip()["midiEvents"], k);
+        if let (Some(length), Some(velocity)) = (e["lengthBeats"].as_f64(), e["velocity"].as_i64())
+        {
+            self.notes.length = Some(length);
+            self.notes.velocity = Some(velocity);
+        }
+    }
     fn clip_length(&self) -> f64 {
         n(&self.clip()["lengthBeats"])
     }

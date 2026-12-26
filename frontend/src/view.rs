@@ -575,13 +575,13 @@ impl Workspace {
             let chosen = self.notes_chosen();
             b.add("status",if self.status.is_empty(){""}else{"notice"},(if self.roll_tools(){self.roll_end()}else if matches!(self.page,Arrange|Notes){171}else{14},h-31,w-if self.page==Arrange{547}else if self.page==Notes{341+self.roll_end()}else{355},31),if !self.status.is_empty(){&self.status}else if !chosen.is_empty(){&chosen}else{match self.page{
      Arrange=>"Drag empty space to select clips. Drag the ruler to loop or Shift + drag to select time. Ctrl + wheel zooms.",
-     Notes=>["Double-click adds or deletes a note. Right-drag erases. Alt + drag copies.","Click to draw, drag for length. Right-drag erases. Ctrl ignores the grid.","Drag across notes to erase them.","Click a note to slice it. Drag down to slice a chord.","Drag to paint notes. Shift keeps one pitch. Right-drag erases."][self.tool()],
-     Mix=>"Drag gain or pan. Double-click a device to open it. Drag to reorder. Right-click for more.",
+     Notes=>["Double-click adds a copy of the last note clicked, or deletes one. Right-drag erases.","Click to add a copy of the last note clicked, drag for length. Right-drag erases.","Drag across notes to erase them.","Click a note to slice it. Drag down to slice a chord.","Drag to paint notes. Shift keeps one pitch. Right-drag erases."][self.tool()],
+     Mix=>"Drag gain or pan, or right-click to automate it. Double-click a device to open it.",
      Automation=>"Double-click adds a point. Alt + drag bends a curve. Alt + click removes a point. Shift ignores the grid.",
      Devices if self.flow.full=>"Select a node to compare its main input and output. Use Hold to inspect a transient.",
      Devices if self.rack.panel.map.open=>"Drag a zone to move it. Drag its edges to resize.",
      Devices if self.rack.panel.seq.open=>"Double-click a step to toggle its gate.",
-     Devices if self.rack.panel.open=>"Double-click a control to reset it.",
+     Devices if self.rack.panel.open=>"Right-click a control to automate it. Double-click to reset.",
      Devices if self.kit.open=>"Click a pad, then a sample. Drag a sample onto any pad. Up and Down step through the folder.",
      Devices=>"Double-click a device to open it. Drag to reorder. Right-click for more. Delete removes it.",
      Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",
@@ -672,6 +672,10 @@ impl Workspace {
             self.routing(&mut b);
         } else if let (Some((px, py)), Some(menu)) = (self.context, self.notes.menu) {
             self.popup(&mut b, px, py, self.roll_menu(menu));
+        } else if let (Some((px, py)), Some(knob)) = (self.context, &self.knob) {
+            let list = self.knob_menu(knob);
+            let list = list.iter().map(|(key, t)| (key.clone(), t.as_str()));
+            self.popup(&mut b, px, py, list.collect());
         } else if let (Some((px, py)), Some(k)) = (self.context, self.slots.menu) {
             self.popup(&mut b, px, py, self.slot_menu(k));
         } else if let Some((px, py)) = self.context
@@ -929,6 +933,11 @@ impl Workspace {
             if i > 0 && warn {
                 b.rect("nohit rule", (x + 10, y + 4, 216, 1));
                 y += 9;
+            }
+            if key.is_empty() {
+                b.text("nohit cap", (x + 16, y, 208, row - 1), title);
+                y += row;
+                continue;
             }
             b.add(
                 &format!("context_{key}"),

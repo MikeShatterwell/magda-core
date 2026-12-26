@@ -13,8 +13,26 @@
 
 namespace magda {
 
-void createTimelineAutomationClip(const ControlTarget& target,
-                                  std::optional<double> liveValue = {});
+/// The lane last asked for, so every open arrangement can scroll to it.
+struct AutomationReveal {
+    AutomationLaneId lane = INVALID_AUTOMATION_LANE_ID;
+    double beat = -1.0;
+    int count = 0;
+};
+AutomationReveal& automationReveal();
+
+struct AutomationSpan {
+    double start = 0.0, length = 0.0;
+};
+/**
+ * Adds a flat clip over the time selection, the loop, @p fallback, or one bar at the cursor.
+ * A clip already there is selected instead. Returns the clip, or an invalid id.
+ */
+AutomationClipId createTimelineAutomationClip(const ControlTarget& target,
+                                              std::optional<double> liveValue = {},
+                                              std::optional<AutomationSpan> fallback = {});
+/// Shows the target's lane, creating one for the whole track when it has none.
+AutomationLaneId showAutomationLane(const ControlTarget& target);
 void addAutomationClipItem(juce::PopupMenu& menu, const ControlTarget& target);
 
 /**

@@ -4652,3 +4652,93 @@ fn a_reloaded_catalogue_drops_the_replacement_waiting_for_confirmation() {
     assert!(!click(&mut a, "add0")["op"].is_string());
     assert_eq!(click(&mut a, "rackConfirm")["op"], "devices.replace");
 }
+
+#[test]
+fn a_right_click_on_a_knob_makes_its_automation_clip() {
+    let right = |a: &mut Workspace, name: &str| {
+        let (x, y) = center(a, name);
+        a.event(json!({"kind":"down","right":true,"x":x,"y":y,"count":1}))
+    };
+    let mut a = ui();
+    let mut v = chain_example();
+    a.event(v.clone());
+    click(&mut a, "page2");
+    click(&mut a, "device5_mix");
+    v["selection"] = json!({"trackId":1});
+    v["revision"] = json!(8);
+    v["automationShown"] = json!({"lane":-1,"beat":-1.,"count":0});
+    a.event(v.clone());
+    a.event(controls());
+    assert!(right(&mut a, "param0")["op"].is_null());
+    check_frame(&mut a, "KnobMenu");
+    let device = a.device.clone();
+    let q = click(&mut a, "context_knobClip");
+    assert_eq!(q["op"], "workspace.automate");
+    assert_eq!(q["args"]["kind"], "plugin_param");
+    assert_eq!(q["args"]["devicePath"], device);
+    assert_eq!(q["args"]["parameterIndex"], 0);
+    assert_eq!(q["args"]["lane"], false);
+    assert_eq!(a.page, Arrange);
+    // The host names the lane it made, and the arrangement opens on it.
+    v["revision"] = json!(9);
+    v["lanes"] = json!([{"id":70,"type":"clip_based","name":"Threshold","target":{"kind":"plugin_param","devicePath":device,"parameterIndex":0}}]);
+    v["automationClips"] = json!([{"id":71,"laneId":70,"name":"Automation 71","startBeat":400.,"lengthBeats":8.,"points":[{"beatPosition":0.,"value":0.4,"curve":"linear"},{"beatPosition":8.,"value":0.4,"curve":"linear"}]}]);
+    v["automationShown"] = json!({"lane":70,"beat":400.,"count":1});
+    a.event(v.clone());
+    check_frame(&mut a, "KnobClip");
+    center(&a, "autoclip71");
+    // Later snapshots leave the view alone.
+    let at = a.start;
+    a.start = 0.;
+    a.event(v.clone());
+    assert!(at > 390. && a.start == 0.);
+
+    // Faders offer the same, and a control with a lane offers to show it.
+    click(&mut a, "page2");
+    a.event(controls());
+    right(&mut a, "pan1");
+    assert!(a.doc.element_by_id("context_knobReset").is_none());
+    let q = click(&mut a, "context_knobLane");
+    assert_eq!(
+        q["args"],
+        json!({"kind":"track_pan","trackId":1,"lane":true})
+    );
+    click(&mut a, "page2");
+    right(&mut a, "param0");
+    assert_eq!(
+        click(&mut a, "context_knobReset")["op"],
+        "devices.setParameter"
+    );
+    // Dismissing the menu forgets the knob.
+    right(&mut a, "param0");
+    a.event(json!({"kind":"key","key":"escape"}));
+    assert!(a.context.is_none());
+}
+
+#[test]
+fn a_placed_note_copies_the_note_clicked_before_it() {
+    let mut a = roll();
+    confirm(&mut a, |e| {
+        e[0]["lengthBeats"] = json!(0.75);
+        e[0]["velocity"] = json!(63);
+    });
+    // Select places with a double-click, whose first click clears the selection.
+    let p = center(&a, "note1");
+    gesture(&mut a, p, 0, 0, 1);
+    let p = spot(&a, 71, 2.);
+    assert!(gesture(&mut a, p, 0, 0, 1)["op"].is_null());
+    let q = gesture(&mut a, p, 0, 0, 2);
+    assert_eq!(q["op"], "clips.addMidiNote");
+    assert_eq!(q["args"]["note"], 71);
+    assert_eq!(q["args"]["lengthBeats"], 0.75);
+    assert_eq!(q["args"]["velocity"], 63);
+    settle(&mut a);
+    // Draw does it with one click, from whichever note was clicked last.
+    a.event(json!({"kind":"key","key":"2"}));
+    let p = center(&a, "note2");
+    gesture(&mut a, p, 0, 0, 1);
+    let p = spot(&a, 72, 3.);
+    let q = gesture(&mut a, p, 0, 0, 1);
+    assert!((n(&q["args"]["lengthBeats"]) - 0.42).abs() < 1e-9);
+    assert_eq!(q["args"]["velocity"], 100);
+}

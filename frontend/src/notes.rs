@@ -17,7 +17,7 @@ pub(super) struct NoteEditor {
     pub heard: roll::Heard,
     /// Ctrl is held, so the drag ignores the grid.
     pub free: bool,
-    /// Length and velocity of the next drawn note, once either was set by hand.
+    /// Length and velocity of the next note placed, from the last one clicked or shaped.
     pub length: Option<f64>,
     pub velocity: Option<i64>,
     /// Deleted notes still in the last snapshot.

@@ -2,6 +2,7 @@
 #include "magda/daw/ui/components/timeline/TimelineComponent.hpp"
 #include "magda/daw/ui/interaction/ArrangementHitTester.hpp"
 #include "magda/daw/ui/layout/LayoutConfig.hpp"
+#include "magda/daw/ui/state/TimelineController.hpp"
 #include "magda/daw/ui/themes/RuinInput.hpp"
 #include "magda/daw/ui/themes/RuinPaint.hpp"
 #include "magda/daw/project/AutosaveActivity.hpp"
@@ -1118,6 +1119,81 @@ class RustDesktopTest final : public juce::UnitTest {
             drag.cancel(service);
             expectWithinAbsoluteError(tracks.getMasterChannel().volume, master, 0.001f);
             tracks.removeDeviceFromTrack(track, id);
+        }
+        beginTest("Right-click automation covers the clip, holds the value and undoes in one step");
+        {
+            auto& tracks = TrackManager::getInstance();
+            auto& clips = ClipManager::getInstance();
+            auto& lanes = AutomationManager::getInstance();
+            auto& history = UndoManager::getInstance();
+            TimelineController timeline;
+            const auto track = tracks.createTrack("Automated", TrackType::Media);
+            DeviceInfo filter;
+            filter.name = "Filter";
+            filter.pluginId = "test-filter";
+            filter.format = PluginFormat::Internal;
+            ParameterInfo cutoff;
+            cutoff.paramIndex = 0;
+            cutoff.name = "Cutoff";
+            cutoff.minValue = 0.f;
+            cutoff.maxValue = 10.f;
+            cutoff.currentValue = 2.f;
+            filter.parameters.push_back(cutoff);
+            const auto path =
+                ChainNodePath::topLevelDevice(track, tracks.addDeviceToTrack(track, filter));
+            const auto target = ControlTarget::pluginParam(path, 0);
+            clips.createMidiClipBeats(track, 8.0, 12.0);
+            clips.clearClipSelection();
+            history.clearHistory();
+            auto args = ruin_settings::object();
+            ruin_settings::put(args, "kind", "plugin_param");
+            ruin_settings::put(args, "devicePath",
+                               remote::toJson(remote::makeDevicePathDto(path)));
+            ruin_settings::put(args, "parameterIndex", 0);
+            const auto seen = automationReveal().count;
+            expect(ruin_automation::automate(args, 9.0, 4.0).isEmpty());
+            const auto* lane = lanes.getLane(lanes.getLaneForTarget(target));
+            expect(lane && lane->clipIds.size() == 1);
+            const auto first = lane ? lane->clipIds.front() : INVALID_AUTOMATION_CLIP_ID;
+            if (const auto* clip = lanes.getClip(first)) {
+                expectEquals(clip->startBeats, 8.0);
+                expectEquals(clip->lengthBeats, 12.0);
+                expectEquals(static_cast<int>(clip->points.size()), 2);
+                for (const auto& point : clip->points)
+                    expectWithinAbsoluteError(point.value, 0.2, 0.001);
+            }
+            expectEquals(automationReveal().count, seen + 1);
+            // Asking again shows the same clip instead of stacking a second one.
+            expect(ruin_automation::automate(args, 9.0, 4.0).isEmpty());
+            lane = lanes.getLane(lanes.getLaneForTarget(target));
+            expect(lane && lane->clipIds.size() == 1);
+            expectEquals(automationReveal().count, seen + 2);
+            // Past the clip there is nothing to follow, so it takes four bars from this one.
+            expect(ruin_automation::automate(args, 25.0, 4.0).isEmpty());
+            lane = lanes.getLane(lanes.getLaneForTarget(target));
+            expect(lane && lane->clipIds.size() == 2);
+            if (const auto* clip = lane ? lanes.getClip(lane->clipIds.back()) : nullptr) {
+                expectEquals(clip->startBeats, 24.0);
+                expectEquals(clip->lengthBeats, 16.0);
+            }
+            expect(history.undo());
+            expect(history.undo());
+            expect(lanes.getLaneForTarget(target) == INVALID_AUTOMATION_LANE_ID);
+            ruin_settings::put(args, "lane", true);
+            expect(ruin_automation::automate(args, 0.0, 4.0).isEmpty());
+            lane = lanes.getLane(lanes.getLaneForTarget(target));
+            expect(lane && lane->isAbsolute());
+            expect(history.undo());
+            auto volume = ruin_settings::object();
+            ruin_settings::put(volume, "kind", "track_volume");
+            ruin_settings::put(volume, "trackId", track);
+            expect(ruin_automation::automate(volume, 9.0, 4.0).isEmpty());
+            expect(lanes.getLaneForTarget(ControlTarget::trackVolume(track)) !=
+                   INVALID_AUTOMATION_LANE_ID);
+            ruin_settings::put(volume, "trackId", 99999);
+            expect(ruin_automation::automate(volume, 9.0, 4.0).isNotEmpty());
+            history.clearHistory();
+            tracks.deleteTrack(track);
         }
         beginTest("Desktop curve edits keep bends and handles and undo in one step");
         {
