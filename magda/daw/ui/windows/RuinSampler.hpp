@@ -66,6 +66,8 @@ struct Recording {
     double seconds = 0;
     int root = 60;
     bool hidden = false;
+    /// How many performances of each sound there are.
+    int takes = 1;
 };
 inline std::map<juce::String, Recording>& recordings() {
     static std::map<juce::String, Recording> known;
@@ -94,6 +96,9 @@ inline const Recording& recording(const juce::File& wav) {
     entry.seconds = map.getProperty("seconds", rows.getLast()[2]);
     entry.root = juce::jlimit(0, 127, int(map.getProperty("rootNote", 60)));
     entry.hidden = map["hidden"];
+    while (entry.takes < daw::audio::kMostTakes &&
+           daw::audio::recordingTake(wav.getFullPathName(), entry.takes + 1).existsAsFile())
+        ++entry.takes;
     return entry;
 }
 /// What the Monolith face needs, or nothing unless every zone plays a sliced recording.
@@ -113,7 +118,7 @@ inline juce::var monolith(const std::vector<Zone>& zones, float velocityStart) {
         if (added)
             wavs.add(juce::Array<juce::var>{wav.getFullPathName(),
                                             wav.getLastModificationTime().toMilliseconds(),
-                                            map.name});
+                                            map.name, map.takes});
         const double start = z.region.start;
         const double end = z.region.end > 0 ? z.region.end : double(list->getLast()[2]);
         spans.add(juce::Array<juce::var>{z.zones.keyLow, z.rootNote, z.zones.velocityLow,
@@ -157,7 +162,8 @@ inline juce::var position(const juce::var& device) {
     return juce::Array<juce::var>{zone < 0 ? -1.0 : sampler->getPlaybackPosition(), zone,
                                   sampler->riff().position()};
 }
-/// The riff in @p value, whose notes are [start, length, key, velocity], or null when it has none.
+/// The riff in @p value, or null when it has none. Its notes are [start, length, key, velocity]
+/// and, when struck softer or harder, an accent.
 inline std::shared_ptr<const daw::audio::SamplerRiff> riff(const juce::var& value) {
     using Riff = daw::audio::SamplerRiff;
     const auto* rows = value["notes"].getArray();
@@ -167,10 +173,11 @@ inline std::shared_ptr<const daw::audio::SamplerRiff> riff(const juce::var& valu
         !(made->beats >= 1 && made->beats <= 256))
         return {};
     for (const auto& row : *rows) {
-        const Riff::Note note{row[0], row[1], row[2], row[3]};
+        const Riff::Note note{row[0], row[1], row[2], row[3], row.size() > 4 ? int(row[4]) : 0};
         if (!(note.start >= 0 && note.start < made->beats && note.length > 0 &&
               note.length <= made->beats) ||
-            note.note < 0 || note.note > 127 || note.velocity < 1 || note.velocity > 127)
+            note.note < 0 || note.note > 127 || note.velocity < 1 || note.velocity > 127 ||
+            std::abs(note.accent) > 64)
             return {};
         made->notes.push_back(note);
     }

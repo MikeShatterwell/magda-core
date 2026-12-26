@@ -118,11 +118,43 @@ struct SamplerVoiceSettings {
     float velocityAmount = 1.0f;
     /// How far a note's velocity moves its first frame from the region's start toward its end.
     float velocityStart = 0.0f;
+    /// How far apart the repeats of a recording's sound are, from 0, where each is the first take.
+    float takes = 0.0f;
+    /// How much of a note's accent a recording's sound follows.
+    float accent = 0.0f;
     /// The markers a zone with SamplerZone::regionFromParameters plays.
     SamplerRegion parameterRegion;
     /// A SamplerSynth::VoiceMode.
     int voiceMode = 0;
     double glideSeconds = 0.0;
+};
+
+/// How one note is struck, beyond its key and velocity. Only a recording's sounds follow it.
+struct SamplerStrike {
+    /// How often its velocity has sounded since playback began.
+    int turn = 0;
+    /// From -1, soft, to 1, hard.
+    float accent = 0.0f;
+};
+
+/**
+ * @brief What a take and an accent do to a recording's sound.
+ *
+ * At rest it is off, and the sound is the recording's own to the bit. A soft note is quieter and
+ * darker. A hard one is brighter, bites at its start, and gets louder by saturating, so its peaks
+ * stay where they were.
+ */
+class SamplerTouch {
+  public:
+    void start(float accent, float gainDb, float tiltDb, double sampleRate);
+    void process(float* const* channels, int numChannels, int frames);
+
+  private:
+    bool on_ = false;
+    float low_ = 1.0f, high_ = 1.0f, bite_ = 0.0f, drive_ = 0.0f, level_ = 1.0f;
+    float tiltStep_ = 0.0f, biteStep_ = 0.0f, darkStep_ = 1.0f;
+    float punch_ = 0.0f, punchFade_ = 1.0f;
+    std::array<std::array<float, 4>, 2> state_{};
 };
 
 class SamplerSynth;
@@ -168,11 +200,16 @@ class SamplerVoice : public juce::SynthesiserVoice {
     void setVelocityStart(float amount) {
         velStart = amount;
     }
+    void setTouch(float takes, float accent) {
+        takesAmount_ = takes;
+        accentAmount_ = accent;
+    }
     /// The zone the next startNote() plays, from map @p generation (#3098), and how far up that
     /// zone's velocity range the note fell, from 0. SamplerSynth sets them just before starting
     /// the voice.
     void assignZone(const SamplerZone* zone, std::uint64_t generation,
-                    float velocityPosition = 0.0f) {
+                    float velocityPosition = 0.0f, SamplerStrike strike = {}) {
+        strike_ = strike;
         zone_ = zone;
         zoneGeneration_ = generation;
         velocityPosition_ = velocityPosition;
@@ -221,7 +258,15 @@ class SamplerVoice : public juce::SynthesiserVoice {
         return zone_->regionFromParameters ? parameterRegion : zone_->settings.region;
     }
 
+    /// The take of the zone's sound this note plays, and how it differs from the first.
+    void chooseTake();
+
     const SamplerZone* zone_ = nullptr;
+    /// The audio the note reads: the zone's own, or one of its takes.
+    const SampleAudio* audio_ = nullptr;
+    SamplerStrike strike_;
+    SamplerTouch touch_;
+    float takesAmount_ = 0.0f, accentAmount_ = 0.0f, takeCents_ = 0.0f;
     std::uint64_t zoneGeneration_ = 0;
     SamplerRegion parameterRegion;
     // Arm a glide from the current pitchRatio to targetPitchRatio over glideSeconds.
@@ -301,6 +346,10 @@ class SamplerSynth : public juce::Synthesiser {
     void noteOff(int midiChannel, int midiNoteNumber, float velocity, bool allowTailOff) override;
     void allNotesOff(int midiChannel, bool allowTailOff) override;
 
+    /// Every sound starts from its first take again. Audio thread, when playback starts or jumps,
+    /// so the same bar is always the same.
+    void restartTakes();
+
     /// How far into their samples the events of the next rendered buffer fall,
     /// in the order they were added to it (#2741). Audio thread.
     void beginBlock(std::span<const float> fractions) {
@@ -328,7 +377,8 @@ class SamplerSynth : public juce::Synthesiser {
         /// How far up the zone's velocity range the note fell: 0 at its lowest, never 1.
         float position;
     };
-    void startZone(SamplerVoice* voice, const PickedZone& picked, int midiChannel, int note);
+    void startZone(SamplerVoice* voice, const PickedZone& picked, int midiChannel, int note,
+                   SamplerStrike strike);
 
     const SamplerZoneMap* zoneMap_ = nullptr;
     std::vector<PickedZone> picked_;
@@ -344,6 +394,10 @@ class SamplerSynth : public juce::Synthesiser {
     std::vector<int> heldNotes;  // most-recent at the back
     /// Each held note's own velocity, so one fallen back to starts where it first did.
     std::array<float, 128> heldVelocity_{};
+    std::array<SamplerStrike, 128> heldStrike_{};
+    /// How often each velocity has sounded, and each channel's MPE timbre, which is the accent.
+    std::array<int, 128> turns_{};
+    std::array<int, 17> timbre_{};
 };
 
 }  // namespace magda::daw::audio

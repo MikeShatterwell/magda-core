@@ -796,6 +796,60 @@ pub(super) fn bar(
     }
 }
 
+/// A white edge along the top of a note that is struck hard.
+pub(super) fn struck(c: &mut Canvas, (l, r, top): (f32, f32, f32), force: f32, floor: i32) {
+    for x in (l as i32).max(0)..((r - 1.) as i32).min(c.w) {
+        for i in 0..2 {
+            let y = top as i32 + i;
+            if (0..floor).contains(&y) {
+                c.blend(
+                    x,
+                    y,
+                    [255., 244., 226.],
+                    (0.3 + 0.65 * force) / (i + 1) as f32,
+                );
+            }
+        }
+    }
+}
+/// How hard a note is struck, as a bar from the middle of the lane: up for hard, down for soft.
+pub(super) fn lever(
+    c: &mut Canvas,
+    (l, wide): (f32, f32),
+    (lane, floor): (i32, i32),
+    (force, ink): (f32, Ink),
+    hot: bool,
+) {
+    let middle = (lane + floor) / 2;
+    let tip = middle - (force * ((floor - lane) / 2 - 3) as f32).round() as i32;
+    let core = if hot { 7 } else { 4 };
+    let right = ((l + wide - 1.) as i32).min(c.w);
+    let left = (l as i32).max(0);
+    for x in left..right {
+        c.blend(x, middle, ink, 0.35);
+    }
+    for y in tip.min(middle)..=tip.max(middle) {
+        for x in left..right {
+            c.blend(x, y, ink, if hot { 0.34 } else { 0.17 });
+        }
+        for i in 0..core {
+            c.blend(
+                l as i32 + i,
+                y,
+                mix(ink, [255., 244., 226.], if hot { 0.55 } else { 0.12 }),
+                0.9,
+            );
+        }
+    }
+    for x in left..right.max((l as i32 + core).min(c.w)) {
+        for y in [tip - 1, tip] {
+            if (lane..floor).contains(&y) {
+                c.blend(x, y, mix(ink, [255.; 3], 0.35), 0.95);
+            }
+        }
+    }
+}
+
 /// Light under the pointer.
 pub(super) fn lift(c: &mut Canvas, ink: Ink, i: usize, count: usize) {
     let (l, pitch) = plot(c.w, count, i);

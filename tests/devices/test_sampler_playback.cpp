@@ -685,3 +685,90 @@ TEST_CASE("The comb passes the cutoff's harmonics and cuts between them",
     CHECK(level(1500.0f) > 0.5f);
     CHECK(level(2000.0f) < 0.02f);
 }
+
+namespace {
+
+/// A recording of one constant level, with @p takes more performances at other levels.
+SamplerZone levelRecording(int takes, float level = 0.1f) {
+    const auto flat = [](float value) {
+        auto audio = std::make_shared<magda::daw::audio::SampleAudio>();
+        audio->buffer.setSize(1, 44100);
+        audio->sourceRate = 44100.0;
+        juce::FloatVectorOperations::fill(audio->buffer.getWritePointer(0), value, 44100);
+        return audio;
+    };
+    SamplerZone zone;
+    zone.audio = flat(level);
+    zone.recording = true;
+    for (int i = 0; i < takes; ++i)
+        zone.takes.push_back(flat(level * static_cast<float>(i + 2)));
+    return zone;
+}
+
+/// The level a note settles at when @p timbre comes before it.
+float struck(ZoneSynth& synth, int velocity, int timbre = 64) {
+    juce::AudioBuffer<float> output(1, 4096);
+    output.clear();
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(2, 74, timbre), 0);
+    midi.addEvent(juce::MidiMessage::noteOn(2, 60, static_cast<juce::uint8>(velocity)), 0);
+    synth.synth.renderNextBlock(output, midi, 0, 4096);
+    return output.getSample(0, 4000);
+}
+
+}  // namespace
+
+TEST_CASE("Each repeat of a recording's sound plays its next take", "[devices][sampler][takes]") {
+    ZoneSynth synth({levelRecording(2)});
+    synth.voice().setVelocityAmount(0.0f);
+    synth.voice().setTouch(0.001f, 1.0f);
+    const auto level = [&](int velocity) { return struck(synth, velocity); };
+
+    CHECK(level(9) == Catch::Approx(0.1f).margin(1e-6));
+    CHECK(level(9) == Catch::Approx(0.2f).epsilon(0.01));
+    // Another sound counts for itself.
+    CHECK(level(10) == Catch::Approx(0.1f).margin(1e-6));
+    CHECK(level(9) == Catch::Approx(0.3f).epsilon(0.01));
+    CHECK(level(9) == Catch::Approx(0.1f).epsilon(0.01));
+    synth.synth.restartTakes();
+    CHECK(level(9) == Catch::Approx(0.1f).margin(1e-6));
+
+    synth.synth.restartTakes();
+    synth.voice().setTouch(0.0f, 1.0f);
+    for (int i = 0; i < 3; ++i)
+        CHECK(level(9) == Catch::Approx(0.1f).margin(1e-6));
+}
+
+TEST_CASE("Repeats of a recording without takes still differ, and other samples never do",
+          "[devices][sampler][takes]") {
+    for (const bool recording : {true, false}) {
+        auto zone = levelRecording(0);
+        zone.recording = recording;
+        ZoneSynth synth({zone});
+        synth.voice().setVelocityAmount(0.0f);
+        synth.voice().setTouch(0.5f, 1.0f);
+        const float first = struck(synth, 9), second = struck(synth, 9);
+        CHECK(first == Catch::Approx(0.1f).margin(1e-6));
+        CHECK((std::abs(second - first) > 1e-3f) == recording);
+        CHECK((std::abs(struck(synth, 50, 127) - 0.1f) > 1e-2f) == recording);
+    }
+}
+
+TEST_CASE("A note's timbre is its accent", "[devices][sampler][takes]") {
+    ZoneSynth synth({levelRecording(0)});
+    synth.voice().setVelocityAmount(0.0f);
+    synth.voice().setTouch(0.0f, 1.0f);
+    CHECK(struck(synth, 1, 0) < 0.04f);
+    CHECK(struck(synth, 1, 32) < 0.07f);
+    CHECK(struck(synth, 1, 64) == Catch::Approx(0.1f).margin(1e-6));
+    CHECK(struck(synth, 1, 127) > 0.14f);
+
+    // A loud sound saturates instead of passing full scale.
+    ZoneSynth loud({levelRecording(0, 0.95f)});
+    loud.voice().setVelocityAmount(0.0f);
+    loud.voice().setTouch(0.0f, 1.0f);
+    CHECK(struck(loud, 1, 127) < 1.05f);
+
+    synth.voice().setTouch(0.0f, 0.0f);
+    CHECK(struck(synth, 1, 0) == Catch::Approx(0.1f).margin(1e-6));
+}

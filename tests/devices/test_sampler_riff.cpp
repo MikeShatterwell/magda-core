@@ -34,6 +34,7 @@ struct Rig {
     juce::AudioBuffer<float> audio{2, kBlock};
     int at = 0;
     bool panicked = false;
+    std::vector<int> accents;  // one before each note, 64 at rest
 
     /// Play @p blocks blocks and list what the sampler is given, at samples from the first.
     std::vector<Heard> run(int blocks, bool playing, double from = 0,
@@ -51,6 +52,10 @@ struct Rig {
             panicked |= midi != nullptr && midi->isAllNotesOff();
             for (int k = 0; midi != nullptr && k < midi->size(); ++k) {
                 const auto& e = midi->event(k);
+                if (e.isController()) {
+                    accents.push_back(e.data2());
+                    continue;
+                }
                 heard.push_back({i * kBlock + e.sample, e.noteNumber(), e.velocity(), e.isNoteOn()});
             }
         }
@@ -60,7 +65,7 @@ struct Rig {
 std::shared_ptr<const SamplerRiff> twoNotes() {
     auto riff = std::make_shared<SamplerRiff>();
     riff->beats = 1;
-    riff->notes = {{0, 0.25, 41, 7}, {0.5, 0.5, 44, 90}};
+    riff->notes = {{0, 0.25, 41, 7}, {0.5, 0.5, 44, 90, 30}};
     return riff;
 }
 }  // namespace
@@ -82,6 +87,7 @@ TEST_CASE("A riff loops on the exact sample while the song is stopped", "[device
         CHECK(heard[i].on == wanted[i].on);
         CHECK((!heard[i].on || heard[i].velocity == wanted[i].velocity));
     }
+    CHECK(rig.accents == std::vector<int>{64, 94, 64});
     CHECK(rig.player.position() == Catch::Approx(95.0 * kBlock / 24000 - 1));
     // Stopping lets go of the note it holds.
     rig.player.set({}, false);

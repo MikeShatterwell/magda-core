@@ -2230,6 +2230,27 @@ class RemoteServiceLiveTest final : public juce::UnitTest {
                 expectEquals(static_cast<int>((*updated.result["midiEvents"].getArray())[0]["id"]),
                              noteId);
 
+                // An accent rides on the note, and an edit that leaves it out keeps it.
+                const auto accent = [&](juce::var change) {
+                    change.getDynamicObject()->setProperty("id", noteId);
+                    change.getDynamicObject()->setProperty("type", "note");
+                    change.getDynamicObject()->setProperty("note", 38);
+                    change.getDynamicObject()->setProperty("velocity", 110);
+                    change.getDynamicObject()->setProperty("keyswitch", false);
+                    change.getDynamicObject()->setProperty("beat", 0.25);
+                    change.getDynamicObject()->setProperty("lengthBeats", 0.5);
+                    juce::Array<juce::var> events{change};
+                    const auto result =
+                        fixture.run("clips.updateMidiEvents",
+                                    object({{"clipId", clipId}, {"events", juce::var(events)}}));
+                    expect(result.ok, result.error.message);
+                    const auto* notes = result.result["midiEvents"].getArray();
+                    return notes != nullptr ? static_cast<int>((*notes)[0]["accent"]) : 99;
+                };
+                expectEquals(accent(object({{"accent", -40}})), -40);
+                expectEquals(accent(object({})), -40);
+                expectEquals(accent(object({{"accent", 0}})), 0);
+
                 const auto beforeInvalid = fixture.service.currentRevision();
                 const auto stateBeforeInvalid =
                     ClipManager::getInstance().getClip(clipId)->midiEventState();

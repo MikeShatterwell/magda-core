@@ -19,6 +19,7 @@
 
 #include "ClipGainEnvelope.hpp"
 #include "ClipTypes.hpp"
+#include "MpeWire.hpp"
 #include "SourcePool.hpp"
 #include "TempoMap.hpp"
 #include "TempoUtils.hpp"
@@ -126,6 +127,21 @@ inline std::vector<MidiNoteExpressionPoint>& expressionLane(MidiNote& note,
 inline const std::vector<MidiNoteExpressionPoint>& expressionLane(const MidiNote& note,
                                                                   NoteExpression dimension) {
     return dimension == NoteExpression::Timbre ? note.timbreExpression : note.pressureExpression;
+}
+
+/// How hard @p note is struck beyond its velocity: the timbre it opens with, from -64 to 63.
+inline int noteAccent(const MidiNote& note) {
+    return note.timbreExpression.empty()
+               ? 0
+               : mpe::wireForValue(note.timbreExpression.front().value) - mpe::kTimbreRest;
+}
+/// Writes it, in place of any curve. The accent a note already has leaves its curve alone.
+inline void setNoteAccent(MidiNote& note, int accent) {
+    if (accent == noteAccent(note))
+        return;
+    note.timbreExpression.clear();
+    if (accent != 0)
+        note.timbreExpression.push_back({0.0, mpe::valueForWire(mpe::kTimbreRest + accent), 0.0});
 }
 
 /**

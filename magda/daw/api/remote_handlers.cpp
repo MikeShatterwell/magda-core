@@ -434,6 +434,7 @@ MidiEventDto midiEventInput(const juce::var& value, bool hasId) {
         event.beat = readDouble(value, "beat");
         event.lengthBeats = readDouble(value, "lengthBeats");
         event.keyswitch = readBool(value, "keyswitch");
+        event.accent = has(value, "accent") ? readInt(value, "accent") : 0;
     } else if (event.type == "controlChange") {
         event.controller = readInt(value, "controller");
         event.value = readInt(value, "value");
@@ -491,6 +492,7 @@ void appendMidiEvent(MidiEventState& state, const MidiEventDto& dto, EventId id)
         note.startBeat = dto.beat;
         note.lengthBeats = dto.lengthBeats;
         note.keyswitch = dto.keyswitch;
+        setNoteAccent(note, dto.accent);
         state.notes.push_back(std::move(note));
     } else if (dto.type == "controlChange") {
         MidiCCData cc;
@@ -533,6 +535,7 @@ void updateMidiEvent(MidiEventState& state, const MidiEventDto& dto) {
             note.startBeat = dto.beat;
             note.lengthBeats = dto.lengthBeats;
             note.keyswitch = dto.keyswitch;
+            setNoteAccent(note, dto.accent);
             return note;
         });
     } else if (dto.type == "controlChange") {
@@ -2821,6 +2824,11 @@ HandlerResult clipsUpdateMidiEvents(MagdaApi& api, const juce::var& input, const
         if (!containsEventId(before, event.id))
             return HandlerResult::fail(ErrorCode::NotFound,
                                        "MIDI event " + juce::String(event.id) + " not found");
+        // A client that leaves the accent out keeps it.
+        if (!has(value, "accent"))
+            if (const auto note = std::ranges::find(before.notes, event.id, &MidiNote::id);
+                note != before.notes.end())
+                event.accent = noteAccent(*note);
         if (const auto invalid = validateMidiEventBounds(event, clip->placement.lengthBeats))
             return HandlerResult::fail(ErrorCode::ValidationFailed, *invalid);
         updates.push_back(std::move(event));

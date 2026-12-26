@@ -40,6 +40,8 @@ pub(super) struct Machine {
     /// The key to play in, or the recording's own.
     key: Option<i64>,
     change: usize,
+    /// Which of `riffs::FEELS` its notes are struck with.
+    feel: usize,
     hold: [bool; 3],
     trail: Vec<Riff>,
     at: usize,
@@ -72,6 +74,7 @@ impl Default for Machine {
             limits: Default::default(),
             key: None,
             change: 0,
+            feel: 0,
             hold: [false; 3],
             trail: vec![],
             at: 0,
@@ -319,8 +322,8 @@ impl Workspace {
         }
         self.riffs.target = self.riff_bar().map(|v| v.1);
     }
-    /// The notes as the sampler gets them: start, length, key and velocity.
-    fn riff_notes(&self) -> Vec<(f64, f64, i64, i64)> {
+    /// The notes as the sampler gets them: start, length, key, velocity and accent.
+    fn riff_notes(&self) -> Vec<(f64, f64, i64, i64, i64)> {
         let (m, st) = (&self.riffs, &self.stones);
         let Some(riff) = m.riff() else {
             return vec![];
@@ -346,6 +349,7 @@ impl Workspace {
                 n.long.min(room.max(0.02)),
                 key.clamp(0, 127),
                 velocity,
+                riffs::accent(n.at, n.lean, riffs::FEELS[m.feel].1),
             ))
         };
         riff.notes.iter().filter_map(note).collect()
@@ -457,7 +461,7 @@ impl Workspace {
         let Some(riff) = self.riffs.riff() else {
             return V::Null;
         };
-        let note = |(beat, long, key, velocity): (f64, f64, i64, i64)| json!({"type":"note","note":key,"velocity":velocity,"beat":beat,"lengthBeats":long});
+        let note = |(beat, long, key, velocity, accent): (f64, f64, i64, i64, i64)| json!({"type":"note","note":key,"velocity":velocity,"accent":accent,"beat":beat,"lengthBeats":long});
         let events: Vec<_> = self.riff_notes().into_iter().map(note).collect();
         if events.is_empty() {
             return V::Null;
@@ -599,7 +603,13 @@ impl Workspace {
             3 => cycle(&mut l.reach, &REACH.map(|v| v.1), by),
             4 => cycle(&mut l.busy, &BUSY.map(|v| v.1), by),
             5 => cycle(&mut l.ring, &RING.map(|v| v.1), by),
-            _ => cycle(&mut l.space, &SPACE.map(|v| v.1), by),
+            6 => cycle(&mut l.space, &SPACE.map(|v| v.1), by),
+            // So does the riff on show.
+            _ => {
+                let count = riffs::FEELS.len() as i64;
+                m.feel = (m.feel as i64 + by).rem_euclid(count) as usize;
+                return;
+            }
         }
         m.trail.truncate(m.at + 1);
         m.note = "The next riff follows this.".into();
@@ -684,7 +694,7 @@ impl Workspace {
                 }
             }
             "riffReset" => {
-                (m.limits, m.key) = Default::default();
+                (m.limits, m.key, m.feel) = Default::default();
                 m.trail.truncate(m.at + 1);
             }
             "riffHold" if i < 3 => {
@@ -748,6 +758,7 @@ impl Workspace {
             ("Notes", named(q.busy, &BUSY), q.busy.is_some()),
             ("Ringing", named(q.ring, &RING), q.ring.is_some()),
             ("Gaps", named(q.space, &SPACE), q.space.is_some()),
+            ("Accents", riffs::FEELS[m.feel].0.into(), m.feel != 0),
         ];
         if asks.iter().any(|a| a.2) {
             let area = (l + wide - 52, top - 2, 52, 18);
@@ -756,9 +767,7 @@ impl Workspace {
         let half = (wide + 5) / 2;
         for (i, (name, value, on)) in asks.iter().enumerate() {
             let (col, band) = ((i % 2) as i32, (i / 2) as i32);
-            // The last one has its row to itself.
-            let span = if i == 6 { wide } else { half - 5 };
-            let area = (l + col * half, top + 19 + band * row, span, button);
+            let area = (l + col * half, top + 19 + band * row, half - 5, button);
             let class = if *on { "forge on" } else { "forge" };
             let size = if half < 110 { 10 } else { 11 };
             let key = format!("riffAsk{i}");

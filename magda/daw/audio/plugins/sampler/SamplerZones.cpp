@@ -76,6 +76,16 @@ std::optional<int> noteNameAt(const juce::String& text, int at) {
 
 }  // namespace
 
+juce::File recordingTake(const juce::String& path, int number) {
+    const juce::File file(path);
+    return file.getSiblingFile(file.getFileNameWithoutExtension() + ".take" + juce::String(number) +
+                               file.getFileExtension());
+}
+
+bool isRecording(const juce::String& path) {
+    return juce::File(path).withFileExtension("json").existsAsFile();
+}
+
 std::optional<int> noteFromFileName(const juce::String& fileName) {
     std::optional<int> named;
     std::optional<int> numbered;

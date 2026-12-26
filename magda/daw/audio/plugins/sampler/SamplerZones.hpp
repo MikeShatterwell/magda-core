@@ -100,6 +100,11 @@ struct SamplerZone {
     /// The one-zone sampler's markers are the Sample Start/End and Loop parameters, so they
     /// stay automatable; a zone of a larger map keeps its own.
     bool regionFromParameters = false;
+    /// Other performances of the same sounds at the same places, from the files beside the source
+    /// (recordingTake()). Each repeat of a sound plays the next.
+    std::vector<std::shared_ptr<const SampleAudio>> takes;
+    /// The source is a recording of many sounds, with the map of them beside it.
+    bool recording = false;
 
     bool hasAudio() const {
         return audio != nullptr && audio->buffer.getNumSamples() > 0;
@@ -117,6 +122,12 @@ struct SamplerZoneMap {
     /// Set by SamplerPlayback::publish(); voices name the map they read by it.
     std::uint64_t generation = 0;
 };
+
+/// Take @p number (2 to kMostTakes) of the recording at @p path: `Name.wav` has `Name.take2.wav`.
+juce::File recordingTake(const juce::String& path, int number);
+inline constexpr int kMostTakes = 4;
+/// Whether the file at @p path has the map of its sounds beside it.
+bool isRecording(const juce::String& path);
 
 /// A note name or number in @p fileName (`C3`, `A#2`, `Db4`, `60`), with C3 as 60 as the
 /// faceplate names notes. The last one wins, so `Piano_01_C3` is C3.

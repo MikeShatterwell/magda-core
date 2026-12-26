@@ -5319,6 +5319,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -15959,6 +15964,11 @@
                         },
                         "keyswitch": {
                           "type": "boolean"
+                        },
+                        "accent": {
+                          "type": "integer",
+                          "minimum": -64,
+                          "maximum": 63
                         }
                       },
                       "required": [
@@ -16505,6 +16515,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -17341,6 +17356,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -17755,6 +17775,11 @@
                   },
                   "keyswitch": {
                     "type": "boolean"
+                  },
+                  "accent": {
+                    "type": "integer",
+                    "minimum": -64,
+                    "maximum": 63
                   }
                 },
                 "required": [
@@ -17984,6 +18009,11 @@
                     },
                     "keyswitch": {
                       "type": "boolean"
+                    },
+                    "accent": {
+                      "type": "integer",
+                      "minimum": -64,
+                      "maximum": 63
                     }
                   },
                   "required": [
@@ -18282,6 +18312,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -18698,6 +18733,11 @@
                     },
                     "keyswitch": {
                       "type": "boolean"
+                    },
+                    "accent": {
+                      "type": "integer",
+                      "minimum": -64,
+                      "maximum": 63
                     }
                   },
                   "required": [
@@ -19022,6 +19062,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -19433,6 +19478,11 @@
                     },
                     "keyswitch": {
                       "type": "boolean"
+                    },
+                    "accent": {
+                      "type": "integer",
+                      "minimum": -64,
+                      "maximum": 63
                     }
                   },
                   "required": [
@@ -19730,6 +19780,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -20289,6 +20344,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -20961,6 +21021,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -21526,6 +21591,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -22086,6 +22156,11 @@
                         },
                         "keyswitch": {
                           "type": "boolean"
+                        },
+                        "accent": {
+                          "type": "integer",
+                          "minimum": -64,
+                          "maximum": 63
                         }
                       },
                       "required": [
@@ -22640,6 +22715,11 @@
                           },
                           "keyswitch": {
                             "type": "boolean"
+                          },
+                          "accent": {
+                            "type": "integer",
+                            "minimum": -64,
+                            "maximum": 63
                           }
                         },
                         "required": [
@@ -23653,6 +23733,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -24221,6 +24306,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -24917,6 +25007,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -25489,6 +25584,11 @@
                         },
                         "keyswitch": {
                           "type": "boolean"
+                        },
+                        "accent": {
+                          "type": "integer",
+                          "minimum": -64,
+                          "maximum": 63
                         }
                       },
                       "required": [
@@ -26044,6 +26144,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -26624,6 +26729,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -27191,6 +27301,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [
@@ -51318,6 +51433,11 @@
                       },
                       "keyswitch": {
                         "type": "boolean"
+                      },
+                      "accent": {
+                        "type": "integer",
+                        "minimum": -64,
+                        "maximum": 63
                       }
                     },
                     "required": [

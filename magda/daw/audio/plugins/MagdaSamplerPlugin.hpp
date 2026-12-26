@@ -81,6 +81,8 @@ class MagdaSamplerPlugin : public MagdaDevice {
         kFilterEnvRelease,
         kFilterEnvAmount,
         kVelStart,
+        kTakes,
+        kAccent,
         kNumParams,
     };
 
@@ -229,6 +231,8 @@ class MagdaSamplerPlugin : public MagdaDevice {
     std::array<ParameterUtils::ParameterDomain, kNumParams> domains_{};
 
     std::atomic<bool> loopEnabled_{false};
+    /// Where the song was when the last block ended, or below 0 when it stood still. Audio thread.
+    double songSeconds_ = -1.0;
     std::atomic<double> tailSeconds_{0.1};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MagdaSamplerPlugin)

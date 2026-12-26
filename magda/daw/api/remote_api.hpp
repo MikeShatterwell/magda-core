@@ -132,6 +132,8 @@ struct MidiEventDto {
     double beat = 0.0;
     double lengthBeats = 0.0;
     bool keyswitch = false;
+    /// How hard a note is struck beyond its velocity: its MPE timbre from rest, -64 to 63.
+    int accent = 0;
 
     bool operator==(const MidiEventDto&) const = default;
 };

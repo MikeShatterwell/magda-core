@@ -388,9 +388,9 @@ const DIALS: [(&str, usize); 12] = [
     ("Sustain", 9),
     ("Release", 1),
     ("Pitch", 5),
-    ("Fine", 10),
     ("Glide", 6),
-    ("Vel Amount", 11),
+    ("Takes", 11),
+    ("Accent", 10),
 ];
 /// Pressing one of these plays the picked sound until it is let go.
 fn plays(target: &str) -> bool {
@@ -741,6 +741,8 @@ impl Workspace {
             "stonePage" => "Browse, hear and shape the sounds",
             "scoreOpen" => "See and change the selected MIDI clip's sounds",
             "scoreDeal" => "Other sounds from the stones on show, for the selected notes or all",
+            "scoreAccents" => "How hard each note is struck. Alt and the wheel change it anywhere",
+            "scoreFeel" => "Strike notes on the beat harder. Press again for more, then for none",
             "scoreKin" => "Other sounds of the same families, for the selected notes or all",
             "scoreGrid" => "The grid notes snap to. Hold Ctrl to ignore it.",
             "scorePrev" | "scoreNext" => "Another clip on this track",
@@ -1110,11 +1112,7 @@ impl Workspace {
         // With room for all of them, each row is one part of the sound.
         let full = found.len() == 12 && bands == 3 && cols == 4;
         let caps: &[(&str, &str)] = if full {
-            &[
-                ("FILTER", "OUTPUT"),
-                ("ENVELOPE", ""),
-                ("PITCH", "VELOCITY"),
-            ]
+            &[("FILTER", "OUTPUT"), ("ENVELOPE", ""), ("PITCH", "FEEL")]
         } else {
             &[("SHAPE", "")]
         };

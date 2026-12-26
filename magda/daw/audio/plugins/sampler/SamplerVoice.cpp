@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/MpeWire.hpp"
+
 namespace magda::daw::audio {
 
 //==============================================================================
@@ -85,6 +87,7 @@ void SamplerVoice::apply(const SamplerVoiceSettings& settings) {
     setParameterRegion(settings.parameterRegion);
     setVelocityAmount(settings.velocityAmount);
     setVelocityStart(settings.velocityStart);
+    setTouch(settings.takes, settings.accent);
 }
 
 void SamplerVoice::setADSR(float attack, float decay, float sustain, float release) {
@@ -125,8 +128,8 @@ void SamplerVoice::setPitchOffset(float semitones, float cents) {
 
 double SamplerVoice::pitchRatioForNote(int midiNoteNumber) const {
     // (target freq / root freq) * (source SR / playback SR)
-    double noteWithOffset =
-        midiNoteNumber + pitchSemitones + (fineCents + zone_->settings.tuneCents) / 100.0;
+    double noteWithOffset = midiNoteNumber + pitchSemitones +
+                            (fineCents + takeCents_ + zone_->settings.tuneCents) / 100.0;
     auto baseNote = static_cast<int>(std::floor(noteWithOffset));
     double noteHz = juce::MidiMessage::getMidiNoteInHertz(baseNote);
     double fractional = noteWithOffset - static_cast<double>(baseNote);
@@ -172,6 +175,7 @@ void SamplerVoice::startNote(int midiNoteNumber, float velocity, juce::Synthesis
     zoneGain = juce::Decibels::decibelsToGain(zone_->settings.gainDb);
     noteVelocity = velocity;
     playingNote = midiNoteNumber;
+    chooseTake();
 
     targetPitchRatio = pitchRatioForNote(midiNoteNumber);
     if (glideSeconds > 0.0 && glidePrimed)
@@ -212,6 +216,33 @@ void SamplerVoice::startNote(int midiNoteNumber, float velocity, juce::Synthesis
                       filterSettings.mode, filterSettings.poleIndex);
 }
 
+void SamplerVoice::chooseTake() {
+    audio_ = zone_->audio.get();
+    takeCents_ = 0.0f;
+    float gain = 0.0f, tilt = 0.0f, accent = 0.0f;
+    if (zone_->recording) {
+        accent = strike_.accent * accentAmount_;
+        if (strike_.turn > 0 && takesAmount_ > 0.0f) {
+            const auto& takes = zone_->takes;
+            const auto take = static_cast<std::size_t>(strike_.turn) % (takes.size() + 1);
+            if (take > 0)
+                audio_ = takes[take - 1].get();
+            // Cents, dB and tilt of the repeats. A real take needs less help to sound new.
+            static constexpr float kShades[][3] = {{-3.0f, -0.7f, 1.6f}, {2.4f, 0.4f, -1.8f},
+                                                   {-1.4f, 0.6f, 0.9f},  {3.4f, -0.5f, -1.0f},
+                                                   {-3.8f, 0.2f, -1.4f}, {1.2f, -0.9f, 2.0f},
+                                                   {-0.8f, 0.8f, -0.6f}};
+            const auto& shade =
+                kShades[static_cast<std::size_t>(strike_.turn - 1) % std::size(kShades)];
+            const float amount = 2.0f * takesAmount_ * (takes.empty() ? 1.0f : 0.5f);
+            takeCents_ = shade[0] * amount;
+            gain = shade[1] * amount;
+            tilt = shade[2] * amount;
+        }
+    }
+    touch_.start(accent, gain, tilt, getSampleRate());
+}
+
 void SamplerVoice::stopNote(float /*velocity*/, bool allowTailOff) {
     if (allowTailOff) {
         adsr.noteOff();
@@ -227,12 +258,12 @@ void SamplerVoice::stopNote(float /*velocity*/, bool allowTailOff) {
 
 void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int startSample,
                                    int numSamples) {
-    if (zone_ == nullptr || !zone_->hasAudio()) {
+    if (zone_ == nullptr || !zone_->hasAudio() || audio_ == nullptr) {
         clearCurrentNote();
         return;
     }
 
-    const auto& audio = *zone_->audio;
+    const auto& audio = *audio_;
     const int totalSamples = audio.buffer.getNumSamples();
     const int outChannels = outputBuffer.getNumChannels();
     // The voice's filter is stereo, so a voice renders at most two channels.
@@ -333,6 +364,7 @@ void SamplerVoice::renderNextBlock(juce::AudioBuffer<float>& outputBuffer, int s
             for (int ch = 0; ch < numChannels; ++ch)
                 for (int i = 0; i < rendered; ++i)
                     dry[ch][i] *= gains[i];
+            touch_.process(dryWrite, numChannels, rendered);
         }
 
         const float* const* voiceOut = dryChannels;
@@ -377,6 +409,61 @@ void SamplerVoice::readFrames(const SampleAudio& audio, const double* positions,
 }
 
 //==============================================================================
+// SamplerTouch
+//==============================================================================
+
+void SamplerTouch::start(float accent, float gainDb, float tiltDb, double sampleRate) {
+    on_ = accent != 0.0f || gainDb != 0.0f || tiltDb != 0.0f;
+    state_ = {};
+    if (!on_)
+        return;
+    const auto step = [sampleRate](float hz) {
+        return 1.0f -
+               std::exp(-juce::MathConstants<float>::twoPi * hz / static_cast<float>(sampleRate));
+    };
+    const float hard = juce::jmax(0.0f, accent), soft = juce::jmax(0.0f, -accent);
+    low_ = juce::Decibels::decibelsToGain(gainDb - tiltDb * 0.5f);
+    high_ = juce::Decibels::decibelsToGain(gainDb + tiltDb * 0.5f);
+    tiltStep_ = step(900.0f);
+    biteStep_ = step(2200.0f);
+    bite_ = 0.6f * hard;
+    drive_ = 1.5f * hard;
+    punch_ = 0.4f * hard;
+    punchFade_ = std::exp(-1.0f / (0.045f * static_cast<float>(sampleRate)));
+    // Two gentle poles, from open at rest down to 1.2 kHz.
+    darkStep_ = soft > 0.0f ? step(16000.0f * std::pow(1200.0f / 16000.0f, soft)) : 1.0f;
+    level_ = juce::Decibels::decibelsToGain(-13.0f * soft);
+}
+
+void SamplerTouch::process(float* const* channels, int numChannels, int frames) {
+    if (!on_)
+        return;
+    const float top = drive_ > 0.0f ? 1.0f / std::tanh(drive_) : 1.0f;
+    float punch = punch_;
+    for (int ch = 0; ch < numChannels; ++ch) {
+        auto& [tilt, bite, darkA, darkB] = state_[static_cast<std::size_t>(ch)];
+        punch = punch_;
+        for (int i = 0; i < frames; ++i) {
+            float x = channels[ch][i];
+            tilt += tiltStep_ * (x - tilt);
+            x = tilt * low_ + (x - tilt) * high_;
+            if (drive_ > 0.0f) {
+                bite += biteStep_ * (x - bite);
+                x = (x + (x - bite) * bite_) * (1.0f + punch);
+                x = std::tanh(drive_ * x) * top;
+                punch *= punchFade_;
+            } else if (darkStep_ < 1.0f) {
+                darkA += darkStep_ * (x - darkA);
+                darkB += darkStep_ * (darkA - darkB);
+                x = darkB * level_;
+            }
+            channels[ch][i] = x;
+        }
+    }
+    punch_ = punch;
+}
+
+//==============================================================================
 // SamplerSynth (Poly / Mono / Legato + glide)
 //==============================================================================
 
@@ -399,6 +486,8 @@ void SamplerSynth::handleMidiEvent(const juce::MidiMessage& message) {
     // Called in buffer order, which is the order beginBlock() was given.
     currentFraction_ = nextEvent_ < fractions_.size() ? fractions_[nextEvent_] : 0.0f;
     ++nextEvent_;
+    if (message.isControllerOfType(magda::mpe::kTimbreController))
+        timbre_[static_cast<std::size_t>(message.getChannel())] = message.getControllerValue();
     juce::Synthesiser::handleMidiEvent(message);
 }
 
@@ -412,6 +501,12 @@ SamplerSynth::SamplerSynth() {
     heldNotes.reserve(128);
     // Past this many zones under one note and velocity, the rest stay silent.
     picked_.reserve(128);
+    restartTakes();
+}
+
+void SamplerSynth::restartTakes() {
+    turns_.fill(0);
+    timbre_.fill(magda::mpe::kTimbreRest);
 }
 
 void SamplerSynth::pickZones(int note, float velocity) {
@@ -446,15 +541,24 @@ void SamplerSynth::pickZones(int note, float velocity) {
 }
 
 void SamplerSynth::startZone(SamplerVoice* voice, const PickedZone& picked, int midiChannel,
-                             int note) {
+                             int note, SamplerStrike strike) {
     auto sound = getSound(0);
     if (voice == nullptr || sound == nullptr)
         return;
-    voice->assignZone(picked.zone, zoneMap_ != nullptr ? zoneMap_->generation : 0, picked.position);
+    voice->assignZone(picked.zone, zoneMap_ != nullptr ? zoneMap_->generation : 0, picked.position,
+                      strike);
     startVoice(voice, sound.get(), midiChannel, note, picked.velocity);
 }
 
 void SamplerSynth::noteOn(int midiChannel, int midiNoteNumber, float velocity) {
+    const int rest = magda::mpe::kTimbreRest;
+    const int timbre = timbre_[static_cast<std::size_t>(juce::jlimit(0, 16, midiChannel))];
+    const float span = timbre < rest ? static_cast<float>(rest) : static_cast<float>(127 - rest);
+    auto& turn =
+        turns_[static_cast<std::size_t>(juce::jlimit(0, 127, juce::roundToInt(velocity * 127.0f)))];
+    const SamplerStrike strike{turn, static_cast<float>(timbre - rest) / span};
+    // 420 is whole rounds of one to four takes and of the seven shades.
+    turn = (turn + 1) % 420;
     if (voiceMode == Poly) {
         pickZones(midiNoteNumber, velocity);
         const juce::ScopedLock sl(lock);
@@ -472,11 +576,12 @@ void SamplerSynth::noteOn(int midiChannel, int midiNoteNumber, float velocity) {
         for (const auto& picked : picked_)
             startZone(dynamic_cast<SamplerVoice*>(findFreeVoice(
                           sound.get(), midiChannel, midiNoteNumber, isNoteStealingEnabled())),
-                      picked, midiChannel, midiNoteNumber);
+                      picked, midiChannel, midiNoteNumber, strike);
         return;
     }
 
     heldVelocity_[static_cast<size_t>(juce::jlimit(0, 127, midiNoteNumber))] = velocity;
+    heldStrike_[static_cast<size_t>(juce::jlimit(0, 127, midiNoteNumber))] = strike;
     heldNotes.erase(std::remove(heldNotes.begin(), heldNotes.end(), midiNoteNumber),
                     heldNotes.end());
     const bool alreadySounding = !heldNotes.empty();
@@ -494,7 +599,7 @@ void SamplerSynth::noteOn(int midiChannel, int midiNoteNumber, float velocity) {
     }
     pickZones(midiNoteNumber, velocity);
     if (!picked_.empty())
-        startZone(v, picked_.front(), midiChannel, midiNoteNumber);  // retrigger
+        startZone(v, picked_.front(), midiChannel, midiNoteNumber, strike);  // retrigger
 }
 
 void SamplerSynth::noteOff(int midiChannel, int midiNoteNumber, float velocity, bool allowTailOff) {
@@ -523,7 +628,8 @@ void SamplerSynth::noteOff(int midiChannel, int midiNoteNumber, float velocity, 
     } else {
         pickZones(top, heldVelocity_[static_cast<size_t>(juce::jlimit(0, 127, top))]);
         if (!picked_.empty())
-            startZone(v, picked_.front(), midiChannel, top);
+            startZone(v, picked_.front(), midiChannel, top,
+                      heldStrike_[static_cast<size_t>(juce::jlimit(0, 127, top))]);
     }
 }
 

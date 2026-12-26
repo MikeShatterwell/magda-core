@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "core/MpeWire.hpp"
+
 namespace magda::daw::audio {
 
 /// A phrase to try on a sampler without a clip: notes in beats, looped.
@@ -20,6 +22,8 @@ struct SamplerRiff {
     struct Note {
         double start = 0, length = 0;
         int note = 60, velocity = 100;
+        /// From -64, soft, to 63, hard.
+        int accent = 0;
     };
     static constexpr int kMaxNotes = 512;
     std::vector<Note> notes;
@@ -149,6 +153,8 @@ class SamplerRiffPlayer final : private sdk::MidiInput {
             if (held_ >= 0 && (on || held_ == note->note))
                 push(sdk::MidiEvent::noteOff(1, std::exchange(held_, -1), 0, at));
             if (on) {
+                push(sdk::MidiEvent::controller(1, magda::mpe::kTimbreController,
+                                                magda::mpe::kTimbreRest + note->accent, at));
                 push(sdk::MidiEvent::noteOn(1, note->note, note->velocity, at));
                 held_ = note->note;
             }

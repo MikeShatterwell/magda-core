@@ -221,6 +221,20 @@ impl Tune {
         }
     }
 }
+/// How much a riff leans on its strong notes.
+pub(super) const FEELS: [(&str, f32); 3] = [("light", 0.45), ("strong", 0.9), ("none", 0.)];
+/// How hard to strike a note `at` beats into its bar, from -64 to 63. The beat is firm, what comes
+/// between is lighter the further off it falls, and a note the riff leans on is the hardest.
+pub(super) fn accent(at: f64, lean: bool, amount: f32) -> i64 {
+    let on = |unit: f64| (at / unit - (at / unit).round()).abs() < 0.02;
+    let force = match () {
+        _ if lean => 1.,
+        _ if on(1.) => 0.3,
+        _ if on(0.5) => -0.2,
+        _ => -0.6,
+    };
+    (force * amount * 63.).round() as i64
+}
 fn step_at(notes: &[Note], beat: f64) -> i32 {
     let before = notes.iter().rev().find(|n| n.at <= beat + 1e-6);
     before.or(notes.first()).map_or(0, |n| n.step)

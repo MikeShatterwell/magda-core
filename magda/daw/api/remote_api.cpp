@@ -139,7 +139,8 @@ const juce::var& midiEventSchema() {
             "velocity":{"type":"integer","minimum":1,"maximum":127},
             "beat":{"type":"number","minimum":0},
             "lengthBeats":{"type":"number","exclusiveMinimum":0},
-            "keyswitch":{"type":"boolean"}},
+            "keyswitch":{"type":"boolean"},
+            "accent":{"type":"integer","minimum":-64,"maximum":63}},
          "required":["id","type","note","velocity","beat","lengthBeats","keyswitch"],
          "additionalProperties":false},
         {"type":"object","properties":{
@@ -181,7 +182,8 @@ const juce::var& midiEventCreateSchema() {
             "velocity":{"type":"integer","minimum":1,"maximum":127},
             "beat":{"type":"number","minimum":0},
             "lengthBeats":{"type":"number","exclusiveMinimum":0},
-            "keyswitch":{"type":"boolean"}},
+            "keyswitch":{"type":"boolean"},
+            "accent":{"type":"integer","minimum":-64,"maximum":63}},
          "required":["type","note","velocity","beat","lengthBeats"],
          "additionalProperties":false},
         {"type":"object","properties":{
@@ -1994,6 +1996,8 @@ juce::var toJson(const MidiEventDto& dto) {
         object->setProperty("beat", dto.beat);
         object->setProperty("lengthBeats", dto.lengthBeats);
         object->setProperty("keyswitch", dto.keyswitch);
+        if (dto.accent != 0)
+            object->setProperty("accent", dto.accent);
     } else if (dto.type == "controlChange") {
         object->setProperty("controller", dto.controller);
         object->setProperty("value", dto.value);
@@ -2613,6 +2617,7 @@ std::optional<MidiEventDto> midiEventFromJson(const juce::var& json, Error& erro
         dto.beat = static_cast<double>(json["beat"]);
         dto.lengthBeats = static_cast<double>(json["lengthBeats"]);
         dto.keyswitch = static_cast<bool>(json["keyswitch"]);
+        dto.accent = json.hasProperty("accent") ? readInt(json, "accent") : 0;
     } else if (dto.type == "controlChange") {
         dto.controller = readInt(json, "controller");
         dto.value = readInt(json, "value");

@@ -57,6 +57,8 @@ pub(super) fn params() -> V {
         ("Resonance", 0.24, "%"),
         ("Filter Env", 0.4, "%"),
         ("Vel Start", 1., "%"),
+        ("Takes", 0.5, "%"),
+        ("Accent", 1., "%"),
         ("Vel Amount", 0., "%"),
     ];
     let value: Vec<_> = list.into_iter().enumerate().map(row).collect();

@@ -349,6 +349,25 @@ sdk::ParameterDescriptor slotInfo(int index) {
             info.displayFormat = DisplayFormat::Percent;
             break;
 
+        // Both act on a recording of many sounds only (SamplerZone::recording).
+        case MagdaSamplerPlugin::kTakes:
+            info.stableId = "takes";
+            info.name = "Takes";
+            info.minValue = 0.0f;
+            info.maxValue = 1.0f;
+            info.defaultValue = 0.5f;
+            info.displayFormat = DisplayFormat::Percent;
+            break;
+
+        case MagdaSamplerPlugin::kAccent:
+            info.stableId = "accent";
+            info.name = "Accent";
+            info.minValue = 0.0f;
+            info.maxValue = 1.0f;
+            info.defaultValue = 1.0f;
+            info.displayFormat = DisplayFormat::Percent;
+            break;
+
         default:
             break;
     }
@@ -486,6 +505,8 @@ SamplerVoiceSettings MagdaSamplerPlugin::voiceSettings() const {
 
     settings.velocityAmount = displayValue(kVelAmount);
     settings.velocityStart = displayValue(kVelStart);
+    settings.takes = displayValue(kTakes);
+    settings.accent = displayValue(kAccent);
     settings.voiceMode = static_cast<int>(std::lround(displayValue(kVoiceMode)));
     settings.glideSeconds = displayValue(kGlide) / 1000.0;
     return settings;
@@ -498,6 +519,13 @@ void MagdaSamplerPlugin::process(DeviceProcessContext& context) {
     const std::optional<DeviceMidiInput> in =
         midi != nullptr ? std::optional<DeviceMidiInput>(std::in_place, *midi, sampleRate)
                         : std::nullopt;
+
+    // The takes begin again wherever playback does, so a bar sounds the same each time it is
+    // played, looped or rendered.
+    if (context.isPlaying &&
+        (songSeconds_ < 0.0 || std::abs(context.timelineStartSeconds - songSeconds_) > 0.02))
+        engine_.synth().restartTakes();
+    songSeconds_ = context.isPlaying ? context.timelineEndSeconds : -1.0;
 
     engine_.process(audio, in ? &*in : nullptr, numSamples, [this] { return voiceSettings(); });
     audio.applyGain(0, numSamples, juce::Decibels::decibelsToGain(displayValue(kLevel)));

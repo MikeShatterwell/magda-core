@@ -7,6 +7,7 @@ use std::{
     fmt::Write,
 };
 use stones::{Bounds, css};
+use velocity::Dose;
 use view::PageMarkup;
 
 /// Snap sizes in beats, and none.
@@ -25,7 +26,7 @@ const KEYS: i32 = 34;
 enum Grab {
     /// Notes as they were, the one pressed, and whether its end is held.
     Notes(Vec<V>, i64, bool),
-    /// Velocities as they were. A lone note lets the stroke run over its neighbours.
+    /// Velocities or accents as they were. A lone note lets the stroke run over its neighbours.
     Levels(Vec<V>, i64, f64),
     Box(BTreeSet<i64>),
 }
@@ -34,6 +35,8 @@ pub(super) struct Score {
     pub open: bool,
     /// Steps on from the usual sixteenth grid.
     grid: usize,
+    /// The lane shows how hard notes are struck instead of which sound they play.
+    accents: bool,
     /// The first beat on show and how many, or nothing for the whole clip.
     view: Option<(f64, f64)>,
     /// The clip `view` was set for.
@@ -59,6 +62,20 @@ struct Mark {
     long: f64,
     key: i64,
     velocity: i64,
+    accent: i64,
+}
+/// An accent out of a hundred, whichever way it goes.
+fn share(accent: i64) -> i64 {
+    let most = if accent < 0 { 64. } else { 63. };
+    (accent.abs() as f64 / most * 100.).round() as i64
+}
+impl Mark {
+    fn dose(&self, what: Dose) -> i64 {
+        match what {
+            Dose::Velocity => self.velocity,
+            Dose::Accent => self.accent,
+        }
+    }
 }
 
 impl Workspace {
@@ -145,6 +162,10 @@ impl Workspace {
                         Some(v) => id(&v["velocity"]),
                         None => self.velocity_of(self.clip, e),
                     },
+                    accent: match draft {
+                        Some(v) => v["accent"].as_i64().unwrap_or(0),
+                        None => self.dose_of(self.clip, e, Dose::Accent),
+                    },
                 }
             })
             .collect()
@@ -192,16 +213,24 @@ impl Workspace {
         };
         marks.iter().rev().find(on).map(|m| m.id)
     }
+    fn score_dose(&self) -> Dose {
+        if self.score.accents {
+            Dose::Accent
+        } else {
+            Dose::Velocity
+        }
+    }
     /// The note whose bar in the velocity lane is nearest. A selected one of a chord comes first.
     fn score_bar(&self, x: f64, y: f64) -> Option<i64> {
         let aim = self.score_level(y);
         let marks = self.score_marks();
+        let what = self.score_dose();
         let near = |m: &Mark| {
             let (from, to) = (self.score_x(m.beat), self.score_x(m.beat + m.long));
             let far = (from - x).abs();
             (far <= 24. || x >= from && x < to).then(|| {
                 let free = !self.notes.selected.contains(&m.id);
-                ((far / 3.) as i64, free, (m.velocity - aim).abs())
+                ((far / 3.) as i64, free, (m.dose(what) - aim).abs())
             })
         };
         let found = marks.iter().filter_map(|m| Some((near(m)?, m.id)));
@@ -210,7 +239,14 @@ impl Workspace {
     fn score_level(&self, y: f64) -> i64 {
         let (_, top, _, h) = self.score_areas().lane;
         let up = (f64::from(top + h) - y) / f64::from(h.max(1));
-        ((up * 127.).round() as i64).clamp(1, 127)
+        let (low, high) = self.score_dose().ends();
+        let level = (up * 127.).round() as i64;
+        match self.score_dose() {
+            Dose::Velocity => level.clamp(low, high),
+            // The middle holds on to a pointer near it.
+            Dose::Accent if (level - 64).abs() <= 3 => 0,
+            Dose::Accent => (level - 64).clamp(low, high),
+        }
     }
     fn score_under(&self, x: f64, y: f64) -> Option<i64> {
         match self.target(x, y).as_str() {
@@ -292,6 +328,7 @@ impl Workspace {
         reply
     }
     /// The wheel changes the sound of the note under it, or of the selected notes over the wall.
+    /// With Alt, or while the lane shows accents, it changes how hard the note is struck.
     /// Elsewhere it moves along the clip, and zooms with Ctrl.
     pub(super) fn score_wheel(&mut self, e: &V) -> Option<V> {
         if !self.score_shown() || self.score_clip().is_null() {
@@ -320,6 +357,10 @@ impl Workspace {
         if let Some(k) = near {
             let by = self.wheel_steps(e) * if yes(&e["shift"]) { 10 } else { 1 };
             self.score.near = Some(k);
+            if target != "stoneWall" && (self.score.accents || yes(&e["alt"])) {
+                self.rebuild = true;
+                return Some(self.turn_dose(self.clip, k, by * 4, Dose::Accent));
+            }
             return Some(self.score_turn(k, by));
         }
         if !own {
@@ -417,13 +458,15 @@ impl Workspace {
     }
     fn score_levels(&mut self, base: &[V], k: i64, (last, x): (f64, f64), y: f64) {
         let level = self.score_level(y);
+        let what = self.score_dose();
+        let (field, (low, high)) = (what.field(), what.ends());
         if base.len() > 1 {
             let was = base.iter().find(|e| id(&e["id"]) == k);
-            let was = was.map_or(level, |e| id(&e["velocity"]));
+            let was = was.map_or(level, |e| e[field].as_i64().unwrap_or(0));
             for e in base {
                 let mut e = e.clone();
-                let v = id(&e["velocity"]) + level - was;
-                e["velocity"] = json!(v.clamp(1, 127));
+                let v = e[field].as_i64().unwrap_or(0) + level - was;
+                e[field] = json!(v.clamp(low, high));
                 self.score.draft.insert(id(&e["id"]), e);
             }
             return;
@@ -436,7 +479,7 @@ impl Workspace {
             let (own, at) = (id(&e["id"]), self.score_x(n(&e["beat"])));
             let held = own == k && (first || (x - at).abs() < 24.);
             if held || own != k && (l..=r).contains(&at) && (x - self.score_near_x(k)).abs() > 8. {
-                e["velocity"] = json!(level);
+                e[field] = json!(level);
                 self.score.draft.insert(own, e);
             }
         }
@@ -646,6 +689,42 @@ impl Workspace {
         self.score.draft.extend(events.iter().map(own));
         self.write_notes(events, false)
     }
+    /// Strike the selected notes, or all of them, the way the bar leans. Pressed again it leans
+    /// further, and then not at all.
+    fn score_feel(&mut self) -> V {
+        let few = !self.notes.selected.is_empty();
+        let own =
+            |e: &&V| e["type"] == "note" && (!few || self.notes.selected.contains(&id(&e["id"])));
+        let events: Vec<V> = rows(&self.score_clip()["midiEvents"])
+            .iter()
+            .filter(own)
+            .cloned()
+            .collect();
+        let bar = self.bar();
+        let lean = |e: &V, amount: f32| {
+            let at = n(&e["beat"]).rem_euclid(bar);
+            riffs::accent(at, at < 1e-3, amount)
+        };
+        let is = |amount: f32| {
+            let same = |e: &V| e["accent"].as_i64().unwrap_or(0) == lean(e, amount);
+            events.iter().all(same)
+        };
+        let [(light, _), (strong, _), _] = riffs::FEELS.map(|v| (v.1, v.0));
+        let (amount, said) = if is(light) {
+            (strong, "Strong accents on the beat.")
+        } else if is(strong) {
+            (0., "Every note is struck the same.")
+        } else {
+            (light, "Light accents on the beat.")
+        };
+        let mut events = events;
+        for e in &mut events {
+            e["accent"] = json!(lean(e, amount));
+            self.score.draft.insert(id(&e["id"]), e.clone());
+        }
+        self.score.note = said.into();
+        self.write_notes(events, false)
+    }
     pub(super) fn score_action(&mut self, what: &str) -> V {
         self.rebuild = true;
         self.score.note.clear();
@@ -682,6 +761,8 @@ impl Workspace {
             "scoreFit" => self.score.view = None,
             "scoreDeal" => return self.score_deal(false),
             "scoreKin" => return self.score_deal(true),
+            "scoreAccents" => self.score.accents = !self.score.accents,
+            "scoreFeel" => return self.score_feel(),
             _ => {}
         }
         V::Null
@@ -742,10 +823,21 @@ impl Workspace {
         if let Some(m) = one.and_then(|k| marks.iter().find(|m| m.id == k)) {
             let sound = self.score_stone(m).map(|i| self.stones.said(i));
             let sound = sound.unwrap_or_else(|| format!("{}  no sound", m.velocity));
-            return format!("{sound}  \u{00b7}  {}", sampler::note(m.key));
+            let force = match m.accent {
+                0 => String::new(),
+                v => format!(
+                    "  \u{00b7}  {} {}%",
+                    if v < 0 { "Soft" } else { "Hard" },
+                    share(v)
+                ),
+            };
+            return format!("{sound}  \u{00b7}  {}{force}", sampler::note(m.key));
         }
         match few {
             0 if marks.is_empty() => "Double-click to add a note with the picked sound".into(),
+            0 if self.score.accents => {
+                "Drag a bar up to strike its note harder, down for softer".into()
+            }
             0 => format!(
                 "{} notes  \u{00b7}  Turn the wheel over one to change its sound",
                 marks.len()
@@ -783,15 +875,24 @@ impl Workspace {
         b.add("scoreNext", "forge", (x + 30, y, 26, h), ">", "");
         let mut r = x + w;
         let grid = format!("Grid {}", self.score_grid().0);
+        let accents = self.score.accents;
         for (name, label, wide) in [
             ("scoreGrid", grid.as_str(), 74),
             ("scoreFit", "Fit", 38 * i32::from(self.score.view.is_some())),
-            ("scoreKin", "Same family", 84),
-            ("scoreDeal", "Shuffle sounds", 100),
+            ("scoreKin", "Same family", if accents { 0 } else { 84 }),
+            ("scoreDeal", "Shuffle sounds", if accents { 0 } else { 100 }),
+            (
+                "scoreFeel",
+                "Accent the beat",
+                if accents { 104 } else { 0 },
+            ),
+            ("scoreAccents", "Accents", 62),
         ] {
             if wide > 0 {
                 r -= wide;
-                let on = if name == "scoreDeal" { " on" } else { "" };
+                let lit =
+                    matches!(name, "scoreDeal" | "scoreFeel") || name == "scoreAccents" && accents;
+                let on = if lit { " on" } else { "" };
                 let class = format!("forge{on}");
                 b.add(name, &class, (r, y, wide, h), label, &size);
                 r -= 5;
@@ -824,7 +925,12 @@ impl Workspace {
                 b.add("", "nohit forgeText", area, &sampler::note(key), &look);
             }
         }
-        for (text, at) in [("127", 0), ("1", a.lane.3 - 12)] {
+        let ends = if accents {
+            [("hard", 0), ("soft", a.lane.3 - 12)]
+        } else {
+            [("127", 0), ("1", a.lane.3 - 12)]
+        };
+        for (text, at) in ends {
             let area = (x, a.lane.1 + at, KEYS - 6, 12);
             b.add(
                 "",
@@ -879,7 +985,12 @@ impl Workspace {
             };
             let left = (l as i32 - 9).clamp(0, a.lane.2 - 26);
             let area = (a.lane.0 + left, a.lane.1 - 16, 26, 15);
-            b.add("", "nohit forgeText", area, &m.velocity.to_string(), &look);
+            let text = match self.score_dose() {
+                Dose::Velocity => m.velocity.to_string(),
+                Dose::Accent if m.accent == 0 => String::new(),
+                Dose::Accent => format!("{:+}", m.accent.signum() * share(m.accent)),
+            };
+            b.add("", "nohit forgeText", area, &text, &look);
         }
     }
     /// The roll and the velocity lane as one picture.
@@ -913,11 +1024,25 @@ impl Workspace {
                     chosen: chosen(m),
                 };
                 let middle = t + high / 2.;
-                let place = (l + 0.5, (l + wide - 1.).max(l + 2.), middle, high - 1.);
+                // A soft note is a thinner ingot, a hard one has a white edge.
+                let thick = (high - 1.) * (1. + 0.6 * (m.accent as f32 / 64.).min(0.));
+                let place = (l + 0.5, (l + wide - 1.).max(l + 2.), middle, thick);
                 forge::ingot(c, &ingot, place, near(m), a.roll.3);
-                let level = m.velocity as f32 / 127.;
+                if m.accent > 0 {
+                    let edge = (l, l + wide, middle - thick / 2.);
+                    forge::struck(c, edge, m.accent as f32 / 63., a.roll.3);
+                }
                 let hot = chosen(m) || near(m);
-                forge::bar(c, (l, wide), (lane, h), (level, ingot.ink), hot);
+                let force = match m.accent {
+                    v if v < 0 => v as f32 / 64.,
+                    v => v as f32 / 63.,
+                };
+                if self.score.accents {
+                    forge::lever(c, (l, wide), (lane, h), (force, ingot.ink), hot);
+                } else {
+                    let level = m.velocity as f32 / 127.;
+                    forge::bar(c, (l, wide), (lane, h), (level, ingot.ink), hot);
+                }
             }
         })
     }

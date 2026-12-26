@@ -614,7 +614,7 @@ std::vector<MidiEventDto> makeMidiEventDtos(const ClipInfo& clip) {
 
     for (const auto& note : clip.midiNotes)
         result.push_back({note.id, "note", note.noteNumber, note.velocity, 0, 0, note.startBeat,
-                          note.lengthBeats, note.keyswitch});
+                          note.lengthBeats, note.keyswitch, noteAccent(note)});
     for (const auto& cc : clip.midiCCData)
         result.push_back({cc.id, "controlChange", 0, 0, cc.controller, cc.value, cc.beatPosition});
     for (const auto& bend : clip.midiPitchBendData)

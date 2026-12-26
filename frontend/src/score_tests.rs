@@ -284,3 +284,50 @@ fn real_clip_and_parts_can_be_looked_at() {
         check_frame(&mut a, &format!("{name}Hover"));
     }
 }
+
+fn accents(v: &V) -> Vec<i64> {
+    let list = rows(&v["args"]["events"]).iter();
+    list.map(|e| e["accent"].as_i64().unwrap_or(0)).collect()
+}
+#[test]
+fn accents_are_drawn_turned_and_laid_on_the_beat() {
+    let wav = recording("accent");
+    let mut a = page(monolith(&wav), &[3, 9, 9, 14, 20, 3, 9, 14], 1280, 760);
+    settle(&mut a);
+    // Alt and the wheel leave the sound alone and write one edit.
+    let (x, y) = spot(&mut a, 2);
+    for _ in 0..3 {
+        a.event(json!({"kind":"wheel","x":x,"y":y,"dy":0.2,"alt":true}));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let edit = a.event(json!({"kind":"tick","transport":{"positionBeats":1.0}}));
+    assert_eq!(edit["op"], "clips.updateMidiEvents");
+    assert_eq!((accents(&edit), velocity(&edit, 0)), (vec![12], 9));
+    a.notes.turn = None;
+
+    click(&mut a, "scoreAccents");
+    let (l, t, _, h) = a.area("clipLane").unwrap();
+    let soft = press(&mut a, (l + 2, t + 40), (l + 2, t + h - 2));
+    assert!(accents(&soft)[0] <= -60 && velocity(&soft, 0) == 3);
+    a.score_reset();
+    let hard = press(&mut a, (l + 2, t + 60), (l + 2, t + 18));
+    assert!(accents(&hard)[0] >= 60);
+    a.score_reset();
+    a.event(json!({"kind":"key","key":"escape"}));
+
+    let light = accents(&click(&mut a, "scoreFeel"));
+    assert_eq!(light.len(), 8);
+    assert!(light[0] > light[1] && light[1] > 0);
+    // Once the project shows them, the next press leans further.
+    for (i, v) in light.iter().enumerate() {
+        let clips = a.model["clips"].as_array_mut().unwrap();
+        let clip = clips.iter_mut().find(|c| c["id"] == 90).unwrap();
+        clip["midiEvents"][i]["accent"] = json!(v);
+    }
+    a.score_reset();
+    a.event(json!({"kind":"refresh"}));
+    check_frame(&mut a, "MonolithAccents");
+    let strong = accents(&click(&mut a, "scoreFeel"));
+    assert!(strong[0] > light[0]);
+    std::fs::remove_file(wav).unwrap();
+}

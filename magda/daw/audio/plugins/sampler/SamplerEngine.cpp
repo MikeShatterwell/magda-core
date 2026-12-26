@@ -193,6 +193,19 @@ void SamplerEngine::publishZones() {
             zone.audio = audioFor(settings.source);
             if (zone.audio != nullptr)
                 stillUsed[settings.source] = loaded_[settings.source];
+            zone.recording = zone.audio != nullptr && isRecording(settings.source);
+            for (int number = 2; zone.recording && number <= kMostTakes; ++number) {
+                const auto file = recordingTake(settings.source, number);
+                const auto path = file.getFullPathName();
+                const auto take = file.existsAsFile() ? audioFor(path) : nullptr;
+                // The markers are the first take's, so another length or rate would misread them.
+                if (take == nullptr || take->sourceRate != zone.audio->sourceRate ||
+                    take->buffer.getNumSamples() != zone.audio->buffer.getNumSamples() ||
+                    take->buffer.getNumChannels() != zone.audio->buffer.getNumChannels())
+                    break;
+                stillUsed[path] = loaded_[path];
+                zone.takes.push_back(take);
+            }
         }
         map.zones.push_back(std::move(zone));
     }
