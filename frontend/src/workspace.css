@@ -337,6 +337,12 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .shopName { color:#f2e6d3; font-size:11px; font-weight:600; }
 .scoreName { font-size:10px; font-weight:700; color:#fff8ec; }
 #scoreNow { background:#ffecc8; box-shadow:0 0 8px 1px #ff8a4e; pointer-events:none; }
+.scoreKey { background:linear-gradient(90deg,#8f8478,#b5a999); border-bottom:1px solid #5c534b; border-radius:0 2px 2px 0; }
+.scoreBlack { background:linear-gradient(90deg,#0e0b0a,#2b2421); border-radius:0 2px 2px 0; }
+.scoreHeld { background:#ff7a3ca8; border-radius:0 2px 2px 0; }
+.scoreKeyName { justify-content:flex-end; font-weight:700; color:#1f1815; font-variant-numeric:tabular-nums; }
+.scoreRuler { background:#1c1715; border-bottom:1px solid #4a423e; }
+.scoreTick { background:#6b625a; }
 .scoreBox { background:#ff9a6224; border:1px solid #ffb27a; }
 .blendFind { border-radius:5px; background:#0f0c0b; border:1px solid #5a4d46; }
 .blendFind:hover, .blendFind.on { border-color:#ff8a4e; }

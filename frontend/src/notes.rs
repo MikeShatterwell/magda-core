@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 pub(super) struct NoteEditor {
     pub selected: BTreeSet<i64>,
     pub paste_at: Option<f64>,
-    clipboard: Vec<V>,
+    pub clipboard: Vec<V>,
     /// Events as a drag would leave them, and whether they are copies.
     pub draft: Option<(Vec<V>, bool)>,
     // An add returns the whole clip. Remember existing IDs to select only the
@@ -323,7 +323,7 @@ impl Workspace {
         self.rebuild = true;
     }
 }
-fn moved(
+pub(super) fn moved(
     mut events: Vec<V>,
     edge: i8,
     beats: f64,

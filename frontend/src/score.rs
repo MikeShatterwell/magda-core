@@ -5,6 +5,7 @@ use forge::Ingot;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
+    time::Instant,
 };
 use stones::{Bounds, css};
 use velocity::Dose;
@@ -20,47 +21,81 @@ const GRIDS: [(&str, f64); 7] = [
     ("1/32", 0.125),
     ("Off", 0.),
 ];
-const KEYS: i32 = 34;
+/// The keyboard beside the roll, with the gap after it.
+pub(super) const KEYS: i32 = 46;
 
 /// What the pressed mouse is changing.
-enum Grab {
-    /// Notes as they were, the one pressed, and whether its end is held.
-    Notes(Vec<V>, i64, bool),
+pub(super) enum Grab {
+    Notes(Held),
     /// Velocities or accents as they were. A lone note lets the stroke run over its neighbours.
     Levels(Vec<V>, i64, f64),
-    Box(BTreeSet<i64>),
+    /// The selection before, and the beat and height in keys where the box began.
+    Box(BTreeSet<i64>, (f64, f64)),
+    /// A new note, which is `fresh`.
+    Draw,
+    /// Where the right button last rubbed notes out.
+    Erase((f64, f64)),
+    /// A key held on the keyboard.
+    Key(i64),
+    /// The beat of the clip to play from.
+    Seek(f64),
+}
+/// Notes in hand.
+pub(super) struct Held {
+    base: Vec<V>,
+    /// The one pressed.
+    note: i64,
+    /// The end that is held, or 0 for the whole note.
+    pub edge: i8,
+    copy: bool,
+    /// The beat and key that were pressed.
+    from: (f64, i64),
 }
 #[derive(Default)]
 pub(super) struct Score {
     pub open: bool,
     /// Steps on from the usual sixteenth grid.
-    grid: usize,
+    pub grid: usize,
+    /// A press on an empty place selects instead of adding a note.
+    pub picks: bool,
     /// The lane shows how hard notes are struck instead of which sound they play.
-    accents: bool,
+    pub accents: bool,
     /// The first beat on show and how many, or nothing for the whole clip.
-    view: Option<(f64, f64)>,
-    /// The clip `view` was set for.
-    clip: i64,
-    grab: Option<Grab>,
+    pub view: Option<(f64, f64)>,
+    /// The clip `view` and `range` were set for.
+    pub clip: i64,
+    pub grab: Option<Grab>,
     /// Edited notes by id, drawn until the project shows them.
-    draft: BTreeMap<i64, V>,
-    /// The pitches on show, which stay put during a drag.
-    range: Option<(i64, i64)>,
+    pub draft: BTreeMap<i64, V>,
+    /// New notes and removed ones, until the project shows that too.
+    pub fresh: Vec<V>,
+    pub gone: BTreeSet<i64>,
+    /// The pitches on show, once anything has been pressed or scrolled.
+    pub range: Option<(i64, i64)>,
     pub near: Option<i64>,
+    /// The key the pointer is level with.
+    pub over: Option<i64>,
     frame: Option<Bounds>,
     dice: Option<riffs::Dice>,
-    note: String,
+    pub note: String,
+    /// When a drag past the edge last scrolled.
+    pub rolled: Option<Instant>,
+    /// Switch the loop on once its new range is in.
+    pub looping: bool,
 }
-struct Areas {
-    head: Bounds,
-    roll: Bounds,
-    lane: Bounds,
+pub(super) struct Areas {
+    pub head: Bounds,
+    /// Where the second row of buttons is, when there is one.
+    pub more: Option<i32>,
+    pub ruler: Bounds,
+    pub roll: Bounds,
+    pub lane: Bounds,
 }
-struct Mark {
-    id: i64,
-    beat: f64,
-    long: f64,
-    key: i64,
+pub(super) struct Mark {
+    pub id: i64,
+    pub beat: f64,
+    pub long: f64,
+    pub key: i64,
     velocity: i64,
     accent: i64,
 }
@@ -83,7 +118,7 @@ impl Workspace {
         self.score.open && self.stone_shown()
     }
     /// The clip on this page, or nothing when the selected one plays another track.
-    fn score_clip(&self) -> &V {
+    pub(super) fn score_clip(&self) -> &V {
         let c = self.clip();
         if c["type"] == "midi" && c["trackId"] == *self.stone_track() {
             c
@@ -92,7 +127,7 @@ impl Workspace {
         }
     }
     /// The MIDI clips on the instrument's track, in the order they play.
-    fn score_clips(&self) -> Vec<&V> {
+    pub(super) fn score_clips(&self) -> Vec<&V> {
         let track = self.stone_track();
         let own = |c: &&V| c["trackId"] == *track && c["type"] == "midi";
         let mut list: Vec<_> = rows(&self.model["clips"]).iter().filter(own).collect();
@@ -103,20 +138,30 @@ impl Workspace {
         });
         list
     }
-    fn score_areas(&self) -> Areas {
+    pub(super) fn score_areas(&self) -> Areas {
         let (x, y, w, h) = self.stone_layout().left;
-        let lane = (h * 27 / 100).clamp(42, 118);
-        let top = y + 42;
-        let roll = (y + h - 12 - lane - 17 - top).max(20);
+        // The lane and the ruler go first where there is little room.
+        let two = w < 1220 && h >= 300;
+        let lane = if h < 170 {
+            0
+        } else {
+            (h * 24 / 100).clamp(40, 118)
+        };
+        let gap = if lane > 0 { 17 } else { 0 };
+        let ruler = if h < 200 { 0 } else { 16 };
+        let top = y + 40 + ruler + if two { 28 } else { 0 };
+        let roll = (y + h - 10 - lane - gap - top).max(20);
         let (l, wide) = (x + 12 + KEYS, w - 24 - KEYS);
         Areas {
             head: (x + 12, y + 9, w - 24, 24),
+            more: two.then_some(y + 37),
+            ruler: (l, top - ruler, wide, ruler),
             roll: (l, top, wide, roll),
-            lane: (l, top + roll + 17, wide, lane),
+            lane: (l, top + roll + gap, wide, lane),
         }
     }
     /// The first beat on show and how many.
-    fn score_view(&self) -> (f64, f64) {
+    pub(super) fn score_view(&self) -> (f64, f64) {
         let long = n(&self.score_clip()["lengthBeats"]).max(0.25);
         match self.score.view.filter(|_| self.score.clip == self.clip) {
             Some((from, span)) => {
@@ -126,18 +171,18 @@ impl Workspace {
             None => (0., long),
         }
     }
-    fn score_x(&self, beat: f64) -> f64 {
+    pub(super) fn score_x(&self, beat: f64) -> f64 {
         let ((from, span), a) = (self.score_view(), self.score_areas());
         f64::from(a.roll.0) + (beat - from) / span * f64::from(a.roll.2)
     }
-    fn score_beat(&self, x: f64) -> f64 {
+    pub(super) fn score_beat(&self, x: f64) -> f64 {
         let ((from, span), a) = (self.score_view(), self.score_areas());
         from + (x - f64::from(a.roll.0)) / f64::from(a.roll.2) * span
     }
-    fn score_grid(&self) -> (&'static str, f64) {
+    pub(super) fn score_grid(&self) -> (&'static str, f64) {
         GRIDS[(self.score.grid + 3) % GRIDS.len()]
     }
-    fn score_snap(&self, beat: f64) -> f64 {
+    pub(super) fn score_snap(&self, beat: f64) -> f64 {
         let step = self.score_grid().1;
         if step > 0. && !self.notes.free {
             (beat / step).round() * step
@@ -145,10 +190,10 @@ impl Workspace {
             beat
         }
     }
-    fn score_marks(&self) -> Vec<Mark> {
+    pub(super) fn score_marks(&self) -> Vec<Mark> {
         let events = rows(&self.score_clip()["midiEvents"]).iter();
         events
-            .filter(|e| e["type"] == "note")
+            .filter(|e| e["type"] == "note" && !self.score.gone.contains(&id(&e["id"])))
             .map(|e| {
                 let own = id(&e["id"]);
                 let draft = self.score.draft.get(&own);
@@ -168,20 +213,30 @@ impl Workspace {
                     },
                 }
             })
+            .chain(self.score.fresh.iter().enumerate().map(|(i, v)| Mark {
+                // New notes have no number yet, and nothing can take hold of them.
+                id: -1 - i as i64,
+                beat: n(&v["beat"]),
+                long: n(&v["lengthBeats"]),
+                key: id(&v["note"]),
+                velocity: id(&v["velocity"]),
+                accent: v["accent"].as_i64().unwrap_or(0),
+            }))
             .collect()
     }
-    /// The lowest and highest key on show, never fewer than eleven.
-    fn score_range(&self, marks: &[Mark]) -> (i64, i64) {
-        if let Some(range) = self.score.range {
-            return range;
-        }
-        let zones = self.stone_device().map(|(_, d)| &d["monolith"]["zones"]);
-        let root = zones.map_or(60, |z| id(&z[0][1]));
-        let low = marks.iter().map(|m| m.key).min().unwrap_or(root) - 2;
-        let high = marks.iter().map(|m| m.key).max().unwrap_or(root) + 2;
-        let more = (11 - (high - low + 1)).max(0);
-        let low = (low - more / 3).clamp(0, 117);
-        (low, (high + more - more / 3).clamp(low + 10, 127))
+    /// The lowest and highest key on show: as many as fit well, or every note's until scrolled.
+    pub(super) fn score_range(&self, marks: &[Mark]) -> (i64, i64) {
+        let kept = self.score.range.filter(|_| self.score.clip == self.clip);
+        kept.unwrap_or_else(|| {
+            let zones = self.stone_device().map(|(_, d)| &d["monolith"]["zones"]);
+            let root = zones.map_or(60, |z| id(&z[0][1]));
+            let low = marks.iter().map(|m| m.key).min().unwrap_or(root) - 2;
+            let high = marks.iter().map(|m| m.key).max().unwrap_or(root) + 2;
+            let fits = i64::from(self.score_areas().roll.3 / 17).clamp(5, 25);
+            let count = fits.max(high - low + 1).min(128);
+            let low = (low - (count - (high - low + 1)) / 2).clamp(0, 128 - count);
+            (low, low + count - 1)
+        })
     }
     /// Where a note lies in the roll, relative to it.
     fn score_place(&self, m: &Mark, (low, high): (i64, i64)) -> (f32, f32, f32, f32) {
@@ -202,7 +257,7 @@ impl Workspace {
         st.by_velocity.get(v).copied().flatten().map(|v| v.0)
     }
     /// The note at a point of the roll.
-    fn score_hit(&self, x: f64, y: f64) -> Option<i64> {
+    pub(super) fn score_hit(&self, x: f64, y: f64) -> Option<i64> {
         let a = self.score_areas().roll;
         let marks = self.score_marks();
         let range = self.score_range(&marks);
@@ -211,7 +266,8 @@ impl Workspace {
             let (l, t, w, h) = self.score_place(m, range);
             x >= l - 2. && x <= l + w.max(7.) && y >= t && y < t + h
         };
-        marks.iter().rev().find(on).map(|m| m.id)
+        let own = marks.iter().rev().filter(|m| m.id >= 0);
+        own.into_iter().find(on).map(|m| m.id)
     }
     fn score_dose(&self) -> Dose {
         if self.score.accents {
@@ -233,7 +289,8 @@ impl Workspace {
                 ((far / 3.) as i64, free, (m.dose(what) - aim).abs())
             })
         };
-        let found = marks.iter().filter_map(|m| Some((near(m)?, m.id)));
+        let own = marks.iter().filter(|m| m.id >= 0);
+        let found = own.filter_map(|m| Some((near(m)?, m.id)));
         found.min().map(|v| v.1)
     }
     fn score_level(&self, y: f64) -> i64 {
@@ -248,7 +305,7 @@ impl Workspace {
             Dose::Accent => (level - 64).clamp(low, high),
         }
     }
-    fn score_under(&self, x: f64, y: f64) -> Option<i64> {
+    pub(super) fn score_under(&self, x: f64, y: f64) -> Option<i64> {
         match self.target(x, y).as_str() {
             "clipRoll" => self.score_hit(x, y),
             "clipLane" => self.score_bar(x, y),
@@ -256,7 +313,7 @@ impl Workspace {
         }
     }
     /// Show the sound of a note, and play it while the song rests.
-    fn score_hear(&mut self, k: i64) {
+    pub(super) fn score_hear(&mut self, k: i64) {
         let mark = self.score_marks().into_iter().find(|m| m.id == k);
         if let Some(i) = mark.and_then(|m| self.score_stone(&m)) {
             if yes(&self.transport["playing"]) {
@@ -282,6 +339,12 @@ impl Workspace {
             .and_then(|(x, y)| self.score_under(x, y));
         self.rebuild |= near != self.score.near;
         self.score.near = near;
+        let level = at.filter(|(x, y)| {
+            self.score_shown() && matches!(self.target(*x, *y).as_str(), "clipRoll" | "clipKeys")
+        });
+        let over = level.map(|(_, y)| self.score_pitch(y));
+        self.rebuild |= over != self.score.over;
+        self.score.over = over;
     }
     /// The pressed stone goes to the selected notes.
     pub(super) fn score_give(&mut self, i: usize) {
@@ -303,7 +366,7 @@ impl Workspace {
         }
     }
     /// Take the selected notes, or one, `by` sounds along.
-    fn score_turn(&mut self, k: i64, by: i64) -> V {
+    pub(super) fn score_turn(&mut self, k: i64, by: i64) -> V {
         let Some(m) = self.score_marks().into_iter().find(|m| m.id == k) else {
             return V::Null;
         };
@@ -329,23 +392,47 @@ impl Workspace {
     }
     /// The wheel changes the sound of the note under it, or of the selected notes over the wall.
     /// With Alt, or while the lane shows accents, it changes how hard the note is struck.
-    /// Elsewhere it moves along the clip, and zooms with Ctrl.
+    /// On an empty place it goes up and down the keys, or along the clip with Shift. Ctrl zooms the
+    /// time, or the keys when it is over the keyboard.
     pub(super) fn score_wheel(&mut self, e: &V) -> Option<V> {
         if !self.score_shown() || self.score_clip().is_null() {
             return None;
         }
         let (x, y) = (n(&e["x"]), n(&e["y"]));
         let target = self.target(x, y);
-        let own = matches!(target.as_str(), "clipRoll" | "clipLane");
+        let own = matches!(
+            target.as_str(),
+            "clipRoll" | "clipLane" | "clipKeys" | "clipRuler"
+        );
+        match target.as_str() {
+            "scoreGrid" => {
+                let next = self.score.grid as i64 - self.wheel_steps(e);
+                self.score.grid = next.rem_euclid(GRIDS.len() as i64) as usize;
+                self.rebuild = true;
+                return Some(V::Null);
+            }
+            "scoreMore" | "scoreLess" => {
+                return Some(match self.wheel_steps(e) {
+                    0 => V::Null,
+                    by => self.score_resize(by.signum()),
+                });
+            }
+            _ => {}
+        }
+        if own {
+            self.score_hold();
+        }
         if yes(&e["ctrl"]) {
-            if own {
+            if target == "clipKeys" {
+                let by = self.wheel_steps(e);
+                self.score_zoom_keys(y, -by * 2);
+            } else if own {
                 let long = n(&self.score_clip()["lengthBeats"]);
                 let (from, span) = self.score_view();
                 let at = self.score_beat(x).clamp(from, from + span);
                 let next = (span * 2f64.powf(-n(&e["dy"]) * 1.5)).clamp(1f64.min(long), long);
                 let from = at - (at - from) / span * next;
                 self.score.view = (next < long - 1e-6).then_some((from, next));
-                self.score.clip = self.clip;
                 self.rebuild = true;
             }
             return Some(V::Null);
@@ -366,7 +453,11 @@ impl Workspace {
         if !own {
             return None;
         }
-        if self.score.view.is_some() {
+        let up = matches!(target.as_str(), "clipRoll" | "clipKeys");
+        if up && !yes(&e["shift"]) && n(&e["dy"]) != 0. {
+            let by = self.wheel_steps(e) * 2;
+            self.score_scroll(by);
+        } else if self.score.view.is_some() {
             let (from, span) = self.score_view();
             let d = if n(&e["dy"]) != 0. {
                 &e["dy"]
@@ -384,62 +475,108 @@ impl Workspace {
         let Some(target) = self.press.as_ref().map(|p| p.target.clone()) else {
             return;
         };
-        if !self.score_shown() || !matches!(target.as_str(), "clipRoll" | "clipLane") {
+        if !self.score_shown() || !target.starts_with("clip") || self.score_clip().is_null() {
             return;
         }
         self.score.note.clear();
+        self.score_hold();
         self.score.range = Some(self.score_range(&self.score_marks()));
         self.rebuild = true;
         let more = yes(&e["ctrl"]) || yes(&e["shift"]);
-        if target == "clipLane" {
-            if let Some(k) = self.score_bar(x, y) {
-                self.notes.select(k, false, true);
-                self.score.grab = Some(Grab::Levels(self.selected_events(), k, x));
+        self.notes.free = false;
+        match target.as_str() {
+            "clipKeys" => {
+                self.score.grab = Some(Grab::Key(self.score_pitch(y)));
+                return;
             }
-            return;
+            "clipRuler" => {
+                self.score.grab = Some(Grab::Seek(self.score_spot(x)));
+                return;
+            }
+            "clipLane" => {
+                if let Some(k) = self.score_bar(x, y) {
+                    self.notes.select(k, false, true);
+                    self.score.grab = Some(Grab::Levels(self.selected_events(), k, x));
+                }
+                return;
+            }
+            _ => {}
         }
         let Some(k) = self.score_hit(x, y) else {
             if !more {
                 self.notes.selected.clear();
             }
-            self.score.grab = Some(Grab::Box(self.notes.selected.clone()));
+            self.score.grab = if self.score.picks || more {
+                let from = (self.score_beat(x), self.score_height(y));
+                Some(Grab::Box(self.notes.selected.clone(), from))
+            } else {
+                let event = self.score_event(x, y);
+                self.score.fresh.extend(event);
+                (!self.score.fresh.is_empty()).then_some(Grab::Draw)
+            };
             return;
         };
         self.notes.select(k, more, true);
         if !self.notes.selected.contains(&k) {
             return;
         }
+        // The next note drawn is like this one.
+        self.take_note(k);
         self.score_hear(k);
+        let edge = self.score_edge(k, x);
+        self.score.grab = Some(Grab::Notes(Held {
+            base: self.selected_events(),
+            note: k,
+            edge,
+            copy: yes(&e["alt"]) && edge == 0,
+            from: (self.score_beat(x), self.score_pitch(y)),
+        }));
+    }
+    /// Which end of a note is under the pointer, or 0 for its middle.
+    pub(super) fn score_edge(&self, k: i64, x: f64) -> i8 {
         let e = find(&self.score_clip()["midiEvents"], k);
         let from = self.score_x(n(&e["beat"]));
         let to = self.score_x(n(&e["beat"]) + n(&e["lengthBeats"]));
-        let end = to - x < ((to - from) * 0.3).min(8.);
-        self.score.grab = Some(Grab::Notes(self.selected_events(), k, end));
+        let grip = ((to - from) * 0.3).min(8.);
+        if to - x < grip {
+            1
+        } else if x - from < grip && to - from >= 14. {
+            -1
+        } else {
+            0
+        }
     }
     pub(super) fn score_drag(&mut self, x: f64, y: f64) -> bool {
         let Some(p) = self.press.as_ref().filter(|_| self.score_shown()) else {
             return false;
         };
-        let (px, py, far) = (p.x, p.y, (x - p.x).hypot(y - p.y) > 3.);
+        let (px, far) = (p.x, (x - p.x).hypot(y - p.y) > 3.);
         let Some(mut grab) = self.score.grab.take() else {
             return false;
         };
-        if far {
-            match &mut grab {
-                Grab::Box(kept) => self.score_box(kept, (px, py), (x, y)),
-                Grab::Levels(base, k, last) => {
-                    self.score_levels(base, *k, (*last, x), y);
-                    *last = x;
-                }
-                Grab::Notes(base, k, end) => self.score_shift(base, *k, *end, (x - px, y - py)),
+        match &mut grab {
+            Grab::Key(k) => *k = self.score_pitch(y),
+            Grab::Seek(beat) => *beat = self.score_spot(x),
+            Grab::Erase(last) => {
+                self.score_rub(*last, (x, y));
+                *last = (x, y);
             }
+            Grab::Draw if (x - px).abs() > 6. => self.score_stretch(x),
+            Grab::Box(kept, from) if far => self.score_box(kept, *from, (x, y)),
+            Grab::Levels(base, k, last) if far => {
+                self.score_levels(base, *k, (*last, x), y);
+                *last = x;
+            }
+            Grab::Notes(held) if far => self.score_shift(held, (x, y)),
+            _ => {}
         }
         self.score.grab = Some(grab);
         self.rebuild = true;
         true
     }
-    fn score_box(&mut self, kept: &BTreeSet<i64>, p: (f64, f64), q: (f64, f64)) {
+    fn score_box(&mut self, kept: &BTreeSet<i64>, from: (f64, f64), q: (f64, f64)) {
         let a = self.score_areas().roll;
+        let p = (self.score_x(from.0), self.score_y(from.1));
         let ((l, r), (t, f)) = ((p.0.min(q.0), p.0.max(q.0)), (p.1.min(q.1), p.1.max(q.1)));
         let marks = self.score_marks();
         let range = self.score_range(&marks);
@@ -447,7 +584,7 @@ impl Workspace {
         for m in &marks {
             let (ml, mt, mw, mh) = self.score_place(m, range);
             let (ml, mt) = (f64::from(ml) + a.0 as f64, f64::from(mt) + a.1 as f64);
-            if ml < r && ml + f64::from(mw) > l && mt < f && mt + f64::from(mh) > t {
+            if m.id >= 0 && ml < r && ml + f64::from(mw) > l && mt < f && mt + f64::from(mh) > t {
                 self.notes.selected.insert(m.id);
             }
         }
@@ -487,51 +624,75 @@ impl Workspace {
     fn score_near_x(&self, k: i64) -> f64 {
         self.score_x(n(&find(&self.score_clip()["midiEvents"], k)["beat"]))
     }
-    fn score_shift(&mut self, base: &[V], k: i64, end: bool, (dx, dy): (f64, f64)) {
-        let Some(held) = base.iter().find(|e| id(&e["id"]) == k) else {
+    fn score_shift(&mut self, held: &Held, (x, y): (f64, f64)) {
+        let Some(own) = held.base.iter().find(|e| id(&e["id"]) == held.note) else {
             return;
         };
-        let long = n(&self.score_clip()["lengthBeats"]);
-        let a = self.score_areas().roll;
-        let by = dx / f64::from(a.2) * self.score_view().1;
-        let edge = n(&held["beat"]) + if end { n(&held["lengthBeats"]) } else { 0. };
-        let mut by = self.score_snap(edge + by) - edge;
-        let range = self.score_range(&[]);
-        let row = f64::from(a.3) / (range.1 - range.0 + 1) as f64;
-        let mut rise = (-dy / row).round() as i64;
-        for e in base {
-            let (at, span, key) = (n(&e["beat"]), n(&e["lengthBeats"]), id(&e["note"]));
-            by = by.max(if end { 0.05 - span } else { -at });
-            by = by.min(long - at - span);
-            rise = rise.clamp(-key, 127 - key);
+        let limit = n(&self.score_clip()["lengthBeats"]);
+        let (start, long) = (n(&own["beat"]), n(&own["lengthBeats"]));
+        let was = start + if held.edge == 1 { long } else { 0. };
+        let mut at = self.score_snap(was + self.score_beat(x) - held.from.0);
+        // A trimmed note keeps a step of the grid, unless it was shorter.
+        let least = self.score_grid().1.min(long);
+        match held.edge {
+            1 => at = at.max(start + least),
+            -1 => at = at.min(start + long - least),
+            _ => {}
         }
-        for e in base {
-            let mut e = e.clone();
-            if end {
-                e["lengthBeats"] = json!(n(&e["lengthBeats"]) + by);
-            } else {
-                e["beat"] = json!((n(&e["beat"]) + by).max(0.));
-                e["note"] = json!(id(&e["note"]) + rise);
-            }
-            self.score.draft.insert(id(&e["id"]), e);
+        let keys = held.base.iter().map(|e| id(&e["note"]));
+        let (low, high) = (keys.clone().min(), keys.max());
+        let rise = self.score_pitch(y) - held.from.1;
+        let rise = rise.clamp(-low.unwrap_or(0), 127 - high.unwrap_or(127));
+        let shift = |k: i64| if held.edge == 0 { k + rise } else { k };
+        let base = held.base.clone();
+        let events = notes::moved(base, held.edge, at - was, shift, None, limit);
+        if !held.copy {
+            let own = |e: V| (id(&e["id"]), e);
+            self.score.draft = events.into_iter().map(own).collect();
+        } else if events != held.base {
+            self.score.fresh = events;
+        } else {
+            self.score.fresh.clear();
         }
     }
     /// Finish the press on this page as one edit.
     pub(super) fn score_up(&mut self, p: &Press) -> Option<V> {
         if !self.score_shown()
-            || !matches!(p.target.as_str(), "clipRoll" | "clipLane" | "stoneWall")
+            || !matches!(
+                p.target.as_str(),
+                "clipRoll" | "clipLane" | "clipKeys" | "clipRuler" | "stoneWall"
+            )
         {
             return None;
         }
         let grab = self.score.grab.take();
-        self.score.range = None;
         self.score.frame = None;
         self.rebuild = true;
-        if let Some(Grab::Box(_)) = grab
-            && p.clicks >= 2
-            && self.notes.selected.is_empty()
-        {
-            return Some(self.score_add(p.x, p.y));
+        match &grab {
+            Some(Grab::Key(_)) => return Some(V::Null),
+            Some(Grab::Seek(beat)) => return Some(self.score_seek(*beat)),
+            Some(Grab::Erase(_)) => {
+                self.notes.selected = &self.notes.selected - &self.score.gone;
+                return Some(self.delete_notes(self.score.gone.clone()));
+            }
+            Some(Grab::Box(..)) if p.clicks >= 2 && self.notes.selected.is_empty() => {
+                let event = self.score_event(p.x, p.y);
+                self.score.fresh.extend(event);
+            }
+            _ => {}
+        }
+        if !self.score.fresh.is_empty() {
+            let drawn = matches!(grab, Some(Grab::Draw));
+            let reply = self.write_notes(self.score.fresh.clone(), true);
+            if drawn {
+                self.notes.length = self.score.fresh[0]["lengthBeats"].as_f64();
+                // A stone pressed next is for the next note, so this one is not selected.
+                self.notes.give_up();
+            }
+            if reply.is_null() {
+                self.score.fresh.clear();
+            }
+            return Some(reply);
         }
         let changed: Vec<_> = self
             .score
@@ -543,7 +704,10 @@ impl Workspace {
         if changed.is_empty() {
             return Some(V::Null);
         }
-        if let Some(Grab::Notes(_, k, _) | Grab::Levels(_, k, _)) = grab {
+        if let Some(Grab::Notes(Held { note: k, .. }) | Grab::Levels(_, k, _)) = grab {
+            if let Some(e) = self.score.draft.get(&k) {
+                self.notes.length = e["lengthBeats"].as_f64();
+            }
             self.score_hear(k);
         }
         Some(self.write_notes(changed, false))
@@ -551,98 +715,10 @@ impl Workspace {
     /// Forget edits that were not taken, or that the project now shows.
     pub(super) fn score_reset(&mut self) {
         self.score.draft.clear();
+        self.score.fresh.clear();
+        self.score.gone.clear();
         self.score.grab = None;
-        self.score.range = None;
         self.score.frame = None;
-    }
-    /// Put a note with the picked sound where the pointer is.
-    fn score_add(&mut self, x: f64, y: f64) -> V {
-        let a = self.score_areas().roll;
-        let range = self.score_range(&self.score_marks());
-        let row = f64::from(a.3) / (range.1 - range.0 + 1) as f64;
-        let key = range.1 - ((y - f64::from(a.1)) / row) as i64;
-        let step = self.score_grid().1;
-        let (at, long) = (self.score_beat(x), n(&self.score_clip()["lengthBeats"]));
-        let at = if step > 0. {
-            (at / step + 1e-6).floor() * step
-        } else {
-            at
-        };
-        let stone = self.stones.list.get(self.stones.pick);
-        let velocity = stone.and_then(|s| s.note).map_or(100, |v| v.1);
-        let size = self.notes.length.unwrap_or(step.max(0.25)).min(long - at);
-        let event = json!({"type":"note","note":key.clamp(0,127),"velocity":velocity,"beat":at.max(0.),"lengthBeats":size});
-        self.write_notes(vec![event], true)
-    }
-    fn score_delete(&mut self, gone: Vec<i64>) -> V {
-        if gone.is_empty() {
-            return V::Null;
-        }
-        self.notes.selected.retain(|k| !gone.contains(k));
-        self.rebuild = true;
-        op(
-            "clips.deleteMidiEvents",
-            json!({"clipId":self.clip,"eventIds":gone}),
-        )
-    }
-    /// A right-click removes the note under it.
-    pub(super) fn score_erase(&mut self, x: f64, y: f64) -> Option<V> {
-        let shown = self.score_shown() && self.context.is_none() && self.editing.is_none();
-        let target = self.target(x, y);
-        if !shown || !matches!(target.as_str(), "clipRoll" | "clipLane") {
-            return None;
-        }
-        let gone = self.score_under(x, y).into_iter().collect();
-        Some(self.score_delete(gone))
-    }
-    pub(super) fn score_key(&mut self, e: &V, key: &str) -> Option<V> {
-        if !self.score_shown()
-            || self.editing.is_some()
-            || self.context.is_some()
-            || !self.route.is_null()
-            || self.press.is_some()
-            || self.score_clip().is_null()
-        {
-            return None;
-        }
-        let ctrl = yes(&e["ctrl"]);
-        let first = self.notes.selected.first().copied();
-        let (many, free) = (yes(&e["shift"]), !ctrl && self.nav.current.is_none());
-        let key = key.trim_start_matches("cursor ");
-        Some(match (key, first) {
-            ("a", _) if ctrl => {
-                self.notes.selected = self.score_marks().iter().map(|m| m.id).collect();
-                self.rebuild = true;
-                V::Null
-            }
-            ("escape", Some(_)) => {
-                self.notes.selected.clear();
-                self.rebuild = true;
-                V::Null
-            }
-            ("delete" | "backspace", Some(_)) => {
-                self.score_delete(self.notes.selected.iter().copied().collect())
-            }
-            ("left" | "right", Some(k)) if free => {
-                let by = if key == "left" { -1 } else { 1 };
-                self.score_turn(k, if many { by * 10 } else { by })
-            }
-            ("up" | "down", Some(k)) if free => {
-                let by = if key == "up" { 1 } else { -1 };
-                let mut events = self.selected_events();
-                for e in &mut events {
-                    e["note"] = json!(id(&e["note"]) + if many { by * 12 } else { by });
-                }
-                let reply = self.write_notes(events.clone(), false);
-                if reply["op"].is_string() {
-                    let own = |e: V| (id(&e["id"]), e);
-                    self.score.draft.extend(events.into_iter().map(own));
-                    self.score_hear(k);
-                }
-                reply
-            }
-            _ => return None,
-        })
     }
     /// Give the selected notes, or all of them, other sounds. Notes that shared one still do.
     fn score_deal(&mut self, family: bool) -> V {
@@ -758,7 +834,17 @@ impl Workspace {
                 }
             }
             "scoreGrid" => self.score.grid = (self.score.grid + 1) % GRIDS.len(),
-            "scoreFit" => self.score.view = None,
+            "scoreFit" => {
+                self.score.view = None;
+                self.score.range = None;
+            }
+            "scoreDraw" => self.score.picks = false,
+            "scorePick" => self.score.picks = true,
+            "scoreNew" => return self.score_new(),
+            "scoreLess" => return self.score_resize(-1),
+            "scoreMore" => return self.score_resize(1),
+            "scoreSnap" => return self.score_quantize(),
+            "scoreLoop" => return self.score_loop(),
             "scoreDeal" => return self.score_deal(false),
             "scoreKin" => return self.score_deal(true),
             "scoreAccents" => self.score.accents = !self.score.accents,
@@ -791,6 +877,7 @@ impl Workspace {
         if !self.score_shown() {
             return;
         }
+        self.score_follow();
         let style = self.score_line();
         if let Some(node) = self.doc.element_by_id("scoreNow") {
             self.dirty |= self.doc.set_attr(node, "style", Some(&style));
@@ -799,8 +886,11 @@ impl Workspace {
     /// The playhead's place over the roll, unseen while it is outside the clip.
     fn score_line(&self) -> String {
         let (a, c) = (self.score_areas(), self.score_clip());
-        let high = a.lane.1 + a.lane.3 - a.roll.1;
-        let beat = n(&self.transport["positionBeats"]) - n(&c["startBeat"]);
+        let high = a.lane.1 + a.lane.3 - a.ruler.1;
+        let beat = match self.score.grab {
+            Some(Grab::Seek(beat)) => beat,
+            _ => n(&self.transport["positionBeats"]) - n(&c["startBeat"]),
+        };
         let (from, span) = self.score_view();
         let seen = c["view"] != "session" && beat >= from && beat < from + span;
         let (x, look) = if seen {
@@ -808,7 +898,7 @@ impl Workspace {
         } else {
             (a.roll.0, ";opacity:0")
         };
-        let top = a.roll.1;
+        let top = a.ruler.1;
         format!("left:{x}px;top:{top}px;width:2px;height:{high}px{look}")
     }
     fn score_said(&self, marks: &[Mark]) -> String {
@@ -818,7 +908,8 @@ impl Workspace {
         let few = self.notes.selected.len();
         let one = self.score.near.or_else(|| {
             let own = self.notes.selected.first().copied();
-            own.filter(|_| few == 1)
+            let draws = !self.score.picks && self.score.over.is_some();
+            own.filter(|_| few == 1 && !draws)
         });
         if let Some(m) = one.and_then(|k| marks.iter().find(|m| m.id == k)) {
             let sound = self.score_stone(m).map(|i| self.stones.said(i));
@@ -834,9 +925,14 @@ impl Workspace {
             return format!("{sound}  \u{00b7}  {}{force}", sampler::note(m.key));
         }
         match few {
-            0 if marks.is_empty() => "Double-click to add a note with the picked sound".into(),
             0 if self.score.accents => {
                 "Drag a bar up to strike its note harder, down for softer".into()
+            }
+            0 if !self.score.picks => {
+                let sound = self.stones.said(self.stones.pick);
+                let key = self.score.over.map(sampler::note);
+                let key = key.map_or(String::new(), |k| format!("{k}  \u{00b7}  "));
+                format!("{key}Draws {sound}")
             }
             0 => format!(
                 "{} notes  \u{00b7}  Turn the wheel over one to change its sound",
@@ -852,14 +948,20 @@ impl Workspace {
             let text = "The selected clip plays another track.";
             (text, "scoreFind", "Show this track's clip")
         } else {
-            let text = "This track has no MIDI clip yet. Riffs can write one.";
+            let text = "This track has no MIDI clip yet. Draw one, or let Riffs write it.";
             (text, "riffOpen", "Open Riffs")
         };
         let look = "justify-content:center;font-size:14px";
-        let area = (x, middle - 40, w, 24);
-        b.add("", "stoneNote nohit", area, text, look);
-        let area = (x + w / 2 - 95, middle - 4, 190, 30);
-        b.add(name, "forge on", area, label, "");
+        b.add("", "stoneNote nohit", (x, middle - 40, w, 24), text, look);
+        let (new, other) = if some {
+            ("forge", "forge on")
+        } else {
+            ("forge on", "forge")
+        };
+        let left = x + w / 2;
+        let area = (left - 175, middle - 4, 170, 30);
+        b.add("scoreNew", new, area, "New clip", "");
+        b.add(name, other, (left + 5, middle - 4, 170, 30), label, "");
     }
     pub(super) fn draw_score(&self, b: &mut PageMarkup) {
         let a = self.score_areas();
@@ -867,42 +969,8 @@ impl Workspace {
         if clip.is_null() {
             return self.draw_no_clip(b);
         }
-        let (x, y, w, h) = a.head;
         let marks = self.score_marks();
-        let small = w < 900;
-        let size = format!("font-size:{}px", if small { 10 } else { 11 });
-        b.add("scorePrev", "forge", (x, y, 26, h), "<", "");
-        b.add("scoreNext", "forge", (x + 30, y, 26, h), ">", "");
-        let mut r = x + w;
-        let grid = format!("Grid {}", self.score_grid().0);
-        let accents = self.score.accents;
-        for (name, label, wide) in [
-            ("scoreGrid", grid.as_str(), 74),
-            ("scoreFit", "Fit", 38 * i32::from(self.score.view.is_some())),
-            ("scoreKin", "Same family", if accents { 0 } else { 84 }),
-            ("scoreDeal", "Shuffle sounds", if accents { 0 } else { 100 }),
-            (
-                "scoreFeel",
-                "Accent the beat",
-                if accents { 104 } else { 0 },
-            ),
-            ("scoreAccents", "Accents", 62),
-        ] {
-            if wide > 0 {
-                r -= wide;
-                let lit =
-                    matches!(name, "scoreDeal" | "scoreFeel") || name == "scoreAccents" && accents;
-                let on = if lit { " on" } else { "" };
-                let class = format!("forge{on}");
-                b.add(name, &class, (r, y, wide, h), label, &size);
-                r -= 5;
-            }
-        }
-        let title = if small { 110 } else { 190 };
-        b.text("shopHead", (x + 66, y, title, h), s(&clip["name"]));
-        let area = (x + 72 + title, y, r - x - 76 - title, h);
-        b.text("stoneNote", area, &self.score_said(&marks));
-
+        self.draw_tools(b, &a, &self.score_said(&marks));
         let range = self.score_range(&marks);
         if let Some(image) = self.score_picture(&marks, range) {
             let (i, (l, top, wide, _)) = (b.previews.len(), a.roll);
@@ -911,27 +979,20 @@ impl Workspace {
             write!(b.html, "<img class='nohit' src='clip{i}.png' style='position:absolute;left:{l}px;top:{top}px;width:{wide}px;height:{high}px'>").unwrap();
         }
         b.add("clipRoll", "", a.roll, "", "");
-        let lane = (a.lane.0, a.lane.1 - 17, a.lane.2, a.lane.3 + 17);
-        b.add("clipLane", "", lane, "", "");
-        let side = "font-size:10px;justify-content:flex-end";
-        let row = f64::from(a.roll.3) / (range.1 - range.0 + 1) as f64;
-        for key in range.0..=range.1 {
-            // Every key where there is room, or else each C.
-            if key % 12 == 0 || row >= 15. {
-                let top = a.roll.1 + (row * (range.1 - key) as f64) as i32;
-                let ink = if key % 12 == 0 { "#e9ddcb" } else { "#8b8178" };
-                let area = (x, top, KEYS - 6, row as i32);
-                let look = format!("color:{ink};{side}");
-                b.add("", "nohit forgeText", area, &sampler::note(key), &look);
-            }
+        if a.lane.3 > 0 {
+            let lane = (a.lane.0, a.lane.1 - 17, a.lane.2, a.lane.3 + 17);
+            b.add("clipLane", "", lane, "", "");
         }
-        let ends = if accents {
+        self.draw_keys(b, &a, range);
+        self.draw_ruler(b, &a);
+        let side = "font-size:10px;justify-content:flex-end";
+        let ends = if self.score.accents {
             [("hard", 0), ("soft", a.lane.3 - 12)]
         } else {
             [("127", 0), ("1", a.lane.3 - 12)]
         };
-        for (text, at) in ends {
-            let area = (x, a.lane.1 + at, KEYS - 6, 12);
+        for (text, at) in ends.into_iter().filter(|_| a.lane.3 > 0) {
+            let area = (a.head.0, a.lane.1 + at, KEYS - 6, 12);
             b.add(
                 "",
                 "nohit forgeText",
@@ -973,6 +1034,9 @@ impl Workspace {
                 let (left, top) = (a.roll.0 + from as i32 + 5, a.roll.1 + t as i32);
                 let area = (left, top, room as i32, high as i32);
                 b.add("", "nohit scoreName", area, &stone.name, "");
+            }
+            if a.lane.3 == 0 {
+                continue;
             }
             let look = if hot(m) {
                 "color:#fff4e2;font-size:12px;background:#3a2015;border-radius:3px".into()
@@ -1031,6 +1095,9 @@ impl Workspace {
                 if m.accent > 0 {
                     let edge = (l, l + wide, middle - thick / 2.);
                     forge::struck(c, edge, m.accent as f32 / 63., a.roll.3);
+                }
+                if a.lane.3 == 0 {
+                    continue;
                 }
                 let hot = chosen(m) || near(m);
                 let force = match m.accent {

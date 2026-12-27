@@ -387,7 +387,11 @@ impl Workspace {
     }
     /// The first free place from the playhead's bar on, in beats and as a bar number.
     fn riff_bar(&self) -> Option<(f64, i64)> {
-        let beats = self.riffs.riff()?.beats;
+        let at = self.free_bar(self.riffs.riff()?.beats);
+        Some((at, (at / self.bar()).round() as i64 + 1))
+    }
+    /// The first bar from the playhead with room for a clip on the instrument's track.
+    pub(super) fn free_bar(&self, beats: f64) -> f64 {
         let bar = self.bar();
         let now = n(&self.transport["positionBeats"]).max(0.);
         let mut at = (now / bar + 1e-6).floor() * bar;
@@ -403,7 +407,7 @@ impl Workspace {
                 at = ((start + long) / bar - 1e-6).ceil() * bar;
             }
         }
-        Some((at, (at / bar).round() as i64 + 1))
+        at
     }
     fn riff_put(&mut self) -> V {
         let Some((at, _)) = self.riff_bar() else {

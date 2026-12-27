@@ -710,8 +710,10 @@ impl Workspace {
             }
             "stretch" | "kitStart" | "kitEnd" => "sides",
             "kitPad" | "kitRow" | "kitPlay" | "stoneWall" | "stoneSlab" | "stoneWave"
-            | "clipRoll" | "clipLane" | "riffRoll" | "riffTitle" | "shopSound" | "shopWave"
+            | "clipLane" | "clipKeys" | "riffRoll" | "riffTitle" | "shopSound" | "shopWave"
             | "blendSound" | "blendWave" => "hand",
+            "clipRoll" => self.score_shape(x),
+            "clipRuler" => "sides",
             "heightTrack" | "heightAuto" | "sizeBottom" => "rows",
             "sizeLeft" | "sizeRight" => "sides",
             "pitch" | "note" if self.page == Notes && self.tool() >= 2 => "cross",

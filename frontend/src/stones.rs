@@ -747,12 +747,23 @@ impl Workspace {
             "scoreAccents" => "How hard each note is struck. Alt and the wheel change it anywhere",
             "scoreFeel" => "Strike notes on the beat harder. Press again for more, then for none",
             "scoreKin" => "Other sounds of the same families, for the selected notes or all",
-            "scoreGrid" => "The grid notes snap to. Hold Ctrl to ignore it.",
+            "scoreGrid" => "The grid notes snap to. The wheel turns it. Hold Ctrl to ignore it.",
             "scorePrev" | "scoreNext" => "Another clip on this track",
             "scoreFit" => "Show the whole clip",
-            "clipRoll" | "clipLane" if self.score.near.is_none() => {
-                "Double-click adds a note  /  Right-click removes  /  Ctrl + wheel zooms"
+            "scoreFind" => "Show the clip under the playhead",
+            "scoreDraw" => "Press to add a note, drag to set its length  /  2",
+            "scorePick" => "Drag a box around notes. Double-click adds one  /  1",
+            "scoreNew" => "An empty clip at the next free bar",
+            "scoreLess" => "One bar shorter",
+            "scoreMore" => "One bar longer",
+            "scoreSnap" => "Move the selected notes, or all, onto the grid  /  Q",
+            "scoreLoop" => "Loop this clip when the song plays. Press again to stop looping.",
+            "clipKeys" => "Hold to hear the sound here  /  Ctrl + wheel for taller keys",
+            "clipRuler" => "Play from here  /  Ctrl + wheel zooms",
+            "clipRoll" if self.score.near.is_none() => {
+                "Right-drag erases  /  Shift + drag selects  /  Wheel scrolls, with Ctrl zooms"
             }
+            "clipLane" if self.score.near.is_none() => "Drag a bar to change its note",
             "riffOpen" => "Write riffs from these sounds",
             "shopOpen" => "Record sounds and choose which are in",
             "zoneOpen" => "Which keys and velocities play what",
@@ -792,6 +803,9 @@ impl Workspace {
         Some(text.into())
     }
     pub(super) fn stone_sounding(&self) -> Vec<(i64, i64)> {
+        if let Some(heard) = self.score_sounding() {
+            return heard;
+        }
         let held = self.press.as_ref().is_some_and(|p| plays(&p.target));
         if held && self.shop.gap.is_some() {
             return vec![];

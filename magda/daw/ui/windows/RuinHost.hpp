@@ -2539,6 +2539,7 @@ class RuinHost final : public juce::Component,
                         window.getCommandManager().getKeyMappings()->findCommandForKeyPress(key));
         obj.setProperty("ctrl", key.getModifiers().isCommandDown());
         obj.setProperty("shift", key.getModifiers().isShiftDown());
+        obj.setProperty("alt", key.getModifiers().isAltDown());
         obj.setProperty("text", juce::String::charToString(key.getTextCharacter()));
         deliver(msg);
         return true;

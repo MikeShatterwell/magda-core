@@ -1179,7 +1179,7 @@ impl Workspace {
                 self.drop_drafts();
                 if yes(&e["right"]) {
                     self.press = None;
-                    if let Some(reply) = self.score_erase(x, y) {
+                    if let Some(reply) = self.score_erase(e) {
                         return reply;
                     }
                     self.slots.menu = None;
@@ -1322,7 +1322,7 @@ impl Workspace {
         }
         V::Null
     }
-    fn pressed(&self, target: String, edge: i8, e: &V) -> Press {
+    pub(super) fn pressed(&self, target: String, edge: i8, e: &V) -> Press {
         let (what, k) = split(&target);
         Press {
             preview: matches!(what, "heightTrack" | "heightAuto")

@@ -104,7 +104,7 @@ fn notes_move_and_take_the_pressed_stone() {
     a.event(json!({"kind":"key","key":"escape"}));
     assert!(a.notes.selected.is_empty() && a.score.open);
     let (l, t, _, h) = a.area("clipLane").unwrap();
-    let low = press(&mut a, (l + 2, t + 40), (l + 2, t + h - 2));
+    let low = press(&mut a, (l + 2, t + 40), (l + 2, t + h - 1));
     assert_eq!(rows(&low["args"]["events"]).len(), 1);
     assert_eq!(low["args"]["events"][0]["id"], 1);
     assert!(velocity(&low, 0) < 6);
@@ -118,9 +118,12 @@ fn notes_are_added_removed_and_dealt_other_sounds() {
         640,
     );
     let at = spot(&mut a, 3);
-    let gone = a.event(json!({"kind":"down","x":at.0,"y":at.1,"right":true}));
+    a.event(json!({"kind":"down","x":at.0,"y":at.1,"right":true}));
+    let gone = a.event(json!({"kind":"up","x":at.0,"y":at.1}));
     assert_eq!(gone["op"], "clips.deleteMidiEvents");
     assert_eq!(gone["args"]["eventIds"], json!([3]));
+    a.score_reset();
+    click(&mut a, "scorePick");
     let (l, t, w, _) = a.area("clipRoll").unwrap();
     let free = (l + w * 15 / 16 + 14, t + 3);
     a.event(json!({"kind":"down","x":free.0,"y":free.1,"count":2}));
@@ -450,4 +453,213 @@ fn accents_are_drawn_turned_and_laid_on_the_beat() {
     let strong = accents(&click(&mut a, "scoreFeel"));
     assert!(strong[0] > light[0]);
     std::fs::remove_file(wav).unwrap();
+}
+
+/// The middle of a grid cell of the roll, at this key.
+fn cell(a: &Workspace, beat: f64, key: i64) -> (i32, i32) {
+    (
+        a.score_x(beat + 0.12) as i32,
+        a.score_y(key as f64 + 0.5) as i32,
+    )
+}
+fn hit(a: &mut Workspace, key: &str) -> V {
+    a.event(json!({"kind":"key","key":key,"ctrl":true}))
+}
+/// Put the notes of an edit in the clip, as the project would.
+fn land(a: &mut Workspace, edit: &V) {
+    let clips = a.model["clips"].as_array_mut().unwrap();
+    let clip = clips.iter_mut().find(|c| c["id"] == 90).unwrap();
+    let list = clip["midiEvents"].as_array_mut().unwrap();
+    for e in rows(&edit["args"]["events"]) {
+        let mut e = e.clone();
+        e["id"] = json!(list.len() + 1);
+        list.push(e);
+    }
+    a.score_reset();
+    a.rebuild = true;
+    a.event(json!({"kind":"refresh"}));
+}
+#[test]
+fn notes_are_drawn_trimmed_copied_and_rubbed_out() {
+    let mut a = page(monolith("missing.wav"), &[3, 9, 9, 14], 1280, 760);
+    a.stones.pick = 19;
+    let at = cell(&a, 5., 44);
+    a.event(json!({"kind":"down","x":at.0,"y":at.1,"count":1}));
+    // It is heard and drawn while the button is down.
+    assert_eq!(a.stone_sounding(), [(44, 20)]);
+    assert_eq!(a.score_marks().len(), 5);
+    let to = cell(&a, 6.25, 44);
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1}));
+    let new = a.event(json!({"kind":"up","x":to.0,"y":to.1}));
+    assert!(a.stone_sounding().is_empty());
+    assert_eq!(new["op"], "clips.addMidiEvents");
+    let note = &new["args"]["events"][0];
+    assert_eq!((id(&note["note"]), id(&note["velocity"])), (44, 20));
+    assert_eq!((n(&note["beat"]), n(&note["lengthBeats"])), (5., 1.5));
+    land(&mut a, &new);
+    assert!(a.notes.selected.is_empty());
+    // The next is as long. One copied from a note has its sound and length.
+    let at = cell(&a, 6.5, 46);
+    let new = press(&mut a, at, at);
+    assert_eq!(new["args"]["events"][0]["lengthBeats"], 1.5);
+    a.score_reset();
+    let at = cell(&a, 1.25, 43);
+    press(&mut a, at, at);
+    a.score_reset();
+    let at = cell(&a, 7., 45);
+    let new = press(&mut a, at, at);
+    assert_eq!(new["args"]["events"][0]["lengthBeats"], 0.75);
+    assert_eq!(velocity(&new, 0), 9);
+    a.score_reset();
+
+    // Either end is trimmed to the grid.
+    let y = cell(&a, 0., 43).1;
+    let left = (a.score_x(1.) as i32 + 2, y);
+    let to = (cell(&a, 1.25, 43).0, y);
+    let trim = press(&mut a, left, to);
+    let note = &trim["args"]["events"][0];
+    assert_eq!((n(&note["beat"]), n(&note["lengthBeats"])), (1.25, 0.5));
+    a.score_reset();
+    let right = (a.score_x(1.75) as i32 - 2, y);
+    let to = (a.score_x(2.5) as i32, y);
+    let trim = press(&mut a, right, to);
+    let note = &trim["args"]["events"][0];
+    assert_eq!((n(&note["beat"]), n(&note["lengthBeats"])), (1., 1.5));
+    a.score_reset();
+
+    // Alt leaves the note and drags a copy.
+    let (from, to) = (cell(&a, 1.25, 43), cell(&a, 3.25, 47));
+    a.event(json!({"kind":"down","x":from.0,"y":from.1,"count":1,"alt":true}));
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1,"alt":true}));
+    let copy = a.event(json!({"kind":"up","x":to.0,"y":to.1,"alt":true}));
+    assert_eq!(copy["op"], "clips.addMidiEvents");
+    let note = &copy["args"]["events"][0];
+    assert_eq!((n(&note["beat"]), id(&note["note"])), (3., 47));
+    a.score_reset();
+
+    // One stroke of the right button takes every note it passes.
+    let (from, to) = (cell(&a, 0.1, 41), cell(&a, 2.4, 45));
+    a.event(json!({"kind":"down","x":from.0,"y":from.1,"right":true}));
+    a.event(json!({"kind":"drag","x":to.0,"y":to.1}));
+    assert_eq!(a.score_marks().len(), 2);
+    let gone = a.event(json!({"kind":"up","x":to.0,"y":to.1}));
+    assert_eq!(gone["args"]["eventIds"], json!([1, 2, 3]));
+}
+#[test]
+fn notes_are_copied_quantized_and_nudged_by_keys() {
+    let mut a = page(monolith("missing.wav"), &[3, 9, 9, 14], 1280, 760);
+    // Four beats of notes go on at the next bar, or at the pointer.
+    hit(&mut a, "a");
+    let twice = hit(&mut a, "d");
+    let beats: Vec<_> = rows(&twice["args"]["events"])
+        .iter()
+        .map(|e| n(&e["beat"]))
+        .collect();
+    assert_eq!(beats, [4., 5., 6., 7.]);
+    a.score_reset();
+    a.event(json!({"kind":"key","key":"escape"}));
+    let at = cell(&a, 1.25, 43);
+    press(&mut a, at, at);
+    a.score_reset();
+    hit(&mut a, "c");
+    let at = cell(&a, 6.25, 43);
+    a.event(json!({"kind":"move","x":at.0,"y":at.1}));
+    let paste = hit(&mut a, "v");
+    assert_eq!(paste["args"]["events"][0]["beat"], 6.25);
+    a.score_reset();
+    // On the note itself it goes right after instead of on top.
+    let at = cell(&a, 1., 43);
+    a.event(json!({"kind":"move","x":at.0,"y":at.1}));
+    assert_eq!(hit(&mut a, "v")["args"]["events"][0]["beat"], 1.75);
+    a.score_reset();
+    let nudge = a.event(json!({"kind":"key","key":"right","alt":true}));
+    assert_eq!(nudge["args"]["events"][0]["beat"], 1.25);
+    a.score_reset();
+    assert!(click(&mut a, "scoreSnap")["op"].is_null());
+    a.event(json!({"kind":"key","key":"escape"}));
+    for _ in 0..4 {
+        click(&mut a, "scoreGrid");
+    }
+    assert_eq!(a.score_grid().0, "1/4");
+    let clips = a.model["clips"].as_array_mut().unwrap();
+    let clip = clips.iter_mut().find(|c| c["id"] == 90).unwrap();
+    clip["midiEvents"][2]["beat"] = json!(2.2);
+    let snap = a.event(json!({"kind":"key","key":"q"}));
+    assert_eq!(rows(&snap["args"]["events"]).len(), 1);
+    assert_eq!(snap["args"]["events"][0]["beat"], 2.);
+    // Doubling the whole clip makes it as long again.
+    a.score_reset();
+    let twice = hit(&mut a, "d");
+    assert_eq!(twice["op"], "batch.apply");
+    let steps = rows(&twice["args"]["steps"]);
+    assert_eq!(steps[0]["params"]["lengthBeats"], 16.);
+    assert_eq!(steps[1]["params"]["events"][0]["beat"], 8.);
+}
+#[test]
+fn the_roll_scrolls_zooms_plays_keys_and_seeks() {
+    let mut a = page(monolith("missing.wav"), &[3, 9, 9, 14], 1280, 760);
+    a.stones.pick = 4;
+    let (l, t, w, h) = a.area("clipRoll").unwrap();
+    let range = a.score_range(&a.score_marks());
+    assert!(range.1 - range.0 >= 10);
+    let free = (l + w - 20, t + 4);
+    a.event(json!({"kind":"wheel","x":free.0,"y":free.1,"dy":0.2}));
+    let up = a.score_range(&a.score_marks());
+    assert_eq!((up.0 - range.0, up.1 - range.1), (2, 2));
+    // The same keys stay on show while notes are written.
+    let new = press(&mut a, free, free);
+    assert_eq!(id(&new["args"]["events"][0]["note"]), up.1);
+    land(&mut a, &new);
+    assert_eq!(a.score_range(&a.score_marks()), up);
+    let (kl, kt, kw, kh) = a.area("clipKeys").unwrap();
+    let key = (kl + kw / 2, kt + kh / 2);
+    a.event(json!({"kind":"wheel","x":key.0,"y":key.1,"dy":0.2,"ctrl":true}));
+    let near = a.score_range(&a.score_marks());
+    assert!(near.1 - near.0 < up.1 - up.0);
+    a.event(json!({"kind":"down","x":key.0,"y":key.1,"count":1}));
+    assert_eq!(a.stone_sounding(), [(a.score_pitch(key.1 as f64), 5)]);
+    a.event(json!({"kind":"drag","x":key.0,"y":kt + 2}));
+    assert_eq!(a.stone_sounding(), [(near.1, 5)]);
+    assert!(a.event(json!({"kind":"up","x":key.0,"y":kt + 2}))["op"].is_null());
+    // A box held over the top edge goes on up the keys.
+    let from = cell(&a, 7.6, near.0 + 1);
+    a.event(json!({"kind":"down","x":from.0,"y":from.1,"count":1,"shift":true}));
+    a.event(json!({"kind":"drag","x":from.0 - 40,"y":t - 30,"shift":true}));
+    a.event(json!({"kind":"tick","transport":{"positionBeats":1.0}}));
+    assert_eq!(a.score_range(&a.score_marks()).1, near.1 + 1);
+    a.event(json!({"kind":"up","x":from.0 - 40,"y":t - 30,"shift":true}));
+    click(&mut a, "scoreFit");
+    assert!(a.score.range.is_none());
+    let (_, rt, _, rh) = a.area("clipRuler").unwrap();
+    let x = a.score_x(2.) as i32;
+    let seek = press(&mut a, (x, rt + rh / 2), (x, rt + rh / 2));
+    assert_eq!(seek["args"]["positionBeats"], 66.);
+    assert!(h > 150);
+}
+#[test]
+fn clips_are_made_and_change_length() {
+    let mut a = page(monolith("missing.wav"), &[3, 9, 9, 14, 20], 1280, 760);
+    let more = click(&mut a, "scoreMore");
+    assert_eq!(more["op"], "clips.resize");
+    assert_eq!(more["args"]["lengthBeats"], 12.);
+    // A note in the second bar keeps it.
+    assert!(click(&mut a, "scoreLess")["op"].is_null());
+    assert!(a.score.note.contains("last bar"));
+    let clips = a.model["clips"].as_array_mut().unwrap();
+    let mut next = clips.iter().find(|c| c["id"] == 90).unwrap().clone();
+    next["id"] = json!(91);
+    next["startBeat"] = json!(72.);
+    clips.push(next);
+    assert!(click(&mut a, "scoreMore")["op"].is_null());
+    hit(&mut a, "d");
+    assert!(a.score.note.contains("in the way"));
+    a.transport["positionBeats"] = json!(65.);
+    let new = click(&mut a, "scoreNew");
+    assert_eq!(new["op"], "clips.createMidi");
+    assert_eq!(new["args"]["placement"]["startBeat"], 80.);
+    assert_eq!(new["args"]["lengthBeats"], 16.);
+    let ring = click(&mut a, "scoreLoop");
+    assert_eq!(ring["args"], json!({"startBeat":64.,"endBeat":72.}));
+    let on = a.event(json!({"kind":"reply","op":"project.setLoopRange","value":{}}));
+    assert_eq!(on["op"], "transport.setLoopEnabled");
 }

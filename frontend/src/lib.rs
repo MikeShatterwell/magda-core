@@ -62,6 +62,7 @@ mod sampler;
 mod samples;
 mod scales;
 mod score;
+mod score_edit;
 #[cfg(test)]
 mod score_tests;
 mod session;
@@ -1177,6 +1178,12 @@ impl Workspace {
                 }
                 if data["op"] == "devices.listParameters" {
                     response = self.kit_follow();
+                }
+                if data["op"] == "project.setLoopRange"
+                    && std::mem::take(&mut self.score.looping)
+                    && data["error"].is_null()
+                {
+                    response = op("transport.setLoopEnabled", json!({"enabled":true}));
                 }
                 self.rebuild = true;
             }
