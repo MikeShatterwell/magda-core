@@ -38,7 +38,7 @@ impl Sound {
     }
     pub fn same(&self, other: &Self) -> bool {
         let near = |a: f64, b: f64| (a - b).abs() < 0.001;
-        self.wav == other.wav && near(self.start, other.start) && near(self.end, other.end)
+        near(self.start, other.start) && near(self.end, other.end) && self.wav == other.wav
     }
 }
 pub(super) struct Stone {
@@ -434,7 +434,7 @@ impl Workspace {
             let wall = (body * 30 / 100).clamp(94, 210);
             let mid = body - wall - 7;
             let side = if self.shop.blend.open {
-                w - 7 - (w * 31 / 100).clamp(250, 420)
+                (w * 27 / 100).clamp(246, 390)
             } else {
                 (w * 36 / 100).min(430)
             };
@@ -534,7 +534,9 @@ impl Workspace {
         }
     }
     fn stone_scan(&mut self) {
-        let more = if self.shop.open {
+        let more = if self.shop.open && self.shop.blend.open {
+            self.blend_unread()
+        } else if self.shop.open {
             self.shop.sounds()
         } else {
             vec![]
@@ -598,6 +600,7 @@ impl Workspace {
             self.stones.picture();
             self.stone_scan();
             self.visuals.dirty = true;
+            self.rebuild |= self.shop.open && self.shop.blend.open;
         }
         let track = self.stone_track();
         let meter = rows(&self.meters["tracks"])
@@ -1384,7 +1387,12 @@ impl Workspace {
                 }
             }
             if let Some(i) = a.shop.gap {
-                forge::gap(c, i, count);
+                let new = a.press.as_ref().is_some_and(|p| p.target != "stoneWall");
+                if new && a.shop_full() {
+                    forge::lift(c, [255., 240., 214.], i, count);
+                } else {
+                    forge::gap(c, i, count);
+                }
             }
         });
         if self.shop.open {

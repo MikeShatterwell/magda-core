@@ -338,11 +338,11 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .scoreName { font-size:10px; font-weight:700; color:#fff8ec; }
 #scoreNow { background:#ffecc8; box-shadow:0 0 8px 1px #ff8a4e; pointer-events:none; }
 .scoreBox { background:#ff9a6224; border:1px solid #ffb27a; }
-.blendTake { background:#151110; border:1px solid #3a332f; border-radius:6px; }
-.blendTake.on { background:#1f1613; border-color:#7a4a33; }
-.blendName { padding:0 8px; border-radius:5px; font-size:12px; font-weight:700; color:#f2e6d3; }
-.blendName:hover { background:#ff8a4e1f; }
-.blendChip { justify-content:center; border-radius:12px; font-size:10px; font-weight:750; letter-spacing:1px; background:#231d1a; border:1px solid #4a423e; }
-.blendChip:hover { border-color:#ffb27a; }
+.blendFind { border-radius:5px; background:#0f0c0b; border:1px solid #5a4d46; }
+.blendFind:hover, .blendFind.on { border-color:#ff8a4e; }
+.blendChip { justify-content:center; border-radius:4px; font-size:11px; font-weight:650; color:#d9ccba; background:#231d1a; border:1px solid #40372f; }
+.blendChip:hover { border-color:#ffb27a; color:#fff4e2; }
+.blendChip.on { background:linear-gradient(180deg,#a3401a,#6b2811); border-color:#e8703a; color:#fff0da; }
+.blendChip.none { color:#75695f; background:#1b1715; border-color:#2e2824; }
 .stoneTag { justify-content:center; background:#1a1310; border-radius:5px; color:#fff4e2; font-size:12px; font-weight:700; }
 .stoneNote { color:#b3a698; font-size:12px; }

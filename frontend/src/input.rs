@@ -277,6 +277,14 @@ impl Workspace {
         if let Some(reply) = self.score_key(e, &key) {
             return reply;
         }
+        if self.stone_shown()
+            && self.editing.is_none()
+            && self.context.is_none()
+            && self.route.is_null()
+            && let Some(reply) = self.blend_key(e, &key)
+        {
+            return reply;
+        }
         if self.kit_shown()
             && self.editing.is_none()
             && self.context.is_none()
@@ -1167,6 +1175,7 @@ impl Workspace {
                 }
             }
             "down" => {
+                self.blend_leave(x, y);
                 self.drop_drafts();
                 if yes(&e["right"]) {
                     self.press = None;

@@ -32,6 +32,7 @@ mod icons;
 mod indexer;
 mod input;
 mod instrument;
+mod kinds;
 mod kit;
 mod knob;
 mod lane_layout;

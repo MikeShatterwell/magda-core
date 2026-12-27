@@ -31,6 +31,11 @@ impl Shop {
         self.open &= !yes(&data["inserted"]);
         self.data = data;
     }
+    /// The sound that is heard on its own, and how far into it that is, in seconds.
+    pub fn hearing(&self) -> Option<(&str, f64, f64)> {
+        let v = &self.data["heard"];
+        Some((v[0].as_str()?, n(&v[1]), n(&v[2])))
+    }
     /// Say something over the stones.
     pub fn say(&mut self, text: &str) -> V {
         self.note = text.into();
@@ -82,8 +87,10 @@ impl Shop {
 pub(super) enum Part {
     Held(usize),
     New(Sound),
+    /// A new sound that takes this one's place and its notes.
+    Swap(usize, Sound),
 }
-fn recorder(mode: &str, more: V) -> V {
+pub(super) fn recorder(mode: &str, more: V) -> V {
     let mut args = json!({"mode":mode,"inline":true});
     if let Some(more) = more.as_object() {
         args.as_object_mut().unwrap().extend(more.clone());
@@ -125,6 +132,10 @@ impl Workspace {
                     (if st.each { *k as i64 } else { 0 }, &st.list[*k].sound)
                 }
                 Part::New(sound) => (-1, sound),
+                Part::Swap(k, sound) => {
+                    place[*k] = Some(i);
+                    (-1, sound)
+                }
             };
             let (low, high) = share(i, count);
             sounds.push(json!([zone, sound.wav, sound.start, sound.end, low, high]));
@@ -151,7 +162,7 @@ impl Workspace {
             .collect();
         let chosen = match &parts[pick.min(count - 1)] {
             Part::Held(k) => st.list[*k].sound.clone(),
-            Part::New(sound) => sound.clone(),
+            Part::New(sound) | Part::Swap(_, sound) => sound.clone(),
         };
         self.stones.want = Some(chosen);
         op(
@@ -159,7 +170,7 @@ impl Workspace {
             json!({"mode":"arrange","devicePath":self.device,"sounds":sounds,"velocities":velocities}),
         )
     }
-    fn held(&self) -> Vec<Part> {
+    pub(super) fn held(&self) -> Vec<Part> {
         (0..self.stones.list.len()).map(Part::Held).collect()
     }
     /// Put library sounds before stone `at`.
@@ -168,6 +179,32 @@ impl Workspace {
         let at = at.min(parts.len());
         parts.splice(at..at, new.into_iter().map(Part::New));
         self.arrange(parts, at)
+    }
+    /// Whether a new sound has to take the place of another.
+    pub(super) fn shop_full(&self) -> bool {
+        self.stones.list.len() >= FULL
+    }
+    /// Put a library sound where stone `at` is, which gives up its place when there is no room.
+    pub(super) fn put_sound(&mut self, new: Sound, at: usize) -> V {
+        if !self.shop_full() {
+            return self.add_sounds(vec![new], at);
+        }
+        if let Some(i) = self.holds(&new) {
+            self.stone_step(i as i64 - self.stones.pick as i64);
+            return self.shop.say("That sound is in already.");
+        }
+        let mut parts = self.held();
+        let at = at.min(parts.len() - 1);
+        let text = format!(
+            "Took the place of {}. Undo brings it back.",
+            self.stones.list[at].title()
+        );
+        parts[at] = Part::Swap(at, new);
+        let reply = self.arrange(parts, at);
+        if reply["op"].is_string() {
+            self.shop.say(&text);
+        }
+        reply
     }
     fn move_stone(&mut self, from: usize, gap: usize) -> V {
         let to = if gap > from { gap - 1 } else { gap };
@@ -179,7 +216,7 @@ impl Workspace {
         parts.insert(to, part);
         self.arrange(parts, to)
     }
-    fn holds(&self, sound: &Sound) -> Option<usize> {
+    pub(super) fn holds(&self, sound: &Sound) -> Option<usize> {
         self.stones.list.iter().position(|s| s.sound.same(sound))
     }
 
@@ -190,7 +227,7 @@ impl Workspace {
         };
         let (what, _) = input::split(&p.target);
         let own = p.target == "stoneWall";
-        if !own && !matches!(what, "shopSound" | "shopWave") {
+        if !own && !matches!(what, "shopSound" | "shopWave" | "blendSound" | "blendWave") {
             return false;
         }
         let far = (x - p.x).hypot(y - p.y) > 4.;
@@ -201,8 +238,12 @@ impl Workspace {
                 let inside = y >= (t - 24) as f64 && y < (t + h) as f64;
                 let count = self.stones.list.len();
                 let (left, pitch) = forge::plot(w, count, 0);
-                let at = ((x as f32 - l as f32 - left) / pitch).round().max(0.) as usize;
-                (own || inside).then(|| at.min(count))
+                let at = (x as f32 - l as f32 - left) / pitch;
+                if !own && self.shop_full() {
+                    // It lands on a stone instead of between two.
+                    return inside.then(|| (at.max(0.) as usize).min(count - 1));
+                }
+                (own || inside).then(|| (at.round().max(0.) as usize).min(count))
             });
         self.visuals.dirty |= gap != self.shop.gap;
         self.shop.gap = gap;
@@ -215,9 +256,13 @@ impl Workspace {
         if target == "stoneWall" {
             return Some(self.move_stone(self.stones.pick, gap));
         }
-        let (_, k) = input::split(target);
-        let sound = self.shop.sounds().into_iter().nth(k as usize)?;
-        Some(self.add_sounds(vec![sound], gap))
+        let (what, k) = input::split(target);
+        let sound = if what.starts_with("blend") {
+            self.shop.blend.hit(k as usize)?.sound.clone()
+        } else {
+            self.shop.sounds().into_iter().nth(k as usize)?
+        };
+        Some(self.put_sound(sound, gap))
     }
     pub(super) fn shop_wheel(&mut self, x: i32, y: i32, by: i32) -> bool {
         let l = self.stone_layout();
@@ -225,8 +270,7 @@ impl Workspace {
             return false;
         }
         if self.shop.blend.open {
-            self.shop.blend.scroll(by);
-            self.rebuild = true;
+            self.blend_scroll(x < l.right.0, by);
             return true;
         }
         let at = if x < l.right.0 {
@@ -303,7 +347,10 @@ impl Workspace {
                     if let Some(i) = self.holds(sound) {
                         self.stone_step(i as i64 - pick as i64);
                     } else {
-                        return self.add_sounds(vec![sound.clone()], usize::MAX);
+                        return self.put_sound(
+                            sound.clone(),
+                            if self.shop_full() { pick } else { usize::MAX },
+                        );
                     }
                 }
             }
@@ -550,7 +597,11 @@ impl Workspace {
                 &format!("shopAdd{i}"),
                 if held { "forge on" } else { "forge" },
                 (x + cell - 36, y + 3, 30, 18),
-                if held { "In" } else { "Add" },
+                match (held, self.shop_full()) {
+                    (true, _) => "In",
+                    (_, true) => "Swap",
+                    _ => "Add",
+                },
                 "font-size:10px",
             );
             let area = (x + 5, y + 24, cell - 10, high - 32);
@@ -600,6 +651,9 @@ impl Workspace {
         b.add("stoneWall", "stoneArt", (l, y + 31, w - 24, h - 40), "", "");
     }
     pub(super) fn shade_shop(&mut self) {
+        if self.shop.blend.open {
+            return self.shade_blend();
+        }
         let sounds = self.shop.sounds();
         let shown = |a: &Self, v: &Sound| a.stones.seen.get(&v.key())?.clone();
         let shapes: Vec<_> = sounds.iter().map(|v| shown(self, v)).collect();
@@ -622,7 +676,7 @@ impl Workspace {
     }
 }
 /// A row of buttons that share the width.
-fn buttons(b: &mut PageMarkup, (x, y, w, h): Bounds, list: &[(&str, &str)]) {
+pub(super) fn buttons(b: &mut PageMarkup, (x, y, w, h): Bounds, list: &[(&str, &str)]) {
     let cell = (w + 6) / list.len().max(1) as i32;
     let size = if cell < 84 { 10 } else { 12 };
     for (i, (name, label)) in list.iter().enumerate() {

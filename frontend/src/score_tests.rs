@@ -185,6 +185,99 @@ fn library(name: &str) -> (Vec<String>, V) {
     let data = json!({"kind":"monolith","wav":wavs[0],"sounds":[],"library":list});
     (wavs, data)
 }
+/// Type into the search of the Combine page.
+fn find(a: &mut Workspace, text: &str) {
+    click(a, "blendFind");
+    for c in text.chars() {
+        let c = c.to_string();
+        a.event(json!({"kind":"key","key":c,"text":c}));
+    }
+    a.event(json!({"kind":"key","key":"return"}));
+}
+#[test]
+fn sounds_are_found_by_name_type_tone_and_likeness() {
+    let (wavs, data) = library("find");
+    let mut a = page(monolith(&wavs[0]), &[3], 1280, 760);
+    click(&mut a, "blendOpen");
+    a.event(data);
+    settle(&mut a);
+    for _ in 0..300 {
+        a.event(json!({"kind":"tick","transport":{"positionBeats":1.0},"stone":-1.}));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Any of several searches, each with all of its words.
+    find(&mut a, "gro test, new 7");
+    let found = a.shop.blend.found();
+    assert_eq!(found.len(), COUNT / 3 + 1);
+    assert!(found.contains(&"lead New 7".into()));
+    click(&mut a, "blendClear");
+    find(&mut a, "dark growl held");
+    let found = a.shop.blend.found();
+    assert!(!found.is_empty() && found.iter().all(|v| v.starts_with("growl")));
+    // Space is typed, and a press elsewhere gives the keys back.
+    click(&mut a, "blendClear");
+    click(&mut a, "blendFind");
+    click(&mut a, "blendKind6");
+    a.event(json!({"kind":"key","key":"x","text":"x"}));
+    let found = a.shop.blend.found();
+    assert!(found.len() == COUNT / 3 && found.iter().all(|v| v.starts_with("metal")));
+    // The tones rise, so the last of them is not dark.
+    click(&mut a, "blendClear");
+    click(&mut a, "blendTone0");
+    let dark = a.shop.blend.found();
+    assert!(!dark.is_empty() && dark.iter().all(|v| !v.contains("23")));
+    assert!(dark.contains(&"growl Test 0".into()));
+    click(&mut a, "blendClear");
+    // Both recordings hold the same tones, so each sound's twin comes right after it.
+    let hear = click(&mut a, "blendWave1");
+    assert_eq!(hear["args"]["mode"], "hear");
+    assert_eq!(hear["args"]["wav"], wavs[0]);
+    click(&mut a, "blendLike");
+    assert_eq!(a.shop.blend.found()[..2], ["growl Test 1", "lead New 1"]);
+    let next = a.event(json!({"kind":"key","key":"down"}));
+    assert_eq!(next["args"]["wav"], wavs[1]);
+    for wav in wavs {
+        std::fs::remove_file(wav.replace(".wav", ".json")).unwrap();
+        std::fs::remove_file(wav).unwrap();
+    }
+}
+#[test]
+fn a_found_sound_takes_the_place_of_a_stone_when_the_monolith_is_full() {
+    let (wavs, library) = library("full");
+    let mut data = monolith(&wavs[0]);
+    let slice = |i: usize| {
+        json!([
+            format!("growl Old {i}"),
+            i as f64 * 0.009,
+            i as f64 * 0.009 + 0.009,
+            0
+        ])
+    };
+    data["slices"] = (0..127).map(slice).collect();
+    data["zones"] = json!([[0, 41, 1, 127, 0.0, 127. * 0.009]]);
+    let mut a = page(data, &[41], 1280, 760);
+    click(&mut a, "blendOpen");
+    a.event(library);
+    find(&mut a, "saw");
+    a.stones.pick = 40;
+    let swap = click(&mut a, "blendIn0");
+    let sounds = rows(&swap["args"]["sounds"]);
+    assert_eq!((sounds.len(), &sounds[40][1]), (127, &json!(wavs[1])));
+    // The note that played the old stone plays the new one.
+    assert_eq!(id(&swap["args"]["velocities"][41]), 41);
+    // Dropping it on a stone takes that one's place.
+    let at = center(&a, "blendWave0");
+    let (l, t, w, h) = a.area("stoneWall").unwrap();
+    let (left, pitch) = forge::plot(w, 127, 90);
+    let to = (l + (left + pitch / 2.) as i32, t + h / 2);
+    let drop = press(&mut a, at, to);
+    let sounds = rows(&drop["args"]["sounds"]);
+    assert_eq!((sounds.len(), &sounds[90][1]), (127, &json!(wavs[1])));
+    for wav in wavs {
+        std::fs::remove_file(wav.replace(".wav", ".json")).unwrap();
+        std::fs::remove_file(wav).unwrap();
+    }
+}
 #[test]
 fn parts_of_two_monoliths_are_dealt_into_one() {
     let (wavs, data) = library("blend");
@@ -193,16 +286,22 @@ fn parts_of_two_monoliths_are_dealt_into_one() {
     let ask = click(&mut a, "blendOpen");
     assert_eq!(ask["op"], "workspace.monolith");
     a.event(data);
+    // It starts with every sound there is.
+    assert_eq!(a.shop.blend.found().len(), COUNT * 2);
     check_frame(&mut a, "MonolithCombine");
-    // It starts from the parts it holds, which leave nothing to swap in.
-    assert!(click(&mut a, "blendSwap")["op"].is_null());
-    click(&mut a, "blendPart100");
-    click(&mut a, "blendSize0");
+    click(&mut a, "blendFrom0");
+    click(&mut a, "blendFresh");
+    assert!(a.shop.blend.found().is_empty());
+    assert!(click(&mut a, "blendShuffle")["op"].is_null());
+    click(&mut a, "blendClear");
+    // The other recording's leads, on top of the sounds in the clip.
+    find(&mut a, "lead");
+    assert_eq!(a.shop.blend.found().len(), COUNT / 2);
     let deal = click(&mut a, "blendShuffle");
     assert_eq!(deal["op"], "workspace.stones");
     let sounds = rows(&deal["args"]["sounds"]);
-    assert_eq!(sounds.len(), 32);
-    assert!(sounds.iter().any(|v| v[1] == wavs[1]));
+    assert_eq!(sounds.len(), 4 + COUNT / 2);
+    assert_eq!(sounds.iter().filter(|v| v[1] == wavs[1]).count(), COUNT / 2);
     // The four sounds in the clip stay, and their notes follow them.
     let own = monolith(&wavs[0]);
     for v in [3, 9, 14, 20] {
@@ -221,7 +320,7 @@ fn parts_of_two_monoliths_are_dealt_into_one() {
     let deal = click(&mut a, "blendShuffle");
     let same = rows(&deal["args"]["velocities"]).iter().enumerate();
     assert!(same.into_iter().all(|(i, v)| id(v) == i as i64));
-    let add = click(&mut a, "blendAdd");
+    let add = click(&mut a, "blendAll");
     assert_eq!(rows(&add["args"]["sounds"]).len(), COUNT + COUNT / 2);
     let swap = click(&mut a, "blendSwap");
     let new = rows(&swap["args"]["sounds"]).iter();
@@ -266,16 +365,37 @@ fn real_clip_and_parts_can_be_looked_at() {
         (1280, 760, "Real"),
         (1900, 1000, "Wide"),
         (820, 520, "Middle"),
+        (640, 410, "Small"),
     ] {
         let mut a = page(data.clone(), &[1, 1, 68, 90, 14, 14, 105, 118], w, h);
         settle(&mut a);
-        let at = spot(&mut a, 3);
-        press(&mut a, at, at);
+        if name != "Small" {
+            let at = spot(&mut a, 3);
+            press(&mut a, at, at);
+        }
         a.event(json!({"kind":"tick","transport":{"positionBeats":68.4},"stone":-1.}));
         check_frame(&mut a, &format!("{name}Clip"));
         click(&mut a, "blendOpen");
         a.event(json!({"kind":"monolith","wav":map["wav"],"sounds":[],"library":library}));
+        for _ in 0..400 {
+            a.event(json!({"kind":"tick","transport":{"positionBeats":1.0},"stone":-1.}));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let begun = std::time::Instant::now();
+        for _ in 0..10 {
+            a.rebuild = true;
+            a.event(json!({"kind":"refresh"}));
+        }
+        println!("{name} drawn in {:?}", begun.elapsed() / 10);
         check_frame(&mut a, &format!("{name}Combine"));
+        click(&mut a, "blendKind0");
+        click(&mut a, "blendKind6");
+        if a.area("blendTone0").is_some() {
+            click(&mut a, "blendTone0");
+        }
+        click(&mut a, "blendWave1");
+        click(&mut a, "blendLike");
+        check_frame(&mut a, &format!("{name}Found"));
         click(&mut a, "stonePage");
         let (l, t, w, h) = a.area("stoneWall").unwrap();
         a.event(json!({"kind":"move","x":l+w*2/5,"y":t+h/2}));

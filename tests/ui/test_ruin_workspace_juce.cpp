@@ -1576,6 +1576,18 @@ class RustDesktopTest final : public juce::UnitTest {
                 const auto picked = act("library");
                 expectEquals(picked["wav"].toString(), takes[1][0].toString());
                 expectEquals(picked["sounds"].size(), int(takes[1][2]));
+                // Hearing a sound of another take leaves this one in view.
+                auto& span = *req.getDynamicObject();
+                span.setProperty("wav", takes[0][0]);
+                span.setProperty("start", 0.0);
+                span.setProperty("end", 0.05);
+                const auto heard = act("hear");
+                expectEquals(heard["wav"].toString(), takes[1][0].toString());
+                if (bool(heard["playing"]))
+                    expectEquals(heard["heard"][0].toString(), takes[0][0].toString());
+                act("hide");
+                span.setProperty("wav", "C:/not-in-the-library.wav");
+                expect(!bool(act("hear")["playing"]));
             }
         }
         beginTest("Modulation curves preserve handles and sample the engine evaluator");

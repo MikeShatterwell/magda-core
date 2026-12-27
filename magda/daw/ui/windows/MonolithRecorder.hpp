@@ -63,6 +63,8 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
     juce::AudioSourcePlayer player;
     PreviewOutputCallback callback;
     bool attached = false;
+    juce::File heard;
+    double heardFrom = 0;
     int rootNote = 60;
     double duration = 0;
     std::function<void()> openChain;
@@ -113,17 +115,24 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
     }
 
     void listen() {
+        if (ready())
+            hear(output, slices[index()]);
+        else
+            stopPreview();
+    }
+
+    /// Play one span of a recording, which need not be the one in view.
+    void hear(const juce::File& wav, Slice slice) {
         stopPreview();
-        if (!ready())
-            return;
         auto* engine = TrackManager::getInstance().getAudioEngine();
         auto* io = engine ? engine->getAudioIO() : nullptr;
-        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(output));
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(wav));
         if (!reader || !io)
             return update("Check the audio device and WAV file.");
         const auto rate = reader->sampleRate;
-        auto slice = slices[index()];
         const auto a = std::llround(slice.start * rate), b = std::llround(slice.end * rate);
+        heard = wav;
+        heardFrom = slice.start;
         source = std::make_unique<juce::AudioFormatReaderSource>(
             new juce::AudioSubsectionReader(reader.release(), a, b - a, true), true);
         if (!readerThread.isThreadRunning())
@@ -649,6 +658,13 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             scan(args["wav"].toString().isEmpty() ? output : juce::File(args["wav"].toString()));
         if (action == "hide")
             stopPreview();
+        // The library picks sounds from every recording without opening each.
+        if (action == "hear" && !recording) {
+            const juce::File wav(args["wav"].toString());
+            const Slice part{double(args["start"]), double(args["end"])};
+            if (files.contains(wav) && part.start >= 0 && part.end > part.start)
+                hear(wav, part);
+        }
         if (action == "record" && !recording && !processing)
             toggle();
         else if (action == "stop" && (recording || processing))
@@ -702,6 +718,10 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
         o.setProperty("recording", recording);
         o.setProperty("processing", processing);
         o.setProperty("playing", attached);
+        if (attached)
+            o.setProperty("heard",
+                          juce::Array<juce::var>{heard.getFullPathName(), heardFrom,
+                                                 transport.getCurrentPosition()});
         o.setProperty("status", status.getText());
         o.setProperty("history", history.getText());
         o.setProperty("takes", history.getNumItems());
@@ -732,9 +752,9 @@ class MonolithRecorder final : public juce::Component, private juce::Timer {
             o.setProperty("slices", regions);
             o.setProperty("selected", index());
             o.setProperty("duration", duration);
-            if (attached)
+            if (attached && heard == output)
                 o.setProperty("playhead",
-                              (slices[index()].start + transport.getCurrentPosition()) / duration);
+                              (heardFrom + transport.getCurrentPosition()) / duration);
         }
         return data;
     }

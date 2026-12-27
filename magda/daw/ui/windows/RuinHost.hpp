@@ -139,7 +139,7 @@ class RuinHost final : public juce::Component,
         juce::var data;
         {
             juce::ScopedValueSetter<bool> guard(busy, true);
-            if (mode == "preview" || mode == "record" || mode == "slice")
+            if (mode == "preview" || mode == "record" || mode == "slice" || mode == "hear")
                 stopPreview();
             data = recorder->workspace(args);
             if (bool(data["inserted"]))
