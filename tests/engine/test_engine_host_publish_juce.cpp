@@ -208,6 +208,7 @@ class EngineHostPublishTest final : public juce::UnitTest {
         magda::test::runWithCleanJuceState([this] { testExternalKeysNamesOnlyExternals(); });
         magda::test::runWithCleanJuceState([this] { testPadPluginIsItsOwnKey(); });
         magda::test::runWithCleanJuceState([this] { testClearedProjectIsRebuilt(); });
+        magda::test::runWithCleanJuceState([this] { testClearedProjectNamesNoExternals(); });
         magda::test::runWithCleanJuceState([this] { testDroppedKeyIsStillRebuilt(); });
         magda::test::runWithCleanJuceState([this] { testMetersReadWhatWasRendered(); });
         magda::test::runWithCleanJuceState([this] { testAnalyzerTelemetryIsWhatWasRendered(); });
@@ -724,6 +725,31 @@ class EngineHostPublishTest final : public juce::UnitTest {
         const auto rebuild = factory.devicesToRebuild();
         expect(rebuild.size() == 1 && rebuild.contains(firstFxSlot()),
                "Every device the store holds is the previous project's");
+    }
+
+    void testClearedProjectNamesNoExternals() {
+        beginTest("A torn-down project's plugins are not looked for in the next one");
+
+        auto& trackManager = magda::TrackManager::getInstance();
+        const auto trackId = trackManager.createTrack("Instrument");
+        auto external = polySynth(magda::DeviceId{1});
+        external.name = "Some VST";
+        external.format = magda::PluginFormat::VST3;
+        trackManager.addDeviceToTrack(trackId, external);
+
+        const auto* master = trackManager.getTrack(magda::MASTER_TRACK_ID);
+        expect(master != nullptr, "The master track is there to publish");
+
+        host::EngineRuntimeFactory factory;
+        factory.setModel(trackManager.getTracks(), *master);
+        expect(factory.externalKeys().size() == 1, "The plugin is an external one");
+
+        // DeviceIds start from 1 again, so in the next project this key can name a built-in
+        // effect. The host reads these keys before its first publish of that project.
+        factory.forgetBuiltDevices();
+        expect(factory.externalKeys().empty(), "No key of the old project is still external");
+        expect(!factory.isExternalKey(engine::DeviceKey{magda::ChainSegment::Fx, magda::DeviceId{1}}),
+               "Asked by key too");
     }
 
     void testMetersReadWhatWasRendered() {

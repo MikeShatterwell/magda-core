@@ -104,4 +104,12 @@ TEST_CASE("The mirror holds the addressed slots and nothing else", "[device-para
         mirrorAddressedParameters(device, described, addressed);
         CHECK(device.parameters.empty());
     }
+
+    SECTION("a built-in effect keeps every value, since nothing else holds them") {
+        device.format = PluginFormat::Internal;
+        device.parameters = described;
+
+        mirrorAddressedParameters(device, {}, {});
+        CHECK(device.parameters.size() == 3);
+    }
 }

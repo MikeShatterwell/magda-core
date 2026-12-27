@@ -217,6 +217,10 @@ void EngineRuntimeFactory::forgetBuiltDevices() {
     insertsBuilt_.clear();
     midiOutsBuilt_.clear();
 
+    // DeviceIds restart in the next project, so a plugin's key here can name a built-in effect
+    // there. The host asks for externalKeys() before the publish that replaces this.
+    devices_.clear();
+
     if (externals_ != nullptr)
         externals_->forgetSlots();
 }

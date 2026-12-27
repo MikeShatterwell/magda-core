@@ -65,6 +65,10 @@ std::vector<ParameterInfo> withModelValues(std::vector<ParameterInfo> described,
 
 void mirrorAddressedParameters(DeviceInfo& device, std::span<const ParameterInfo> described,
                                std::span<const int> addressed) {
+    // A built-in device has no chunk: its parameter list is the only copy of its settings.
+    if (device.format == PluginFormat::Internal)
+        return;
+
     std::vector<ParameterInfo> mirrored;
     mirrored.reserve(addressed.size());
 

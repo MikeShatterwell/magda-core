@@ -46,7 +46,8 @@ std::vector<ParameterInfo> withModelValues(std::vector<ParameterInfo> described,
  * @brief Hold @p device's mirror to the slots @p addressed names (#2635).
  *
  * A slot new to the set is seeded from @p described, at the value the instance
- * reported; one that leaves keeps its value in the plugin's own chunk.
+ * reported; one that leaves keeps its value in the plugin's own chunk. A built-in
+ * device has no chunk and is left alone.
  */
 void mirrorAddressedParameters(DeviceInfo& device, std::span<const ParameterInfo> described,
                                std::span<const int> addressed);
