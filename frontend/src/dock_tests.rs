@@ -774,3 +774,31 @@ fn a_riff_dragged_onto_a_track_becomes_a_clip_there() {
     drag(&mut a, title, (title.0 + 90, title.1), 1);
     assert!(line(&mut a).starts_with("Show Arrange"));
 }
+
+#[test]
+fn sample_peaks_are_shared_between_panes_and_follow_only_retained_ids() {
+    let mut a = shell(1920, 1080);
+    let mut model = example();
+    model["clips"][0] = json!({"id":12,"type":"audio","trackId":0,"startBeat":0,
+        "lengthBeats":8,"name":"Hit","peaks":[0,123,255]});
+    a.event(model.clone());
+    let bins = a.chrome.clip_peaks.get(12);
+    assert_eq!(bins, [0, 123, 255]);
+    for k in &a.fed {
+        assert!(std::ptr::eq(a.panes[k].clip_peaks.get(12), bins));
+        assert!(a.panes[k].model["clips"][0]["peaks"].is_null());
+    }
+    model["clips"][0].as_object_mut().unwrap().remove("peaks");
+    model["clips"][0]["retainPeaks"] = json!(true);
+    model["clips"][0]["startBeat"] = json!(4);
+    model["clips"].as_array_mut().unwrap().swap(0, 1);
+    a.event(model.clone());
+    assert_eq!(a.panes[&ARRANGE].clip_peaks.get(12), [0, 123, 255]);
+    model["clips"][1].as_object_mut().unwrap().remove("retainPeaks");
+    model["clips"][1]["peaks"] = json!([55, 42]);
+    a.event(model.clone());
+    assert_eq!(a.panes[&ARRANGE].clip_peaks.get(12), [55, 42]);
+    model["clips"][1].as_object_mut().unwrap().remove("peaks");
+    a.event(model);
+    assert!(a.panes[&ARRANGE].clip_peaks.get(12).is_empty());
+}

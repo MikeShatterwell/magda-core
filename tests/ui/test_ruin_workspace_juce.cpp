@@ -345,7 +345,7 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             present = true;
             build();
             expectEquals(static_cast<int>(main.choose(cache, whole)[0]["notes"][0]["note"]), 62);
-            // Audio rows carry no retained events: every view takes the one shared row.
+            // Without a loaded thumbnail every view takes the full audio row.
             magda::ClipInfo audio;
             audio.id = 10;
             audio.content = magda::AudioClipModel{};
@@ -355,6 +355,32 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             expect(row.version == 0 && row.full.isObject());
             expect(main.choose(cache, whole)[0].getDynamicObject() == row.full.getDynamicObject());
             expect(panel.choose(cache, whole)[0].getDynamicObject() == row.full.getDynamicObject());
+            auto peaks = juce::var(juce::Array<juce::var>{12, 99});
+            row.full.getDynamicObject()->setProperty("peaks", peaks);
+            expectEquals(main.choose(cache, whole)[0]["peaks"].size(), 2);
+            cache.begin();
+            auto& moved = cache.append(audio, nullptr);
+            moved.full.getDynamicObject()->setProperty("peaks", peaks);
+            moved.full.getDynamicObject()->setProperty("name", "Moved");
+            cache.finish();
+            const auto compact = main.choose(cache, whole)[0];
+            expect(static_cast<bool>(compact["retainPeaks"]));
+            expect(!compact.hasProperty("peaks"));
+            expectEquals(compact["name"].toString(), juce::String("Moved"));
+            expectEquals(panel.choose(cache, whole)[0]["peaks"].size(), 2);
+            expectEquals(moved.full["peaks"].size(), 2);
+            cache.begin();
+            auto& changed = cache.append(audio, nullptr);
+            changed.full.getDynamicObject()->setProperty("peaks", juce::Array<juce::var>{41});
+            cache.finish();
+            expectEquals(static_cast<int>(main.choose(cache, whole)[0]["peaks"][0]), 41);
+            cache.begin();
+            cache.finish();
+            expectEquals(main.choose(cache, whole).size(), 0);
+            cache.begin();
+            cache.append(audio, nullptr).full.getDynamicObject()->setProperty("peaks", peaks);
+            cache.finish();
+            expectEquals(main.choose(cache, whole)[0]["peaks"].size(), 2);
         }
         beginTest("Late disk observations cannot attach to a different open project");
         {

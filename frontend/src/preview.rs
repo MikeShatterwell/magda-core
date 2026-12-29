@@ -5,6 +5,34 @@ use crate::view::PageMarkup;
 use ruin::image::Image;
 use std::{fmt::Write, sync::Arc};
 
+// Decode once per native snapshot, before the shell copies it to each pane.
+// Retained bins move with the clip ID, never its position in the track list.
+#[derive(Clone, Default)]
+pub(super) struct ClipPeaks(Arc<std::collections::HashMap<i64, Arc<[u8]>>>);
+
+impl ClipPeaks {
+    pub fn update(&mut self, snapshot: &mut crate::V) {
+        let mut next = std::collections::HashMap::new();
+        for clip in snapshot["clips"].as_array_mut().into_iter().flatten() {
+            let key = crate::id(&clip["id"]);
+            let Some(obj) = clip.as_object_mut() else { continue };
+            if let Some(values) = obj.remove("peaks") {
+                let bins: Arc<[u8]> = crate::rows(&values).iter().map(|v| crate::n(v) as u8).collect();
+                next.insert(key, bins);
+            } else if obj.remove("retainPeaks").is_some_and(|v| crate::yes(&v))
+                && let Some(bins) = self.0.get(&key)
+            {
+                next.insert(key, bins.clone());
+            }
+        }
+        self.0 = Arc::new(next);
+    }
+
+    pub fn get(&self, key: i64) -> &[u8] {
+        self.0.get(&key).map_or(&[], Arc::as_ref)
+    }
+}
+
 struct Bar {
     x: i32,
     y: i32,

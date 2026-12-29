@@ -735,6 +735,11 @@ impl Shell {
         }
     }
     fn send(&mut self, region: Region, data: V, out: &mut Reply) {
+        if let Some(k) = region
+            && data["kind"] == "snapshot"
+        {
+            self.panes.get_mut(&k).unwrap().clip_peaks = self.chrome.clip_peaks.clone();
+        }
         let mut reply = self.at(region).event(data);
         if !reply.is_object() {
             return;
@@ -1466,6 +1471,9 @@ impl Shell {
             "snapshot" | "tick" => {
                 let (sound, spectra) = (data["sound"].take(), data["spectra"].take());
                 let held = self.chrome.model["revision"].clone();
+                if kind == "snapshot" {
+                    self.chrome.clip_peaks.update(&mut data);
+                }
                 self.chrome.thin_lanes(&mut data);
                 self.send(None, data.clone(), &mut out);
                 for k in self.fed.clone() {

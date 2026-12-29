@@ -1528,7 +1528,9 @@ impl Workspace {
                         "clip"
                     },
                     (l, y, (r - l - 1).max(2), height - 7),
-                    if sticky { "" } else { s(&c["name"]) },
+                    // Padding and borders already consume 13 px. Avoid shaping
+                    // a whole filename when even one glyph cannot fit.
+                    if sticky || r - l <= 14 { "" } else { s(&c["name"]) },
                     &format!(
                         "background:linear-gradient(180deg,{color} 0px,{color} {title}px,{0} {title}px,{0} 100%);border-color:{color}99;opacity:{1};padding-right:{2}px",
                         ink.body,
@@ -1585,7 +1587,7 @@ impl Workspace {
                 let area = height - 30;
                 let mut preview = preview::Preview::new(l, r, area);
                 if c["type"] == "audio" {
-                    let peaks = rows(&c["peaks"]);
+                    let peaks = self.clip_peaks.get(k);
                     let length = n(&c["lengthBeats"]) * self.zoom;
                     let start = span.at(beat);
                     // Place bins from the clip start, so a new window agrees.
@@ -1602,7 +1604,7 @@ impl Workspace {
                         }
                         let idx = (position * peaks.len() as f64) as usize;
                         if let Some(v) = peaks.get(idx) {
-                            let height = (n(v) * (area - 1) as f64 / 255.) as i32;
+                            let height = (f64::from(*v) * (area - 1) as f64 / 255.) as i32;
                             preview.bar(
                                 x,
                                 (area - 1) / 2 - height / 2,

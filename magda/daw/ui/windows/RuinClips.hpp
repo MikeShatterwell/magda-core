@@ -78,14 +78,35 @@ class RuinClips {
 
     class View {
         std::map<ClipId, std::uint64_t> held;
+        // Pin the immutable arrays from Peaks::read. Keeping a reference makes
+        // identity safe even when a thumbnail or a whole project is replaced.
+        std::map<ClipId, juce::var> heldPeaks;
 
       public:
         // `whole` builds one MIDI clip in full, once for all views, or void if it is gone.
         template <typename Whole> juce::var choose(RuinClips& clips, Whole&& whole) {
             juce::Array<juce::var> items;
             std::map<ClipId, std::uint64_t> now;
+            std::map<ClipId, juce::var> nextPeaks;
+            items.ensureStorageAllocated(static_cast<int>(clips.rows.size()));
             for (auto& row : clips.rows) {
                 if (row.version == 0) {
+                    const auto& peaks = row.full["peaks"];
+                    if (peaks.isArray()) {
+                        nextPeaks.emplace(row.id, peaks);
+                        const auto last = heldPeaks.find(row.id);
+                        if (last != heldPeaks.end() && last->second.getArray() == peaks.getArray()) {
+                            if (!row.summary.isObject()) {
+                                auto* summary = new juce::DynamicObject();
+                                row.summary = juce::var(summary);
+                                summary->getProperties() = row.full.getDynamicObject()->getProperties();
+                                summary->removeProperty("peaks");
+                                summary->setProperty("retainPeaks", true);
+                            }
+                            items.add(row.summary);
+                            continue;
+                        }
+                    }
                     items.add(row.full);
                     continue;
                 }
@@ -102,6 +123,7 @@ class RuinClips {
                 now[row.id] = row.version;
             }
             held.swap(now);
+            heldPeaks.swap(nextPeaks);
             return items;
         }
     };

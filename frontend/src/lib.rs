@@ -186,6 +186,7 @@ pub struct Workspace {
     w: i32,
     h: i32,
     model: V,
+    clip_peaks: preview::ClipPeaks,
     song_pending: bool,
     transport: V,
     visuals: visuals::Visuals,
@@ -285,6 +286,7 @@ impl Workspace {
             w: 0,
             h: 0,
             model: V::Null,
+            clip_peaks: Default::default(),
             song_pending: false,
             transport: V::Null,
             visuals: Default::default(),
@@ -456,6 +458,9 @@ impl Workspace {
         }
     }
     fn snapshot(&mut self, mut data: V) {
+        if self.board.role == shell::Role::Whole {
+            self.clip_peaks.update(&mut data);
+        }
         self.retain_events(&mut data);
         let concurrent = self.concurrent(&data);
         if concurrent {

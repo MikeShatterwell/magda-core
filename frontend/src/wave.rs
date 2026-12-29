@@ -241,10 +241,10 @@ impl Workspace {
             "",
             "background:#0b1521;border-radius:5px",
         );
-        let peaks = rows(&clip["peaks"]);
+        let peaks = self.clip_peaks.get(id(&clip["id"]));
         for (i, p) in peaks.iter().enumerate() {
             let px = x + i as i32 * w / peaks.len() as i32;
-            let height = (n(p).clamp(0., 255.) * (h - 16) as f64 / 255.) as i32;
+            let height = (f64::from(*p) * (h - 16) as f64 / 255.) as i32;
             b.add(
                 "",
                 "nohit",
