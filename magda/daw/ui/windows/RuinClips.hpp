@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <vector>
@@ -18,6 +19,7 @@ class RuinClips {
         std::uint64_t version = 0;
     };
     std::map<ClipId, Entry> prior, next;
+    std::map<ClipId, juce::var> samples;
     std::uint64_t counter = 0;
 
     std::uint64_t version(const ClipInfo& clip) {
@@ -45,7 +47,7 @@ class RuinClips {
     struct Row {
         ClipId id = INVALID_CLIP_ID;
         std::uint64_t version = 0;  // 0: no MIDI events to retain
-        juce::var summary, full;
+        juce::var summary, full, stub;
     };
     std::vector<Row> rows;
 
@@ -68,6 +70,17 @@ class RuinClips {
     void finish() {
         prior.swap(next);
         next.clear();
+        // An unchanged sample keeps its last row, so a view can tell by identity.
+        std::map<ClipId, juce::var> now;
+        for (auto& row : rows) {
+            if (row.version != 0)
+                continue;
+            if (const auto old = samples.find(row.id);
+                old != samples.end() && alike(old->second, row.full))
+                row.full = old->second;
+            now.emplace(row.id, row.full);
+        }
+        samples.swap(now);
     }
     static juce::var whole(const ClipInfo& clip, const TempoMap* tempo) {
         auto entry = remote::toJson(remote::makeClipDto(clip, tempo));
@@ -81,21 +94,40 @@ class RuinClips {
         // Pin the immutable arrays from Peaks::read. Keeping a reference makes
         // identity safe even when a thumbnail or a whole project is replaced.
         std::map<ClipId, juce::var> heldPeaks;
+        std::map<ClipId, juce::var> heldSamples;
 
       public:
         // `whole` builds one MIDI clip in full, once for all views, or void if it is gone.
         template <typename Whole> juce::var choose(RuinClips& clips, Whole&& whole) {
             juce::Array<juce::var> items;
             std::map<ClipId, std::uint64_t> now;
-            std::map<ClipId, juce::var> nextPeaks;
+            std::map<ClipId, juce::var> nextPeaks, nextSamples;
             items.ensureStorageAllocated(static_cast<int>(clips.rows.size()));
             for (auto& row : clips.rows) {
                 if (row.version == 0) {
                     const auto& peaks = row.full["peaks"];
-                    if (peaks.isArray()) {
+                    const auto last = heldPeaks.find(row.id);
+                    const bool samePeaks =
+                        (last == heldPeaks.end() ? nullptr : last->second.getArray()) ==
+                        peaks.getArray();
+                    const auto sample = heldSamples.find(row.id);
+                    const bool sameRow = sample != heldSamples.end() &&
+                                         sample->second.getObject() == row.full.getObject();
+                    nextSamples.emplace(row.id, row.full);
+                    if (peaks.isArray())
                         nextPeaks.emplace(row.id, peaks);
-                        const auto last = heldPeaks.find(row.id);
-                        if (last != heldPeaks.end() && last->second.getArray() == peaks.getArray()) {
+                    if (sameRow && samePeaks) {
+                        if (!row.stub.isObject()) {
+                            auto* stub = new juce::DynamicObject();
+                            row.stub = juce::var(stub);
+                            stub->setProperty("id", row.full["id"]);
+                            stub->setProperty("retain", true);
+                        }
+                        items.add(row.stub);
+                        continue;
+                    }
+                    if (peaks.isArray()) {
+                        if (samePeaks) {
                             if (!row.summary.isObject()) {
                                 auto* summary = new juce::DynamicObject();
                                 row.summary = juce::var(summary);
@@ -124,11 +156,31 @@ class RuinClips {
             }
             held.swap(now);
             heldPeaks.swap(nextPeaks);
+            heldSamples.swap(nextSamples);
             return items;
         }
     };
 
   private:
+    // JUCE compares objects by address. These are built in one place, in one order.
+    static bool alike(const juce::var& a, const juce::var& b) {
+        if (const auto* x = a.getArray()) {
+            const auto* y = b.getArray();
+            return x == y || (y && x->size() == y->size() &&
+                              std::equal(x->begin(), x->end(), y->begin(), alike));
+        }
+        const auto* x = a.getDynamicObject();
+        const auto* y = b.getDynamicObject();
+        if (!x || !y)
+            return x == y && a.equalsWithSameType(b);
+        const auto &p = x->getProperties(), &q = y->getProperties();
+        if (p.size() != q.size())
+            return false;
+        for (int i = 0; i < p.size(); ++i)
+            if (p.getName(i) != q.getName(i) || !alike(p.getValueAt(i), q.getValueAt(i)))
+                return false;
+        return true;
+    }
     static bool same(const MidiEventState& old, const ClipInfo& clip) {
         return old.notes == clip.midiNotes && old.cc == clip.midiCCData &&
                old.pitchBend == clip.midiPitchBendData &&

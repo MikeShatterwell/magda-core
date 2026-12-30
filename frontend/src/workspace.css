@@ -39,6 +39,7 @@ div { box-sizing:border-box; min-width:0; white-space:nowrap; overflow:hidden; t
 .note { padding:0 0 0 4px; border-radius:3px; font-size:10px; }
 .chosen { border:2px solid white; }
 .clip:hover,.note:hover { border:1px solid #fff; }
+#clipHover { position:absolute; border:1px solid #fff; border-radius:4px; }
 .dot { border-radius:50%; background:#65eed1; }
 .point { background:#0f1824; border:2px solid #65eed1; }
 .dot:hover,.point:hover { background:#ffffff; }

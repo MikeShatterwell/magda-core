@@ -409,6 +409,13 @@ impl Workspace {
     // Content moves away from a resting pointer. Its highlight returns with
     // the next move, and is repainted wherever that element has gone.
     fn drop_hover(&mut self) {
+        if let Some(at) = self.small_hot {
+            let key = self.small.iter().rev().find(|s| s.at == at).map(|s| s.key);
+            self.timeline_ui
+                .unhovered
+                .extend(key.map(|k| format!("clip{k}")));
+            self.small_hover("");
+        }
         let user = User::FIRST;
         let mut node = self.doc.hovered(user);
         while let Some(k) = node {

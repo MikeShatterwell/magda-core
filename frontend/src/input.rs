@@ -656,6 +656,9 @@ impl Workspace {
         {
             self.show_bars();
         }
+        if kind == "leave" {
+            self.small_hover("");
+        }
         if matches!(kind, "move" | "leave") && self.page == Notes {
             let near = (kind == "move").then(|| self.velocity_near(x, y)).flatten();
             self.rebuild |= near != self.notes.near;
@@ -666,6 +669,7 @@ impl Workspace {
         }
         if kind == "move" {
             let target = self.target(x, y);
+            self.small_hover(&target);
             if self.nav.hover != target {
                 self.nav.hover = target;
                 self.nav.hover_ticks = 0;

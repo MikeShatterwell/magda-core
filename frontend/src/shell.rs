@@ -1480,6 +1480,7 @@ impl Shell {
                     let mut copy = data.clone();
                     if kind == "snapshot" && self.panes[&k].model["revision"] != held {
                         copy["lanes"] = self.chrome.model["lanes"].clone();
+                        copy["clips"] = self.chrome.model["clips"].clone();
                     }
                     if self.panes[&k].page == Sound {
                         copy["sound"] = sound.clone();

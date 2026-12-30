@@ -14,6 +14,7 @@ pub(super) struct PageMarkup {
     offset: i32,
     pub previews: Vec<std::sync::Arc<ruin::image::Image>>,
     pub labels: Vec<(i64, i32, i32, i32)>,
+    pub small: Vec<small::Spot>,
     pub targets: Vec<String>,
     pub controls: Vec<(String, String)>,
     pub dials: Vec<visuals::Dial>,
@@ -460,6 +461,7 @@ impl Workspace {
             controls: vec![],
             dials: vec![],
             previews: vec![],
+            small: vec![],
             labels: vec![],
             sheets: vec![],
         };
@@ -1497,7 +1499,8 @@ impl Workspace {
                 .collect();
             let light = self.light();
             let tempo = self.model["project"]["tempo"].as_f64().unwrap_or(120.);
-            for c in rows(&self.model["clips"]) {
+            let mut sheets = small::Sheets::new(&self.sheets);
+            for (order, c) in rows(&self.model["clips"]).iter().enumerate() {
                 if c["view"] == "session" {
                     continue;
                 }
@@ -1520,9 +1523,21 @@ impl Workspace {
                 let ink = clip_ink(&color, light);
                 // Chosen clips have a thicker frame above the title.
                 let title = 19;
-                b.add(
+                let chosen = self.clip == k || self.group.contains(&k);
+                let slip = self
+                    .press
+                    .as_ref()
+                    .filter(|p| input::split(&p.target) == ("clip", k))
+                    .and_then(|p| p.preview);
+                let small = scrolled
+                    && slip.is_none()
+                    && !self.agent_clip(k)
+                    && small::fits(c, r - l, self.zoom);
+                if !small {
+                    sheets.below(b, y + b.offset, l, r);
+                    b.add(
                     &format!("clip{k}"),
-                    if self.clip == k || self.group.contains(&k) {
+                    if chosen {
                         "clip chosen"
                     } else {
                         "clip"
@@ -1548,6 +1563,7 @@ impl Workspace {
                         }
                     ),
                 );
+                }
                 if sticky {
                     // Nest the name so it can follow the view inside its clip.
                     b.html.truncate(b.html.len() - "</div>".len());
@@ -1568,11 +1584,6 @@ impl Workspace {
                     .unwrap();
                     b.labels.push((k, l, r, width));
                 }
-                let slip = self
-                    .press
-                    .as_ref()
-                    .filter(|p| input::split(&p.target) == ("clip", k))
-                    .and_then(|p| p.preview);
                 let shifted = slip.unwrap_or(0.);
                 if let Some(delta) = slip {
                     b.add(
@@ -1666,7 +1677,13 @@ impl Workspace {
                         turn += period;
                     }
                 }
-                preview.attach(b, y + 22);
+                let bars = if small {
+                    std::mem::take(&mut preview.bars)
+                } else {
+                    preview.attach(b, y + 22);
+                    vec![]
+                };
+                let mut fades = vec![];
                 for (field, rising) in [("fadeInSeconds", true), ("fadeOutSeconds", false)] {
                     let wide = n(&c["audio"][field]) * tempo / 60. * self.zoom;
                     let whole = n(&c["lengthBeats"]) * self.zoom;
@@ -1678,6 +1695,10 @@ impl Workspace {
                     let from = if rising { edge } else { edge - wide.min(whole) };
                     let wide = wide.min(whole).round();
                     if wide < 4. || area < 8 || from as i32 >= r || from + wide < l as f64 {
+                        continue;
+                    }
+                    if small {
+                        fades.push((from.round() as i32, wide as i32, rising));
                         continue;
                     }
                     // Shade what the fade takes away, under its line.
@@ -1695,6 +1716,27 @@ impl Workspace {
                     write!(b.html,"<svg class='nohit' viewBox='0 0 {wide} {area}' style='position:absolute;left:{}px;top:{}px;width:{wide}px;height:{area}px'><path d='{gone}' fill='#0b1420' fill-opacity='0.55' stroke='none'/><path d='{line}' fill='none' stroke='{color}' stroke-width='1.5'/></svg>",from.round(),y+20).unwrap();
                 }
                 let width = (r - l - 1).max(2);
+                if small {
+                    let at = (l, y + b.offset, width, height - 7);
+                    let alpha = if c["enabled"] == false {
+                        97
+                    } else if yes(&data[index]["muted"]) {
+                        140
+                    } else {
+                        255
+                    };
+                    b.small.push(small::Spot { key: k, order, at });
+                    sheets.push(small::Face {
+                        at,
+                        color: small::rgb(&color),
+                        body: small::rgb(&ink.body),
+                        alpha,
+                        border: if chosen { 2 } else { 1 },
+                        bars,
+                        fades,
+                    });
+                    continue;
+                }
                 if self.agent_clip(k) {
                     b.rect("agentFrame nohit", (l, y, width, height - 7));
                     if width >= 88 {
@@ -1708,6 +1750,9 @@ impl Workspace {
                     }
                 }
             }
+            sheets.finish(b);
+            b.html
+                .push_str("<div id='clipHover' class='nohit' style='display:none'></div>");
         } else if self.page == Notes {
             if self.agent_clip(self.clip) {
                 b.add(

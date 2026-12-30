@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A clip remains one interactive Ruin element. Its visible notes or sample
 //! bins share one transparent, in-memory image, below badges and menus.
+use crate::small::Bar;
 use crate::view::PageMarkup;
 use ruin::image::Image;
-use std::{fmt::Write, sync::Arc};
+use std::sync::Arc;
 
 // Decode once per native snapshot, before the shell copies it to each pane.
 // Retained bins move with the clip ID, never its position in the track list.
@@ -19,7 +20,8 @@ impl ClipPeaks {
             if let Some(values) = obj.remove("peaks") {
                 let bins: Arc<[u8]> = crate::rows(&values).iter().map(|v| crate::n(v) as u8).collect();
                 next.insert(key, bins);
-            } else if obj.remove("retainPeaks").is_some_and(|v| crate::yes(&v))
+            } else if (obj.remove("retainPeaks").is_some_and(|v| crate::yes(&v))
+                || obj.get("retain").is_some_and(crate::yes))
                 && let Some(bins) = self.0.get(&key)
             {
                 next.insert(key, bins.clone());
@@ -33,19 +35,11 @@ impl ClipPeaks {
     }
 }
 
-struct Bar {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    ink: [u8; 4],
-}
-
 pub(super) struct Preview {
     left: i32,
     width: usize,
     height: usize,
-    bars: Vec<Bar>,
+    pub bars: Vec<Bar>,
 }
 
 impl Preview {
@@ -100,10 +94,10 @@ impl Preview {
             }
         }
         if let Ok(image) = Image::from_rgba8(self.width as u32, height as u32, pixels) {
-            let y = top;
-            let index = page.previews.len();
-            page.previews.push(Arc::new(image));
-            write!(page.html, "<img class='nohit' src='clip{index}.png' style='position:absolute;left:{}px;top:{y}px;width:{}px;height:{height}px'>", self.left,self.width).unwrap();
+            page.picture(
+                Arc::new(image),
+                (self.left, top, self.width as i32, height as i32),
+            );
         }
     }
 }

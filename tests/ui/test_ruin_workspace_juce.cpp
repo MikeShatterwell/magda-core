@@ -369,6 +369,18 @@ class RuinWorkspaceTest final : public juce::UnitTest {
             expectEquals(compact["name"].toString(), juce::String("Moved"));
             expectEquals(panel.choose(cache, whole)[0]["peaks"].size(), 2);
             expectEquals(moved.full["peaks"].size(), 2);
+            // Built again with nothing changed, a view that has it gets only its name.
+            cache.begin();
+            auto& still = cache.append(audio, nullptr);
+            still.full.getDynamicObject()->setProperty("peaks", peaks);
+            still.full.getDynamicObject()->setProperty("name", "Moved");
+            cache.finish();
+            const auto stub = main.choose(cache, whole)[0];
+            expect(static_cast<bool>(stub["retain"]));
+            expectEquals(static_cast<int>(stub["id"]), 10);
+            expect(!stub.hasProperty("name"));
+            magda::RuinClips::View fresh;
+            expectEquals(fresh.choose(cache, whole)[0]["name"].toString(), juce::String("Moved"));
             cache.begin();
             auto& changed = cache.append(audio, nullptr);
             changed.full.getDynamicObject()->setProperty("peaks", juce::Array<juce::var>{41});

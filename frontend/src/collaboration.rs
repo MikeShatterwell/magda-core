@@ -16,6 +16,34 @@ impl Workspace {
                 *lane = json!({"id":k,"retain":true});
             }
         }
+        // Samples too. Copying a thousand of them to every window costs more than drawing.
+        let old: std::collections::HashMap<_, _> = rows(&self.model["clips"])
+            .iter()
+            .filter(|c| c["type"] == "audio")
+            .map(|c| (id(&c["id"]), c))
+            .collect();
+        for clip in next["clips"].as_array_mut().into_iter().flatten() {
+            let k = id(&clip["id"]);
+            if old.get(&k).is_some_and(|c| **c == *clip) {
+                *clip = json!({"id":k,"retain":true});
+            }
+        }
+    }
+    fn retain_samples(&mut self, next: &mut V) {
+        // A held gesture is checked against the old clips afterwards.
+        let held = self.press.is_some() || self.editing.is_some();
+        let Some(old) = self.model["clips"].as_array_mut() else {
+            return;
+        };
+        let mut old: std::collections::HashMap<_, _> =
+            old.iter_mut().map(|c| (id(&c["id"]), c)).collect();
+        for clip in next["clips"].as_array_mut().into_iter().flatten() {
+            if yes(&clip["retain"])
+                && let Some(last) = old.get_mut(&id(&clip["id"]))
+            {
+                *clip = if held { last.clone() } else { last.take() };
+            }
+        }
     }
     fn retain_lanes(&mut self, next: &mut V) {
         // A held gesture is checked against the old lanes afterwards.
@@ -37,6 +65,7 @@ impl Workspace {
     // particular window. Moving it avoids reparsing every note on every mix edit.
     pub(super) fn retain_events(&mut self, next: &mut V) {
         self.retain_lanes(next);
+        self.retain_samples(next);
         let Some(incoming) = next["clips"].as_array_mut() else {
             return;
         };

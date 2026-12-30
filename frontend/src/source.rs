@@ -39,9 +39,10 @@ impl Workspace {
                 .max(0.)
         };
         let samples = || {
-            rows(&self.model["clips"]).iter().filter(|c| {
-                c["type"] == "audio" && c["view"] != "session" && id(&c["trackId"]) == track
-            })
+            let clips = &self.model["clips"];
+            let own = self.samples_on.get(&track).into_iter().flatten();
+            own.map(|i| &clips[*i])
+                .filter(|c| c["type"] == "audio" && c["view"] != "session")
         };
         if let Some(clip) = samples()
             .find(|c| id(&c["id"]) == self.clip)
@@ -55,6 +56,15 @@ impl Workspace {
             [(i, _)] => Source::Effect(*i),
             many => Source::Effects(many.len()),
         })
+    }
+    /// Which clips are samples, by track. Every header asks for its own on every rebuild.
+    pub(super) fn index_samples(&mut self) {
+        self.samples_on.clear();
+        for (i, c) in rows(&self.model["clips"]).iter().enumerate() {
+            if c["type"] == "audio" {
+                self.samples_on.entry(id(&c["trackId"])).or_default().push(i);
+            }
+        }
     }
     fn instrument_of(&self, track: i64) -> Option<Source> {
         let devices = self.track_devices(track);

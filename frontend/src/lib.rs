@@ -68,6 +68,7 @@ mod score_tests;
 mod session;
 mod shell;
 mod slots;
+mod small;
 mod sound;
 mod source;
 mod startup;
@@ -187,6 +188,11 @@ pub struct Workspace {
     h: i32,
     model: V,
     clip_peaks: preview::ClipPeaks,
+    samples_on: HashMap<i64, Vec<usize>>,
+    /// Clips painted together, in stacking order.
+    small: Vec<small::Spot>,
+    small_hot: Option<(i32, i32, i32, i32)>,
+    sheets: small::Cache,
     song_pending: bool,
     transport: V,
     visuals: visuals::Visuals,
@@ -287,6 +293,10 @@ impl Workspace {
             h: 0,
             model: V::Null,
             clip_peaks: Default::default(),
+            samples_on: HashMap::new(),
+            small: vec![],
+            small_hot: None,
+            sheets: Default::default(),
             song_pending: false,
             transport: V::Null,
             visuals: Default::default(),
@@ -421,7 +431,7 @@ impl Workspace {
         let mut node = self.doc.hit_test(x as f32, y as f32);
         while let Some(k) = node {
             if let Some(t) = self.targets.get(&k) {
-                return t.clone();
+                return self.small_at(x, y, t).unwrap_or_else(|| t.clone());
             }
             node = self.doc.tree().get(k).and_then(|v| v.parent());
         }
@@ -597,6 +607,7 @@ impl Workspace {
             self.timeline_ui.lanes.show = Some((id(&shown["lane"]), n(&shown["beat"])));
         }
         self.model = data;
+        self.index_samples();
         self.show_automation();
         if self.page == Arrange
             && let Some(k) = self.timeline_ui.lanes.reveal
@@ -1270,6 +1281,8 @@ impl Workspace {
                 }
                 self.board.sheets = page.sheets;
                 self.dials = page.dials;
+                self.small = page.small;
+                self.small_hot = None;
                 self.slots.framed = page.framed;
                 self.nav.items = page.controls;
                 self.nav.hover.clear();
@@ -1383,7 +1396,13 @@ impl Workspace {
         response
     }
     fn control_bounds(&self, name: &str) -> Option<(i32, i32, i32, i32)> {
-        let r = self.doc.element_rect(self.doc.element_by_id(name)?)?;
+        let Some(node) = self.doc.element_by_id(name) else {
+            let (x, y, w, h) = self.small_bounds(name)?;
+            let (l, t) = (x.max(0), y.max(0));
+            let (w, h) = ((x + w).min(self.w) - l, (y + h).min(self.h) - t);
+            return (w > 0 && h > 0).then_some((l, t, w, h));
+        };
+        let r = self.doc.element_rect(node)?;
         let x = (r.x.floor() as i32).max(0);
         let y = (r.y.floor() as i32).max(0);
         let end = ((r.x + r.w).ceil() as i32).min(self.w);

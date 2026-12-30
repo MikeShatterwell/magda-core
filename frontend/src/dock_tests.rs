@@ -385,14 +385,21 @@ fn measure_editing_frames() {
                 &|i| json!({"kind":if i==0 {"down"} else {"drag"},"x":cx+i,"y":y+bh-60-i,"count":1}),
             ),
             ("snapshot", &|i| {
-                // The host leaves out notes that did not change.
+                // The host leaves out notes and samples that did not change.
                 let mut m = model.clone();
                 m["revision"] = json!(100 + i);
+                m["transport"] =
+                    json!({"playing":true,"positionBeats":8. + i as f64 * 0.04});
                 for c in m["clips"].as_array_mut().unwrap() {
                     let c = c.as_object_mut().unwrap();
-                    c.remove("notes");
-                    c.remove("midiEvents");
-                    c.insert("retainMidi".into(), json!(true));
+                    if c.remove("notes").is_some() {
+                        c.remove("midiEvents");
+                        c.insert("retainMidi".into(), json!(true));
+                    }
+                    if c.remove("peaks").is_some() {
+                        c.retain(|k, _| k == "id");
+                        c.insert("retain".into(), json!(true));
+                    }
                 }
                 m
             }),
@@ -801,4 +808,78 @@ fn sample_peaks_are_shared_between_panes_and_follow_only_retained_ids() {
     model["clips"][1].as_object_mut().unwrap().remove("peaks");
     a.event(model);
     assert!(a.panes[&ARRANGE].clip_peaks.get(12).is_empty());
+}
+
+/// A drum track of narrow hits under one wide clip.
+fn hits() -> V {
+    let mut model = example();
+    let hit = |k: i64, beat: f64, length: f64| {
+        json!({"id":k,"type":"audio","view":"arrangement","trackId":0,"name":format!("Hit {k}"),
+            "startBeat":beat,"lengthBeats":length,"enabled":true,"peaks":[255,90,10],
+            "audio":{"fadeInSeconds":0,"fadeOutSeconds":0.2}})
+    };
+    let clips = model["clips"].as_array_mut().unwrap();
+    clips.retain(|c| c["trackId"] != 0);
+    clips.push(hit(100, 0., 8.));
+    clips.extend((0..8).map(|i| hit(101 + i, 1. + i as f64 * 0.75, 0.5)));
+    clips.push(hit(120, 5.25, 8.));
+    model["selection"] = json!({"clipId":100});
+    model
+}
+#[test]
+fn narrow_clips_share_a_picture_and_still_take_clicks() {
+    let mut a = Shell::new();
+    a.event(hits());
+    a.event(json!({"kind":"size","width":1920,"height":1080}));
+    a.render().unwrap();
+    let (dx, dy) = a.local(Some(ARRANGE));
+    let pane = a.panes.get_mut(&ARRANGE).unwrap();
+    assert!(pane.doc.element_by_id("clip100").is_some());
+    assert!(pane.doc.element_by_id("clip101").is_none());
+    assert_eq!(pane.doc.diagnostics().len(), 0);
+    let middle = |pane: &Workspace, k: i64| {
+        let (x, y, w, h) = pane.control_bounds(&format!("clip{k}")).unwrap();
+        ((x + w / 2) as f64, (y + h / 2) as f64)
+    };
+    // On top of the wide clip below it, and hidden by the one above.
+    let (x, y) = middle(pane, 101);
+    assert_eq!(pane.target(x, y), "clip101");
+    assert_eq!(pane.target(x - 14., y), "clip100");
+    let covered = middle(pane, 107);
+    assert_eq!(pane.target(covered.0, covered.1), "clip120");
+    let at = (x as i32 + dx, y as i32 + dy);
+    a.event(json!({"kind":"move","x":at.0,"y":at.1}));
+    assert!(a.panes[&ARRANGE].area("clipHover").is_some());
+    a.event(json!({"kind":"down","x":at.0,"y":at.1,"count":1}));
+    let reply = a.event(json!({"kind":"up","x":at.0,"y":at.1}));
+    assert_eq!(reply["args"]["clipId"], 101, "{reply}");
+    a.render().unwrap();
+    // Scrolling moves the painted clips and what a click finds with them.
+    let pane = a.panes.get_mut(&ARRANGE).unwrap();
+    pane.scroll_time(1.);
+    let moved = middle(pane, 103);
+    assert_eq!(pane.target(moved.0, moved.1), "clip103");
+}
+#[test]
+fn unchanged_samples_arrive_as_stubs() {
+    let mut a = Shell::new();
+    let mut model = hits();
+    a.event(model.clone());
+    a.event(json!({"kind":"size","width":1920,"height":1080}));
+    let before = a.panes[&ARRANGE].model["clips"].clone();
+    for c in model["clips"].as_array_mut().unwrap() {
+        if c["type"] == "audio" && c["id"] != 103 {
+            *c = json!({"id":c["id"],"retain":true});
+        } else if c["id"] == 103 {
+            c["startBeat"] = json!(3);
+        }
+    }
+    model["revision"] = json!(8);
+    a.event(model);
+    for k in a.fed.clone() {
+        let clips = &a.panes[&k].model["clips"];
+        assert_eq!(find(clips, 101), find(&before, 101));
+        assert_eq!(find(clips, 103)["startBeat"], 3);
+        assert_eq!(a.panes[&k].clip_peaks.get(101), [255, 90, 10]);
+    }
 }
