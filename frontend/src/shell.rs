@@ -4,9 +4,10 @@
 //! placed by the layout tree and composed into one frame.
 use super::*;
 use board::{
-    ARRANGE, AUTOMATION, Bar, Bounds, CHAIN, DEVICES, FLOW, HEAD, Head, MIXER, NOTES, Node,
-    PRESETS, SOUND, STEPS, Side, WINDOWS,
+    ARRANGE, AUTOMATION, BROWSER, Bar, Bounds, CHAIN, DEVICES, FLOW, HEAD, Head, MIXER, NOTES,
+    Node, PRESETS, SOUND, STEPS, Side, WINDOWS,
 };
+use landing::{Cargo, Land};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use view::PageMarkup;
 
@@ -38,6 +39,8 @@ pub(super) struct Board {
     pub tree: V,
     pub wanted: V,
     pub sheets: Vec<Bounds>,
+    /// What is being carried and where the pointer has it.
+    pub chip: Option<(String, f64, f64)>,
 }
 
 fn inside((x, y, w, h): Bounds, px: i32, py: i32) -> bool {
@@ -92,7 +95,8 @@ impl Workspace {
         let here = |kind| self.pane() && self.board.kind == kind;
         let away = match what {
             "page" => return self.leaves(PAGES.get(k as usize).map_or(Arrange, |p| p.0)),
-            "miniScope" | "studioFocus" | "popout" => true,
+            "miniScope" | "studioFocus" | "popout" | "winBrowser" => true,
+            "samples" => !self.library.open,
             "open" => self.model["devices"][k as usize]["format"] == "internal" && !here(DEVICES),
             "chain" if k < 0 => {
                 if !here(CHAIN) {
@@ -127,8 +131,7 @@ impl Workspace {
                 what.starts_with("win")
                     || matches!(
                         what,
-                        "samples"
-                            | "browse"
+                        "browse"
                             | "instrument"
                             | "quickInstrument"
                             | "quickEffect"
@@ -148,7 +151,7 @@ impl Workspace {
         away
     }
     /// A dialog that needs more room than a docked window gives it.
-    fn dialog(&self) -> bool {
+    pub(super) fn dialog(&self) -> bool {
         self.notices.data.is_object()
             || self.projects.open
             || self.plugins.data.is_object()
@@ -229,6 +232,10 @@ impl Workspace {
             "Windows",
             self.board.menu == 1,
         );
+        if w >= 1000 {
+            let open = self.board.heads.iter().any(|h| h.kind() == BROWSER);
+            put(b, "winBrowser", 84, "Browser", open);
+        }
         if w >= 900
             && let Some((label, on)) = self.solo_button()
         {
@@ -445,7 +452,7 @@ impl Workspace {
             &[
                 ("menu", "All commands", "Ctrl + K"),
                 ("browse", "Add a device", "F8"),
-                ("samples", "Samples", "F12"),
+                ("samples", "Find a sound", "Ctrl + F"),
                 ("recentOpen", "Capture recent audio", ""),
             ],
             &[
@@ -484,21 +491,19 @@ impl Workspace {
 }
 
 /// `None` is the frame around the windows.
-type Region = Option<usize>;
-/// A riff on its way from Monolith to a track.
+pub(super) type Region = Option<usize>;
+/// Something on its way to where it will be dropped.
 struct Carry {
     from: Region,
     x: i32,
     y: i32,
-    /// Its length once it has left its place.
-    beats: Option<f64>,
-    land: Option<Landing>,
-}
-#[derive(Clone, Copy, PartialEq)]
-struct Landing {
-    track: i64,
-    beat: f64,
-    tint: Bounds,
+    /// Known once it has left its place.
+    cargo: Option<Cargo>,
+    land: Option<Land>,
+    /// The window last told about the files carried.
+    told: Region,
+    /// The paths Explorer is dragging over the window.
+    outside: Vec<String>,
 }
 struct Grab {
     name: String,
@@ -547,6 +552,8 @@ pub struct Shell {
     shape: &'static str,
     queue: VecDeque<V>,
     saved: V,
+    /// A layout from before the Browser was given one.
+    grown: bool,
     w: i32,
     h: i32,
     /// Pixels per point on the host's display, 1 from a host that names none.
@@ -611,6 +618,7 @@ impl Shell {
             shape: "",
             queue: VecDeque::new(),
             saved: V::Null,
+            grown: false,
             w: 0,
             h: 0,
             scale: 1.,
@@ -624,7 +632,7 @@ impl Shell {
     fn detached(&self) -> bool {
         self.chrome.docks.detached
     }
-    fn at(&mut self, region: Region) -> &mut Workspace {
+    pub(super) fn at(&mut self, region: Region) -> &mut Workspace {
         match region.and_then(|k| self.panes.get_mut(&k)) {
             Some(pane) => pane,
             None => &mut self.chrome,
@@ -651,7 +659,7 @@ impl Shell {
             .map(|h| (h.kind(), h.body()))
             .collect()
     }
-    fn body(&self, kind: usize) -> Option<Bounds> {
+    pub(super) fn body(&self, kind: usize) -> Option<Bounds> {
         self.visible()
             .into_iter()
             .find(|v| v.0 == kind)
@@ -771,6 +779,12 @@ impl Shell {
         self.send(region, json!({"kind":"act","name":name}), out);
     }
 
+    /// Queue an edit whose reply goes back to one window.
+    fn order(&mut self, region: Region, action: V) {
+        self.asked.insert(s(&action["op"]).to_owned(), region);
+        self.owner = region;
+        self.queue.push_back(action);
+    }
     /// Where a window opens when the layout does not have it yet.
     fn reveal(&mut self, kind: usize, out: &mut Reply) {
         self.focus = kind;
@@ -787,6 +801,11 @@ impl Shell {
             Some(tree) => {
                 let (mut heads, mut bars) = (vec![], vec![]);
                 tree.place(self.viewport(), &mut heads, &mut bars);
+                if kind == BROWSER {
+                    let share = (320. / f64::from(self.w.max(1))).clamp(0.14, 0.4);
+                    self.tree = Some(tree.with(None, kind, Side::Left, share));
+                    return self.arrange(out);
+                }
                 let group: &[usize] = match kind {
                     ARRANGE | 1 | 6 => &[ARRANGE, 1, 6],
                     8 | 11.. => &[SOUND, 11, 12, 13, 14],
@@ -844,6 +863,17 @@ impl Shell {
                 } else {
                     self.reveal(kind, out);
                 }
+            }
+            "winBrowser" => {
+                if self.visible().iter().any(|v| v.0 == BROWSER) {
+                    self.close(BROWSER, out);
+                } else {
+                    self.reveal(BROWSER, out);
+                }
+            }
+            "samples" => {
+                self.reveal(BROWSER, out);
+                self.act(Some(BROWSER), "bwFocus", out);
             }
             "winTab" | "winHead" if known => self.reveal(kind, out),
             "winClose" if known => self.close(kind, out),
@@ -1013,7 +1043,7 @@ impl Shell {
             .find(|(_, b)| inside(*b, x, y))
             .map(|v| v.0)
     }
-    fn local(&self, region: Region) -> (i32, i32) {
+    pub(super) fn local(&self, region: Region) -> (i32, i32) {
         match region {
             Some(k) if self.dialog != region => {
                 self.body(k).map_or((0, 0), |(x, y, _, _)| (x, y - CROP))
@@ -1086,13 +1116,16 @@ impl Shell {
         }
         self.point(region, data, out);
         if kind == "down" {
-            let held = self.press == Some(region) && self.at(region).riff_held();
-            self.carry = held.then_some(Carry {
+            let w = self.at(region);
+            let held = w.riff_held() || w.browser_cargo().is_some();
+            self.carry = (held && self.press == Some(region)).then_some(Carry {
                 from: region,
                 x,
                 y,
-                beats: None,
+                cargo: None,
                 land: None,
+                told: None,
+                outside: vec![],
             });
         }
         // A right press only holds the pointer when it began a stroke.
@@ -1107,12 +1140,16 @@ impl Shell {
             }
         }
     }
-    /// Move a pressed riff. False leaves the event to the window, as for a click.
+    /// Move what is pressed. False leaves the event to the window, as for a click.
     fn carried(&mut self, kind: &str, x: i32, y: i32, out: &mut Reply) -> bool {
         let Some(mut carry) = self.carry.take() else {
             return false;
         };
-        if carry.beats.is_none() {
+        if !carry.outside.is_empty() {
+            self.put_down(out);
+            return false;
+        }
+        if carry.cargo.is_none() {
             if kind == "up" {
                 return false;
             }
@@ -1121,42 +1158,152 @@ impl Shell {
                 return false;
             }
             self.press = None;
-            carry.beats = self.at(carry.from).riff_lift();
+            carry.cargo = self.at(carry.from).lift();
             // The window's own press ends here, away from every button.
             self.send(carry.from, json!({"kind":"up","x":-1,"y":-1}), out);
-            if carry.beats.is_none() {
+            if carry.cargo.is_none() {
                 return true;
             }
         }
+        self.aim(&mut carry, x, y, out);
+        if kind == "up" {
+            self.land(carry, out);
+        } else {
+            self.carry = Some(carry);
+        }
+        true
+    }
+    /// Find where the cargo would land from here, and show it.
+    fn aim(&mut self, carry: &mut Carry, x: i32, y: i32, out: &mut Reply) {
+        let Some(cargo) = carry.cargo.clone() else {
+            return;
+        };
         let over = self.region(x, y);
+        if over != carry.told && carry.outside.is_empty() {
+            let from = self.at(carry.from);
+            let (mut facts, fit) = (from.browser_facts(&cargo), from.browser.fits());
+            let to = self.at(over);
+            to.sounds.receive(&mut facts);
+            to.browser.learn(fit);
+        }
+        carry.told = over;
         let (dx, dy) = self.local(over);
-        let land = self
-            .at(over)
-            .riff_land(
-                f64::from(x - dx),
-                f64::from(y - dy),
-                carry.beats.unwrap_or(4.),
-            )
-            .map(|(track, beat, (l, t, w, h))| Landing {
-                track,
-                beat,
-                tint: (l + dx, t + dy, w, h),
-            });
-        if land != carry.land || kind == "up" {
+        let (lx, ly) = (f64::from(x - dx), f64::from(y - dy));
+        let mut land = match &cargo {
+            Cargo::Riff(beats) => {
+                let found = self.at(over).riff_land(lx, ly, *beats);
+                found.map(|(track, beat, tint)| Land {
+                    tint,
+                    note: String::new(),
+                    action: json!({"kind":"riffDrop","track":track,"beat":beat}),
+                })
+            }
+            _ => self.at(over).cargo_land(lx, ly, &cargo),
+        };
+        if let Some(land) = land.as_mut() {
+            land.tint.0 += dx;
+            land.tint.1 += dy;
+        }
+        let name = match &cargo {
+            Cargo::Riff(_) => String::new(),
+            Cargo::Files(v) if v.len() == 1 => landing::stem(&v[0]).chars().take(40).collect(),
+            Cargo::Files(v) => format!("{} sounds", v.len()),
+            Cargo::Folders(v) if v.len() == 1 => "Folder".into(),
+            Cargo::Folders(v) => format!("{} folders", v.len()),
+            Cargo::Device { name, .. } => name.clone(),
+        };
+        let note = land.as_ref().map_or("", |l| l.note.as_str());
+        let text = if note.is_empty() {
+            name.clone()
+        } else {
+            format!("{name}   /   {note}")
+        };
+        let chip = (!name.is_empty()).then(|| (text, x.into(), y.into()));
+        if land != carry.land || chip.is_some() {
             self.all = true;
             out.data["paint"] = json!(true);
         }
         carry.land = land;
-        if kind != "up" {
-            self.carry = Some(carry);
-        } else if let Some(Landing { track, beat, .. }) = land {
-            let data = json!({"kind":"riffDrop","track":track,"beat":beat});
-            self.send(carry.from, data, out);
-        } else if !self.visible().iter().any(|v| v.0 == ARRANGE) {
-            self.at(carry.from).riff_nowhere();
-            self.send(carry.from, json!({"kind":"refresh"}), out);
+        if self.chrome.board.chip != chip {
+            self.chrome.board.chip = chip;
+            self.send(None, json!({"kind":"refresh"}), out);
+        }
+    }
+    /// Let the cargo go. False when nothing there takes it.
+    fn land(&mut self, carry: Carry, out: &mut Reply) -> bool {
+        self.put_down(out);
+        let over = carry.told;
+        let Some(land) = carry.land else {
+            if matches!(carry.cargo, Some(Cargo::Riff(_)))
+                && !self.visible().iter().any(|v| v.0 == ARRANGE)
+            {
+                self.at(carry.from).riff_nowhere();
+                self.send(carry.from, json!({"kind":"refresh"}), out);
+            }
+            return false;
+        };
+        match s(&land.action["kind"]) {
+            "riffDrop" => self.send(carry.from, land.action, out),
+            "" if land.action.is_null() => {}
+            "" => {
+                if let Some(cargo) = &carry.cargo
+                    && let Some(own) = self.panes.get_mut(&BROWSER)
+                {
+                    own.browser_used(cargo);
+                }
+                if let Some(k) = over {
+                    self.focus = k;
+                }
+                self.order(over, land.action);
+            }
+            _ => self.send(over, land.action, out),
         }
         true
+    }
+    /// Forget what was carried and clear its marks.
+    fn put_down(&mut self, out: &mut Reply) {
+        self.carry = None;
+        self.all = true;
+        out.data["paint"] = json!(true);
+        if self.chrome.board.chip.take().is_some() {
+            self.send(None, json!({"kind":"refresh"}), out);
+        }
+    }
+    /// Files and folders dragged in from Explorer.
+    fn outside(&mut self, kind: &str, data: V, out: &mut Reply) {
+        let (x, y) = (n(&data["x"]) as i32, n(&data["y"]) as i32);
+        let paths: Vec<String> = match data["paths"].as_array() {
+            Some(list) => list.iter().map(|v| s(v).to_owned()).collect(),
+            None => vec![s(&data["path"]).to_owned()],
+        };
+        let held = self.carry.take().filter(|c| c.outside == paths);
+        let mut carry = held.unwrap_or_else(|| {
+            let cargo = browser::outside(&paths);
+            if let Some(Cargo::Files(files)) = &cargo
+                && kind == "dragover"
+            {
+                // Their lengths decide how much of the track each one covers.
+                let files: Vec<_> = files.iter().take(64).collect();
+                let asks = json!({"mode":"describe","paths":files});
+                self.order(None, op("workspace.media", asks));
+            }
+            Carry {
+                from: None,
+                x,
+                y,
+                cargo,
+                land: None,
+                told: None,
+                outside: paths,
+            }
+        });
+        self.aim(&mut carry, x, y, out);
+        if kind == "dragover" {
+            self.carry = Some(carry);
+        } else if !self.land(carry, out) {
+            // A dialog, or an open sampler map, takes a file its own way.
+            self.pointer(data, out);
+        }
     }
     fn drag(&mut self, kind: &str, x: i32, y: i32, out: &mut Reply) {
         let Some(mut grab) = self.grab.take() else {
@@ -1285,13 +1432,11 @@ impl Shell {
 
     fn keyboard(&mut self, data: V, out: &mut Reply) {
         let key = s(&data["key"]).to_lowercase();
-        let carried = self.carry.as_ref().is_some_and(|c| c.beats.is_some());
+        let carried = self.carry.as_ref().is_some_and(|c| c.cargo.is_some());
         if (self.grab.is_some() || carried) && key == "escape" {
             self.grab = None;
-            self.carry = None;
             self.drop = None;
-            self.all = true;
-            out.data["paint"] = json!(true);
+            self.put_down(out);
             return;
         }
         if self.chrome.board.menu > 0 && self.chrome.nav.current.is_none() && key == "escape" {
@@ -1432,7 +1577,12 @@ impl Shell {
                 acted = Some(self.focus);
             }
             "dock" => {
-                if let Some(tree) = Node::parse(&data["layout"]) {
+                if let Some(mut tree) = Node::parse(&data["layout"]) {
+                    // Show the Browser once in a layout older than it. Closing it then stays.
+                    if data["layout"]["browser"] != true && !tree.has(BROWSER) {
+                        tree = tree.with(None, BROWSER, Side::Left, 0.19);
+                        self.grown = true;
+                    }
                     self.tree = Some(tree);
                 }
                 self.saved = data["layout"].take();
@@ -1458,9 +1608,8 @@ impl Shell {
                 out.data["scale"] = json!(FRAME_SCALE);
                 self.grab = None;
                 self.drop = None;
-                self.carry = None;
+                self.put_down(&mut out);
                 self.press = None;
-                self.all = true;
                 self.send(None, data.clone(), &mut out);
                 if self.dialog.is_some() {
                     self.behind.clear();
@@ -1489,17 +1638,21 @@ impl Shell {
                     self.send(Some(k), copy, &mut out);
                 }
             }
-            "down" | "up" | "drag" | "move" | "wheel" | "drop" => {
+            "dragover" | "drop" => {
+                self.outside(&kind, data, &mut out);
+                acted = (kind == "drop").then_some(self.focus);
+            }
+            "dragout" => self.put_down(&mut out),
+            "down" | "up" | "drag" | "move" | "wheel" => {
                 self.pointer(data, &mut out);
                 acted = matches!(kind.as_str(), "down" | "up").then_some(self.focus);
             }
             "leave" | "blur" => {
                 self.hover = None;
                 self.press = None;
-                if self.grab.take().is_some() | self.carry.take().is_some() {
+                if self.grab.take().is_some() | self.carry.is_some() {
                     self.drop = None;
-                    self.all = true;
-                    out.data["paint"] = json!(true);
+                    self.put_down(&mut out);
                 }
                 self.send(None, data.clone(), &mut out);
                 for k in self.fed.clone() {
@@ -1523,10 +1676,19 @@ impl Shell {
             // Every window with a list of files learns about them.
             "samples" => {
                 for k in self.fed.clone() {
-                    if self.panes[&k].library.open || self.panes[&k].kit.open {
-                        self.send(Some(k), data.clone(), &mut out);
-                    }
+                    self.send(Some(k), data.clone(), &mut out);
                 }
+            }
+            "places" => {
+                if self.fed.contains(&BROWSER) {
+                    self.send(Some(BROWSER), data, &mut out);
+                }
+            }
+            "preview"
+                if self.fed.contains(&BROWSER)
+                    && self.panes[&BROWSER].browser.waits_for_sound() =>
+            {
+                self.send(Some(BROWSER), data, &mut out);
             }
             k if FRAME_KINDS.contains(&k) || k == "themeChoices" => {
                 if k == "monolith" && self.panes.contains_key(&DEVICES) {
@@ -1537,6 +1699,12 @@ impl Shell {
                 self.send(None, data, &mut out);
             }
             k => {
+                // Bring a track the edit made into view.
+                if let Some(made) = data["made"].as_i64()
+                    && let Some(song) = self.panes.get_mut(&ARRANGE)
+                {
+                    song.timeline_ui.lanes.reveal = Some(made);
+                }
                 let library = matches!(k, "library" | "preview" | "indexProgress")
                     .then(|| {
                         let open = |of: &dyn Fn(&Workspace) -> bool| {
@@ -1600,6 +1768,8 @@ impl Shell {
             let stones = self.fed.contains(&DEVICES);
             let stones = stones.then(|| self.panes[&DEVICES].stone_watch());
             out.data["stoneWatch"] = stones.unwrap_or(V::Null);
+            let mut graphs = self.fed.iter().map(|k| self.panes[k].eq_watch());
+            out.data["eqWatch"] = graphs.find(V::is_object).unwrap_or(V::Null);
         }
         if out.edits {
             let mut ids = self.chrome.edit_tracks();
@@ -1619,10 +1789,14 @@ impl Shell {
             }
         }
         // A held splitter would write the layout file on every move.
-        let tree = &self.chrome.board.tree["root"];
-        if self.grab.is_none() && self.chosen && !self.detached() && *tree != self.saved {
+        let mut tree = self.chrome.board.tree["root"].clone();
+        if tree.is_object() {
+            tree["browser"] = json!(true);
+        }
+        let changed = (self.chosen || self.grown) && tree != self.saved;
+        if self.grab.is_none() && changed && !self.detached() {
             self.saved = tree.clone();
-            out.data["dock"] = tree.clone();
+            out.data["dock"] = tree;
         }
         if self.all && self.w > 0 {
             out.data["paint"] = json!(true);
@@ -1658,7 +1832,7 @@ impl Shell {
             || over
             || self.dialog.is_some()
             || self.drop.is_some()
-            || self.carry.as_ref().is_some_and(|c| c.land.is_some())
+            || self.carry.as_ref().is_some_and(|c| c.cargo.is_some())
             || self.frame.len() != size;
         if whole {
             self.frame.clone_from(&self.chrome.frame);
@@ -1678,7 +1852,8 @@ impl Shell {
                 pane.w,
                 (0, CROP, bw, bh),
             );
-            if !pane.has_footer() && !pane.status.is_empty() && bh > FOOT * 2 {
+            let quiet = pane.has_footer() || pane.page == Browser;
+            if !quiet && !pane.status.is_empty() && bh > FOOT * 2 {
                 let from = (0, pane.h - FOOT, bw, FOOT);
                 blit(
                     &mut self.frame,
@@ -1714,10 +1889,16 @@ impl Shell {
             blit(&mut self.frame, w, (b.0, b.1), &self.chrome.frame, w, b);
         }
         if let Some(drop) = self.drop {
-            tint(&mut self.frame, w, h, drop.tint);
+            tint(&mut self.frame, w, h, drop.tint, MINT);
         }
-        if let Some(land) = self.carry.as_ref().and_then(|c| c.land) {
-            tint(&mut self.frame, w, h, land.tint);
+        if let Some(land) = self.carry.as_ref().and_then(|c| c.land.as_ref()) {
+            let ink = if land.action.is_null() { RED } else { MINT };
+            tint(&mut self.frame, w, h, land.tint, ink);
+        }
+        if self.chrome.board.chip.is_some()
+            && let Some(b) = self.chrome.area("readout")
+        {
+            blit(&mut self.frame, w, (b.0, b.1), &self.chrome.frame, w, b);
         }
         self.all = false;
         (self.frame.len() == size).then_some(&self.frame)
@@ -1737,6 +1918,7 @@ impl Shell {
         }
         (self.press, self.grab, self.drop, self.all) = (None, None, None, true);
         self.carry = None;
+        self.chrome.board.chip = None;
         self.fed.retain(|k| self.panes.contains_key(k));
         self.dialog = self.dialog.filter(|k| self.fed.contains(k));
         for w in std::iter::once(&mut self.chrome).chain(self.panes.values_mut()) {
@@ -1789,13 +1971,16 @@ fn dim(frame: &mut [u8]) {
         }
     }
 }
-fn tint(frame: &mut [u8], w: i32, h: i32, (x, y, tw, th): Bounds) {
+/// Blue, green and red of a place that takes the cargo, and of one that does not.
+const MINT: [u16; 3] = [206, 232, 116];
+const RED: [u16; 3] = [116, 99, 255];
+fn tint(frame: &mut [u8], w: i32, h: i32, (x, y, tw, th): Bounds, ink: [u16; 3]) {
     for py in y.max(0)..(y + th).min(h) {
         for px in x.max(0)..(x + tw).min(w) {
             let edge = px < x + 2 || py < y + 2 || px >= x + tw - 2 || py >= y + th - 2;
             let a = if edge { 230u16 } else { 70 };
             let i = ((py * w + px) * 4) as usize;
-            for (v, ink) in frame[i..i + 3].iter_mut().zip([206u16, 232, 116]) {
+            for (v, ink) in frame[i..i + 3].iter_mut().zip(ink) {
                 *v = ((*v as u16 * (256 - a) + ink * a) >> 8) as u8;
             }
         }
@@ -1804,4 +1989,4 @@ fn tint(frame: &mut [u8], w: i32, h: i32, (x, y, tw, th): Bounds) {
 
 #[cfg(test)]
 #[path = "dock_tests.rs"]
-mod checks;
+pub(super) mod checks;

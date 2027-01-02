@@ -2,7 +2,7 @@
 use super::*;
 use crate::tests::{analysis_packet, example, sound_frame};
 
-fn shell(w: i32, h: i32) -> Shell {
+pub(crate) fn shell(w: i32, h: i32) -> Shell {
     let mut a = Shell::new();
     a.event(example());
     a.event(json!({"kind":"size","width":w,"height":h}));
@@ -10,7 +10,7 @@ fn shell(w: i32, h: i32) -> Shell {
     a
 }
 /// Centre of a control in frame coordinates.
-fn spot(a: &mut Shell, region: Region, name: &str) -> (i32, i32) {
+pub(crate) fn spot(a: &mut Shell, region: Region, name: &str) -> (i32, i32) {
     let (dx, dy) = a.local(region);
     let (x, y, w, h) = a
         .at(region)
@@ -18,7 +18,7 @@ fn spot(a: &mut Shell, region: Region, name: &str) -> (i32, i32) {
         .unwrap_or_else(|| panic!("missing {name}"));
     (x + dx + w / 2, y + dy + h / 2)
 }
-fn drag(a: &mut Shell, (x, y): (i32, i32), (tx, ty): (i32, i32), count: i32) -> V {
+pub(crate) fn drag(a: &mut Shell, (x, y): (i32, i32), (tx, ty): (i32, i32), count: i32) -> V {
     a.event(json!({"kind":"down","x":x,"y":y,"count":count}));
     if (x, y) != (tx, ty) {
         a.event(json!({"kind":"drag","x":(x+tx)/2,"y":(y+ty)/2}));
@@ -26,7 +26,7 @@ fn drag(a: &mut Shell, (x, y): (i32, i32), (tx, ty): (i32, i32), count: i32) -> 
     }
     a.event(json!({"kind":"up","x":tx,"y":ty}))
 }
-fn click(a: &mut Shell, region: Region, name: &str) -> V {
+pub(crate) fn click(a: &mut Shell, region: Region, name: &str) -> V {
     let p = spot(a, region, name);
     drag(a, p, p, 1)
 }
@@ -39,7 +39,7 @@ fn head(a: &Shell, kind: usize) -> Bounds {
         .unwrap()
         .area
 }
-fn save(a: &mut Shell, name: &str) {
+pub(crate) fn save(a: &mut Shell, name: &str) {
     for region in [None]
         .into_iter()
         .chain(a.fed.clone().into_iter().map(Some))
@@ -173,7 +173,7 @@ fn the_first_layout_shows_the_song_and_its_sound_together() {
     let mut a = shell(1920, 1080);
     assert_eq!(
         a.visible().iter().map(|v| v.0).collect::<Vec<_>>(),
-        [ARRANGE, SOUND, MIXER, CHAIN]
+        [BROWSER, ARRANGE, SOUND, MIXER, CHAIN]
     );
     play(&mut a, 60);
     save(&mut a, "DockOverview");
@@ -204,7 +204,7 @@ fn a_title_dragged_to_an_edge_splits_and_to_the_middle_stacks() {
     assert_eq!(head(&a, MIXER).1, head(&a, ARRANGE).1);
     assert!(head(&a, MIXER).0 > head(&a, ARRANGE).0);
     // The device chain took the space the mixer left.
-    assert!(head(&a, CHAIN).2 > 1800);
+    assert!(head(&a, CHAIN).2 > 1450);
 
     let from = spot(&mut a, None, "winTab10");
     let (x, y, w, h) = head(&a, SOUND);
@@ -228,8 +228,9 @@ fn a_title_dragged_to_an_edge_splits_and_to_the_middle_stacks() {
 #[test]
 fn splitters_resize_and_the_layout_is_stored_once_released() {
     let mut a = shell(1920, 1080);
-    let bar = a.chrome.board.bars.iter().position(|b| b.across).unwrap();
-    let (x, y, _, h) = a.chrome.board.bars[bar].area;
+    let bars = a.chrome.board.bars.iter();
+    let inner = bars.filter(|b| b.across && b.area.0 > 900).map(|b| b.area);
+    let (x, y, _, h) = { inner }.next().unwrap();
     let wide = head(&a, SOUND).2;
     a.event(json!({"kind":"down","x":x+3,"y":y+h/2,"count":1}));
     let held = a.event(json!({"kind":"drag","x":x-197,"y":y+h/2}));
@@ -388,8 +389,7 @@ fn measure_editing_frames() {
                 // The host leaves out notes and samples that did not change.
                 let mut m = model.clone();
                 m["revision"] = json!(100 + i);
-                m["transport"] =
-                    json!({"playing":true,"positionBeats":8. + i as f64 * 0.04});
+                m["transport"] = json!({"playing":true,"positionBeats":8. + i as f64 * 0.04});
                 for c in m["clips"].as_array_mut().unwrap() {
                     let c = c.as_object_mut().unwrap();
                     if c.remove("notes").is_some() {
@@ -801,7 +801,10 @@ fn sample_peaks_are_shared_between_panes_and_follow_only_retained_ids() {
     model["clips"].as_array_mut().unwrap().swap(0, 1);
     a.event(model.clone());
     assert_eq!(a.panes[&ARRANGE].clip_peaks.get(12), [0, 123, 255]);
-    model["clips"][1].as_object_mut().unwrap().remove("retainPeaks");
+    model["clips"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("retainPeaks");
     model["clips"][1]["peaks"] = json!([55, 42]);
     a.event(model.clone());
     assert_eq!(a.panes[&ARRANGE].clip_peaks.get(12), [55, 42]);

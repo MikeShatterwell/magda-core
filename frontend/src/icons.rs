@@ -28,6 +28,9 @@ pub(super) const UP: &str = "<path d='M8 13V3.5M4 7.5l4-4 4 4'/>";
 pub(super) const HOMING: &str =
     "<circle cx='8' cy='8' r='4.2'/><path d='M8 1.8v3M8 11.2v3M1.8 8h3M11.2 8h3'/>";
 pub(super) const FOLDER: &str = "<path d='M2 4.500h4l1.500 1.500H14v7H2z'/>";
+pub(super) const SEARCH: &str = "<circle cx='7' cy='7' r='4.2'/><path d='M10.2 10.2L13.5 13.5'/>";
+pub(super) const CLOSE: &str = "<path d='M4 4l8 8M12 4l-8 8'/>";
+pub(super) const DICE: &str = "<rect x='2.5' y='2.5' width='11' height='11' rx='2'/><circle class='f' cx='5.6' cy='5.6' r='0.6'/><circle class='f' cx='8' cy='8' r='0.6'/><circle class='f' cx='10.4' cy='10.4' r='0.6'/>";
 
 /// Draws `shape` centred in `area`, over whatever takes the clicks. `ink` is
 /// a colour, or a class such as `ink` or `soft` that follows the theme.

@@ -12,8 +12,9 @@ pub(super) const STEPS: usize = 7;
 pub(super) const SOUND: usize = 8;
 pub(super) const FLOW: usize = 9;
 pub(super) const CHAIN: usize = 10;
+pub(super) const BROWSER: usize = 15;
 /// Every window, by the number layouts and the host store. Append only.
-pub(super) const WINDOWS: [(&str, Page); 15] = [
+pub(super) const WINDOWS: [(&str, Page); 16] = [
     ("Arrange", Arrange),
     ("Session", Session),
     ("Mixer", Mix),
@@ -29,6 +30,7 @@ pub(super) const WINDOWS: [(&str, Page); 15] = [
     ("Track spectra", Sound),
     ("Loudness", Sound),
     ("Stereo field", Sound),
+    ("Browser", Browser),
 ];
 pub(super) const PRESETS: [&str; 6] = ["Overview", "Arrange", "Compose", "Beats", "Mix", "Sound"];
 pub(super) const HEAD: i32 = 25;
@@ -102,6 +104,14 @@ fn split(across: bool, at: f64, a: Node, b: Node) -> Node {
 }
 /// The arrangement for a new profile, or one of the named presets.
 pub(super) fn preset(i: usize, roomy: bool) -> Node {
+    let tree = bare_preset(i, roomy);
+    if roomy && i < 4 {
+        tree.with(None, BROWSER, Side::Left, 0.19)
+    } else {
+        tree
+    }
+}
+fn bare_preset(i: usize, roomy: bool) -> Node {
     let (row, column) = (true, false);
     match i {
         0 if roomy => split(
@@ -326,7 +336,7 @@ mod checks {
     }
     #[test]
     fn windows_move_close_and_never_repeat() {
-        let tree = preset(1, true);
+        let tree = preset(1, false);
         let tree = tree.with(Some(CHAIN), MIXER, Side::Centre, 0.5);
         assert_eq!(tree.kinds(), [ARRANGE, CHAIN, MIXER]);
         let tree = tree.without(MIXER).unwrap();

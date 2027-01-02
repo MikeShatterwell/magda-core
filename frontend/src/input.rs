@@ -56,6 +56,9 @@ impl Workspace {
                 .min(127);
                 self.start = (beat - self.bar()).floor().max(0.);
             }
+            if self.beat_grid().is_some() {
+                self.start = 0.;
+            }
             if page == Notes {
                 self.fit_notes(24.);
             }
@@ -205,7 +208,7 @@ impl Workspace {
                     .clamp(0., (n(&self.clip()["lengthBeats"]) - self.step).max(0.));
             }
             Steps => self.top = (self.top - step(dy)).clamp(0, 127),
-            Project => return,
+            Project | Browser => return,
             Sound => self.sound_wheel(step(dy).signum()),
             Mix | Devices | Session => {
                 let count = tracks
@@ -275,6 +278,13 @@ impl Workspace {
     fn key(&mut self, e: &V) -> V {
         let key = s(&e["key"]).to_lowercase();
         if let Some(reply) = self.score_key(e, &key) {
+            return reply;
+        }
+        if self.page == Browser
+            && self.editing.is_none()
+            && self.context.is_none()
+            && let Some(reply) = self.browser_key(e, &key)
+        {
             return reply;
         }
         if self.stone_shown()
@@ -569,6 +579,8 @@ impl Workspace {
                 "e" if self.page == Notes => self.reshape("chop", 2),
                 "j" if self.page == Notes => self.reshape("joinnotes", 0),
                 "k" => self.action("menu"),
+                "f" => self.action("samples"),
+                "b" if yes(&e["alt"]) => self.action("winBrowser"),
                 "s" => cmd(if yes(&e["shift"]) || self.external.is_object() {
                     4
                 } else {
@@ -675,6 +687,7 @@ impl Workspace {
                 self.nav.hover_ticks = 0;
                 self.nav.mouse = (x as i32, y as i32);
             }
+            self.eq_hover(x, y);
             self.nav.shape = self.point_shape(x, y);
             if self.stone_shown() {
                 // The name follows the pointer from stone to stone.
@@ -946,6 +959,12 @@ impl Workspace {
                 if let Some(reply) = self.score_wheel(e) {
                     return reply;
                 }
+                if self.page == Browser {
+                    return self.browser_wheel(e);
+                }
+                if let Some(reply) = self.beat_wheel(e).or_else(|| self.eq_wheel(e)) {
+                    return reply;
+                }
                 if !yes(&e["ctrl"])
                     && !yes(&e["alt"])
                     && self.route.is_null()
@@ -964,8 +983,11 @@ impl Workspace {
                 }
                 if kind == "drag" {
                     self.nav.drag = Some((x, y, yes(&e["shift"])));
+                    if let Some(reply) = self.eq_drag(x, y, yes(&e["shift"])) {
+                        return reply;
+                    }
                     self.notes.free = yes(&e["ctrl"]);
-                    if self.roll_drag(x, y, yes(&e["shift"])) {
+                    if self.roll_drag(x, y, yes(&e["shift"])) || self.beat_drag(x) {
                         return V::Null;
                     }
                     if self.stone_shown()
@@ -1188,6 +1210,7 @@ impl Workspace {
                     }
                     self.slots.menu = None;
                     self.knob = None;
+                    self.eq.menu = false;
                     if self.editing.is_none() {
                         let target = self.target(x, y);
                         let (what, k) = split(&target);
@@ -1202,11 +1225,23 @@ impl Workspace {
                             self.roll_down(x, y, true);
                             return V::Null;
                         }
+                        if what == "beatStep" {
+                            self.context = None;
+                            self.press = Some(self.pressed(target, 0, e));
+                            self.beat_down(x, true);
+                            return V::Null;
+                        }
+                        if self.page == Browser {
+                            self.browser_menu_at(e);
+                            self.rebuild = true;
+                            return V::Null;
+                        }
                         self.marker = -1;
                         self.notes.menu = None;
                         self.timeline_ui.lanes.menu = false;
                         self.knob = self.knob_at(what, k);
                         match what {
+                            "eqGraph" if self.eq_menu_at(x, y) => {}
                             _ if self.knob.is_some() => {
                                 self.context = Some((x as i32, y as i32));
                             }
@@ -1284,6 +1319,11 @@ impl Workspace {
                     self.score_down(e);
                 }
                 self.grab_playhead(yes(&e["shift"]));
+                self.beat_down(x, false);
+                self.eq_down(x, y);
+                if self.page == Browser {
+                    return self.browser_down(e);
+                }
             }
             "up" => {
                 self.rack.panel.draft = None;
@@ -1359,6 +1399,9 @@ impl Workspace {
             }
         }
         let (what, k) = split(&p.target);
+        if self.beats.stroke.is_some() {
+            return self.beat_up();
+        }
         if let Some(reply) = self.roll_up(&p) {
             return reply;
         }
@@ -1761,6 +1804,7 @@ impl Workspace {
                 return V::Null;
             }
             "solo" if p.ctrl => return self.solo_only(k),
+            "eqGraph" => return self.eq_up(&p, x, y),
             "soundView" if !drag => return self.sound_press(k as usize, x, y, p.clicks),
             "param" if p.clicks >= 2 => return self.rack_action("rackReset", k as usize),
             "param" if !drag && self.params[k as usize]["scale"] == "boolean" => {
@@ -1796,6 +1840,11 @@ impl Workspace {
     }
 
     pub(super) fn drop_drafts(&mut self) {
+        self.beats.stroke = None;
+        // A width still being turned is written before it is let go.
+        if self.eq.turn.is_none() {
+            self.eq_drop();
+        }
         self.notes.draft = None;
         self.notes.brush = None;
         self.notes.erased.clear();
@@ -1907,6 +1956,7 @@ impl Workspace {
         self.context = None;
         self.slots.menu = None;
         self.notes.menu = None;
+        self.eq.menu = false;
         let knob = self.knob.take();
         let name = name.strip_prefix("context_").unwrap_or(name);
         let (what, k) = split(name);
@@ -2026,6 +2076,15 @@ impl Workspace {
                 if what == "libExit" { "libClose" } else { what },
                 k as usize,
             );
+        }
+        if what.starts_with("bw") {
+            return self.browser_action(what, k);
+        }
+        if what.starts_with("eq") {
+            return self.eq_action(what, k);
+        }
+        if what.starts_with("beat") {
+            return self.beat_action(what, k);
         }
         if what.starts_with("dock") || what == "popout" {
             return self.dock_action(what, k);

@@ -9,6 +9,9 @@ pub(super) fn reading(p: &V) -> String {
         return s(&p["displayValue"]).into();
     }
     let value = n(&p["currentValue"]);
+    if p["scale"] == "boolean" || !rows(&p["choices"]).is_empty() {
+        return instrument::display(p, value, false);
+    }
     let unit = s(&p["unit"]);
     let name = s(&p["name"]);
     if unit.eq_ignore_ascii_case("Hz") && value.abs() >= 1000. {
@@ -120,6 +123,13 @@ impl Plot {
         };
         if !rows(&d["bands"]).is_empty() {
             self.line((3, level(0.5)), (w, level(0.5)), 0.48);
+            if let Some(curve) = eq::response(rows(&d["bands"]), w - 2) {
+                let at = |i: usize| (3 + i as i32, level(0.5 + curve[i] / 36.));
+                for i in 1..curve.len() {
+                    self.line(at(i - 1), at(i), 1.);
+                }
+                return self.cross(d);
+            }
             for band in rows(&d["bands"]) {
                 let pos = (n(&band["hz"]) / 20.).log10() / 3.;
                 let x = 3 + ((w - 3) as f64 * pos.clamp(0., 1.)) as i32;
@@ -173,8 +183,11 @@ impl Plot {
             self.line((3, h / 2), (w, h / 2), 0.6);
             self.line((x, 3), (x, h), 1.);
         }
+        self.cross(d);
+    }
+    fn cross(&mut self, d: &V) {
         if yes(&d["bypassed"]) {
-            self.line((2, h), (w, 2), 1.);
+            self.line((2, self.h - 4), (self.w - 4, 2), 1.);
         }
     }
     fn attach(b: &mut PageMarkup, d: &V, settings: &[&V], (x, y, w, h): (i32, i32, i32, i32)) {

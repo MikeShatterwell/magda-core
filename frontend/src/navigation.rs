@@ -269,7 +269,8 @@ impl Workspace {
             "cfgOpen" => "Configure visible, Mini FX and agent parameters".into(),
             "libScan" => "Index this folder and its subfolders".into(),
             "miniScope" => "Master peaks   /   Open Sound   /   V".into(),
-            "samples" => "Browse samples   /   F12".into(),
+            "samples" => "Browse samples".into(),
+            "winBrowser" => "Sounds, instruments and effects   /   Ctrl + Alt + B".into(),
             "ost" => "Open Samurai OST Maker".into(),
             "popout" if !self.docks.detached => "Open this view in its own window".into(),
             "minus" => "Zoom out".into(),
@@ -290,7 +291,9 @@ impl Workspace {
     }
     pub(super) fn draw_navigation(&mut self) {
         if let Some(k) = self.doc.element_by_id("readout") {
-            let style = if let (Some(text), Some((x, y, _))) = (self.drag_note(), self.nav.drag) {
+            let own = || Some((self.drag_note()?, self.nav.drag?));
+            let own = own().map(|(text, (x, y, _))| (text, x, y));
+            let style = if let Some((text, x, y)) = self.board.chip.clone().or(own) {
                 let width = text.chars().count() as i32 * 7 + 22;
                 let x = (x as i32 + 14).min(self.w - width - 6).max(0);
                 let y = if y > 175. {

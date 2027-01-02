@@ -56,7 +56,9 @@
 #include "RuinSettings.hpp"
 #include "RuinSlip.hpp"
 #include "RuinSong.hpp"
+#include "RuinEq.hpp"
 #include "RuinSurface.hpp"
+#include "RuinSteps.hpp"
 #include "RuinWave.hpp"
 #include "SamuraiPanel.hpp"
 
@@ -388,6 +390,7 @@ class RuinHost final : public juce::Component,
     /// The monolith in view, whose playing position goes out with every frame.
     juce::var stoneWatch;
     ruin_sampler::Riffs riffs;
+    ruin_eq::Reader eqReader;
     // Guards pattern edits against the device rows of the shared projection.
     std::shared_ptr<ruin_pattern::Editor> patterns = std::make_shared<ruin_pattern::Editor>();
     ruin_access::Tree accessibility;
@@ -464,6 +467,9 @@ class RuinHost final : public juce::Component,
     // Its own counter: starting a preview must not drop a folder listing in flight.
     std::shared_ptr<std::atomic<int>> previewRequest = std::make_shared<std::atomic<int>>(0);
     std::unique_ptr<juce::ThreadPool> mediaWorker;
+    // Likewise for the details of files the Browser shows.
+    std::shared_ptr<std::atomic<int>> describeRequest = std::make_shared<std::atomic<int>>(0);
+    std::unique_ptr<juce::FileChooser> folderPicker;
     std::unique_ptr<ruin_media::Preview> preview;
     juce::String agentPreview;
     juce::File previewSession;
@@ -718,9 +724,75 @@ class RuinHost final : public juce::Component,
             });
     }
     void media(const juce::var& args) {
+    void sendPlaces() {
+        using File = juce::File;
+        auto& cfg = Config::getInstance();
+        auto places = message("places");
+        juce::Array<juce::var> favorites, drives;
+        for (const auto& path : cfg.getBrowserFavorites())
+            favorites.add(juce::String(path));
+        juce::Array<File> roots;
+        File::findFileSystemRoots(roots);
+        for (const auto& root : roots)
+            drives.add(root.getFullPathName());
+        ruin_settings::put(places, "favorites", favorites);
+        ruin_settings::put(places, "drives", drives);
+        ruin_settings::put(places, "folder", juce::String(cfg.getBrowserDefaultDirectory()));
+        ruin_settings::put(
+            places, "music", File::getSpecialLocation(File::userMusicDirectory).getFullPathName());
+        ruin_settings::put(places, "home",
+                           File::getSpecialLocation(File::userHomeDirectory).getFullPathName());
+        deliver(places);
+    }
+    void addFolder() {
+        if (folderPicker)
+            return;
+        folderPicker = std::make_unique<juce::FileChooser>("Add folders of sounds");
+        using Browser = juce::FileBrowserComponent;
+        folderPicker->launchAsync(
+            Browser::openMode | Browser::canSelectDirectories,
+            [self = SafePointer<RuinHost>(this)](const juce::FileChooser& picker) {
+                if (!self)
+                    return;
+                juce::Array<juce::var> add;
+                for (const auto& folder : picker.getResults())
+                    if (folder.isDirectory())
+                        add.add(folder.getFullPathName());
+                juce::MessageManager::callAsync([self, add] {
+                    if (!self)
+                        return;
+                    self->folderPicker.reset();
+                    auto places = message("places");
+                    ruin_settings::put(places, "add", add);
+                    if (!add.isEmpty())
+                        self->deliver(places);
+                });
+            });
+    }
         using File = juce::File;
         const auto mode = args["mode"].toString();
         if (mode == "gain") {
+        if (mode == "places")
+            return sendPlaces();
+        if (mode == "addFolder")
+            return addFolder();
+        if (mode == "show") {
+            const auto shown = args["path"].toString();
+            if (File::isAbsolutePath(shown) && File(shown).exists())
+                File(shown).revealToUser();
+            return;
+        }
+        if (mode == "describe") {
+            juce::Array<juce::var> entries;
+            if (const auto* paths = args["paths"].getArray())
+                for (const auto& path : *paths)
+                    if (File::isAbsolutePath(path.toString())) {
+                        auto entry = ruin_settings::object();
+                        ruin_settings::put(entry, "path", path);
+                        entries.add(entry);
+                    }
+            return describe(entries, describeRequest, ++*describeRequest);
+        }
             if (preview)
                 preview->transport.setGain(
                     juce::jlimit(0.f, 1.f, static_cast<float>(args["gain"])));
@@ -1450,6 +1522,8 @@ class RuinHost final : public juce::Component,
             using Shape = juce::MouseCursor;
             const auto shape = action["pointer"].toString();
             setMouseCursor(shape == "sides"   ? Shape::LeftRightResizeCursor
+        if (action.hasProperty("eqWatch"))
+            eqReader.watch(action["eqWatch"]);
                            : shape == "rows"  ? Shape::UpDownResizeCursor
                            : shape == "hand"  ? Shape::PointingHandCursor
                            : shape == "cross" ? Shape::CrosshairCursor
@@ -1507,6 +1581,20 @@ class RuinHost final : public juce::Component,
             drag.cancel(service);
         }
         if (op == "workspace.monolith") {
+        if (op == "workspace.knobs") {
+            const auto seen =
+                static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
+            if (seen < service.contentChangedAt())
+                drag.cancel(service);
+            else
+                for (auto& written : drag.knobs.commit(service, engine.getMagdaApi().devices(),
+                                                       action["args"])) {
+                    written.devicePath = juce::var();
+                    deliver(parameterReply(written));
+                }
+            refreshWorkspace();
+            return;
+        }
             const auto& args = action["args"];
             const auto mode = args["mode"].toString();
             const bool changes = !args["inline"] || mode == "insert";
@@ -1947,6 +2035,31 @@ class RuinHost final : public juce::Component,
             reply.getDynamicObject()->setProperty("op", op);
             if (!response.ok)
                 reply.getDynamicObject()->setProperty("error", response.error.message);
+        if (op == "workspace.steps") {
+            stopPreview();
+            auto reply = message("reply");
+            ruin_settings::put(reply, "op", op);
+            {
+                juce::ScopedValueSetter<bool> guard(busy, true);
+                remote::RequestContext ctx;
+                ctx.clientId = "local-workspace";
+                ctx.clientName = "MAGDA";
+                ctx.transport = "desktop";
+                ctx.scopes = remote::allScopes();
+                ctx.expectedRevision =
+                    static_cast<remote::Revision>(static_cast<juce::int64>(action["revision"]));
+                juce::Array<juce::var> results;
+                const auto error = ruin_steps::run(service, action["args"], ctx, results);
+                if (error.isNotEmpty())
+                    ruin_settings::put(reply, "error", error);
+                else if (action["args"]["steps"][0]["method"] == "tracks.create")
+                    ruin_settings::put(reply, "made", results[0]["id"]);
+                ++*viewRevision;
+            }
+            deliver(reply);
+            refreshWorkspace();
+            return;
+        }
             else if (op.startsWith("chordTrack.") || op == "trackPresets.list" ||
                      op == "grooves.list" || op == "tracks.createFromPreset" ||
                      op == "tracks.applyPreset") {
@@ -2302,7 +2415,7 @@ class RuinHost final : public juce::Component,
         }
         // Undo and redo move a dragged parameter without a revision, so its panel hears it here.
         if (pulse)
-            drag.knob.follow([this](const auto& moved) { deliver(parameterReply(moved)); });
+            drag.follow([this](const auto& moved) { deliver(parameterReply(moved)); });
         // Carried on the frame below, so the page paints once for both.
         juce::var sound, spectra;
         if (exploring) {
@@ -2410,6 +2523,8 @@ class RuinHost final : public juce::Component,
                     for (int id : values)
                         items.add(id);
                     return juce::var(items);
+        if (const auto heard = eqReader.read(engine); heard.isObject())
+            ruin_settings::put(frame, "eq", heard);
                 };
                 ruin_settings::put(live, "tracks", ids(stream->targetTracks));
                 ruin_settings::put(live, "clips", ids(stream->targetClips));
@@ -2561,16 +2676,25 @@ class RuinHost final : public juce::Component,
         deliver(msg);
     }
     bool isInterestedInFileDrag(const juce::StringArray& files) override {
-        return files.size() == 1 &&
-               juce::File(files[0]).hasFileExtension("wav;aif;aiff;flac;ogg;mp3");
+        return std::ranges::any_of(files, [](const juce::String& path) {
+            const juce::File file(path);
+            return ruin_media::isAudio(file) || file.isDirectory();
+        });
     }
-    void filesDropped(const juce::StringArray& files, int x, int y) override {
-        if (!isInterestedInFileDrag(files))
-            return;
-        auto msg = message("drop");
-        msg.getDynamicObject()->setProperty("x", x);
-        msg.getDynamicObject()->setProperty("y", y);
-        msg.getDynamicObject()->setProperty("path", files[0]);
+    void outside(const char* kind, const juce::StringArray& files, int x, int y) {
+        auto msg = message(kind);
+        juce::Array<juce::var> paths;
+        for (const auto& path : files)
+            paths.add(path);
+        ruin_settings::put(msg, "x", x);
+        ruin_settings::put(msg, "y", y);
+        ruin_settings::put(msg, "paths", paths);
+        // A sampler map or an impulse response takes one file.
+        for (const auto& path : files)
+            if (ruin_media::isAudio(juce::File(path))) {
+                ruin_settings::put(msg, "path", path);
+                break;
+            }
         deliver(msg);
     }
     void mouseDown(const juce::MouseEvent& e) override {
@@ -2609,6 +2733,15 @@ class RuinHost final : public juce::Component,
         sentScale = displayScale();
         msg.getDynamicObject()->setProperty("scale", sentScale);
         deliver(msg);
+    }
+    void fileDragMove(const juce::StringArray& files, int x, int y) override {
+        outside("dragover", files, x, y);
+    }
+    void fileDragExit(const juce::StringArray&) override {
+        deliver(message("dragout"));
+    }
+    void filesDropped(const juce::StringArray& files, int x, int y) override {
+        outside("drop", files, x, y);
     }
     // Physical pixels per point where this view is shown.
     double sentScale = 1;

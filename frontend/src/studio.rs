@@ -400,7 +400,7 @@ impl Workspace {
                     ),
                     (
                         "Samples",
-                        "F12 to browse. Right previews, Left stops and Enter imports.",
+                        "Ctrl+F finds a sound. Click to hear it, drag it to a track or press Enter to add it.",
                     ),
                     (
                         "Workspace",

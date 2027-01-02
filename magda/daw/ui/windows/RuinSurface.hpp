@@ -208,7 +208,8 @@ class RuinSurface {
         {
             std::scoped_lock lock(mutex);
             if (!input.empty() && input.back().kind == packet.kind &&
-                (packet.kind == "move" || packet.kind == "drag" || packet.kind == "size")) {
+                (packet.kind == "move" || packet.kind == "drag" || packet.kind == "dragover" ||
+                 packet.kind == "size")) {
                 input.back() = std::move(packet);
                 return;
             }

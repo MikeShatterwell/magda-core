@@ -101,6 +101,7 @@ impl Workspace {
             "dockAdd" => return self.action("browse"),
             "dockInstrument" => return self.action("quickInstrument"),
             "dockEffect" => return self.action("quickEffect"),
+            "dockEq" => return self.action("eqAdd"),
             "dockNotes" => self.switch(Notes),
             "dockGo" => {
                 self.docks.scroll =
@@ -183,7 +184,9 @@ impl Workspace {
                     "+ Instrument"
                 },
             );
-            b.adder("dockEffect", (16, top + 65, 134, 28), "+ Effect");
+            b.adder("dockEffect", (16, top + 65, 84, 28), "+ Effect");
+            b.adder("dockEq", (105, top + 65, 45, 28), "EQ");
+            b.hint("dockEq", "Open this track's EQ, or add one");
         } else {
             b.adder("dockAdd", (16, top + 29, 134, 27), "+ Device");
         }

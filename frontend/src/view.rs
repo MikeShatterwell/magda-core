@@ -116,6 +116,11 @@ impl PageMarkup {
         self.controls.push((name.into(), label.into()));
         icons::draw(self, area, size, shape, ink);
     }
+    /// Another tooltip and spoken name for the control added last.
+    pub(super) fn hint(&mut self, name: &str, label: &str) {
+        self.controls.pop_if(|c| c.0 == name);
+        self.controls.push((name.into(), label.into()));
+    }
     /// An on/off setting. The whole area takes the click.
     pub(super) fn toggle(&mut self, name: &str, (x, y, w, h): Bounds, on: bool) {
         self.add(name, "toggle", (x, y, w, h), "", "");
@@ -303,7 +308,7 @@ impl Workspace {
             }
         }
         let mut title_end = start;
-        if w >= 1050 && !self.docks.detached {
+        if w >= 1050 && !self.docks.detached && (space >= 175 || start >= 284) {
             let (x, width) = if space >= 175 {
                 (start + core + 12, (space - 24).min(450))
             } else {
@@ -480,7 +485,10 @@ impl Workspace {
         match self.page {
             Devices if self.flow.full => self.draw_flow(&mut b, false),
             Arrange if self.docks.manager => {}
-            Arrange | Notes | Automation => self.timeline(&mut b),
+            Arrange | Notes | Automation => {
+                self.timeline(&mut b);
+                self.drop_note(&mut b);
+            }
             Mix => self.mixer(&mut b),
             Devices => self.devices(&mut b),
             Session => self.session(&mut b),
@@ -488,6 +496,7 @@ impl Workspace {
             Project => self.project(&mut b),
             Steps => self.steps(&mut b),
             Sound => self.draw_sound(&mut b),
+            Browser => self.draw_browser(&mut b),
         }
         let docked = self.pane();
         if !self.chrome() || self.activity.is_object() || self.external.is_object() {
@@ -587,9 +596,11 @@ impl Workspace {
      Devices if self.kit.open=>"Click a pad, then a sample. Drag a sample onto any pad. Up and Down step through the folder.",
      Devices=>"Double-click a device to open it. Drag to reorder. Right-click for more. Delete removes it.",
      Session=>"Right-click a scene, clip or empty slot for options. Double-click an empty slot to add a MIDI clip.",
+     Steps if self.beat_grid().is_some()=>"Drag across steps to paint them, right-drag to erase. The wheel over a step sets its velocity.",
      Steps=>"Click a step to toggle a note. Use the wheel to change rows and Shift + wheel to move through the clip.",
      Sound=>"Click to select the loudest track at that frequency. Double-click a panel to enlarge it.",
-     Project=>"Ctrl + K opens commands. F12 opens Samples.",
+     Browser=>"Drag a sound to a track.",
+     Project=>"Ctrl + K opens commands. Ctrl + F finds sounds.",
     }},"");
         }
         if self.page != Arrange
@@ -674,12 +685,18 @@ impl Workspace {
             self.routing(&mut b);
         } else if let (Some((px, py)), Some(menu)) = (self.context, self.notes.menu) {
             self.popup(&mut b, px, py, self.roll_menu(menu));
+        } else if let (Some((px, py)), true) = (self.context, self.eq.menu) {
+            self.popup(&mut b, px, py, self.eq_menu());
         } else if let (Some((px, py)), Some(knob)) = (self.context, &self.knob) {
             let list = self.knob_menu(knob);
             let list = list.iter().map(|(key, t)| (key.clone(), t.as_str()));
             self.popup(&mut b, px, py, list.collect());
         } else if let (Some((px, py)), Some(k)) = (self.context, self.slots.menu) {
             self.popup(&mut b, px, py, self.slot_menu(k));
+        } else if let Some((px, py)) = self.context
+            && self.page == Browser
+        {
+            self.popup(&mut b, px, py, self.browser_menu());
         } else if let Some((px, py)) = self.context
             && self.page == Session
         {
@@ -916,6 +933,21 @@ impl Workspace {
             .push_str("<div id='ghost' style='display:none'></div><div id='focusRing' style='display:none'></div><div id='readout' class='box nohit' style='display:none'>-</div><div id='hint' class='box nohit' style='display:none'>-</div></body>");
         b
     }
+    /// Under the last track, say what the empty space takes.
+    fn drop_note(&self, b: &mut PageMarkup) {
+        let rows = self.row_layout().list;
+        let Some(y) = rows.last().map(|r| r.y + r.h + 9) else {
+            return;
+        };
+        if self.page == Arrange && self.pane() && y > GRID && y + 30 < self.bottom() {
+            let area = (self.left() + 14, y, self.end() - self.left() - 28, 22);
+            b.text(
+                "muted",
+                area,
+                "Drop a sound or a device here for a new track",
+            );
+        }
+    }
     fn popup(&self, b: &mut PageMarkup, px: i32, py: i32, options: Vec<(String, &str)>) {
         let row = if options.len() as i32 * 29 + 30 > self.h {
             24
@@ -1005,6 +1037,10 @@ impl Workspace {
             );
         }
         self.place_cursor();
+        if let Some(k) = self.doc.element_by_id("beatNow") {
+            let style = self.beat_now();
+            self.doc.set_attr(k, "style", Some(&style));
+        }
         if matches!(self.page, Arrange | Automation) {
             for lane in rows(&self.model["lanes"]) {
                 let name = format!("laneNow{}", id(&lane["id"]));
@@ -3133,13 +3169,11 @@ impl Workspace {
         }
     }
     fn steps(&self, b: &mut PageMarkup) {
+        if self.beat_grid().is_some() {
+            return self.draw_beats(b);
+        }
         if self.clip()["type"] != "midi" {
-            b.text(
-                "title",
-                (23, 122, self.w - 50, 40),
-                "Select a MIDI clip in Arrange to edit steps.",
-            );
-            return;
+            return self.draw_beat_start(b);
         }
         let width = ((self.w - 145) / 16).max(18);
         b.icon(

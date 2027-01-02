@@ -133,7 +133,9 @@ impl Workspace {
                 push(Some(index), Some(i), 0, lane_height(i))
             }
         }
-        layout.max = (y - GRID - visible).max(0);
+        // Room below the last track, where a dropped sound makes a new one.
+        let spare = if self.page == Arrange { 48 } else { 0 };
+        layout.max = (y + spare - GRID - visible).max(0);
         let offset = self.scroll.clamp(0, layout.max);
         for r in &mut layout.list {
             r.y -= offset;

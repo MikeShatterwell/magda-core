@@ -458,6 +458,25 @@ impl Workspace {
         };
         let lines = ((h - 32) / if knobs { 90 } else { 28 }).max(0);
         let all = rows(&self.params);
+        if self.eq_view(b, (x, y + 32, w, h - 32)) {
+            let part = (w / 4).clamp(60, 200);
+            b.text(
+                "title",
+                (x, y, part, 26),
+                s(&self.model["devices"][i]["name"]),
+            );
+            let reading = self.eq_reading().unwrap_or_default();
+            b.text("nohit reading", (x + part, y, w - part - 70, 26), &reading);
+            self.slot_key_button(
+                b,
+                &format!("slotFull{i}_pane"),
+                "control",
+                (x + w - 58, y + 1, 58, 24),
+                "All",
+                "Every parameter, preset and sidechain",
+            );
+            return;
+        }
         let mut shown: Vec<_> = (0..all.len())
             .filter(|k| yes(&all[*k]["visible"]))
             .collect();
@@ -528,40 +547,38 @@ impl Workspace {
                 x + j as i32 / lines.max(1) * cell,
                 y + 32 + j as i32 % lines.max(1) * 28,
             );
-            let width = cell - 6;
-            let reading = instrument::display(p, value, draft.is_some());
-            b.add(
-                &format!("param{k}"),
-                "item",
-                (px, py, width, 25),
-                s(&p["name"]),
-                &format!("font-size:11px;padding-right:{}px", (width / 2).min(78)),
-            );
-            b.add(
-                "",
-                "nohit reading",
-                (
-                    px + width - (width / 2).min(78),
-                    py,
-                    (width / 2).min(78) - 7,
-                    25,
-                ),
-                &reading,
-                "",
-            );
-            b.add(
-                "",
-                "nohit",
-                (
-                    px,
-                    py + 23,
-                    (instrument::position(p, draft).clamp(0., 1.) * width as f64) as i32,
-                    2,
-                ),
-                "",
-                &format!("background:{}", chain::ink(&self.model["devices"][i])),
-            );
+            let ink = chain::ink(&self.model["devices"][i]);
+            self.slot_bar(b, k, s(&p["name"]), draft, (px, py, cell - 6, 25), &ink);
         }
+    }
+    /// A parameter as a short bar. `draft` is what a drag would set.
+    pub(super) fn slot_bar(
+        &self,
+        b: &mut PageMarkup,
+        k: usize,
+        name: &str,
+        draft: Option<f64>,
+        (x, y, w, h): Bounds,
+        ink: &str,
+    ) {
+        let p = &self.params[k];
+        let draft = draft.filter(|v| *v != n(&p["currentValue"]));
+        let reading = match draft {
+            Some(value) => instrument::display(p, value, true),
+            None => chain::reading(p),
+        };
+        let room = (w / 2).min(78);
+        b.add(
+            &format!("param{k}"),
+            "item",
+            (x, y, w, h),
+            name,
+            &format!("font-size:11px;padding-right:{room}px"),
+        );
+        b.text("nohit reading", (x + w - room, y, room - 7, h), &reading);
+        let filled = instrument::position(p, draft).clamp(0., 1.) * w as f64;
+        let area = (x, y + h - 2, filled as i32, 2);
+        b.add("", "nohit", area, "", &format!("background:{ink}"));
     }
     fn slot_knob(
         &self,

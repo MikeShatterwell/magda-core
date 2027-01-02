@@ -11,8 +11,10 @@ use std::{
 mod agent_projects;
 mod arrangement;
 mod automation;
+mod beats;
 mod blend;
 mod board;
+mod browser;
 mod buses;
 mod chain;
 mod clients;
@@ -23,6 +25,8 @@ mod curve;
 mod curves;
 mod devices;
 mod docks;
+mod eq;
+mod finder;
 mod flow;
 mod forge;
 mod gain;
@@ -35,6 +39,7 @@ mod instrument;
 mod kinds;
 mod kit;
 mod knob;
+mod landing;
 mod lane_layout;
 mod library;
 mod loading;
@@ -134,6 +139,7 @@ enum Page {
     Project,
     Steps,
     Sound,
+    Browser,
 }
 use Page::*;
 /// The host keeps the master outside the track list, under this id.
@@ -204,6 +210,7 @@ pub struct Workspace {
     /// The master channel, metronome and undo state, sent with every frame.
     mix: V,
     gesture: Option<String>,
+    eq: eq::Eq,
     /// Hosted devices whose separate process is late, refused or stopped.
     isolation: V,
     page: Page,
@@ -240,6 +247,8 @@ pub struct Workspace {
     rack: devices::Rack,
     slots: slots::Slots,
     kit: kit::Kit,
+    browser: browser::Finding,
+    beats: beats::Beats,
     clients: clients::Clients,
     controllers: controllers::Controllers,
     models: models::Models,
@@ -307,6 +316,7 @@ impl Workspace {
             meters: V::Null,
             mix: V::Null,
             gesture: None,
+            eq: Default::default(),
             isolation: V::Null,
             page: Arrange,
             track: -1,
@@ -342,6 +352,8 @@ impl Workspace {
             rack: Default::default(),
             slots: Default::default(),
             kit: Default::default(),
+            browser: Default::default(),
+            beats: Default::default(),
             clients: Default::default(),
             controllers: Default::default(),
             models: Default::default(),
@@ -859,6 +871,10 @@ impl Workspace {
                 self.rebuild = true;
             }
             "samples" => self.sounds_arrived(data),
+            "preview" if self.page == Browser && !self.library.open => {
+                self.browser_heard(n(&data["duration"]));
+            }
+            "places" => self.browser_places(data),
             "preview" => {
                 let d = n(&data["duration"]);
                 self.library.notice = if d > 0. {
@@ -957,6 +973,8 @@ impl Workspace {
                 }
                 let (sound, spectra) = (data["sound"].take(), data["spectra"].take());
                 self.sound_read(&sound, &spectra, pulse);
+                let heard = data["eq"].take();
+                self.eq_read(&heard);
                 if pulse && !self.docks.detached && !self.pane() && self.w >= 1050 {
                     self.visuals.meter(&self.meters["master"]);
                 }
@@ -999,6 +1017,9 @@ impl Workspace {
                         }
                     }
                 }
+                if response.is_null() {
+                    response = self.browser_tick(snapshot);
+                }
                 if moved
                     && !self.rebuild
                     && self.press.is_none()
@@ -1027,15 +1048,20 @@ impl Workspace {
                 if hint {
                     self.nav.hover_ticks += 1;
                 }
-                if !(self.rebuild
-                    || self.sounding() != self.notes.heard.held
-                    || moved
-                    || levels_changed
-                    || self.visuals.dirty
-                    || hint && self.nav.hover_ticks == 12)
+                if response.is_null()
+                    && !(self.rebuild
+                        || self.sounding() != self.notes.heard.held
+                        || moved
+                        || levels_changed
+                        || self.visuals.dirty
+                        || self.eq.turn.is_some()
+                        || hint && self.nav.hover_ticks == 12)
                 {
                     return V::Null;
                 }
+            }
+            "paste" if self.browser.typing() && self.editing.is_none() => {
+                self.browser_paste(s(&data["text"]));
             }
             "paste" if self.editing.is_some() && self.notices.data.is_null() => {
                 let room = 256usize.saturating_sub(self.query.chars().count());
@@ -1120,12 +1146,12 @@ impl Workspace {
                             if data["devicePath"].is_null()
                                 || data["devicePath"] == self.device =>
                         {
-                            if let Some(parameters) = self.params.as_array_mut()
-                                && let Some(item) = parameters
-                                    .iter_mut()
-                                    .find(|v| v["index"] == data["value"]["index"])
-                            {
-                                *item = data["value"].take();
+                            let at = rows(&self.params)
+                                .iter()
+                                .position(|v| v["index"] == data["value"]["index"]);
+                            if let Some(k) = at {
+                                self.params[k] = data["value"].take();
+                                self.eq_settled(k);
                             }
                         }
                         "devices.openEditor" if data["value"]["accepted"] == false => {
@@ -1163,8 +1189,14 @@ impl Workspace {
                                 self.status = "Select the device to refresh its controls.".into();
                             }
                         }
+                        "devices.catalog" if self.page == Browser => {
+                            self.browser_catalog(data["value"].take());
+                        }
                         "devices.catalog" => self.gallery_reply(&mut data),
-                        "devices.listParameters" => self.params = data["value"].take(),
+                        "devices.listParameters" => {
+                            self.params = data["value"].take();
+                            self.eq_drop();
+                        }
                         "clips.createMidi" | "clips.duplicate" | "clips.loadSample" => {
                             self.group.clear();
                             self.notes.reset();
@@ -1219,8 +1251,14 @@ impl Workspace {
         }
         if telemetry && response.is_null() {
             response = self.turn_tick();
+            if response.is_null() {
+                response = self.eq_rest(false);
+            }
         } else if press && response.is_null() {
             response = self.settle_turn();
+            if response.is_null() {
+                response = self.eq_rest(true);
+            }
         }
         // A live drag that ended without its release asks the host for the old value.
         if let Some(held) = &self.gesture
@@ -1270,6 +1308,7 @@ impl Workspace {
                 response["loadsVisible"] = json!(self.sound.loads);
                 response["flowWatch"] = self.flow_watch();
                 response["stoneWatch"] = self.stone_watch();
+                response["eqWatch"] = self.eq_watch();
                 if !streaming
                     || !self.nav.current.as_ref().is_some_and(|name| {
                         let before = self.nav.items.iter().find(|(key, _)| key == name);

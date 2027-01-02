@@ -20,7 +20,7 @@ pub(super) struct Gallery {
     pub pictures: thumbnails::Thumbnails,
 }
 const KINDS: [&str; 5] = ["All", "Instruments", "Effects", "MIDI", "Analysis"];
-fn kind(v: &V) -> usize {
+pub(super) fn kind(v: &V) -> usize {
     if yes(&v["instrument"]) || v["type"] == "instrument" {
         1
     } else {
@@ -630,7 +630,7 @@ impl Workspace {
         let split = (w * 3 / 5).min(w - 76);
         b.adder(
             "quickInstrument",
-            (x, y, split - 3, 28),
+            (x, y, split - 52, 28),
             if self.instrument_slot().is_some() {
                 "Swap instrument"
             } else {
@@ -642,6 +642,8 @@ impl Workspace {
             (x + split + 3, y, w - split - 3, 28),
             "+ Effect",
         );
+        b.adder("eqAdd", (x + split - 46, y, 43, 28), "EQ");
+        b.hint("eqAdd", "Open this track's EQ, or add one");
     }
     pub(super) fn device_starter(&self, b: &mut PageMarkup, x: i32, y: i32, w: i32) {
         let w = w.min(540);

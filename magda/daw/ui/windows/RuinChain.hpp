@@ -79,6 +79,11 @@ inline void summarize(juce::var& row, const DeviceInfo& device) {
             auto band = object();
             put(band, "hz", params[freq].currentValue);
             put(band, "db", params[freq + 1].currentValue);
+            const auto shape = static_cast<size_t>(juce::jmax(0.f, params[i + 1].currentValue));
+            if (freq + 2 < params.size() && shape < params[i + 1].choices.size()) {
+                put(band, "q", params[freq + 2].currentValue);
+                put(band, "shape", params[i + 1].choices[shape]);
+            }
             bands.add(band);
         }
         put(row, "bands", bands);

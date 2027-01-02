@@ -628,6 +628,9 @@ impl Workspace {
         if self.stone_shown() {
             return self.stone_sounding();
         }
+        if self.beat_grid().is_some() {
+            return self.beat_sounding();
+        }
         if self.page != Notes {
             return vec![];
         }
@@ -684,11 +687,13 @@ impl Workspace {
         let again = std::mem::take(&mut self.kit.again) && !now.is_empty();
         if now != self.notes.heard.held || again {
             let track = if self.kit_shown() {
-                self.kit_track()
+                self.kit_track().clone()
             } else if self.stone_shown() {
-                self.stone_track()
+                self.stone_track().clone()
+            } else if let Some(grid) = self.beat_grid() {
+                grid["trackId"].clone()
             } else {
-                &self.clip()["trackId"]
+                self.clip()["trackId"].clone()
             };
             response["audition"] = json!({"trackId":track,"notes":now,"again":again});
             if self.page == Notes {
@@ -703,15 +708,16 @@ impl Workspace {
         let (what, k) = input::split(&target);
         match what {
             "key" => "hand",
+            "eqGraph" if self.eq.hover.is_some() => "hand",
             "ruler" if self.on_playhead(x, 7.) => "sides",
             "ruler" if self.on_loop_strip(y) => "cross",
             "lane" if self.page == Arrange && self.tool() == 0 && self.on_playhead(x, 4.) => {
                 "sides"
             }
             "stretch" | "kitStart" | "kitEnd" => "sides",
-            "kitPad" | "kitRow" | "kitPlay" | "stoneWall" | "stoneSlab" | "stoneWave"
-            | "clipLane" | "clipKeys" | "riffRoll" | "riffTitle" | "shopSound" | "shopWave"
-            | "blendSound" | "blendWave" => "hand",
+            "beatPad" | "bwWave" | "kitPad" | "kitRow" | "kitPlay" | "stoneWall" | "stoneSlab"
+            | "stoneWave" | "clipLane" | "clipKeys" | "riffRoll" | "riffTitle" | "shopSound"
+            | "shopWave" | "blendSound" | "blendWave" => "hand",
             "clipRoll" => self.score_shape(x),
             "clipRuler" => "sides",
             "heightTrack" | "heightAuto" | "sizeBottom" => "rows",

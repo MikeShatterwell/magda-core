@@ -16,7 +16,7 @@ fn sample(file: &str, seconds: f64, bite: f64) -> V {
     json!({"path":file,"file":file.rsplit('/').next(),"zones":1,"missing":false,"seconds":seconds,"peaks":peaks,
         "shift":0,"rate":48000,"channels":2})
 }
-fn project() -> V {
+pub(crate) fn project() -> V {
     let mut v = example();
     v["selection"] = json!({"trackId":8});
     v["tracks"][9]["channelOf"] = json!(8);

@@ -836,6 +836,8 @@ static RuinWorkspaceTest ruinWorkspaceTest;
     #include "magda/daw/ui/windows/RuinProject.hpp"
     #include "magda/daw/ui/windows/RuinPrompts.hpp"
     #include "magda/daw/ui/windows/RuinSettings.hpp"
+    #include "magda/daw/ui/windows/RuinEq.hpp"
+    #include "magda/daw/ui/windows/RuinSteps.hpp"
     #include "magda/daw/ui/windows/RuinWave.hpp"
 
 namespace {
@@ -944,8 +946,8 @@ class RustDesktopTest final : public juce::UnitTest {
                     R"({"kind":"snapshot","revision":1,"project":{"open":true,"path":"demo","name":"Test","tempo":100},"tracks":[],"clips":[]})"));
                 surface.post(juce::JSON::parse(R"({"kind":"size","width":1280,"height":760})"));
                 expect(!surface.canSample());
-                surface.post(juce::JSON::parse(R"({"kind":"down","x":450,"y":26,"count":1})"));
-                surface.post(juce::JSON::parse(R"({"kind":"up","x":450,"y":26,"count":1})"));
+                surface.post(juce::JSON::parse(R"({"kind":"down","x":359,"y":26,"count":1})"));
+                surface.post(juce::JSON::parse(R"({"kind":"up","x":359,"y":26,"count":1})"));
                 expectEquals(callbacks, 0);
                 for (int i = 0; i < 200 && callbacks < 4; ++i)
                     loop->runDispatchLoopUntil(10);
@@ -1015,7 +1017,7 @@ class RustDesktopTest final : public juce::UnitTest {
         TrackManager::getInstance().clearAllTracks();
         run("tracks.create", juce::JSON::parse(R"({"name":"Desktop","type":"audio"})"));
         // Arrange fills the frame, with the piano roll stacked behind it.
-        event(R"({"kind":"dock","layout":{"tabs":[0,3]}})");
+        event(R"({"kind":"dock","layout":{"browser":true,"tabs":[0,3]}})");
         snapshot();
         event(R"({"kind":"size","width":1280,"height":760})");
         expect(pixels(ui.get(), 1280, 760) != nullptr);
@@ -1493,6 +1495,193 @@ class RustDesktopTest final : public juce::UnitTest {
                 snapshot();
                 expectEquals(count(), before);
             }
+        }
+        beginTest("A dropped sound makes a track and a clip that undo together");
+        {
+            juce::TemporaryFile tone(".wav");
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(
+                    new juce::FileOutputStream(tone.getFile()), 48000.0, 1, 16, {}, 0));
+                juce::AudioBuffer<float> sound(1, 48000 * 4);
+                sound.clear();
+                sound.setSample(0, 10, 0.5f);
+                expect(writer && writer->writeFromAudioSampleBuffer(sound, 0, 48000 * 4));
+            }
+            struct Steady final : TempoMap {
+                double beatToTime(double beat) const override {
+                    return beat * 0.6;
+                }
+                double timeToBeat(double seconds) const override {
+                    return seconds / 0.6;
+                }
+                double bpmAt(double) const override {
+                    return 100;
+                }
+            };
+            static Steady tempo;
+            api.setProjectTempoMap([] { return &tempo; });
+            auto& tracks = TrackManager::getInstance();
+            auto& history = UndoManager::getInstance();
+            const auto path = tone.getFile().getFullPathName();
+            const auto count = tracks.getTracks().size();
+            const auto steps = [&](const juce::String& list) {
+                auto args = juce::JSON::parse(R"({"name":"Add Sample","steps":[)" + list + "]}");
+                for (auto& step : *args["steps"].getArray())
+                    if (step["params"].hasProperty("samplePath"))
+                        step["params"].getDynamicObject()->setProperty("samplePath", path);
+                ctx.expectedRevision = service.currentRevision();
+                juce::Array<juce::var> results;
+                return std::pair(ruin_steps::run(service, args, ctx, results), results);
+            };
+            const juce::String made =
+                R"({"method":"tracks.create","params":{"type":"audio","name":"Drop"}})";
+            const juce::String clip =
+                R"(,{"method":"clips.loadSample","params":{"samplePath":"","placement":
+                   {"view":"arrangement","trackId":{"$ref":"0.id"},"startBeat":4}}})";
+            // A loop of eight beats at 120 stays eight beats long, whatever the song's tempo is.
+            const juce::String fit =
+                R"(,{"method":"clips.updateAudio","params":{"clipId":{"$ref":"1.id"},"playback":"beat","sourceBpm":120}}
+                   ,{"method":"clips.resize","params":{"clipId":{"$ref":"1.id"},"edge":"end","lengthBeats":8}}
+                   ,{"method":"selection.set","params":{"trackId":null,"clipId":{"$ref":"1.id"},"clipIds":[{"$ref":"1.id"}],
+                     "automationLaneId":null,"automationClipId":null,"noteClipId":null,"noteIndices":[]}})";
+            auto [error, results] = steps(made + clip + fit);
+            expectEquals(error, juce::String());
+            expectEquals(tracks.getTracks().size(), count + 1);
+            if (error.isEmpty()) {
+                const auto* added = ClipManager::getInstance().getClip(int(results[1]["id"]));
+                expect(added != nullptr);
+                const auto shown = run("clips.list", empty);
+                for (const auto& row : *shown.getArray())
+                    if (row["id"] == results[1]["id"]) {
+                        expectWithinAbsoluteError(double(row["startBeat"]), 4.0, 1e-6);
+                        expectWithinAbsoluteError(double(row["lengthBeats"]), 8.0, 1e-3);
+                    }
+            }
+            history.undo();
+            expectEquals(tracks.getTracks().size(), count);
+            expectEquals(run("clips.list", empty).size(), 1);
+            history.redo();
+            expectEquals(run("clips.list", empty).size(), 2);
+            history.undo();
+            // A later step that fails takes the track back too.
+            const auto failed =
+                steps(made + R"(,{"method":"clips.resize","params":{"clipId":{"$ref":"0.none"}}})");
+            expect(failed.first.isNotEmpty());
+            expectEquals(tracks.getTracks().size(), count);
+
+            // A kit: the grid, its sounds and a clip, as one step back.
+            const auto kit = steps(
+                made +
+                R"(,{"method":"devices.add","params":{"trackId":{"$ref":"0.id"},"catalogId":"drumgrid"}}
+                   ,{"method":"pads.setSample","params":{"gridPath":{"$ref":"1.devicePath"},"padIndex":0,"samplePath":""}}
+                   ,{"method":"clips.createMidi","params":{"lengthBeats":4,"placement":
+                     {"view":"arrangement","trackId":{"$ref":"0.id"},"startBeat":0}}})");
+            expectEquals(kit.first, juce::String());
+            history.undo();
+            expectEquals(tracks.getTracks().size(), count);
+            expectEquals(run("clips.list", empty).size(), 1);
+            // An equalizer dot moves two settings. The release is one step.
+            const auto eq = steps(
+                made +
+                R"(,{"method":"devices.add","params":{"trackId":{"$ref":"0.id"},"catalogId":"magda_eq"}})");
+            expectEquals(eq.first, juce::String());
+            if (eq.first.isEmpty()) {
+                const auto device = eq.second[1]["devicePath"];
+                auto where = ruin_settings::object();
+                ruin_settings::put(where, "devicePath", device);
+                ruin_settings::put(where, "assignedOnly", true);
+                const auto value = [&](const char* name) {
+                    ctx.expectedRevision.reset();
+                    const auto list = run("devices.listParameters", where);
+                    for (const auto& p : *list.getArray())
+                        if (p["name"] == name)
+                            return double(p["currentValue"]);
+                    return -1000.;
+                };
+                const auto dot = [&](double hz, double db) {
+                    juce::Array<juce::var> list;
+                    const auto put = [&](int index, const char* name, double to) {
+                        auto knob = ruin_settings::object();
+                        ruin_settings::put(knob, "devicePath", device);
+                        ruin_settings::put(knob, "parameterIndex", index);
+                        ruin_settings::put(knob, "expectedName", name);
+                        ruin_settings::put(knob, "value", to);
+                        list.add(knob);
+                    };
+                    put(7, "Band 2 Freq", hz);
+                    put(8, "Band 2 Gain", db);
+                    put(5, "Band 2 Enabled", 1);
+                    auto args = ruin_settings::object();
+                    ruin_settings::put(args, "knobs", list);
+                    return args;
+                };
+                ruin_gesture::Drag drag;
+                auto& devices = api.devices();
+                const double rest = value("Band 2 Freq");
+                drag.move(service, devices, dot(400, 3));
+                drag.move(service, devices, dot(900, -6));
+                expectWithinAbsoluteError(value("Band 2 Freq"), 900., 1.);
+                drag.cancel(service);
+                expectWithinAbsoluteError(value("Band 2 Freq"), rest, 0.1);
+                expectWithinAbsoluteError(value("Band 2 Enabled"), 0., 1e-6);
+                drag.move(service, devices, dot(400, 3));
+                expect(drag.commits("workspace.knobs", {}));
+                expectEquals(int(drag.knobs.commit(service, devices, dot(500, 4)).size()), 3);
+                expect(!drag.commits("workspace.knobs", {}));
+                expectWithinAbsoluteError(value("Band 2 Freq"), 500., 1.);
+                expectWithinAbsoluteError(value("Band 2 Gain"), 4., 1e-3);
+                expectWithinAbsoluteError(value("Band 2 Enabled"), 1., 1e-6);
+                history.undo();
+                expectWithinAbsoluteError(value("Band 2 Freq"), rest, 0.1);
+                expectWithinAbsoluteError(value("Band 2 Gain"), 0., 1e-3);
+                expectWithinAbsoluteError(value("Band 2 Enabled"), 0., 1e-6);
+                history.undo();
+                expectEquals(tracks.getTracks().size(), count);
+            }
+            api.setProjectTempoMap([]() -> const TempoMap* { return nullptr; });
+            ctx.expectedRevision.reset();
+            snapshot();
+        }
+        beginTest("An equalizer's spectrum finds a tone and falls when the sound stops");
+        {
+            struct Tone {
+                engine::SampleRing before{8192}, after{8192};
+                double getSampleRate() const {
+                    return 48000;
+                }
+                const engine::SampleRing& getPreSpectrumTapBuffer() const {
+                    return before;
+                }
+                const engine::SampleRing& getPostSpectrumTapBuffer() const {
+                    return after;
+                }
+            } tone;
+            ruin_eq::Reader reader;
+            expect(!reader.measure(tone).isObject());
+            std::vector<float> wave(8192);
+            for (size_t i = 0; i < wave.size(); ++i)
+                wave[i] = 0.5f * std::sin(float(i) * juce::MathConstants<float>::twoPi / 48.f);
+            juce::var heard;
+            for (int i = 0; i < 12; ++i) {
+                tone.before.write(wave.data(), int(wave.size()));
+                if (auto now = reader.measure(tone); now.isObject())
+                    heard = now;
+            }
+            const auto& line = *heard["before"].getArray();
+            expectEquals(line.size(), 128);
+            int loudest = 0;
+            for (int i = 1; i < line.size(); ++i)
+                if (double(line[i]) > double(line[loudest]))
+                    loudest = i;
+            // 1 kHz lies at log10(50) / 3 of the way from 20 Hz to 20 kHz.
+            expectWithinAbsoluteError(loudest / 127., std::log10(50.) / 3., 0.01);
+            expectWithinAbsoluteError(double(line[loudest]), -6., 1.);
+            expectWithinAbsoluteError(double(heard["after"][loudest]), -100., 0.1);
+            for (int i = 0; i < 80; ++i)
+                if (auto now = reader.measure(tone); now.isObject())
+                    heard = now;
+            expect(double(heard["before"][loudest]) < -95.);
         }
         beginTest("Tracks send to one new effect bus in a single undo step");
         {

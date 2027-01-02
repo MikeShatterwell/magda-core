@@ -451,6 +451,7 @@ impl Workspace {
                 });
             }
         }
+        self.paint_over("eqGraph", (0, 0, 0, 0), |a, c| a.paint_eq(c));
         if self.stone_shown() {
             self.shade_stones();
         }

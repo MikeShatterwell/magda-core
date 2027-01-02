@@ -961,7 +961,7 @@ impl Workspace {
         }
     }
     /// What is known about a file, in words.
-    fn sound_facts(&self, known: &V) -> Vec<String> {
+    pub(super) fn sound_facts(&self, known: &V) -> Vec<String> {
         let mut facts = vec![];
         if !known["seconds"].is_number() {
             return facts;

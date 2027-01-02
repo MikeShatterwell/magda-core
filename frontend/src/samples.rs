@@ -78,6 +78,6 @@ impl Workspace {
         let scale = self.song_scale();
         self.library.refresh(&self.sounds, scale);
         self.kit_refresh();
-        self.rebuild |= self.library.open || self.kit_shown();
+        self.rebuild |= self.library.open || self.kit_shown() || self.page == Browser;
     }
 }

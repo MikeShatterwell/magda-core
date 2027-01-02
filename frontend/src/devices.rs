@@ -275,6 +275,12 @@ impl Workspace {
             }
             return;
         }
+        if tab == 0 {
+            let tall = ((self.h - 31 - y) * 3 / 5).min(330);
+            if self.eq_view(b, (x, y, w, tall)) {
+                y += tall + 8;
+            }
+        }
         let data = rows(if tab == 1 { d } else { &self.params });
         if data.is_empty() {
             b.text("muted", (x, y, w, 30), "No matching entries.");

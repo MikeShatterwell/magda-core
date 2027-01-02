@@ -316,6 +316,9 @@ impl Workspace {
             _ => vec![],
         }
     }
+    pub(super) fn kit_grid(&self) -> &V {
+        &self.kit.grid
+    }
     pub(super) fn kit_track(&self) -> &V {
         &self.kit.grid["trackId"]
     }
@@ -1361,4 +1364,4 @@ pub(super) fn wave(b: &mut PageMarkup, sample: &V, (x, y, w, h): Bounds, ink: [u
 
 #[cfg(test)]
 #[path = "kit_tests.rs"]
-mod checks;
+pub(super) mod checks;

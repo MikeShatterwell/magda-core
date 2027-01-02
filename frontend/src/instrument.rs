@@ -334,6 +334,14 @@ impl Workspace {
             );
             x += tw;
         }
+        if self.eq_ready() {
+            let label = if self.eq.knobs { "Graph" } else { "Knobs" };
+            b.button("eqKnobs", (231, self.h - 68, 85, 27), label, false);
+            let area = (14, 184, self.w - 28, self.h - 260);
+            if !self.eq.knobs && self.rack.panel.section == 0 && self.eq_view(b, area) {
+                return;
+            }
+        }
         let (cols, bands, h) = self.geometry();
         let w = (self.w - 20) / cols;
         let bank = self.bank();

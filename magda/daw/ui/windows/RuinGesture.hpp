@@ -3,6 +3,7 @@
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -296,14 +297,65 @@ inline juce::var answer(DeviceApi& devices, const Knob::Shown& moved) {
     return juce::var(out);
 }
 
+// Parameters of one device dragged together, as a dot of an equalizer moves two.
+struct Knobs {
+    std::array<Knob, 8> knobs;
+
+    // Gives each entry the knob that already holds it, or a free one.
+    template <typename Use> void each(const juce::var& args, Use&& use) {
+        const auto* list = args["knobs"].getArray();
+        if (!list)
+            return;
+        std::array<bool, 8> used{};
+        for (const auto& entry : *list) {
+            size_t at = knobs.size();
+            for (size_t i = 0; i < knobs.size(); ++i)
+                if (!used[i] && (knobs[i].holds(entry) || (at == knobs.size() && !knobs[i].held)))
+                    at = i;
+            if (at < knobs.size()) {
+                used[at] = true;
+                use(knobs[at], entry);
+            }
+        }
+    }
+    void move(remote::RemoteApiService& service, DeviceApi& devices, const juce::var& args) {
+        each(args, [&](Knob& knob, const juce::var& entry) { knob.move(service, devices, entry); });
+    }
+    void cancel(remote::RemoteApiService& service) {
+        for (auto& knob : knobs)
+            knob.cancel(service);
+    }
+    // One undo step. Also writes parameters that no drag has touched.
+    std::vector<Knob::Shown> commit(remote::RemoteApiService& service, DeviceApi& devices,
+                                    const juce::var& args) {
+        std::vector<Knob::Shown> written;
+        const CompoundOperationScope scope("Edit EQ");
+        move(service, devices, args);
+        each(args, [&](Knob& knob, const juce::var& entry) {
+            const auto path = Knob::target(entry);
+            if (path && knob.commit(service, "devices.setParameter", entry))
+                written.push_back(Knob::written(entry, *path));
+        });
+        cancel(service);
+        return written;
+    }
+};
+
 // Whatever the Rust desktop holds: one control at a time, a level or a device parameter.
 struct Drag {
     Held level;
     Knob knob;
+    Knobs knobs;
 
     void move(remote::RemoteApiService& service, DeviceApi& devices, const juce::var& args) {
         if (args["cancel"])
             return cancel(service);
+        if (args.hasProperty("knobs")) {
+            level.cancel(service);
+            knob.cancel(service);
+            return knobs.move(service, devices, args);
+        }
+        knobs.cancel(service);
         if (args.hasProperty("devicePath")) {
             level.cancel(service);
             knob.move(service, devices, args);
@@ -315,9 +367,17 @@ struct Drag {
     void cancel(remote::RemoteApiService& service) {
         level.cancel(service);
         knob.cancel(service);
+        knobs.cancel(service);
     }
     bool commits(const juce::String& op, const juce::var& args) const {
-        return level.commits(op, args) || knob.commits(op, args);
+        return level.commits(op, args) || knob.commits(op, args) ||
+               (op == "workspace.knobs" &&
+                std::ranges::any_of(knobs.knobs, [](const Knob& k) { return k.held.has_value(); }));
+    }
+    template <typename Send> void follow(Send&& send) {
+        knob.follow(send);
+        for (auto& each : knobs.knobs)
+            each.follow(send);
     }
     bool commit(remote::RemoteApiService& service, const juce::String& op, const juce::var& args) {
         return level.commits(op, args) ? level.commit(service, op, args)
